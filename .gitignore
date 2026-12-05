@@ -1,0 +1,11 @@
+# fpm build output
+/build/
+# editor and OS noise
+*.swp
+*~
+.DS_Store
+# compiled leftovers if someone builds by hand
+*.o
+*.mod
+*.smod
+*.a

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: fpm build and test
+    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain must be a permanent install on the runner. This job never
+      # installs it. If something is missing, say exactly what.
+      - name: Toolchain present
+        run: |
+          missing=0
+          for tool in gfortran fpm; do
+            if command -v "$tool" >/dev/null 2>&1; then
+              echo "found $tool: $(command -v "$tool")"
+            else
+              echo "MISSING: $tool is not on PATH on this runner"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "PATH=$PATH"
+            exit 1
+          fi
+          gfortran --version | head -n 1
+          fpm --version | head -n 2
+
+      - name: fpm build
+        run: fpm build
+
+      - name: fpm test
+        run: fpm test
+
+      - name: Run the test pattern
+        run: fpm run

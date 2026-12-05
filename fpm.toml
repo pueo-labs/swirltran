@@ -1,0 +1,13 @@
+name = "swirltran"
+version = "0.0.1"
+description = "Terminal fluid and weather simulation in 100% Fortran, drawn in warm phosphor colors."
+keywords = ["fluid", "weather", "terminal", "benchmark"]
+
+[build]
+auto-executables = true
+auto-tests = true
+
+[fortran]
+implicit-typing = false
+implicit-external = false
+source-form = "free"
