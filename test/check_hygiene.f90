@@ -41,6 +41,16 @@ program check_hygiene
        'self-test accepts iso_fortran_env')
   call expect(.not. line_violates('  use, intrinsic :: ' // trim(tok_iso), .true.), &
        'self-test allows C binding only inside designated extras module')
+  call expect(core_seam_violates('  use swirltran_ansi, only: MODE_TRUE'), &
+       'self-test rejects src/core import of swirltran_ansi')
+  call expect(core_seam_violates('  use swirltran_tty, only: tty_state_t'), &
+       'self-test rejects src/core import of swirltran_tty')
+  call expect(core_seam_violates('  call execute_command_line("ls")'), &
+       'self-test rejects execute_command_line in src/core')
+  call expect(core_seam_violates('  error stop 1'), &
+       'self-test rejects error stop in src/core')
+  call expect(.not. core_seam_violates('  ! comment mentioning error stop or swirltran_tty'), &
+       'self-test ignores comments in src/core seam check')
 
   ! Verify default build leaves optional extras disabled.
   call expect(.not. extras_enabled(), 'default build has extras disabled')
@@ -88,11 +98,14 @@ contains
     logical, intent(out) :: violated
     integer :: fu, lios, lineno
     character(len=512) :: line
-    logical :: is_extras
+    logical :: is_extras, is_core, is_src_non_tty
 
     violated = .false.
     is_extras = (index(path, 'src/extras/swirltran_extras') > 0) .or. &
                 (index(path, 'src\extras\swirltran_extras') > 0)
+    is_core = (index(path, 'src/core/') > 0) .or. (index(path, 'src\core\') > 0)
+    is_src_non_tty = ((index(path, 'src/') == 1) .or. (index(path, 'src\') == 1)) .and. &
+                     (index(path, 'swirltran_tty') == 0)
 
     open(newunit=fu, file=path, status='old', action='read', iostat=lios)
     if (lios /= 0) then
@@ -109,9 +122,75 @@ contains
         write(*, '(a,a,a,i0,a,a)') 'HYGIENE VIOLATION in ', path, ':', lineno, ' -> ', trim(line)
         violated = .true.
       end if
+      if (is_core) then
+        if (core_seam_violates(line)) then
+          write(*, '(a,a,a,i0,a,a)') 'CORE SEAM VIOLATION in ', path, ':', lineno, ' -> ', trim(line)
+          violated = .true.
+        end if
+      end if
+      if (is_src_non_tty) then
+        if (non_tty_exec_violates(line)) then
+          write(*, '(a,a,a,i0,a,a)') 'TTY SEAM VIOLATION in ', path, ':', lineno, ' -> ', trim(line)
+          violated = .true.
+        end if
+      end if
     end do
     close(fu)
   end subroutine scan_file
+
+  !> Strip trailing Fortran comment (outside quotes) and lowercase.
+  pure function code_only_lower(line) result(code)
+    character(len=*), intent(in) :: line
+    character(len=len(line)) :: code
+    integer :: i, bang
+    logical :: in_sq, in_dq
+
+    in_sq = .false.; in_dq = .false.; bang = 0
+    do i = 1, len(line)
+      if (line(i:i) == "'" .and. (.not. in_dq)) then
+        in_sq = .not. in_sq
+      else if (line(i:i) == '"' .and. (.not. in_sq)) then
+        in_dq = .not. in_dq
+      else if (line(i:i) == '!' .and. (.not. in_sq) .and. (.not. in_dq)) then
+        bang = i
+        exit
+      end if
+    end do
+    if (bang > 0) then
+      code = ''
+      if (bang > 1) code(1:bang - 1) = to_lower(line(1:bang - 1))
+    else
+      code = to_lower(line)
+    end if
+  end function code_only_lower
+
+  !> Enforce AGENTS.md seam: src/core/ never imports src/term/ or src/extras/,
+  !> never calls execute_command_line, and never calls stop / error stop.
+  pure function core_seam_violates(line) result(bad)
+    character(len=*), intent(in) :: line
+    logical :: bad
+    character(len=len(line)) :: c, trimmed
+
+    c = code_only_lower(line)
+    trimmed = adjustl(c)
+    bad = .false.
+    if (index(c, 'swirltran_ansi') > 0 .or. index(c, 'swirltran_render') > 0 .or. &
+        index(c, 'swirltran_plain') > 0 .or. index(c, 'swirltran_tty') > 0 .or. &
+        index(c, 'swirltran_extras') > 0) bad = .true.
+    if (index(c, 'execute_command_line') > 0) bad = .true.
+    if (index(c, 'error stop') > 0) bad = .true.
+    if (len_trim(trimmed) == 4 .and. trimmed(1:4) == 'stop') bad = .true.
+    if (len_trim(trimmed) >= 5 .and. trimmed(1:5) == 'stop ') bad = .true.
+  end function core_seam_violates
+
+  !> Only src/term/swirltran_tty.f90 inside src/ may call execute_command_line.
+  pure function non_tty_exec_violates(line) result(bad)
+    character(len=*), intent(in) :: line
+    logical :: bad
+    character(len=len(line)) :: c
+    c = code_only_lower(line)
+    bad = (index(c, 'execute_command_line') > 0)
+  end function non_tty_exec_violates
 
   pure function to_lower(s) result(out)
     character(len=*), intent(in) :: s
