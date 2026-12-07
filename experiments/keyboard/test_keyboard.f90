@@ -15,6 +15,7 @@ program test_keyboard
 
   character(len=512) :: saved_stty, cmd
   character(len=256) :: save_path
+  character(len=32) :: rtag
   character(len=64) :: reply, env_cols, env_rows
   character(len=1) :: ch
   integer :: u, tty_u, ios, ex_st, cmd_st, n_c, n_r, st_c, st_r
@@ -26,7 +27,9 @@ program test_keyboard
   has_saved = .false.
   raw_on = .false.
   tty_u = -1
-  save_path = '/tmp/swirltran_kbd_exp_stty.tmp'
+  call system_clock(c0)
+  write(rtag, '(z16.16)') c0
+  save_path = '/tmp/swirltran_kbd_' // trim(rtag) // '.tmp'
 
   write(output_unit, '(a,a)') 'compiler: ', compiler_version()
 
@@ -39,8 +42,8 @@ program test_keyboard
     write(output_unit, '(a)') 'env_size: unset (will use fixed default)'
   end if
 
-  ! Save exact tty state via stty -g.
-  cmd = 'stty -g < /dev/tty > "' // trim(save_path) // '" 2>/dev/null'
+  ! Save exact tty state via stty -g with umask 077 and noclobber.
+  cmd = "umask 077 && set -C && stty -g < /dev/tty > '" // trim(save_path) // "' 2>/dev/null"
   call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
   if (cmd_st /= 0 .or. ex_st /= 0) then
     write(output_unit, '(a)') 'stty_save: NO_TTY (run inside a real terminal or PTY)'
@@ -132,7 +135,7 @@ contains
       tty_u = -1
     end if
     if (has_saved .and. (raw_on .or. len_trim(saved_stty) > 0)) then
-      rcmd = 'stty "' // trim(saved_stty) // '" < /dev/tty 2>/dev/null'
+      rcmd = "stty '" // trim(saved_stty) // "' < /dev/tty 2>/dev/null"
       call execute_command_line(trim(rcmd), wait=.true., exitstat=r_ex, cmdstat=r_cmd)
       raw_on = .false.
     end if

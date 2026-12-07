@@ -170,8 +170,8 @@ contains
         end if
         call get_command_argument(i, val)
         read(val, *, iostat=ios) seconds
-        if (ios /= 0 .or. seconds < 1) then
-          write(error_unit, '(a)') '--seconds must be >= 1'
+        if (ios /= 0 .or. seconds < 1 .or. seconds > 86400) then
+          write(error_unit, '(a)') '--seconds must be in 1..86400'
           parsed_ok = .false.; return
         end if
       case ('--frames')
@@ -182,8 +182,8 @@ contains
         end if
         call get_command_argument(i, val)
         read(val, *, iostat=ios) max_frames
-        if (ios /= 0 .or. max_frames < 1) then
-          write(error_unit, '(a)') '--frames must be >= 1'
+        if (ios /= 0 .or. max_frames < 1 .or. max_frames > 10000000) then
+          write(error_unit, '(a)') '--frames must be in 1..10000000'
           parsed_ok = .false.; return
         end if
       case ('--hysteresis')
@@ -223,13 +223,13 @@ contains
           parsed_ok = .false.; return
         end if
         read(val(1:x_pos - 1), *, iostat=ios) w_val
-        if (ios /= 0 .or. w_val < 4) then
-          write(error_unit, '(a)') 'Invalid width in --size'
+        if (ios /= 0 .or. w_val < 4 .or. w_val > 2048) then
+          write(error_unit, '(a)') 'Width in --size must be in 4..2048'
           parsed_ok = .false.; return
         end if
         read(val(x_pos + 1:), *, iostat=ios) h_val
-        if (ios /= 0 .or. h_val < 4 .or. mod(h_val, 2) /= 0) then
-          write(error_unit, '(a)') 'Height in --size must be even and >= 4'
+        if (ios /= 0 .or. h_val < 4 .or. h_val > 2048 .or. mod(h_val, 2) /= 0) then
+          write(error_unit, '(a)') 'Height in --size must be even and in 4..2048'
           parsed_ok = .false.; return
         end if
         nx = w_val

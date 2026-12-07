@@ -55,6 +55,9 @@ jobs:
           fpm build --profile strict
           fpm test --profile strict
 
+      - name: fpm test (debug traps: bounds, overflow, FPE, sNaN)
+        run: fpm test --profile debug
+
       - name: fpm build (opt-in extras feature check)
         run: fpm build --profile extras
 
@@ -64,10 +67,64 @@ jobs:
           fpm run -- --version
           fpm run -- --palette-test
           NO_COLOR=1 fpm run -- --demo noise --fps 60 --frames 5 --plain --stats
-          COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 30 --no-alt --stats > /tmp/noise_out.txt
-          tail -n 10 /tmp/noise_out.txt
+          COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
+          tail -n 12 /tmp/noise_out.txt
 
-      - name: Verify keyboard experiment compiles under strict Fortran 2018
+      - name: Verify keyboard experiment compiles and runs on a Linux PTY
         run: |
           gfortran -std=f2018 -pedantic -Wall -Wextra experiments/keyboard/test_keyboard.f90 -o /tmp/test_keyboard
+          if command -v python3 >/dev/null 2>&1; then
+            python3 - <<'PY'
+          import fcntl, os, pty, select, termios, time
+          master, slave = pty.openpty()
+          attrs_before = termios.tcgetattr(slave)
+          pid = os.fork()
+          if pid == 0:
+              os.close(master)
+              os.setsid()
+              fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+              for fd in (0, 1, 2):
+                  os.dup2(slave, fd)
+              if slave > 2:
+                  os.close(slave)
+              os.execv('/tmp/test_keyboard', ['/tmp/test_keyboard'])
+          os.close(slave)
+          out = bytearray()
+          t0 = time.monotonic()
+          sent_reply = False
+          sent_q = False
+          sent_ctrlc = False
+          while time.monotonic() - t0 < 5.0:
+              r, _, _ = select.select([master], [], [], 0.05)
+              if r:
+                  try:
+                      chunk = os.read(master, 4096)
+                      if not chunk:
+                          break
+                      out.extend(chunk)
+                  except OSError:
+                      break
+              dt = time.monotonic() - t0
+              if not sent_reply and b'\x1b[18t' in out:
+                  os.write(master, b'\x1b[8;48;160t')
+                  sent_reply = True
+              if not sent_q and dt > 0.25:
+                  os.write(master, b'q')
+                  sent_q = True
+              if not sent_ctrlc and dt > 0.50:
+                  os.write(master, b'\x03')
+                  sent_ctrlc = True
+          _, status = os.waitpid(pid, 0)
+          attrs_after = termios.tcgetattr(master)
+          os.close(master)
+          text = out.decode('latin1', errors='replace')
+          print(text)
+          assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"status={status}"
+          assert 'stream_got_q_byte: 113' in text, "missing q byte 113"
+          assert 'stream_got_ctrlc_byte: 3' in text, "missing Ctrl-C byte 3"
+          assert 'csi18t_reply_bytes: 12' in text, "missing CSI 18 t reply"
+          assert attrs_before == attrs_after, "tty attributes not restored exactly!"
+          print("PTY CONTRACT VERIFIED: exact stty -g restoration + q + Ctrl-C + CSI 18 t")
+          PY
+          fi
           rm -f /tmp/test_keyboard /tmp/noise_out.txt

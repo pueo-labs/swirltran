@@ -142,6 +142,9 @@ program check_renderer
   call swirl_demo_field(f_swirl, 160, 96, 2, 42_i64)
   call renderer_build_frame(r_diff, f_swirl)
   n_bytes = renderer_frame_bytes(r_diff)
+  if (n_bytes >= 40000) then
+    write(*, '(a,i0,a)') 'DEBUG: 160x96 swirl diff emitted ', n_bytes, ' bytes'
+  end if
   call expect(n_bytes < 40000, '160x96 swirl diff frame under 40 KB target')
   call renderer_destroy(r_diff)
 

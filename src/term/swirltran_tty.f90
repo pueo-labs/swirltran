@@ -4,7 +4,14 @@
 !> standard Fortran 2008 execute_command_line. Saves exact prior tty state via
 !> stty -g before raw mode and restores that exact saved state plus cursor,
 !> colours, and alternate screen on normal and handled-error exits.
+!>
+!> Security contract:
+!>   - TMPDIR is strictly allowlisted ([A-Za-z0-9_./-], no "..") before shell use.
+!>   - Temp file uses randomized suffix + umask 077 + POSIX noclobber (set -C).
+!>   - Saved stty -g string is strictly allowlisted ([0-9a-fA-F:=-]) before restore.
 module swirltran_tty
+  use swirltran_kinds, only: i64
+  use swirltran_rng, only: rng_t, rng_seed, rng_next_u32
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_IO_ERROR
   use swirltran_ansi, only: MODE_PLAIN, alt_screen_on, alt_screen_off, &
        cursor_hide, cursor_show, reset_seq
@@ -14,6 +21,7 @@ module swirltran_tty
   public :: tty_state_t
   public :: tty_query_env_size, tty_enter_display, tty_enter_raw
   public :: tty_poll_byte, tty_restore
+  public :: is_safe_path_dir, is_valid_stty_g
 
   type :: tty_state_t
     logical :: alt_screen = .false.
@@ -26,6 +34,55 @@ module swirltran_tty
   end type tty_state_t
 
 contains
+
+  !> Allowlist validator for a temp directory path passed to POSIX sh.
+  pure function is_safe_path_dir(path) result(ok)
+    character(len=*), intent(in) :: path
+    logical :: ok
+    integer :: i, n, ic
+    character(len=1) :: ch
+
+    n = len_trim(path)
+    ok = .false.
+    if (n <= 0 .or. n > 180) return
+    if (path(1:1) /= '/') return
+    if (index(path(1:n), '..') > 0) return
+
+    do i = 1, n
+      ch = path(i:i)
+      ic = iachar(ch)
+      if (.not. ( &
+           (ic >= iachar('a') .and. ic <= iachar('z')) .or. &
+           (ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+           (ic >= iachar('0') .and. ic <= iachar('9')) .or. &
+           ch == '/' .or. ch == '_' .or. ch == '.' .or. ch == '-')) return
+    end do
+    ok = .true.
+  end function is_safe_path_dir
+
+  !> Allowlist validator for stty -g output (Linux colon-hex and BSD gfmt1).
+  pure function is_valid_stty_g(s) result(ok)
+    character(len=*), intent(in) :: s
+    logical :: ok
+    integer :: i, n, ic
+    character(len=1) :: ch
+
+    n = len_trim(s)
+    ok = .false.
+    if (n < 5 .or. n > 500) return
+    if (index(s(1:n), ':') == 0) return
+
+    do i = 1, n
+      ch = s(i:i)
+      ic = iachar(ch)
+      if (.not. ( &
+           (ic >= iachar('0') .and. ic <= iachar('9')) .or. &
+           (ic >= iachar('a') .and. ic <= iachar('z')) .or. &
+           (ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+           ch == ':' .or. ch == '=' .or. ch == '-')) return
+    end do
+    ok = .true.
+  end function is_valid_stty_g
 
   !> Read terminal columns and lines from COLUMNS / LINES environment variables.
   subroutine tty_query_env_size(cols, rows, found)
@@ -41,12 +98,12 @@ contains
     call get_environment_variable('COLUMNS', sval, length=n, status=stat)
     if (stat /= 0 .or. n <= 0) return
     read(sval(1:min(n, len(sval))), *, iostat=ios) c
-    if (ios /= 0 .or. c <= 0) return
+    if (ios /= 0 .or. c <= 0 .or. c > 2048) return
 
     call get_environment_variable('LINES', sval, length=n, status=stat)
     if (stat /= 0 .or. n <= 0) return
     read(sval(1:min(n, len(sval))), *, iostat=ios) r
-    if (ios /= 0 .or. r <= 0) return
+    if (ios /= 0 .or. r <= 0 .or. r > 2048) return
 
     cols = c
     rows = r
@@ -78,18 +135,29 @@ contains
     type(tty_state_t), intent(inout) :: tty
     type(status_t), intent(out) :: st
     character(len=256) :: tmpdir, save_path, cmd
+    character(len=32) :: rand_tag
     integer :: n, env_st, ex_st, cmd_st, u, ios
+    integer(i64) :: clk, r1, r2
+    type(rng_t) :: g
 
     st = status_ok()
     call get_environment_variable('TMPDIR', tmpdir, length=n, status=env_st)
     if (env_st /= 0 .or. n <= 0) then
       tmpdir = '/tmp'
     else
-      tmpdir = tmpdir(1:min(n, 200))
+      tmpdir = tmpdir(1:min(n, 180))
+      if (.not. is_safe_path_dir(trim(tmpdir))) tmpdir = '/tmp'
     end if
-    save_path = trim(tmpdir) // '/swirltran_stty_save.tmp'
 
-    cmd = 'stty -g < /dev/tty > "' // trim(save_path) // '" 2>/dev/null'
+    call system_clock(clk)
+    call rng_seed(g, clk)
+    call rng_next_u32(g, r1)
+    call rng_next_u32(g, r2)
+    write(rand_tag, '(z8.8,a,z8.8)') r1, '_', r2
+    save_path = trim(tmpdir) // '/swirltran_tty_' // trim(rand_tag) // '.tmp'
+
+    cmd = "umask 077 && set -C && stty -g < /dev/tty > '" // &
+         trim(save_path) // "' 2>/dev/null"
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) then
       st = status_fail(STAT_IO_ERROR, 'No POSIX tty available for stty -g')
@@ -103,8 +171,9 @@ contains
     end if
     read(u, '(a)', iostat=ios) tty%saved_stty
     close(u, status='delete', iostat=ios)
-    if (len_trim(tty%saved_stty) == 0) then
-      st = status_fail(STAT_IO_ERROR, 'Saved stty -g state was empty')
+    if (.not. is_valid_stty_g(tty%saved_stty)) then
+      tty%saved_stty = ''
+      st = status_fail(STAT_IO_ERROR, 'Saved stty -g state failed allowlist validation')
       return
     end if
     tty%has_saved_stty = .true.
@@ -180,8 +249,8 @@ contains
     character(len=600) :: cmd
     integer :: ex_st, cmd_st
 
-    if (tty%has_saved_stty .and. len_trim(tty%saved_stty) > 0) then
-      cmd = 'stty "' // trim(tty%saved_stty) // '" < /dev/tty 2>/dev/null'
+    if (tty%has_saved_stty .and. is_valid_stty_g(tty%saved_stty)) then
+      cmd = "stty '" // trim(tty%saved_stty) // "' < /dev/tty 2>/dev/null"
       call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     end if
     tty%raw_active = .false.

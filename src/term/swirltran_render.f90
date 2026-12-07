@@ -7,7 +7,7 @@
 !> flicker hysteresis, optional phosphor persistence, and DEC mode 2026
 !> synchronized output. See docs/math/display.md section 3.
 module swirltran_render
-  use swirltran_kinds, only: sp
+  use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
@@ -18,6 +18,7 @@ module swirltran_render
   implicit none
   private
 
+  public :: MAX_RENDER_W, MAX_RENDER_H
   public :: renderer_t, canvas_t
   public :: renderer_init, renderer_destroy, renderer_set_theme
   public :: renderer_invalidate, renderer_build_frame, renderer_write_frame
@@ -26,6 +27,8 @@ module swirltran_render
 
   character(len=1), parameter :: ESC = achar(27)
   integer, parameter :: MAX_CELL_BYTES = 39  ! 36 SGR + 3 UTF-8 U+2580
+  integer, parameter :: MAX_RENDER_W   = 2048
+  integer, parameter :: MAX_RENDER_H   = 2048
 
   type :: renderer_t
     integer :: nx = 0
@@ -68,12 +71,14 @@ contains
     logical, intent(in), optional :: use_sync
     integer, intent(in), optional :: hysteresis
     real(sp), intent(in), optional :: decay_lambda
+    integer(i64) :: cap64
     integer :: cap
 
     st = status_ok()
-    if (nx < 1 .or. ny < 2 .or. mod(ny, 2) /= 0) then
+    if (nx < 1 .or. ny < 2 .or. mod(ny, 2) /= 0 .or. &
+        nx > MAX_RENDER_W .or. ny > MAX_RENDER_H) then
       st = status_fail(STAT_INVALID_ARG, &
-           'renderer_init requires nx >= 1 and even ny >= 2')
+           'renderer_init requires 1 <= nx <= 2048 and even 2 <= ny <= 2048')
       return
     end if
 
@@ -105,8 +110,10 @@ contains
     r%persist = 0.0_sp
     r%has_prev = .false.
 
-    ! Worst-case capacity: sync + every cell with cursor move + 39 bytes + HUD + reset.
-    cap = 64 + r%nrows * (16 + nx * (MAX_CELL_BYTES + 12)) + nx + 256
+    ! Worst-case capacity computed in int64 to avoid signed 32-bit overflow.
+    cap64 = 64_i64 + int(r%nrows, i64) * (16_i64 + int(nx, i64) * int(MAX_CELL_BYTES + 12, i64)) &
+         + int(nx, i64) + 256_i64
+    cap = int(cap64)
     allocate(character(len=cap) :: r%buf)
     r%buf_cap = cap
     r%buf_len = 0
@@ -191,7 +198,7 @@ contains
       call append_str(r%buf, pos, sync_start())
     end if
 
-    ! Step 2: diff against previous frame and pack half-block rows.
+    ! Step 2: diff against previous frame with cost-aware cursor jumps.
     do row = 1, r%nrows
       jt = 2 * row - 1
       jb = 2 * row
@@ -200,7 +207,20 @@ contains
         bg = r%curr_q(col, jb)
         cell_changed = (.not. r%has_prev) .or. &
              (fg /= r%prev_q(col, jt)) .or. (bg /= r%prev_q(col, jb))
-        if (.not. cell_changed) cycle
+        ! Cost-aware skip: if cursor is already here and a 1-cell unchanged gap
+        ! matches the active SGR and is followed by a changed cell, emitting the
+        ! 3-byte half block is cheaper than a 7..9-byte cursor jump.
+        if (.not. cell_changed) then
+          if (r%mode /= MODE_PLAIN .and. cur_row == row .and. cur_col == col .and. &
+              fg == cur_fg .and. bg == cur_bg .and. col < r%nx) then
+            if (r%curr_q(col + 1, jt) /= r%prev_q(col + 1, jt) .or. &
+                r%curr_q(col + 1, jb) /= r%prev_q(col + 1, jb)) then
+              call append_str(r%buf, pos, HALF_BLOCK)
+              cur_col = cur_col + 1
+            end if
+          end if
+          cycle
+        end if
 
         changed = changed + 1
         if (cur_row /= row .or. cur_col /= col) then
@@ -250,7 +270,7 @@ contains
           emitted_color = .false.
         end if
         call append_cursor_move(r%buf, pos, r%nrows + 1, 1)
-        call append_str(r%buf, pos, hud_line(1:min(hlen, r%nx)))
+        call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)))
         if (r%mode /= MODE_PLAIN) call append_str(r%buf, pos, ESC // '[K')
       end if
     end if
@@ -486,6 +506,22 @@ contains
       call append_char(buf, pos, digits(k:k))
     end do
   end subroutine append_uint
+
+  pure subroutine append_sanitized_ascii(buf, pos, str)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    character(len=*), intent(in) :: str
+    integer :: i, ic
+
+    do i = 1, len(str)
+      ic = iachar(str(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        call append_char(buf, pos, str(i:i))
+      else
+        call append_char(buf, pos, ' ')
+      end if
+    end do
+  end subroutine append_sanitized_ascii
 
   pure subroutine append_cursor_move(buf, pos, row, col)
     character(len=*), intent(inout) :: buf

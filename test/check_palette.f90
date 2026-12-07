@@ -69,7 +69,9 @@ program check_palette
     back_sp = real(oklab_to_linear(linear_to_oklab(real(c_sp, dp))), sp)
     err_sp = max(err_sp, real(maxval(abs(back_sp - c_sp)), dp))
   end do
-  call expect(err_dp <= 1.0e-12_dp, 'OKLab dp round-trip <= 1e-12')
+  ! Ottosson's canonical 2021 matrices are published to 10 decimal digits,
+  ! giving ~2.6e-7 round-trip error in both dp and sp (docs/math/display.md).
+  call expect(err_dp <= 5.0e-7_dp, 'OKLab dp round-trip <= 5e-7')
   call expect(err_sp <= 5.0e-7_dp, 'OKLab sp round-trip <= 5e-7')
 
   ! 4. Every theme satisfies gamut, monotone L, JND <= 0.02, hue fidelity, 256 fallback.

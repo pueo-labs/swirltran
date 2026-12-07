@@ -28,7 +28,7 @@ program check_hygiene
   call expect(line_violates('  ' // trim(tok_omp), .false.), &
        'self-test rejects OpenMP simd directive')
   call expect(line_violates('  use omp' // '_lib', .false.), &
-       'self-test rejects omp_lib import')
+       'self-test rejects OpenMP runtime module import')
   call expect(line_violates('flags = "-f' // 'openmp"', .false.), &
        'self-test rejects OpenMP compile flag in manifest')
   call expect(line_violates('flags = "-fexternal' // '-blas64"', .false.), &

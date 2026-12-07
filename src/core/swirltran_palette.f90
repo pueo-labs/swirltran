@@ -6,6 +6,7 @@
 !> Beer-Lambert optical tone mapping, and phosphor persistence.
 !> See docs/math/display.md section 2 and issue #9.
 module swirltran_palette
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   implicit none
@@ -318,36 +319,46 @@ contains
     end do
   end subroutine palette_init
 
-  !> Quantize normalized scalar x in [0, 1] to LUT index 0..255.
+  !> Quantize normalized scalar x in [0, 1] to LUT index 0..255 (NaN-safe).
   pure elemental function quantize_level(x) result(k)
     real(sp), intent(in) :: x
     integer :: k
     real(sp) :: clamped
 
+    if (.not. ieee_is_finite(x)) then
+      k = 0
+      return
+    end if
     clamped = max(0.0_sp, min(1.0_sp, x))
     k = max(0, min(LUT_SIZE - 1, nint(clamped * real(LUT_SIZE - 1, sp))))
   end function quantize_level
 
-  !> Beer-Lambert optical-thickness tone map: 1 - exp(-k * max(0, x)).
+  !> Beer-Lambert optical-thickness tone map: 1 - exp(-k * max(0, x)) (NaN-safe).
   pure elemental function tonemap_optical(x, optical_k) result(y)
     real(sp), intent(in) :: x, optical_k
     real(sp) :: y
 
-    if (x <= 0.0_sp .or. optical_k <= 0.0_sp) then
+    if (.not. ieee_is_finite(x) .or. .not. ieee_is_finite(optical_k)) then
+      y = 0.0_sp
+    else if (x <= 0.0_sp .or. optical_k <= 0.0_sp) then
       y = 0.0_sp
     else
       y = 1.0_sp - exp(-optical_k * x)
     end if
   end function tonemap_optical
 
-  !> Per-cell exponential phosphor persistence: max(curr, decay * prev).
+  !> Per-cell exponential phosphor persistence: max(curr, decay * prev) (NaN-safe).
   pure elemental function apply_persistence(prev, curr, decay_lambda) result(out_val)
     real(sp), intent(in) :: prev, curr, decay_lambda
     real(sp) :: out_val
-    real(sp) :: lam
+    real(sp) :: lam, p_safe, c_safe
 
+    p_safe = 0.0_sp
+    c_safe = 0.0_sp
+    if (ieee_is_finite(prev)) p_safe = prev
+    if (ieee_is_finite(curr)) c_safe = curr
     lam = max(0.0_sp, min(1.0_sp, decay_lambda))
-    out_val = max(curr, lam * prev)
+    out_val = max(c_safe, lam * p_safe)
   end function apply_persistence
 
 end module swirltran_palette

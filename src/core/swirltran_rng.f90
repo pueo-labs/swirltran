@@ -178,13 +178,13 @@ contains
     real(sp) :: t, x, y, dx, dy, r, ang, v1, v2, plume, grain, val
     integer :: i, j
 
-    t = real(step, sp) * 0.045_sp
+    t = real(step, sp) * 0.035_sp
     do concurrent (j = 1:ny, i = 1:nx) &
          local(x, y, dx, dy, r, ang, v1, v2, plume, grain, val)
       x = (real(i, sp) - 0.5_sp) / real(nx, sp)
       y = (real(j, sp) - 0.5_sp) / real(ny, sp)
 
-      ! Soft rising plume core drifting slowly with double-vortex curl
+      ! Soft rising plume core drifting slowly with double-vortex curl.
       dx = (x - (0.5_sp + 0.14_sp * sin(0.6_sp * t))) * 1.6_sp
       dy = (y - (0.52_sp - 0.08_sp * cos(0.45_sp * t)))
       r = sqrt(dx * dx + dy * dy) + 1.0e-4_sp
@@ -194,7 +194,8 @@ contains
       v2 = 0.5_sp + 0.5_sp * cos(3.0_sp * PI * x + 2.0_sp * PI * y - 1.1_sp * t &
            + 1.3_sp * sin(2.5_sp * PI * y + 0.7_sp * t))
       plume = exp(-3.4_sp * r * r) * (0.55_sp + 0.45_sp * v1)
-      grain = (counter_noise_f32(seed_val, i, j, step / 2) - 0.5_sp) * 0.035_sp
+      ! Subtle static phosphor faceplate grain (does not flip every pixel per frame).
+      grain = (counter_noise_f32(seed_val, i, j, 0) - 0.5_sp) * 0.014_sp
 
       val = 0.72_sp * plume + 0.28_sp * v2 * exp(-1.6_sp * r * r) + grain
       field(i, j) = max(0.0_sp, min(1.0_sp, val))
