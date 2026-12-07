@@ -175,7 +175,7 @@ contains
       nu_eff(scheme) = -log(ke1 / ke0) / (4.0_dp * (TWO_PI**2) * t_end)
       nu_num(scheme) = nu_eff(scheme) - real(NU_PHYS, dp)
 
-      write(output_unit, '(a,a,es10.3,a,es10.3,a,es10.2)') &
+      write(output_unit, '(a,a,a,es10.3,a,es10.3,a,es10.2)') &
            '[taylor-green 64x64 ', merge('bilinear  ] ', 'maccormack] ', scheme == ADV_BILINEAR), &
            'nu_eff=', nu_eff(scheme), ' nu_num=', nu_num(scheme), ' div_sf=', sim%last_div_sf
       call expect(sim%last_div_sf <= 1.0e-5_dp, 'Taylor-Green div_sf <= 1e-5')
