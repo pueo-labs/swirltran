@@ -19,7 +19,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Wave 2 landed (2D MAC Navier-Stokes smoke solver, exact/SOR projection, MacCormack advection, offline scene-pack core, OKLab phosphor renderer, pure-Fortran PNG capture).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 10 pure-Fortran test suites (including source-hygiene, security, operator adjointness, Taylor-Green numerical viscosity, solid-body rotation, and scene-pack fault-injection checks), and runs a real 160x96 2D MAC smoke plume at `4.19 ms/step` (`div_sf = 4.50e-6`, `fpm run -- --demo smoke --fps 30 --seconds 10 --hud`). Wave 3 (multi-variant benchmark harness, geometric multigrid + FFT-DCT, early coarray check, and GPU offload spike) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
+**Status: Wave 3 landed (multi-variant benchmark harness, own FFT-DCT and geometric multigrid V(2,2), early `libcaf_shmem` coarray verification, and GPU offload spike).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 11 pure-Fortran test suites, runs a 160x96 2D MAC smoke plume at `4.19 ms/step`, benchmarks `explicit_loop`, `whole_array`, and `do_concurrent` in `real32`/`real64` against an own triad bandwidth ceiling (`77.7 MCUPS` at `512x512` `f32`, `46.5 MCUPS` `f64`, JSONL output), and verifies 2-image and 4-image shared-memory coarrays on GCC 16.2.0 (`libcaf_shmem`). Wave 4 (Rayleigh-Benard dry convection + `--preset thermal`) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
 
 ## Why Fortran
 
@@ -83,8 +83,9 @@ fpm test
 fpm run
 fpm build --profile strict && fpm test --profile strict
 fpm test --profile debug
-COLORTERM=truecolor fpm run --flag "-O3" -- --demo smoke --fps 30 --seconds 10 --hud
-fpm run --flag "-O3" -- --demo smoke --headless --size 160x96 --frames 60
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --fps 30 --seconds 10 --hud
+fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
+fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl bench.jsonl
 ```
 
 Interactive features need a POSIX terminal. For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.
@@ -97,6 +98,9 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
 - [docs/keyboard-results.md](docs/keyboard-results.md): Wave 1 PTY keyboard and `stty -g` verification results table.
 - [docs/wave2-validation.md](docs/wave2-validation.md): Wave 2 MAC operator, rotation, Taylor-Green numerical viscosity, 160x96 performance, and scene-pack validation results.
+- [docs/benchmarks.md](docs/benchmarks.md): Wave 3 multi-variant CPU benchmark sweep, triad bandwidth ceiling, Float32/Float64 drift, and `-fopt-info-vec` audit.
+- [docs/coarray-results.md](docs/coarray-results.md): Issue #10 early coarray halo-exchange latency/bandwidth verification on GCC 16.2.0 `libcaf_shmem`.
+- [docs/gpu-results.md](docs/gpu-results.md): Issue #14 compile-only `do concurrent` GPU offload spike and target matrix.
 - [docs/math.md](docs/math.md): the mathematics of every kernel, with derivations, stability analysis, test oracles and measured numbers; all hand-written standard Fortran, no libraries.
 - [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
 
