@@ -2499,7 +2499,7 @@ contains
             case (ART_ACT_KH)
               call kh_inject_pulse(s_kh)
             case (ART_ACT_THERMAL)
-              s_therm%theta(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 1.0_sp
+              s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
             case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
               call vort_inject_pulse(s_vort)
             end select
