@@ -14,8 +14,8 @@ program check_operators
        grid_destroy, apply_velocity_bc, compute_divergence, &
        subtract_pressure_grad, scale_free_divergence, kinetic_energy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
-       pressure_solver_t, pressure_init, pressure_destroy, pressure_solve, &
-       compute_laplacian
+       PRES_FFT_DCT, PRES_MG_V22, pressure_solver_t, pressure_init, &
+       pressure_destroy, pressure_solve, compute_laplacian
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -29,6 +29,7 @@ program check_operators
   call test_projector_identities()
   call test_160x96_divergence_gate(div_160)
   call test_three_pressure_solvers_agree()
+  call test_fft_dct_and_multigrid()
   call test_periodic_projection_and_odd_sor()
 
   if (failures > 0) then
@@ -280,6 +281,69 @@ contains
     call pressure_destroy(ps_loop)
     call pressure_destroy(ps_sor)
   end subroutine test_three_pressure_solvers_agree
+
+  subroutine test_fft_dct_and_multigrid()
+    integer, parameter :: NX = 64, NY = 64
+    real(sp) :: h, r32, d(NX, NY), p_ref(NX, NY), p_fft(NX, NY), p_mg(NX, NY)
+    real(sp) :: u(0:NX, NY), v(NX, 0:NY)
+    integer :: mask(NX, NY), i, j
+    type(pressure_solver_t) :: ps_ref, ps_fft, ps_mg, ps_bad
+    type(status_t) :: st
+    type(rng_t) :: g
+    real(dp) :: ref_nrm, err_fft, err_mg, d_sf
+
+    h = 1.0_sp / real(NY, sp)
+    mask = 1
+    call rng_seed(g, 606_i64)
+    do j = 1, NY
+      do i = 1, NX
+        call rng_uniform32(g, r32); d(i, j) = r32 - 0.5_sp
+      end do
+    end do
+
+    call pressure_init(ps_ref, NX, NY, h, BC_WALL, PRES_EXACT_DCT, st)
+    call pressure_init(ps_fft, NX, NY, h, BC_WALL, PRES_FFT_DCT, st)
+    call expect(status_is_ok(st), 'FFT-DCT 64x64 init')
+    call pressure_init(ps_mg,  NX, NY, h, BC_WALL, PRES_MG_V22, st, max_iter=20)
+    call expect(status_is_ok(st), 'MG V(2,2) 64x64 init')
+
+    p_ref = 0.0_sp; p_fft = 0.0_sp; p_mg = 0.0_sp
+    call pressure_solve(ps_ref, d, mask, p_ref)
+    call pressure_solve(ps_fft, d, mask, p_fft)
+    call pressure_solve(ps_mg,  d, mask, p_mg, abs_res_tol=1.0e-5_dp)
+
+    ref_nrm = max(l2_norm_sp(p_ref), 1.0e-30_dp)
+    err_fft = l2_norm_sp(p_fft - p_ref) / ref_nrm
+    err_mg  = l2_norm_sp(p_mg  - p_ref) / ref_nrm
+    call expect(err_fft <= 1.0e-5_dp, 'own FFT-DCT matches exact matmul DCT to 1e-5')
+    call expect(err_mg  <= 2.0e-4_dp .and. ps_mg%last_iters <= 12, &
+         'MG V(2,2) matches exact DCT in <= 12 V-cycles')
+
+    ! Non-power-of-two rejection for FFT-DCT.
+    call pressure_init(ps_bad, 48, 32, h, BC_WALL, PRES_FFT_DCT, st)
+    call expect(.not. status_is_ok(st), 'FFT-DCT rejects non-power-of-two grid')
+
+    ! Masked solid cylinder obstacle projection via MG V(2,2).
+    do j = 1, NY
+      do i = 1, NX
+        if ((i - 32)**2 + (j - 32)**2 <= 36) mask(i, j) = 0
+        call rng_uniform32(g, r32); u(i, j) = r32 - 0.5_sp
+        call rng_uniform32(g, r32); v(i, j) = r32 - 0.5_sp
+      end do
+    end do
+    u(0, :) = 0.0_sp; v(:, 0) = 0.0_sp
+    call apply_velocity_bc(u, v, mask, NX, NY, BC_WALL)
+    call compute_divergence(u, v, mask, d, NX, NY, h)
+    p_mg = 0.0_sp
+    call pressure_solve(ps_mg, d, mask, p_mg, abs_res_tol=1.0e-5_dp)
+    call subtract_pressure_grad(u, v, p_mg, mask, NX, NY, h, 1.0_sp, BC_WALL)
+    d_sf = scale_free_divergence(u, v, mask, NX, NY)
+    call expect(d_sf <= 2.0e-5_dp, 'MG V(2,2) projects masked obstacle domain cleanly')
+
+    call pressure_destroy(ps_ref)
+    call pressure_destroy(ps_fft)
+    call pressure_destroy(ps_mg)
+  end subroutine test_fft_dct_and_multigrid
 
   subroutine test_periodic_projection_and_odd_sor()
     integer, parameter :: NX = 32, NY = 32

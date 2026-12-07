@@ -174,3 +174,39 @@ jobs:
           PY
           fi
           rm -f /tmp/test_keyboard /tmp/noise_out.txt
+
+      - name: Wave 3 benchmark sweep, opt-info vectorization audit, coarray and GPU spike checks
+        run: |
+          fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl /tmp/bench.jsonl
+          if command -v python3 >/dev/null 2>&1; then
+            python3 - <<'PY'
+          import json
+          rows = [json.loads(line) for line in open('/tmp/bench.jsonl')]
+          assert len(rows) == 18, f'expected 18 JSONL rows, got {len(rows)}'
+          assert all(r['valid'] for r in rows), 'invalid benchmark row!'
+          print(f'VERIFIED JSONL: {len(rows)} valid benchmark rows parsed cleanly')
+          PY
+          fi
+          echo "=== gfortran -O3 vectorization and loop opt-info audit ==="
+          mkdir -p /tmp/opt_audit
+          gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_kinds.f90 -o /tmp/opt_audit/kinds.o
+          gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_status.f90 -o /tmp/opt_audit/status.o
+          gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_reduce.f90 -o /tmp/opt_audit/reduce.o
+          gfortran -std=f2018 -O3 -fopt-info-vec-optimized -fopt-info-loop-optimized \
+            -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_bench.f90 \
+            -o /tmp/opt_audit/bench.o 2>&1 | head -n 60 || true
+          echo "=== Issue #10: Early coarray toolchain check ==="
+          gfortran -std=f2018 -O3 -fcoarray=single experiments/coarray/halo_check.f90 -o /tmp/halo_single
+          /tmp/halo_single
+          if gfortran -std=f2018 -O3 -fcoarray=lib experiments/coarray/halo_check.f90 -lcaf_shmem -o /tmp/halo_shmem 2>/tmp/caf_err.txt; then
+            echo "libcaf_shmem: AVAILABLE in CI container"
+            GFORTRAN_NUM_IMAGES=2 /tmp/halo_shmem
+            GFORTRAN_NUM_IMAGES=4 /tmp/halo_shmem
+          else
+            echo "libcaf_shmem: NOT AVAILABLE in CI container"
+            cat /tmp/caf_err.txt
+          fi
+          echo "=== Issue #14: GPU offload spike (CPU reference check) ==="
+          gfortran -std=f2018 -O3 experiments/gpu/dc_offload_spike.f90 -o /tmp/dc_spike
+          /tmp/dc_spike
+          rm -rf /tmp/bench.jsonl /tmp/opt_audit /tmp/halo_single /tmp/halo_shmem /tmp/caf_err.txt /tmp/dc_spike

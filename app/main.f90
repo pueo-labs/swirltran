@@ -13,7 +13,10 @@ program swirltran_main
        tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
-  use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR
+  use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
+       PRES_FFT_DCT, PRES_MG_V22
+  use swirltran_bench, only: bench_row_t, measure_triad_gbs, run_bench_case, &
+       print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
        smoke_init_plume, smoke_step, smoke_checksum
@@ -32,10 +35,12 @@ program swirltran_main
 
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
   character(len=32) :: gen_case
-  character(len=256) :: screenshot_path, out_dir
+  character(len=256) :: screenshot_path, out_dir, jsonl_path
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
+  logical :: run_bench, bench_sweep, size_set
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
+  integer :: bench_steps, bench_reps
   real(sp) :: decay_lambda, afterglow_ms
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
@@ -50,6 +55,7 @@ program swirltran_main
   gen_case = ''
   screenshot_path = ''
   out_dir = '.'
+  jsonl_path = ''
   show_help = .false.
   show_version = .false.
   show_palette = .false.
@@ -60,12 +66,17 @@ program swirltran_main
   no_alt = .false.
   capture_readme = .false.
   headless = .false.
+  run_bench = .false.
+  bench_sweep = .false.
+  size_set = .false.
   fps = 30
   seconds = 60
   max_frames = -1
   nx = 160
   ny = 96
   hysteresis = 4
+  bench_steps = 50
+  bench_reps = 5
   decay_lambda = 0.0_sp
   afterglow_ms = 0.0_sp
 
@@ -98,6 +109,12 @@ program swirltran_main
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
     error stop 2
+  end if
+
+  if (run_bench .or. bench_sweep) then
+    call run_benchmark_cli(bench_sweep, size_set, nx, ny, bench_steps, &
+         bench_reps, trim(jsonl_path))
+    stop
   end if
 
   if (capture_readme) then
@@ -152,6 +169,10 @@ program swirltran_main
       pres_method = PRES_EXACT_LOOP
     case ('sor')
       pres_method = PRES_RB_SOR
+    case ('fft')
+      pres_method = PRES_FFT_DCT
+    case ('mg')
+      pres_method = PRES_MG_V22
     case default
       write(error_unit, '(a,a)') 'Unknown --pressure: ', trim(pres_arg)
       error stop 2
@@ -210,8 +231,44 @@ contains
         no_alt = .true.
       case ('--headless')
         headless = .true.
+      case ('--bench')
+        run_bench = .true.
+      case ('--bench-sweep')
+        run_bench = .true.
+        bench_sweep = .true.
       case ('--capture-readme')
         capture_readme = .true.
+      case ('--steps')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--steps requires a positive integer'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) bench_steps
+        if (ios /= 0 .or. bench_steps < 1 .or. bench_steps > 100000) then
+          write(error_unit, '(a)') '--steps must be in 1..100000'
+          parsed_ok = .false.; return
+        end if
+      case ('--reps')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--reps requires an integer >= 5'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) bench_reps
+        if (ios /= 0 .or. bench_reps < 5 .or. bench_reps > 100) then
+          write(error_unit, '(a)') '--reps must be in 5..100'
+          parsed_ok = .false.; return
+        end if
+      case ('--jsonl')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--jsonl requires an output file path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, jsonl_path)
       case ('--advection')
         i = i + 1
         if (i > argc) then
@@ -222,7 +279,7 @@ contains
       case ('--pressure')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--pressure requires dct|loop|sor'
+          write(error_unit, '(a)') '--pressure requires dct|loop|sor|fft|mg'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, pres_arg)
@@ -364,6 +421,7 @@ contains
         end if
         nx = w_val
         ny = h_val
+        size_set = .true.
       case default
         write(error_unit, '(a,a)') 'Unknown argument: ', trim(arg)
         parsed_ok = .false.; return
@@ -373,13 +431,18 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.2.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.3.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
     write(output_unit, '(a)') '  --demo smoke|noise      Run Wave 2 MAC smoke solver or Wave 1 noise demo'
+    write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
+    write(output_unit, '(a)') '  --bench-sweep           Run multi-grid benchmark sweep (160x96 up to 512x512)'
+    write(output_unit, '(a)') '  --steps N               Timed steps per benchmark rep (default 50)'
+    write(output_unit, '(a)') '  --reps N                Timed benchmark repetitions >= 5 (default 5)'
+    write(output_unit, '(a)') '  --jsonl PATH            Write raw benchmark rows as JSON lines'
     write(output_unit, '(a)') '  --advection A           bilinear or maccormack (default maccormack)'
-    write(output_unit, '(a)') '  --pressure P            dct, loop, or sor (default dct)'
+    write(output_unit, '(a)') '  --pressure P            dct, loop, sor, fft, or mg (default dct)'
     write(output_unit, '(a)') '  --headless              Zero ANSI escapes, print 1957-style run summary'
     write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split)'
     write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene'
@@ -404,7 +467,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.2.0 (Wave 2: 2D MAC smoke solver, scene packs, OKLab renderer)'
+    write(output_unit, '(a)') 'swirltran 0.3.0 (Wave 3: benchmark harness, FFT-DCT & MG, MAC smoke, OKLab renderer)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -650,6 +713,8 @@ contains
       select case (pres_m)
       case (PRES_EXACT_DCT);  srec%pressure = 'exact_dct'
       case (PRES_EXACT_LOOP); srec%pressure = 'exact_loop'
+      case (PRES_FFT_DCT);    srec%pressure = 'fft_dct'
+      case (PRES_MG_V22);     srec%pressure = 'mg_v22'
       case default;           srec%pressure = 'rb_sor'
       end select
       srec%nx = w; srec%ny = h; srec%steps = nframes
@@ -666,6 +731,75 @@ contains
     deallocate(disp)
     call smoke_destroy(sim)
   end subroutine run_smoke_demo
+
+  !> Run Wave 3 headless benchmark suite (single grid or multi-grid sweep).
+  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+    logical, intent(in) :: do_sweep, custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: g_nx(3), g_ny(3), g_steps(3), ng, ig, k, total_rows
+    real(dp) :: triad_med, triad_min, triad_max
+    type(bench_row_t), allocatable :: all_rows(:)
+    type(bench_row_t) :: cur_rows(6)
+    type(status_t) :: bst
+    logical :: all_ok
+
+    call measure_triad_gbs(2000000, nreps, triad_med, triad_min, triad_max)
+    call print_bench_header(output_unit, triad_med)
+
+    if (do_sweep) then
+      ng = 3
+      g_nx = [160, 256, 512]
+      g_ny = [96, 256, 512]
+      g_steps = [max(20, nsteps), max(15, nsteps / 2), max(10, nsteps / 4)]
+    else
+      ng = 1
+      if (custom_size) then
+        g_nx(1) = req_nx; g_ny(1) = req_ny
+      else
+        g_nx(1) = 512; g_ny(1) = 512
+      end if
+      g_steps(1) = nsteps
+    end if
+
+    allocate(all_rows(6 * ng))
+    total_rows = 0
+    all_ok = .true.
+    do ig = 1, ng
+      call run_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), 20, nreps, &
+           triad_med, cur_rows, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        error stop 1
+      end if
+      do k = 1, 6
+        total_rows = total_rows + 1
+        all_rows(total_rows) = cur_rows(k)
+        call print_bench_row(output_unit, cur_rows(k))
+        if (.not. cur_rows(k)%valid) all_ok = .false.
+      end do
+      write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
+           '  drift (', g_nx(ig), 'x', g_ny(ig), &
+           '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
+           '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
+    end do
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      call write_bench_jsonl(jpath, all_rows, total_rows, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+
+    deallocate(all_rows)
+    if (.not. all_ok) then
+      write(error_unit, '(a)') 'benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_benchmark_cli
 
   subroutine run_noise_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay, cap_path)
