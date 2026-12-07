@@ -109,7 +109,7 @@ The one practical cost is live keyboard input: standard Fortran has no guarantee
 
 ## Style notes
 
-The terminal look is phosphor green or amber on a dark background, in muted tones and never neon. Printed output assumes 80 columns. Retro touches stay in the palette, the run summary and the naming, and they do not get in the way of the physics or of plain output when colors are off.
+The terminal look pairs warm, luminous phosphor green or amber defaults on a dark background with modern 24-bit perceptual colour and optional classic or vibrant themes. Printed output assumes 80 columns. The aesthetic honors every era of Fortran, from 1957 line-printer summaries and classic CRT scopes to a newcomer seeing live terminal fluid physics for the first time, without getting in the way of the physics or of plain output when colors are off.
 
 ## Sources
 

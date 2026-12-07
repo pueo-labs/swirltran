@@ -1,7 +1,8 @@
 !> ANSI escape sequences and the phosphor palette.
 !>
-!> Everything here is plain Fortran: no C interop, no libraries. Colors are
-!> warm and muted on purpose (green P1-style and amber), never neon.
+!> Everything here is plain Fortran: no C interop, no libraries. Default colors
+!> are warm, luminous phosphor green (P1-style) and amber, with room for
+!> brighter classic and modern themes.
 module swirltran_ansi
   use, intrinsic :: iso_fortran_env, only: int32
   implicit none

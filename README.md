@@ -15,7 +15,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 
 In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. Most listeners did not believe it. The compiler took more than two years to finish, and its authors were astonished at what it did to their loops.
 
-That is the spirit this project borrows. The solver should read like the equations it solves, one short named routine per step. The compiler gets to be clever so the source does not have to be. A run should end the way a good run did in 1957, with a plain printed result you can check. The whole program should stay small, standard and free of dependencies, so that it still builds in twenty years.
+That is the spirit this project borrows, brought into a modern take. It is built as a craft-obsessed passion project that honors every decade of Fortran, from the 1957 IBM 704 pioneers to 1970s and 1980s phosphor terminals to someone seeing Fortran and live terminal physics for the very first time. The solver should read like the equations it solves, one short named routine per step. The compiler gets to be clever so the source does not have to be. A run should end the way a good run did in 1957, with a plain printed result you can check. The whole program should stay small, standard and free of dependencies, so that it still builds in twenty years.
 
 The history, with sources and its limits, is in [docs/heritage.md](docs/heritage.md).
 
@@ -25,7 +25,7 @@ Fortran was built to turn formulas into fast array math, and weather and fluid c
 
 Two jobs, one program:
 
-1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT phosphor look (warm green or amber by default, with other retro phosphor themes as options, never neon), backed by a reusable headless Fortran solver and offline scene-replay core.
+1. **A thing to look at.** Smoke, heat and swirls rendered with 24-bit ANSI escape codes in a luminous CRT phosphor look (warm green and amber by default, with classic and modern phosphor themes as options), backed by a reusable headless Fortran solver and offline scene-replay core.
 2. **A benchmark.** The same solver written across explicit loops (baseline), whole-array statements, and `do concurrent`, timed on the same grid and swept across grid sizes, with the numbers published. Coarrays join as a later toolchain-gated experiment. When a compiler can offload `do concurrent` with a compile-only flag, that run is a row in the same table.
 
 ## The language rule
@@ -48,7 +48,7 @@ What that means in practice:
 - `fpm build`, `fpm test` and `fpm run` are the whole workflow.
 - Fast: frame time and cells per second are tracked, not guessed.
 - Truecolor when the terminal has it, 256 colors when it does not, plain characters when colors are off. `NO_COLOR` is honored.
-- Muted phosphor palettes built for even brightness steps, with green and amber as the defaults and other themes as options.
+- Perceptually smooth phosphor palettes built in OKLab so brightness steps feel even and highlights bloom cleanly, with warm green and amber defaults and classic or vibrant modern themes as options.
 - Fast frames: the terminal is the bottleneck as often as the solver, so bytes per frame are budgeted and measured too.
 - Privacy first. No network access, no telemetry, nothing written outside what the user asks for.
 - Readable numerics. Each solver step is a short, named routine with a source cited in the code.
