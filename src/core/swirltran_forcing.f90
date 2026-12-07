@@ -100,14 +100,14 @@ contains
       else
         ! Closed box: free-slip tangential reflection on outer walls.
         do concurrent (j = 1:ny, i = 1:nx - 1) local(um, up)
-          um = merge(u(i, 1), u(i, j - 1), j == 1)
-          up = merge(u(i, ny), u(i, j + 1), j == ny)
+          um = u(i, max(1, j - 1))
+          up = u(i, min(ny, j + 1))
           u_tmp(i, j) = u(i, j) + d_sub * &
                (u(i - 1, j) + u(i + 1, j) + um + up - 4.0_sp * u(i, j))
         end do
         do concurrent (j = 1:ny - 1, i = 1:nx) local(vm, vp)
-          vm = merge(v(1, j), v(i - 1, j), i == 1)
-          vp = merge(v(nx, j), v(i + 1, j), i == nx)
+          vm = v(max(1, i - 1), j)
+          vp = v(min(nx, i + 1), j)
           v_tmp(i, j) = v(i, j) + d_sub * &
                (vm + vp + v(i, j - 1) + v(i, j + 1) - 4.0_sp * v(i, j))
         end do
