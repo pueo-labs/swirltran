@@ -65,8 +65,8 @@ module swirltran_moist
     logical :: warm_rain_on = .false.
     logical :: diurnal_on = .true.
     real(dp) :: diurnal_period_s = 600.0_dp
-    real(sp) :: heat_flux = 0.045_sp
-    real(sp) :: evap_flux = 1.6e-5_sp
+    real(sp) :: heat_flux = 0.060_sp
+    real(sp) :: evap_flux = 2.4e-5_sp
     real(sp) :: rain_thresh = 1.2e-3_sp
     real(sp) :: rain_tau = 45.0_sp
     real(sp) :: rain_vfall = 4.0_sp
@@ -246,17 +246,18 @@ contains
       z_m = (real(j, dp) - 0.5_dp) * h_m
       t_env = real(sim%theta_bg(j), dp) * real(sim%exner(j), dp)
       qs_bg = qsat_dp(t_env, real(sim%p_ref(j), dp))
-      ! Humid marine boundary layer (RH ~ 90%), drier free troposphere aloft.
-      rh_z = 0.90_dp * exp(-z_m / 2800.0_dp) + 0.12_dp
+      ! Humid marine boundary layer (RH ~ 94% near surface), drier aloft.
+      rh_z = min(0.95_dp, 0.93_dp * exp(-z_m / 3600.0_dp) + 0.14_dp)
       do i = 1, nx
         x_frac = (real(i, dp) - 0.5_dp) / real(nx, dp)
         call rng_uniform32(sim%rng, r)
-        ! Two warm moist surface thermals to trigger lively cumulus towers.
-        bubble = 1.6_dp * exp(-((x_frac - 0.34_dp) / 0.11_dp)**2 - ((z_m - 420.0_dp) / 340.0_dp)**2) + &
-                 1.9_dp * exp(-((x_frac - 0.68_dp) / 0.10_dp)**2 - ((z_m - 380.0_dp) / 320.0_dp)**2) + &
+        ! Three warm moist surface thermals to trigger lively cumulus towers.
+        bubble = 1.8_dp * exp(-((x_frac - 0.28_dp) / 0.12_dp)**2 - ((z_m - 450.0_dp) / 380.0_dp)**2) + &
+                 2.1_dp * exp(-((x_frac - 0.54_dp) / 0.11_dp)**2 - ((z_m - 400.0_dp) / 350.0_dp)**2) + &
+                 1.6_dp * exp(-((x_frac - 0.78_dp) / 0.11_dp)**2 - ((z_m - 440.0_dp) / 360.0_dp)**2) + &
                  0.18_dp * (real(r, dp) - 0.5_dp) * exp(-z_m / 900.0_dp)
         sim%theta(i, j) = sim%theta_bg(j) + real(bubble, sp)
-        sim%qv(i, j) = real(min(0.98_dp, rh_z + 0.08_dp * bubble / 1.9_dp) * qs_bg, sp)
+        sim%qv(i, j) = real(min(0.99_dp, rh_z + 0.08_dp * bubble / 2.1_dp) * qs_bg, sp)
         sim%qc(i, j) = 0.0_sp
         sim%qr(i, j) = 0.0_sp
       end do
