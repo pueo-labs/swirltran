@@ -8,9 +8,9 @@ program swirltran_main
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
-  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, NUM_THEMES, LUT_SIZE, &
-       palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name, &
-       tonemap_optical
+  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_THERMAL, &
+       THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, palette_init, &
+       palette_theme_from_name, palette_theme_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -20,6 +20,9 @@ program swirltran_main
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
        smoke_init_plume, smoke_step, smoke_checksum
+  use swirltran_convect, only: convect_sim_t, convect_diag_t, convect_init, &
+       convect_destroy, convect_init_thermal_preset, convect_step, &
+       convect_diagnostics, convect_temperature_field, convect_checksum
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
@@ -34,7 +37,7 @@ program swirltran_main
   implicit none
 
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case
+  character(len=32) :: gen_case, preset_name
   character(len=256) :: screenshot_path, out_dir, jsonl_path
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
@@ -42,6 +45,7 @@ program swirltran_main
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   integer :: bench_steps, bench_reps
   real(sp) :: decay_lambda, afterglow_ms
+  real(dp) :: ra_val, pr_val
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
   type(status_t) :: st
@@ -53,6 +57,7 @@ program swirltran_main
   adv_arg = 'maccormack'
   pres_arg = 'dct'
   gen_case = ''
+  preset_name = ''
   screenshot_path = ''
   out_dir = '.'
   jsonl_path = ''
@@ -79,6 +84,8 @@ program swirltran_main
   bench_reps = 5
   decay_lambda = 0.0_sp
   afterglow_ms = 0.0_sp
+  ra_val = 1.2e5_dp
+  pr_val = 0.7_dp
 
   call parse_cli(ok)
   if (.not. ok) error stop 2
@@ -145,6 +152,18 @@ program swirltran_main
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(screenshot_path)
     end if
     stop
+  end if
+
+  if (len_trim(preset_name) > 0) then
+    if (trim(preset_name) == 'thermal') then
+      call run_thermal_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           ra_val, pr_val, use_sync, show_hud, no_alt, headless, want_stats, &
+           hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else
+      write(error_unit, '(a,a)') 'Unknown --preset: ', trim(preset_name)
+      error stop 2
+    end if
   end if
 
   if (len_trim(demo_name) == 0) then
@@ -304,6 +323,37 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, screenshot_path)
+      case ('--preset')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--preset requires a preset name (thermal)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, preset_name)
+      case ('--ra')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--ra requires a positive Rayleigh number'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) ra_val
+        if (ios /= 0 .or. ra_val <= 0.0_dp .or. ra_val > 1.0e9_dp) then
+          write(error_unit, '(a)') '--ra must be in (0, 1e9]'
+          parsed_ok = .false.; return
+        end if
+      case ('--pr')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--pr requires a positive Prandtl number'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) pr_val
+        if (ios /= 0 .or. pr_val <= 0.0_dp .or. pr_val > 1.0e4_dp) then
+          write(error_unit, '(a)') '--pr must be in (0, 1e4]'
+          parsed_ok = .false.; return
+        end if
       case ('--demo')
         i = i + 1
         if (i > argc) then
@@ -431,11 +481,14 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.3.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.4.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
     write(output_unit, '(a)') '  --demo smoke|noise      Run Wave 2 MAC smoke solver or Wave 1 noise demo'
+    write(output_unit, '(a)') '  --preset thermal        Run Wave 4 Boussinesq Rayleigh-Benard thermal plumes'
+    write(output_unit, '(a)') '  --ra R                  Rayleigh number for --preset thermal (default 1.2e5)'
+    write(output_unit, '(a)') '  --pr P                  Prandtl number for --preset thermal (default 0.7)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
     write(output_unit, '(a)') '  --bench-sweep           Run multi-grid benchmark sweep (160x96 up to 512x512)'
     write(output_unit, '(a)') '  --steps N               Timed steps per benchmark rep (default 50)'
@@ -467,7 +520,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.3.0 (Wave 3: benchmark harness, FFT-DCT & MG, MAC smoke, OKLab renderer)'
+    write(output_unit, '(a)') 'swirltran 0.4.0 (Wave 4: Boussinesq convection, benchmarks, MAC smoke, OKLab renderer)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -595,10 +648,168 @@ contains
       error stop 1
     end if
 
+    ! Also capture Wave 4 Boussinesq thermal convection plumes (--preset thermal).
+    call capture_thermal_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
-    write(output_unit, '(a)') 'captured real MAC smoke docs/media/swirltran-{amber,green,palettes}.png'
+    write(output_unit, '(a)') 'captured MAC smoke + thermal convection docs/media/swirltran-{amber,green,thermal,palettes}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_thermal_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(convect_sim_t) :: csim
+    real(sp), allocatable :: tdisp(:, :)
+    integer :: step
+
+    call convect_init(csim, 160, 96, 1.8e5_dp, 0.7_dp, 0.025_sp, ADV_MACCORMACK, cst, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call convect_init_thermal_preset(csim, 42_i64)
+    do step = 1, 260
+      call convect_step(csim)
+    end do
+    allocate(tdisp(160, 96))
+    call convect_temperature_field(csim, tdisp, anomaly_only=.false.)
+    call write_field_png('docs/media/swirltran-thermal.png', tdisp, 160, 96, &
+         THEME_THERMAL, 3, cst)
+    deallocate(tdisp)
+    call convect_destroy(csim)
+  end subroutine capture_thermal_readme
+
+  !> Run Wave 4 Boussinesq Rayleigh-Benard convection (--preset thermal, #12).
+  subroutine run_thermal_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, ra, pr, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: ra, pr
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(convect_sim_t) :: sim
+    type(convect_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, max_div
+
+    if (nframes_opt > 0) then
+      nframes = nframes_opt
+    else
+      nframes = target_fps * dur_sec
+    end if
+
+    call convect_init(sim, w, h, ra, pr, 0.025_sp, ADV_MACCORMACK, rst, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message)
+      error stop 1
+    end if
+    call convect_init_thermal_preset(sim, 42_i64)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call convect_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    max_div = 0.0_dp
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call convect_step(sim)
+      if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+      call convect_temperature_field(sim, disp, anomaly_only=(tid == THEME_ANOMALY))
+
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (hud_on) then
+            dg = convect_diagnostics(sim)
+            write(hud, '(a,es8.1,a,f4.2,a,f5.2,a,f4.1,a,i0)') &
+                 ' thermal Ra=', ra, ' Pr=', pr, ' Nu=', dg%nu_flux, &
+                 ' d/h=', dg%delta_over_h, ' step=', f
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) then
+            call tty_restore(tty, output_unit)
+            call renderer_destroy(r)
+            call convect_destroy(sim)
+            write(error_unit, '(a)') trim(rst%message)
+            error stop 1
+          end if
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call convect_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      dg = convect_diagnostics(sim)
+      srec%scenario = 'preset_thermal'
+      srec%advection = 'maccormack'
+      srec%pressure = 'exact_dct'
+      srec%nx = w; srec%ny = h; srec%steps = nframes
+      srec%max_div_sf = max_div
+      srec%ke = dg%ke
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = convect_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= 1.0e-5_dp)
+      call write_run_summary(output_unit, srec)
+      write(output_unit, '(a,3f7.3,a,f6.3,a,f6.2,a,f7.2)') &
+           'Nu(wall,flux,diss)=', dg%nu_wall, dg%nu_flux, dg%nu_diss, &
+           '  spread=', dg%nu_spread, '  delta/h=', dg%delta_over_h, &
+           '  Re=', dg%re_rms
+    end if
+
+    deallocate(disp)
+    call convect_destroy(sim)
+  end subroutine run_thermal_preset
 
   !> Run the Wave 2 2D MAC incompressible smoke simulation (headless or rendered).
   subroutine run_smoke_demo(color_mode, tid, w, h, target_fps, dur_sec, &

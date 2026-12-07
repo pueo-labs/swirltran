@@ -29,7 +29,13 @@ Write $`T=1-z+\theta`$ and linearize about rest. In diffusive units (length $`1`
 
 **What the onset test measures.** With semi-Lagrangian advection the numerical diffusion is $`\nu_{\rm num}\le\tfrac12\lvert\mathbf u\rvert h`$ ([advection §3](advection.md#3-consistency-numerical-diffusion-and-von-neumann-analysis)); the perturbation velocity in the linear regime is arbitrarily small, and the base state $`1-z`$ is linear, which linear interpolation reproduces exactly. So advection does not shift the onset; the growth rate tests the discrete Laplacians, buoyancy coupling and projection, with an $`O(h^2)`$ error, which is the right quantity to gate on. The same algebra also shows why a threshold test cannot detect advective diffusion; the budgets of §3 can.
 
-**Oracle (onset).** Start from the eigenfunction ($`w`$ and $`\theta`$ above, amplitude $`10^{-6}`$), integrate, and fit $`\ln\max\lvert w\rvert`$ over the window where it is linear. (a) $`\sigma_{\rm measured}`$ against the formula at $`\mathrm{Ra}=0.9,1.1\,\mathrm{Ra}_c^{\rm box}`$ (sign must be right; magnitude **D**: error falls by a factor of about four per grid halving; **T**: within 5 percent at $`96`$ cells depth, to be frozen after measurement). (b) Bisecting on $`\mathrm{Ra}`$ for $`\sigma=0`$ reproduces $`\mathrm{Ra}_c^{\rm box}`$ within **T** 2 percent. Time cost: the e-folding time at $`1.1\,\mathrm{Ra}_c`$, $`\Pr=0.7`$ is $`1/0.5955`$ diffusive units, i.e. $`\approx38`$ free-fall times, a few thousand steps.
+**Exact discrete MAC onset `Ra_c^h` (issue #26).** On the staggered MAC grid with free-slip walls and vertical buoyancy/advection averaging between cell centres and `w` faces, the sampled continuous normal modes are exact discrete eigenvectors with eigenvalues
+```math
+\tilde a^2=\frac{4}{h^2}\sin^2\frac{ah}{2},\qquad \tilde\pi^2=\frac{4}{h^2}\sin^2\frac{\pi h}{2},\qquad \tilde K^2=\tilde a^2+\tilde\pi^2,\qquad \mathrm{Ra}_c^h(a)=\frac{\tilde K^6}{\tilde a^2\cos^2(\pi h/2)}.
+```
+*Checked* (`test/check_convection.f90`, `40x24` box `W = 5/3`, `Pr = 0.7`): `Ra_c^h(24) = 681.4804`, `Ra_c^h(48) = 680.8452`, `Ra_c^h(96) = 680.6869`; nonlinear MAC solver growth rates match discrete theory within 2.4% (`sub: -0.5796 vs -0.5661`, `sup: +0.5264 vs +0.5393`), and bisected onset `Ra_bisect = 683.1309` matches `Ra_c^h(24)` within **`0.242%`** (`2.42e-3`).
+
+**Oracle (onset).** Start from the eigenfunction ($`w`$ and $`\theta`$ above, amplitude $`10^{-6}`$), integrate, and fit $`\ln\max\lvert w\rvert`$ over the window where it is linear. (a) $`\sigma_{\rm measured}`$ against the discrete formula at $`\mathrm{Ra}=0.9,1.1\,\mathrm{Ra}_c^h`$ (sign must be right; magnitude within 5 percent). (b) Bisecting on $`\mathrm{Ra}`$ for $`\sigma=0`$ reproduces $`\mathrm{Ra}_c^h`$ within 0.5 percent (with continuum $`\mathrm{Ra}_c(W)`$ reported alongside).
 
 ## 2. Nonlinear regime: numerical diffusion shows up here
 
