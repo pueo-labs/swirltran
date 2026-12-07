@@ -17,7 +17,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 
 The terminal is a throughput limit as often as the solver is, so it is built and measured first. Issues: #4 (keyboard test), #5 (renderer), #6 (language-rule enforcement), #9 (palette).
 
-- A frame buffer assembled in one character variable and written once per frame.
+- A frame buffer allocated once to a worst-case size, reused across frames, and written once per frame.
 - Palette quantized to a fixed number of levels, with each level's escape sequence precomputed. Run-length color elision, frame diffing, and a hysteresis rule that removes flicker.
 - Synchronized output (DEC private mode 2026) where the terminal supports it, harmless where it does not.
 - Alternate screen and hidden cursor, with the terminal restored on normal exit and on `error stop` paths.
@@ -50,9 +50,10 @@ Issue: #8.
 - Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count) and a final-state checksum compared against a reference run. A mismatch invalidates the timing.
 - Raw results written as JSON lines.
 - A rule for hand-tuned variants: one with manual blocking or unrolling is kept only if it beats the plain whole-array version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported.
+- For each variant and flag set, record whether the compiler actually vectorized or parallelized the hot loops (on gfortran, from `-fopt-info-vec` and `-fopt-info-loop`), and mark a serial fallback when the report or the timing against the explicit-loop baseline shows that it did not.
 - A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is allowed under the language rule (for example flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`). Those rows belong in the published tables. The default build does not use the flag.
 
-**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row.
+**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row; each published row records vectorization, parallelization, or a serial fallback.
 
 ## Wave 4: dry convection
 
