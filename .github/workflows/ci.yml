@@ -222,6 +222,12 @@ jobs:
             echo "libcaf_shmem: AVAILABLE in CI container"
             GFORTRAN_NUM_IMAGES=2 /tmp/halo_shmem
             GFORTRAN_NUM_IMAGES=4 /tmp/halo_shmem
+            echo "=== Wave 7: Coarray 2D MAC solver parity & scaling ==="
+            gfortran -std=f2018 -O3 -fcoarray=lib experiments/coarray/mac_coarray_solver.f90 -lcaf_shmem -o /tmp/mac_caf
+            GFORTRAN_NUM_IMAGES=1 /tmp/mac_caf
+            GFORTRAN_NUM_IMAGES=2 /tmp/mac_caf
+            GFORTRAN_NUM_IMAGES=4 /tmp/mac_caf
+            rm -f /tmp/mac_caf
           else
             echo "libcaf_shmem: NOT AVAILABLE in CI container"
             cat /tmp/caf_err.txt

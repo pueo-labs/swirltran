@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 release binary
+    runs-on: ubuntu-latest
+    container: gcc:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build, test, and package Linux x86_64
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          fpm build --profile release
+          fpm test --profile release
+          mkdir -p dist/swirltran-${TAG}-linux-x86_64
+          fpm install --profile release --prefix dist/swirltran-${TAG}-linux-x86_64
+          cp LICENSE README.md dist/swirltran-${TAG}-linux-x86_64/
+          cp -r scenarios dist/swirltran-${TAG}-linux-x86_64/
+          tar -C dist -czf swirltran-${TAG}-linux-x86_64.tar.gz swirltran-${TAG}-linux-x86_64
+          sha256sum swirltran-${TAG}-linux-x86_64.tar.gz > swirltran-${TAG}-linux-x86_64.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-x86_64
+          path: |
+            swirltran-*-linux-x86_64.tar.gz
+            swirltran-*-linux-x86_64.sha256
+
+  build-macos:
+    name: Build macOS arm64 release binary
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install latest gfortran and fpm via Homebrew
+        run: |
+          brew install gcc fpm
+          GFORTRAN_BIN="$(command -v gfortran-16 || command -v gfortran-15 || command -v gfortran)"
+          echo "FC=${GFORTRAN_BIN}" >> "$GITHUB_ENV"
+          "${GFORTRAN_BIN}" --version
+          fpm --version
+
+      - name: Build, test, and package macOS arm64
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          fpm build --compiler "${FC}" --profile release
+          fpm test --compiler "${FC}" --profile release
+          mkdir -p dist/swirltran-${TAG}-macos-arm64
+          fpm install --compiler "${FC}" --profile release --prefix dist/swirltran-${TAG}-macos-arm64
+          cp LICENSE README.md dist/swirltran-${TAG}-macos-arm64/
+          cp -r scenarios dist/swirltran-${TAG}-macos-arm64/
+          tar -C dist -czf swirltran-${TAG}-macos-arm64.tar.gz swirltran-${TAG}-macos-arm64
+          shasum -a 256 swirltran-${TAG}-macos-arm64.tar.gz > swirltran-${TAG}-macos-arm64.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-arm64
+          path: |
+            swirltran-*-macos-arm64.tar.gz
+            swirltran-*-macos-arm64.sha256
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Combine checksums and publish tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release_assets
+          cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
+          cp artifacts/release-macos-arm64/*.tar.gz release_assets/
+          cat artifacts/release-linux-x86_64/*.sha256 artifacts/release-macos-arm64/*.sha256 > release_assets/SHA256SUMS.txt
+          gh release create "${GITHUB_REF_NAME}" release_assets/* \
+            --title "swirltran ${GITHUB_REF_NAME}" \
+            --generate-notes
