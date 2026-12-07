@@ -34,9 +34,15 @@ module swirltran_grid
     real(sp), allocatable :: p(:, :)        ! (1:nx, 1:ny)
     real(sp), allocatable :: dye(:, :)      ! (1:nx, 1:ny)
     integer,  allocatable :: mask(:, :)     ! (1:nx, 1:ny): 1=fluid, 0=solid
-    ! Preallocated solver workspaces (zero per-step heap allocation).
+    ! Preallocated solver workspaces (zero per-step heap or stack allocation).
     real(sp), allocatable :: u_tmp(:, :)    ! (0:nx, 1:ny)
     real(sp), allocatable :: v_tmp(:, :)    ! (1:nx, 0:ny)
+    real(sp), allocatable :: u_hat(:, :)    ! (0:nx, 1:ny)
+    real(sp), allocatable :: u_lo(:, :)     ! (0:nx, 1:ny)
+    real(sp), allocatable :: u_hi(:, :)     ! (0:nx, 1:ny)
+    real(sp), allocatable :: v_hat(:, :)    ! (1:nx, 0:ny)
+    real(sp), allocatable :: v_lo(:, :)     ! (1:nx, 0:ny)
+    real(sp), allocatable :: v_hi(:, :)     ! (1:nx, 0:ny)
     real(sp), allocatable :: dye_tmp(:, :)  ! (1:nx, 1:ny)
     real(sp), allocatable :: div(:, :)      ! (1:nx, 1:ny)
     real(sp), allocatable :: s_hat(:, :)    ! (1:nx, 1:ny)
@@ -76,6 +82,8 @@ contains
     allocate(g%u(0:nx, 1:ny), g%v(1:nx, 0:ny))
     allocate(g%p(1:nx, 1:ny), g%dye(1:nx, 1:ny), g%mask(1:nx, 1:ny))
     allocate(g%u_tmp(0:nx, 1:ny), g%v_tmp(1:nx, 0:ny), g%dye_tmp(1:nx, 1:ny))
+    allocate(g%u_hat(0:nx, 1:ny), g%u_lo(0:nx, 1:ny), g%u_hi(0:nx, 1:ny))
+    allocate(g%v_hat(1:nx, 0:ny), g%v_lo(1:nx, 0:ny), g%v_hi(1:nx, 0:ny))
     allocate(g%div(1:nx, 1:ny), g%s_hat(1:nx, 1:ny), g%s_back(1:nx, 1:ny))
     allocate(g%s_lo(1:nx, 1:ny), g%s_hi(1:nx, 1:ny))
 
@@ -92,6 +100,12 @@ contains
     if (allocated(g%mask)) deallocate(g%mask)
     if (allocated(g%u_tmp)) deallocate(g%u_tmp)
     if (allocated(g%v_tmp)) deallocate(g%v_tmp)
+    if (allocated(g%u_hat)) deallocate(g%u_hat)
+    if (allocated(g%u_lo)) deallocate(g%u_lo)
+    if (allocated(g%u_hi)) deallocate(g%u_hi)
+    if (allocated(g%v_hat)) deallocate(g%v_hat)
+    if (allocated(g%v_lo)) deallocate(g%v_lo)
+    if (allocated(g%v_hi)) deallocate(g%v_hi)
     if (allocated(g%dye_tmp)) deallocate(g%dye_tmp)
     if (allocated(g%div)) deallocate(g%div)
     if (allocated(g%s_hat)) deallocate(g%s_hat)
@@ -105,6 +119,8 @@ contains
     type(mac_grid_t), intent(inout) :: g
     g%u = 0.0_sp; g%v = 0.0_sp; g%p = 0.0_sp; g%dye = 0.0_sp
     g%u_tmp = 0.0_sp; g%v_tmp = 0.0_sp; g%dye_tmp = 0.0_sp
+    g%u_hat = 0.0_sp; g%u_lo = 0.0_sp; g%u_hi = 0.0_sp
+    g%v_hat = 0.0_sp; g%v_lo = 0.0_sp; g%v_hi = 0.0_sp
     g%div = 0.0_sp; g%s_hat = 0.0_sp; g%s_back = 0.0_sp
     g%s_lo = 0.0_sp; g%s_hi = 0.0_sp
   end subroutine grid_zero

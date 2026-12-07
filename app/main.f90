@@ -240,7 +240,7 @@ contains
       case ('--demo')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--demo requires a value (noise)'
+          write(error_unit, '(a)') '--demo requires a value (smoke|noise)'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, demo_name)
@@ -375,7 +375,7 @@ contains
     write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
     write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
     write(output_unit, '(a)') '  --screenshot PATH.png   Write pure-Fortran PNG capture of final frame'
-    write(output_unit, '(a)') '  --capture-readme        Generate docs/media/*.png showcase captures'
+    write(output_unit, '(a)') '  --capture-readme        Generate docs/media/ showcase PNG captures'
     write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
     write(output_unit, '(a)') '  --version               Print build and compiler metadata'
   end subroutine print_help
@@ -463,7 +463,7 @@ contains
   end subroutine print_theme_bar
 
   !> Capture real 2D MAC Navier-Stokes smoke plume frames (amber and green)
-  !> plus the 6-theme OKLab palette sheet into docs/media/*.png.
+  !> plus the 6-theme OKLab palette sheet into docs/media/.
   subroutine run_capture_readme()
     type(smoke_sim_t) :: sim
     type(status_t) :: cst

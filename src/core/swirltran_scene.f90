@@ -27,6 +27,7 @@ module swirltran_scene
   character(len=8), parameter :: SCENE_MAGIC = 'SWRLPK01'
   integer, parameter :: SCENE_MAX_FIELDS = 8
   integer, parameter :: SCENE_MAX_DIM = 1024
+  integer(i64), parameter :: SCENE_MAX_ELEMS = 64000000_i64  ! 256 MB cap
   integer(i64), parameter :: HEADER_BYTES = 40_i64
 
   type :: scene_pack_t
@@ -55,26 +56,61 @@ module swirltran_scene
 
 contains
 
-  !> Reject empty paths or directory traversal ("..").
+  !> Reject empty paths, control chars, backslashes, or directory traversal ("..").
   pure function is_safe_scene_dir(dir_path) result(ok)
     character(len=*), intent(in) :: dir_path
     logical :: ok
-    integer :: n
+    integer :: n, i, ic
 
     n = len_trim(dir_path)
-    ok = (n > 0 .and. n <= 200 .and. index(dir_path(1:n), '..') == 0)
+    ok = (n > 0 .and. n <= 200 .and. index(dir_path(1:n), '..') == 0 .and. &
+          index(dir_path(1:n), '\') == 0)
+    if (.not. ok) return
+    do i = 1, n
+      ic = iachar(dir_path(i:i))
+      if (ic < 32 .or. ic == 127) then
+        ok = .false.
+        return
+      end if
+    end do
   end function is_safe_scene_dir
+
+  !> Escape single quotes and strip control chars for safe Fortran namelist strings.
+  pure function nml_quote(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    integer :: i, n, ic
+
+    n = len_trim(s)
+    out = "'"
+    do i = 1, n
+      ic = iachar(s(i:i))
+      if (ic < 32 .or. ic == 127) cycle
+      if (s(i:i) == "'") then
+        out = out // "''"
+      else
+        out = out // s(i:i)
+      end if
+    end do
+    out = out // "'"
+  end function nml_quote
 
   subroutine scene_init(sc, nx, ny, nt, nfields, st)
     type(scene_pack_t), intent(out) :: sc
     integer, intent(in) :: nx, ny, nt, nfields
     type(status_t), intent(out) :: st
+    integer(i64) :: total_elems
 
     st = status_ok()
     if (nx < 1 .or. ny < 1 .or. nt < 1 .or. nfields < 1 .or. &
         nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
         nt > 1000 .or. nfields > SCENE_MAX_FIELDS) then
       st = status_fail(STAT_INVALID_ARG, 'scene_init: invalid grid/time/field dimensions')
+      return
+    end if
+    total_elems = int(nx, i64) * int(ny, i64) * int(nt, i64) * int(nfields, i64)
+    if (total_elems > SCENE_MAX_ELEMS) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_init: total payload exceeds 256 MB safety cap')
       return
     end if
     sc%nx = nx
@@ -126,6 +162,13 @@ contains
       return
     end if
 
+    if (.not. ieee_is_finite(sc%dx_m) .or. .not. ieee_is_finite(sc%dy_m) .or. &
+        .not. ieee_is_finite(sc%dt_s) .or. .not. ieee_is_finite(sc%nodata_value) .or. &
+        sc%dx_m <= 0.0_dp .or. sc%dy_m <= 0.0_dp .or. sc%dt_s <= 0.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_write: invalid grid spacing or time step')
+      return
+    end if
+
     ! Reject NaN/Inf before writing.
     do t = 1, sc%nt
       do f = 1, sc%nfields
@@ -153,10 +196,10 @@ contains
     write(u, '(a)') '! swirltran scene pack manifest (format v1)'
     write(u, '(a)') '&scene_meta'
     write(u, '(a,i0)')   '  format_version = ', sc%format_version
-    write(u, '(a,a,a)')  "  scene_kind     = '", trim(sc%scene_kind), "'"
-    write(u, '(a,a,a)')  "  scene_id       = '", trim(sc%scene_id), "'"
-    write(u, '(a,a,a)')  "  title          = '", trim(sc%title), "'"
-    write(u, '(a,a,a)')  "  generator_rev  = '", trim(sc%generator_rev), "'"
+    write(u, '(a,a)')    '  scene_kind     = ', nml_quote(sc%scene_kind)
+    write(u, '(a,a)')    '  scene_id       = ', nml_quote(sc%scene_id)
+    write(u, '(a,a)')    '  title          = ', nml_quote(sc%title)
+    write(u, '(a,a)')    '  generator_rev  = ', nml_quote(sc%generator_rev)
     write(u, '(a,i0)')   '  seed           = ', sc%seed
     write(u, '(a)') '/'
     write(u, '(a)') '&grid_spec'
@@ -168,18 +211,18 @@ contains
     write(u, '(a,es20.12)') '  dy_m           = ', sc%dy_m
     write(u, '(a,es20.12)') '  dt_s           = ', sc%dt_s
     write(u, '(a,es16.8)')  '  nodata_value   = ', sc%nodata_value
-    write(u, '(a,a,a)')   "  crs_desc       = '", trim(sc%crs_desc), "'"
-    write(u, '(a,a,a)')   "  wind_convention = '", trim(sc%wind_convention), "'"
+    write(u, '(a,a)')     '  crs_desc       = ', nml_quote(sc%crs_desc)
+    write(u, '(a,a)')     '  wind_convention = ', nml_quote(sc%wind_convention)
     write(u, '(a)') '/'
     write(u, '(a)') '&fields_spec'
     do f = 1, sc%nfields
-      write(u, '(a,i0,a,a,a)') '  field_names(', f, ") = '", trim(sc%field_names(f)), "'"
-      write(u, '(a,i0,a,a,a)') '  field_units(', f, ") = '", trim(sc%field_units(f)), "'"
+      write(u, '(a,i0,a,a)') '  field_names(', f, ') = ', nml_quote(sc%field_names(f))
+      write(u, '(a,i0,a,a)') '  field_units(', f, ') = ', nml_quote(sc%field_units(f))
     end do
     write(u, '(a)') '/'
     write(u, '(a)') '&provenance'
-    write(u, '(a,a,a)') "  source_desc      = '", trim(sc%source_desc), "'"
-    write(u, '(a,a,a)') "  payload_checksum = '", trim(sc%payload_checksum), "'"
+    write(u, '(a,a)') '  source_desc      = ', nml_quote(sc%source_desc)
+    write(u, '(a,a)') '  payload_checksum = ', nml_quote(sc%payload_checksum)
     write(u, '(a)') '/'
     close(u, iostat=ios)
     if (ios /= 0) then
@@ -272,6 +315,35 @@ contains
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read: unsupported format_version in scene.nml')
       return
     end if
+    if (.not. ieee_is_finite(dx_m) .or. .not. ieee_is_finite(dy_m) .or. &
+        .not. ieee_is_finite(dt_s) .or. .not. ieee_is_finite(nodata_value) .or. &
+        dx_m <= 0.0_dp .or. dy_m <= 0.0_dp .or. dt_s <= 0.0_dp) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: invalid spacing or dt in scene.nml')
+      return
+    end if
+    if (nx < 1 .or. ny < 1 .or. nt < 1 .or. nfields < 1 .or. &
+        nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
+        nt > 1000 .or. nfields > SCENE_MAX_FIELDS) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: dimensions out of bounds in scene.nml')
+      return
+    end if
+    if (int(nx, i64) * int(ny, i64) * int(nt, i64) * int(nfields, i64) > SCENE_MAX_ELEMS) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: payload exceeds 256 MB safety cap')
+      return
+    end if
+
+    ! Verify binary byte length BEFORE allocating payload memory (anti-OOM guard).
+    inquire(file=trim(bin_path), size=fsize, iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'scene_read: cannot stat ' // trim(bin_path))
+      return
+    end if
+    expected_size = HEADER_BYTES + 4_i64 * int(nx, i64) * int(ny, i64) * &
+         int(nt, i64) * int(nfields, i64)
+    if (fsize /= expected_size) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: fields.bin byte length mismatch')
+      return
+    end if
 
     call scene_init(sc, nx, ny, nt, nfields, st)
     if (st%code /= 0) return
@@ -290,20 +362,6 @@ contains
     sc%field_units = field_units
     sc%source_desc = source_desc
     sc%payload_checksum = payload_checksum
-
-    inquire(file=trim(bin_path), size=fsize, iostat=ios)
-    if (ios /= 0) then
-      call scene_destroy(sc)
-      st = status_fail(STAT_IO_ERROR, 'scene_read: cannot stat ' // trim(bin_path))
-      return
-    end if
-    expected_size = HEADER_BYTES + 4_i64 * int(nx, i64) * int(ny, i64) * &
-         int(nt, i64) * int(nfields, i64)
-    if (fsize /= expected_size) then
-      call scene_destroy(sc)
-      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: fields.bin byte length mismatch')
-      return
-    end if
 
     open(newunit=u, file=trim(bin_path), access='stream', form='unformatted', &
          action='read', status='old', iostat=ios)

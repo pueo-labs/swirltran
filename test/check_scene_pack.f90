@@ -29,7 +29,7 @@ program check_scene_pack
   call expect(status_is_ok(st), 'scene_init 4x4 oracle')
   sc_w%scene_kind = 'truth'
   sc_w%scene_id = 'hand_oracle_4x4'
-  sc_w%title = 'Hand-calculated 4x4 linear ramp oracle'
+  sc_w%title = "Hand-calculated 4x4 oracle's linear ramp"
   sc_w%field_names(1) = 'phi'
   sc_w%field_units(1) = '1'
   do j = 1, 4
@@ -44,6 +44,8 @@ program check_scene_pack
   call scene_read(sc_r, DIR_TMP, st)
   call expect(status_is_ok(st), 'scene_read 4x4 oracle')
   call expect(trim(sc_r%scene_id) == 'hand_oracle_4x4', 'manifest scene_id matches')
+  call expect(trim(sc_r%title) == "Hand-calculated 4x4 oracle's linear ramp", &
+       'manifest single-quote escaping round-trip exact')
   call expect(all(sc_r%data == sc_w%data), '4x4 oracle payload round-trip exact')
   call scene_destroy(sc_w)
   call scene_destroy(sc_r)
@@ -67,6 +69,12 @@ program check_scene_pack
   ! 3. Security & negative fault-injection tests.
   call expect(.not. is_safe_scene_dir('../escape'), 'reject .. path traversal')
   call expect(.not. is_safe_scene_dir(''), 'reject empty scene dir')
+  call expect(.not. is_safe_scene_dir('bad' // achar(10) // 'dir'), 'reject control char in scene dir')
+  call expect(.not. is_safe_scene_dir('bad\dir'), 'reject backslash in scene dir')
+
+  ! OOM DoS cap rejection (1024*1024*1000*8 > 256 MB cap).
+  call scene_init(sc_w, 1024, 1024, 1000, 8, st)
+  call expect(.not. status_is_ok(st), 'scene_init rejects OOM >256 MB payload dimensions')
 
   ! NaN rejection on write.
   call scene_init(sc_w, 4, 4, 1, 1, st)

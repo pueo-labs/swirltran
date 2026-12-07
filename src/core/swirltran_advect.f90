@@ -293,13 +293,15 @@ contains
   end subroutine sl_scalar_pass_nobounds
 
   !> Advect staggered MAC velocity (u, v) by itself (bilinear or clamped MacCormack).
-  pure subroutine advect_velocity(u_in, v_in, mask, nx, ny, h, dt, bc, scheme, u_out, v_out)
+  !> Uses caller-supplied workspaces to avoid both heap and stack allocation per step.
+  pure subroutine advect_velocity(u_in, v_in, mask, nx, ny, h, dt, bc, scheme, &
+       u_out, v_out, u_hat, u_lo, u_hi, v_hat, v_lo, v_hi)
     integer, intent(in) :: nx, ny, bc, scheme
     real(sp), intent(in) :: u_in(0:nx, 1:ny), v_in(1:nx, 0:ny), h, dt
     integer, intent(in) :: mask(1:nx, 1:ny)
     real(sp), intent(out) :: u_out(0:nx, 1:ny), v_out(1:nx, 0:ny)
-    real(sp) :: u_hat(0:nx, 1:ny), u_lo(0:nx, 1:ny), u_hi(0:nx, 1:ny)
-    real(sp) :: v_hat(1:nx, 0:ny), v_lo(1:nx, 0:ny), v_hi(1:nx, 0:ny)
+    real(sp), intent(inout) :: u_hat(0:nx, 1:ny), u_lo(0:nx, 1:ny), u_hi(0:nx, 1:ny)
+    real(sp), intent(inout) :: v_hat(1:nx, 0:ny), v_lo(1:nx, 0:ny), v_hi(1:nx, 0:ny)
     real(sp) :: x, y, u0, v0, xm, ym, um, vm, xf, yf, val, lo, hi, ub, vb
     integer :: i, j, iu_hi, jv_hi
 

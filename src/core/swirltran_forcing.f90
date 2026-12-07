@@ -125,13 +125,15 @@ contains
     real(sp), intent(inout) :: u(0:nx, 1:ny), v(1:nx, 0:ny)
     integer, intent(in) :: mask(1:nx, 1:ny)
     real(sp), intent(in) :: h, dt, eps_conf
-    real(sp) :: om_corner(0:nx, 0:ny), om_abs(1:nx, 1:ny), om_c(1:nx, 1:ny)
-    real(sp) :: fx(1:nx, 1:ny), fy(1:nx, 1:ny)
+    real(sp), allocatable :: om_corner(:, :), om_abs(:, :), om_c(:, :)
+    real(sp), allocatable :: fx(:, :), fy(:, :)
     real(sp) :: inv_h, gx, gy, gmag, nx_v, ny_v
     real(sp), parameter :: EPS_G = 1.0e-10_sp
     integer :: i, j, im, ip, jm, jp
 
     if (eps_conf <= 0.0_sp .or. dt <= 0.0_sp) return
+    allocate(om_corner(0:nx, 0:ny), om_abs(1:nx, 1:ny), om_c(1:nx, 1:ny))
+    allocate(fx(1:nx, 1:ny), fy(1:nx, 1:ny))
     inv_h = 1.0_sp / h
 
     ! Corner vorticity omega(i, j) at upper-right corner of cell (i, j).
@@ -212,6 +214,7 @@ contains
       end do
     end if
     call apply_velocity_bc(u, v, mask, nx, ny, bc)
+    deallocate(om_corner, om_abs, om_c, fx, fy)
   end subroutine apply_vorticity_confinement
 
 end module swirltran_forcing

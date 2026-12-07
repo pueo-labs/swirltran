@@ -144,10 +144,12 @@ contains
            sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%vort_eps, sim%grid%bc)
     end if
 
-    ! 3. Self-advect MAC velocity field.
+    ! 3. Self-advect MAC velocity field (zero stack/heap allocation).
     call advect_velocity(sim%grid%u, sim%grid%v, sim%grid%mask, &
          sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%grid%bc, &
-         sim%adv_scheme, sim%grid%u_tmp, sim%grid%v_tmp)
+         sim%adv_scheme, sim%grid%u_tmp, sim%grid%v_tmp, &
+         sim%grid%u_hat, sim%grid%u_lo, sim%grid%u_hi, &
+         sim%grid%v_hat, sim%grid%v_lo, sim%grid%v_hi)
     sim%grid%u = sim%grid%u_tmp
     sim%grid%v = sim%grid%v_tmp
 
