@@ -41,7 +41,7 @@ fpm run
 Try the live solvers, presets, and offline replay (set `COLORTERM=truecolor` for 24-bit OKLab output, or `NO_COLOR=1` / `--plain` for screen-reader text):
 
 ```sh
-COLORTERM=truecolor fpm run --profile release -- --art --scale auto --hud
+COLORTERM=truecolor fpm run --profile release -- --art --scale auto
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset thermal --theme thermal --hud
 COLORTERM=truecolor fpm run --profile release -- --demo clouds --theme ice --hud
@@ -50,7 +50,7 @@ COLORTERM=truecolor fpm run --profile release -- --preset cyclone --theme anomal
 fpm run --profile release -- --bench-all --jsonl bench.jsonl
 ```
 
-Use `--art` for a full-bleed CRT phosphor exhibition cycling all real physics solvers (`n`/Space skips acts, `t` cycles OKLab themes, `h` toggles captions, `p` pauses, `q` exits cleanly), `--scale small|medium|large|auto` to size visual or benchmark grids ergonomically, and `--bench-all` for a one-flag MAC + LBM sweep. Full usage, namelist presets (`--scenario`), recorded input replay (`--record-input`, `--replay-input`), and offline Puget Sound scene-pack playback (`--replay`) are in [docs/users-guide.md](docs/users-guide.md).
+Use `--art` for an endless museum-grade CRT phosphor exhibition cycling all 6 verified real-physics solvers (MAC smoke, Rayleigh-Benard, cumulus clouds, von Karman wake, beta-plane Rossby vortices, and P39 long-persistence LBM) with smoothstep analog fades, dark phosphor breaths between acts, and a quiet equation placard (`h` cycles placard / controls / pure full-bleed, `n`/Space skips acts, `t` cycles OKLab themes, `p` pauses, `q` exits cleanly). Use `--scale small|medium|large|auto` to size visual or benchmark grids ergonomically, and `--bench-all` for a one-flag MAC + LBM sweep. Full usage, namelist presets (`--scenario`), recorded input replay (`--record-input`, `--replay-input`), and verified archived Seattle KATX radar replay (`--replay`, `--query-latlon`) are in [docs/users-guide.md](docs/users-guide.md).
 
 ## Benchmark summary (GCC 16.2.0 `-std=f2018 -O3`)
 

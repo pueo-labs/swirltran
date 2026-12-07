@@ -38,8 +38,10 @@ program swirltran_main
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_THERMAL, &
-       ART_ACT_CLOUDS, ART_ACT_KARMAN, ART_ACT_CYCLONE, art_act_t, &
-       scale_resolve_dims, art_get_act, art_fade_envelope
+       ART_ACT_CLOUDS, ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_LBM, &
+       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
+       scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
+       art_format_placard
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -51,8 +53,8 @@ program swirltran_main
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
-       renderer_set_theme, renderer_build_frame, renderer_write_frame, &
-       renderer_frame_bytes
+       renderer_set_theme, renderer_clear_persist, renderer_build_frame, &
+       renderer_write_frame, renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: tty_state_t, tty_query_env_size, &
        tty_enter_display, tty_enter_raw, tty_poll_byte, tty_restore
@@ -65,7 +67,7 @@ program swirltran_main
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, size_set, interactive_on, art_mode
+  logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   integer :: bench_steps, bench_reps, act_seconds
@@ -107,6 +109,7 @@ program swirltran_main
   run_bench = .false.
   bench_sweep = .false.
   size_set = .false.
+  seconds_set = .false.
   interactive_on = .false.
   art_mode = .false.
   has_query_ij = .false.
@@ -173,7 +176,7 @@ program swirltran_main
   end if
 
   if (art_mode .and. afterglow_ms <= 0.0_sp .and. decay_lambda <= 0.0_sp) then
-    afterglow_ms = 220.0_sp
+    afterglow_ms = 260.0_sp
   end if
 
   if (afterglow_ms > 0.0_sp) then
@@ -254,7 +257,7 @@ program swirltran_main
   end if
 
   if (art_mode) then
-    call run_art_mode(mode, nx, ny, fps, seconds, act_seconds, max_frames, &
+    call run_art_mode(mode, nx, ny, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
          decay_lambda, trim(screenshot_path))
     stop
@@ -687,6 +690,7 @@ contains
           write(error_unit, '(a)') '--seconds must be in 1..86400'
           parsed_ok = .false.; return
         end if
+        seconds_set = .true.
       case ('--frames')
         i = i + 1
         if (i > argc) then
@@ -1950,12 +1954,15 @@ contains
     call scene_destroy(sc)
   end subroutine run_scene_replay
 
-  !> Run Wave 9 CRT phosphor Art / Gallery mode (--art) cycling 6 real-physics acts.
-  subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, act_sec, &
-       nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
+  !> Run Wave 9/11 museum-grade CRT phosphor Art / Gallery mode (--art)
+  !> cycling all 6 verified real-physics solvers with smoothstep analog fades,
+  !> dark phosphor breath between acts, clean persistence reset, deterministic
+  !> per-cycle seeds, endless loop by default, and quiet equation placards.
+  subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
+       act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
        hyst, decay, cap_path)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
-    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, live_keys
+    logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path
 
@@ -1964,29 +1971,40 @@ contains
     type(moist_sim_t) :: s_cloud
     type(karman_sim_t) :: s_karm
     type(vort_sim_t) :: s_vort
+    type(lbm_sim_t) :: s_lbm
     type(art_act_t) :: act
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
     real(sp), allocatable :: disp(:, :)
-    character(len=160) :: hud
-    integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws
-    integer :: cur_tid, key_code, acts_shown, plain_stride
-    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
-    real(dp) :: target_dt_s, wall_ms
+    character(len=180) :: hud
+    integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws, s
+    integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
+    real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t
     real(sp) :: fade_g
-    logical :: paused, cur_hud, got_key, quit_now, next_act
+    logical :: paused, got_key, quit_now, next_act, endless
 
+    endless = .false.
     if (nframes_opt > 0) then
       total_frames = nframes_opt
       act_frames = max(4, nframes_opt / ART_NUM_ACTS)
-    else
+    else if (dur_explicit) then
       total_frames = max(1, target_fps * dur_sec)
       act_frames = max(12, target_fps * act_sec)
+    else if (is_headless .or. color_mode == MODE_PLAIN) then
+      act_frames = max(12, target_fps * act_sec)
+      total_frames = ART_NUM_ACTS * act_frames
+    else
+      ! Museum / kiosk mode: run continuously until user presses q or Ctrl-C.
+      endless = .true.
+      act_frames = max(12, target_fps * act_sec)
+      total_frames = 0
     end if
+
     allocate(disp(w, h))
     disp = 0.0_sp
-    cur_hud = hud_on
+    caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_PLACARD, hud_on)
     paused = .false.
     quit_now = .false.
     acts_shown = 0
@@ -2011,12 +2029,16 @@ contains
     call system_clock(c_run0)
 
     f = 0
-    do while (f < total_frames .and. (.not. quit_now))
+    do while ((endless .or. f < total_frames) .and. (.not. quit_now))
       act_idx = act_idx + 1
       acts_shown = acts_shown + 1
       act = art_get_act(act_idx)
+      seed_act = art_act_seed(act_idx)
       cur_tid = act%theme_id
-      if (.not. is_headless) call renderer_set_theme(r, cur_tid, rst)
+      if (.not. is_headless) then
+        call renderer_clear_persist(r)
+        call renderer_set_theme(r, cur_tid, rst)
+      end if
 
       w_steps = act%warmup_steps
       if (is_headless) w_steps = min(w_steps, max(2, act_frames / 2))
@@ -2024,22 +2046,22 @@ contains
       select case (act%solver_kind)
       case (ART_ACT_SMOKE)
         call smoke_init(s_smoke, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
-             ADV_MACCORMACK, PRES_EXACT_DCT, rst, seed=int(42 + act_idx, i64))
+             ADV_MACCORMACK, PRES_EXACT_DCT, rst, seed=seed_act)
         if (status_is_ok(rst)) then
-          call smoke_init_plume(s_smoke, int(42 + act_idx, i64))
+          call smoke_init_plume(s_smoke, seed_act)
           do ws = 1, w_steps; call smoke_step(s_smoke); end do
         end if
       case (ART_ACT_THERMAL)
         call convect_init(s_therm, w, h, 1.2e5_dp, 0.7_dp, 0.025_sp, ADV_MACCORMACK, &
-             rst, seed=42_i64)
+             rst, seed=seed_act)
         if (status_is_ok(rst)) then
-          call convect_init_thermal_preset(s_therm, 42_i64)
+          call convect_init_thermal_preset(s_therm, seed_act)
           do ws = 1, w_steps; call convect_step(s_therm); end do
         end if
       case (ART_ACT_CLOUDS)
-        call moist_init(s_cloud, w, h, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, rst, seed=42_i64)
+        call moist_init(s_cloud, w, h, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, rst, seed=seed_act)
         if (status_is_ok(rst)) then
-          call moist_init_clouds(s_cloud, 42_i64, warm_rain=.true., diurnal=.true.)
+          call moist_init_clouds(s_cloud, seed_act, warm_rain=.true., diurnal=.true.)
           s_cloud%diurnal_period_s = 1200.0_dp
           do ws = 1, w_steps; call moist_step(s_cloud); end do
         end if
@@ -2049,12 +2071,26 @@ contains
         if (status_is_ok(rst)) then
           do ws = 1, w_steps; call karman_step(s_karm); end do
         end if
-      case default
+      case (ART_ACT_CYCLONE)
         call vort_init(s_vort, w, h, 6.283185307179586_dp, 2.2_dp, 1.5e-3_dp, 0.0_dp, &
              0.02_dp, rst)
         if (status_is_ok(rst)) then
           call vort_init_cyclone_preset(s_vort)
           do ws = 1, w_steps; call vort_step(s_vort); end do
+        end if
+      case (ART_ACT_LBM)
+        ! Act VI: P39 long-persistence Lattice Boltzmann thermal plumes.
+        nu_lbm = max(0.008_dp, 0.08_dp * real(h, dp) * sqrt(0.7_dp / 3.5e4_dp))
+        kap_lbm = nu_lbm / 0.7_dp
+        tau_f = max(0.525_dp, 3.0_dp * nu_lbm + 0.5_dp)
+        tau_t = max(0.525_dp, 3.0_dp * kap_lbm + 0.5_dp)
+        call lbm_init(s_lbm, w, h, tau_f, LBM_BC_CAVITY_THERMAL, rst, &
+             thermal_on=.true., tau_t=tau_t, seed=seed_act)
+        if (status_is_ok(rst)) then
+          call lbm_init_thermal_plumes(s_lbm, 3.5e4_dp, 0.7_dp, seed=seed_act)
+          do ws = 1, w_steps
+            do s = 1, 4; call lbm_step(s_lbm); end do
+          end do
         end if
       end select
 
@@ -2065,7 +2101,7 @@ contains
 
       next_act = .false.
       do f_act = 1, act_frames
-        if (f >= total_frames .or. quit_now .or. next_act) exit
+        if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
 
         got_key = .false.; key_code = 0
         if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
@@ -2079,7 +2115,7 @@ contains
           else if (key_code == iachar('p')) then
             paused = .not. paused
           else if (key_code == iachar('h')) then
-            cur_hud = .not. cur_hud
+            caption_mode = mod(caption_mode + 1, 3)
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
             cur_tid = mod(cur_tid, NUM_THEMES) + 1
             call renderer_set_theme(r, cur_tid, rst)
@@ -2100,9 +2136,14 @@ contains
         case (ART_ACT_KARMAN)
           if (.not. paused) call karman_step(s_karm)
           call karman_display_field(s_karm, disp)
-        case default
+        case (ART_ACT_CYCLONE)
           if (.not. paused) call vort_step(s_vort)
           call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+        case default
+          if (.not. paused) then
+            do s = 1, 5; call lbm_step(s_lbm); end do
+          end if
+          call lbm_display_field(s_lbm, disp)
         end select
 
         fade_g = art_fade_envelope(f_act, act_frames)
@@ -2114,15 +2155,12 @@ contains
 
         if (.not. is_headless) then
           if (color_mode == MODE_PLAIN) then
-            if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == total_frames) then
+            if (f == 1 .or. mod(f, plain_stride) == 0 .or. &
+                ((.not. endless) .and. f == total_frames)) then
               call plain_write_sentence(output_unit, f, disp, w, h)
             end if
           else
-            hud = ''
-            if (cur_hud) then
-              write(hud, '(a,a,a,a,a)') ' art: ', trim(act%label), &
-                   '  [theme=', trim(palette_theme_name(cur_tid)), ']  n:next t:theme p:pause q:quit'
-            end if
+            hud = art_format_placard(act, trim(palette_theme_name(cur_tid)), caption_mode)
             call renderer_build_frame(r, disp, hud, rst)
             if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
           end if
@@ -2139,7 +2177,8 @@ contains
       case (ART_ACT_THERMAL); call convect_destroy(s_therm)
       case (ART_ACT_CLOUDS);  call moist_destroy(s_cloud)
       case (ART_ACT_KARMAN);  call karman_destroy(s_karm)
-      case default;           call vort_destroy(s_vort)
+      case (ART_ACT_CYCLONE); call vort_destroy(s_vort)
+      case default;           call lbm_destroy(s_lbm)
       end select
     end do
 
