@@ -183,11 +183,11 @@ contains
       end do
     end do
 
-    ! Luminous passive dye silk ribbon along both shear interfaces (for display).
+    ! Luminous passive dye silk ribbon along both shear interfaces (crisp for spiral rollup).
     do j = 1, ny
       y = (real(j, dp) - 0.5_dp) * h
-      d_rib = exp(-((y - 0.25_dp) / (1.5_dp * sim%delta))**2) + &
-              exp(-((y - 0.75_dp) / (1.5_dp * sim%delta))**2)
+      d_rib = exp(-((y - 0.25_dp) / (1.05_dp * sim%delta))**2) + &
+              exp(-((y - 0.75_dp) / (1.05_dp * sim%delta))**2)
       do i = 1, nx
         x = (real(i, dp) - 0.5_dp) * h
         sim%grid%dye(i, j) = real(min(1.0_dp, d_rib * (0.85_dp + 0.15_dp * cos(TWO_PI * x / lx))), sp)
@@ -360,9 +360,9 @@ contains
                (sim%grid%v(im, j) + sim%grid%v(im, j - 1))) * 0.5_sp * inv2h - &
               ((sim%grid%u(i, jp) + sim%grid%u(i - 1, jp)) - &
                (sim%grid%u(i, jm) + sim%grid%u(i - 1, jm))) * 0.5_sp * inv2h
-        v_glow = 1.0_sp - exp(-0.07_sp * abs(omg))
+        v_glow = 1.0_sp - exp(-0.085_sp * abs(omg))
         dye_v = max(0.0_sp, min(1.0_sp, sim%grid%dye(i, j)))
-        out_field(i, j_disp) = max(0.0_sp, min(1.0_sp, 0.70_sp * dye_v + 0.35_sp * v_glow))
+        out_field(i, j_disp) = max(0.0_sp, min(1.0_sp, 0.62_sp * dye_v + 0.42_sp * v_glow))
       end do
     end do
   end subroutine kh_display_field

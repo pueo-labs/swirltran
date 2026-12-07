@@ -1061,10 +1061,10 @@ contains
     real(sp), allocatable :: kdisp(:, :)
     integer :: step
 
-    call kh_init(ksim, 160, 96, 0.04_dp, 0.008_sp, cst, nu=1.2e-4_sp, delta=0.045_dp, seed=42_i64)
+    call kh_init(ksim, 160, 96, 0.04_dp, 0.008_sp, cst, nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
     if (.not. status_is_ok(cst)) return
-    call kh_init_shear(ksim, eps_amp=0.025_dp, wave_m=3, seed=42_i64)
-    do step = 1, 135
+    call kh_init_shear(ksim, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
+    do step = 1, 225
       call kh_step(ksim)
     end do
     allocate(kdisp(160, 96))
@@ -2409,9 +2409,9 @@ contains
           do ws = 1, w_steps; call smoke_step(s_smoke); end do
         end if
       case (ART_ACT_KH)
-        call kh_init(s_kh, w, h, 0.04_dp, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=seed_act)
+        call kh_init(s_kh, w, h, 0.04_dp, 0.008_sp, rst, nu=1.0e-4_sp, delta=0.045_dp, seed=seed_act)
         if (status_is_ok(rst)) then
-          call kh_init_shear(s_kh, eps_amp=0.025_dp, seed=seed_act)
+          call kh_init_shear(s_kh, eps_amp=0.065_dp, seed=seed_act)
           do ws = 1, w_steps; call kh_step(s_kh); end do
         end if
       case (ART_ACT_THERMAL)

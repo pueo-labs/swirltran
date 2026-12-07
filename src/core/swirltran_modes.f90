@@ -119,7 +119,7 @@ contains
     case (2)
       act%solver_kind = ART_ACT_KH
       act%theme_id = THEME_THERMAL
-      act%warmup_steps = 60
+      act%warmup_steps = 110
       act%label = 'II. Kelvin-Helmholtz Billows (1868)'
       act%equation = 'Ri = 0.04 < 1/4 (Miles-Howard)  |  OKLab Thermal'
     case (3)
