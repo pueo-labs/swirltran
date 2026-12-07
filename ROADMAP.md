@@ -124,6 +124,25 @@ Implemented and verified in CI (19 pure-Fortran test suites on Linux x86_64 and 
 - Renderer no-coverage hatch (`src/term/swirltran_render.f90`): renders no-coverage cells as neutral slate-grey `'/'` (and plain-mode `'/'` with zero ESC bytes) distinct from dark clear-air no-echo, verified against the virtual reference canvas.
 - Reproducible external archive builder (`tools/build_seattle_pscz_pack.py`, strictly outside `fpm build`/`fpm test`, Python 3 stdlib only) and verified clock-audit recipe ([docs/puget-sound-recipe.md](docs/puget-sound-recipe.md)) pinning NOAA NEXRAD Level II `KATX20250421_052529_V06` (`2025-04-21T05:25:29Z`, SHA-256 verified) + 4 zoom-7 Terrarium terrain tiles (`payload_checksum = 0x81D02F90`).
 
+## Wave 11: museum-grade CRT art exhibition polish (done)
+
+Implemented and verified in CI (19 pure-Fortran test suites on Linux x86_64 and macOS arm64):
+- Upgraded `--art` into a continuous gallery installation: endless looping by default (finite when `--seconds`, `--frames`, `--headless`, or `--plain` is passed), smoothstep S-curve (`3u^2 - 2u^3`) analog fade envelope with dark phosphor breath between acts, `renderer_clear_persist` across theme switches (zero cross-color ghosting), `260 ms` default afterglow, P39 radar green LBM act, deterministic advancing per-cycle seeds (`art_act_seed`), and 3-way `h` toggle (*Equation Placard -> Live Controls -> Pure Full-Bleed*).
+
+## Wave 12: deep solver bug-hunt, security hardening, and pure-Fortran SHA-256 (done)
+
+Implemented and verified in CI (20 pure-Fortran test suites on Linux x86_64 and macOS arm64, default + strict + debug traps):
+- Solver & numerical fixes: corrected 4x shear viscous dissipation factor in `src/core/swirltran_convect.f90` (verified by exact Couette shear oracle in `test/check_convection.f90`), input-guard div-by-zero ordering across all solvers, moist vapor buoyancy (`R_v/R_d - 1`) + `qr` advection/diffusion/exact exponential warm-rain decay in `src/core/swirltran_moist.f90`, D2Q5 obstacle bounce-back + periodic channel wrap + `tau_t` clamp in `src/core/swirltran_lbm.f90`, `O(N^2)` circular-mean centroid in `src/core/swirltran_vorticity.f90`, and preserved write-error status on file close across scene/bench/PNG writers.
+- Security hardening: ASCII control/escape sanitization (`scene_sanitize_ascii`) across all replay outputs, enlarged `stty` command buffer with leading-dash guard, strict ASCII integer/real CLI parsers rejecting `/` and `NaN`/`Inf` under `-ffpe-trap=invalid`, `MAX_LOG_LINES` anti-DoS cap on input logs, `is_safe_png_path`, and `NO_COLOR` truncation fix.
+- Pure-Fortran FIPS 180-4 SHA-256 (`src/core/swirltran_sha256.f90`, `test/check_sha256.f90`, `--sha256 FILE`), all 8 documented scene-pack generator cases in `src/core/swirltran_scene_gen.f90`, and `fpm.toml` `v0.9.0` publish metadata (tracked for `v1.0.0` registries in issue #41).
+
+## Wave 13: Kelvin-Helmholtz billows, Fujiwhara merger, and 8-act interactive gallery (done)
+
+Implemented and verified in CI (21 pure-Fortran test suites on Linux x86_64 and macOS arm64):
+- Pure terminal-free Fortran 2018 Kelvin-Helmholtz stratified double-shear solver (`src/core/swirltran_kh.f90`, `test/check_kh.f90`, `--preset kh`, `--ri R`, `scenarios/kh.nml`): perturbation buoyancy `b' = b - N^2 y` on doubly periodic MAC grid with symplectic internal-wave coupling and exact periodic spectral projection, verified against the Miles-Howard stability theorem (1961) (`Ri = 0.04 < 1/4` billow rollup vs `Ri = 0.60 > 1/4` stabilized internal waves).
+- Fujiwhara twin-cyclone merger (`vort_init_fujiwhara_preset` and `vort_inject_pulse` in `src/core/swirltran_vorticity.f90`, `--preset fujiwhara`, `scenarios/fujiwhara.nml`): verified against the Melander-Zabusky-McWilliams (1988) critical merger threshold (`d/R0 = 2.4 < 3.3` merges into a single central core vs `d/R0 = 5.0 > 3.3` co-orbits stably).
+- Expanded `--art` to 8 curated alternating-theme acts across all verified physics solvers (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `lbm`) with live swirl/vortex pulse injection (`v`) and instant pure-Fortran PNG exhibition snapshots (`s`), plus pure-Fortran showcase captures `docs/media/swirltran-kh.png` and `docs/media/swirltran-fujiwhara.png`.
+
 ## Resolved and remaining open questions
 
 - **Optional extras module (resolved, Wave 1):** `[features]` and `[profiles]` in `fpm.toml` (`--profile extras` with `SWIRLTRAN_EXTRAS`) keep the default build 100% free of C/interop, enforced by `test/check_hygiene.f90`.
