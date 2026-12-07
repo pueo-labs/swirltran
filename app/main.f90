@@ -8,8 +8,9 @@ program swirltran_main
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
-  use swirltran_palette, only: THEME_AMBER, NUM_THEMES, LUT_SIZE, &
+  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, NUM_THEMES, LUT_SIZE, &
        palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name
+  use swirltran_png, only: write_field_png, write_palette_sheet_png
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
@@ -22,8 +23,9 @@ program swirltran_main
   implicit none
 
   character(len=32) :: demo_name, demo_mode, theme_arg
+  character(len=256) :: screenshot_path
   logical :: show_help, show_version, show_palette, want_stats, force_plain
-  logical :: use_sync, show_hud, no_alt, ok
+  logical :: use_sync, show_hud, no_alt, capture_readme, ok
   integer :: fps, seconds, max_frames, nx, ny, hysteresis
   real(sp) :: decay_lambda
   integer :: theme_id, mode, env_cols, env_rows
@@ -33,6 +35,7 @@ program swirltran_main
   demo_name = ''
   demo_mode = 'swirl'
   theme_arg = 'amber'
+  screenshot_path = ''
   show_help = .false.
   show_version = .false.
   show_palette = .false.
@@ -41,6 +44,7 @@ program swirltran_main
   use_sync = .true.
   show_hud = .false.
   no_alt = .false.
+  capture_readme = .false.
   fps = 30
   seconds = 60
   max_frames = -1
@@ -71,8 +75,21 @@ program swirltran_main
     error stop 2
   end if
 
+  if (capture_readme) then
+    call run_capture_readme()
+    stop
+  end if
+
   if (show_palette) then
     call run_palette_showcase(mode)
+    if (len_trim(screenshot_path) > 0) then
+      call write_palette_sheet_png(trim(screenshot_path), st)
+      if (.not. status_is_ok(st)) then
+        write(error_unit, '(a)') trim(st%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(screenshot_path)
+    end if
     stop
   end if
 
@@ -96,7 +113,7 @@ program swirltran_main
 
   call run_noise_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
        trim(demo_mode), use_sync, show_hud, no_alt, want_stats, &
-       hysteresis, decay_lambda)
+       hysteresis, decay_lambda, trim(screenshot_path))
 
 contains
 
@@ -129,6 +146,15 @@ contains
         show_hud = .true.
       case ('--no-alt')
         no_alt = .true.
+      case ('--capture-readme')
+        capture_readme = .true.
+      case ('--screenshot')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--screenshot requires an output PNG path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, screenshot_path)
       case ('--demo')
         i = i + 1
         if (i > argc) then
@@ -261,6 +287,8 @@ contains
     write(output_unit, '(a)') '  --no-sync               Disable DEC 2026 synchronized output'
     write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
     write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
+    write(output_unit, '(a)') '  --screenshot PATH.png   Write pure-Fortran PNG capture of final frame'
+    write(output_unit, '(a)') '  --capture-readme        Generate docs/media/*.png showcase captures'
     write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
     write(output_unit, '(a)') '  --version               Print build and compiler metadata'
   end subroutine print_help
@@ -347,10 +375,41 @@ contains
     write(output_unit, '(a)') line
   end subroutine print_theme_bar
 
+  subroutine run_capture_readme()
+    real(sp), allocatable :: field(:, :)
+    type(status_t) :: cst
+    integer(i64), parameter :: CAP_SEED = 42_i64
+
+    allocate(field(160, 96))
+    call swirl_demo_field(field, 160, 96, 32, CAP_SEED)
+    call write_field_png('docs/media/swirltran-amber.png', field, 160, 96, &
+         THEME_AMBER, 3, cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
+    call swirl_demo_field(field, 160, 96, 48, CAP_SEED)
+    call write_field_png('docs/media/swirltran-green.png', field, 160, 96, &
+         THEME_GREEN, 3, cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
+    call write_palette_sheet_png('docs/media/swirltran-palettes.png', cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+    deallocate(field)
+    write(output_unit, '(a)') 'captured docs/media/swirltran-{amber,green,palettes}.png'
+  end subroutine run_capture_readme
+
   subroutine run_noise_demo(color_mode, tid, w, h, target_fps, dur_sec, &
-       nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay)
+       nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay, cap_path)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
-    character(len=*), intent(in) :: dmode
+    character(len=*), intent(in) :: dmode, cap_path
     logical, intent(in) :: sync_on, hud_on, skip_alt, print_stats
     real(sp), intent(in) :: decay
 
@@ -451,6 +510,15 @@ contains
     call cpu_time(cpu1)
     call tty_restore(tty, output_unit)
     call renderer_destroy(r)
+
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), field, w, h, tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
 
     if (print_stats) then
       wall_s = max(1.0e-9_dp, real(c_run1 - c_run0, dp) / real(c_rate, dp))
