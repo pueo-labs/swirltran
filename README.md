@@ -71,7 +71,7 @@ Full tables, `[min..max]` spreads, Float32/Float64 drift, `-fopt-info-vec` audit
 
 - **Default build:** zero `iso_c_binding`, zero `!$omp` directives, zero third-party dependencies, zero network calls, zero telemetry. `fpm build` is all it takes.
 - **Parallelism:** standard `do concurrent` (Fortran 2018 `local(...)`, no Fortran 2023 `reduce`) and standard Fortran 2018 coarrays (`libcaf_shmem`). Compile-only flags that parallelize or offload `do concurrent` belong only on documented benchmark rows, never in the default build.
-- **Terminal:** thin ANSI client over reusable headless Fortran core (`src/core/`). Live keys use `/dev/tty` stream polling and exact `stty -g` save/restore isolated in `src/term/swirltran_tty.f90` (verified inside a real Linux PTY; see [docs/keyboard-results.md](docs/keyboard-results.md)). Optional C-interop lives strictly behind `fpm build --profile extras` (`src/extras/swirltran_extras.F90`).
+- **Terminal:** thin ANSI client over reusable headless Fortran core (`src/core/`). Live keys use `/dev/tty` stream polling and exact `stty -g` save/restore isolated in `src/term/swirltran_tty.f90` (verified inside real Linux x86_64 and macOS arm64 PTYs; see [docs/keyboard-results.md](docs/keyboard-results.md)). Optional C-interop lives strictly behind `fpm build --profile extras` (`src/extras/swirltran_extras.F90`).
 
 ## Why Fortran
 
