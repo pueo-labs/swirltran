@@ -16,6 +16,7 @@ src/
     swirltran_reduce.f90       ! Fixed-tree pairwise real64 sum, norms, bit checksum
     swirltran_rng.f90          ! xoshiro128** in int64 + stateless counter hash (K1)
     swirltran_palette.f90      ! OKLab transforms, gamut bisection, 256-entry LUT (K2)
+    swirltran_png.f90          ! Zero-dependency PNG screenshot encoder (CRC-32, Adler-32)
     swirltran_grid.f90         ! MAC grid state, masks, boundary conditions, D and G (K4)
     swirltran_advect.f90       ! Bilinear and clamped MacCormack advection (K5)
     swirltran_pressure.f90     ! Exact DCT (loop + matmul), red-black SOR, FFT-DCT, MG (K6)
