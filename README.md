@@ -58,7 +58,7 @@ What that means in practice:
 - No GUI, no windowing system, no GPU graphics. The terminal is the display.
 - No third-party dependencies, including other Fortran packages, unless a later decision says otherwise.
 - No telemetry, accounts, or network features.
-- Not tied to one compiler. gfortran is the first target; others are tracked in [docs/research.md](docs/research.md).
+- Not tied to one compiler. gfortran is the first target; others are tracked in [docs/research.md](docs/research.md). The codebase is small, standard Fortran 2018 with zero dependencies, so it can serve as a real-world test case for compilers such as Flang and, where it compiles, LFortran, and compiler bugs found get reported upstream.
 - No raw C-library access in the default build. Interactive input on a native Windows console is not a target of the interactive wave, because it relies on a POSIX terminal and `stty`; Linux, macOS and WSL are the platforms.
 
 ## Build and run
