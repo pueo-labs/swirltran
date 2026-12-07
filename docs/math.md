@@ -1,0 +1,108 @@
+# The mathematics of swirltran
+
+Status: plan with checked numbers. Every kernel the [roadmap](../ROADMAP.md) implies is written down here with its equation, discrete operator, boundary conditions, stability and consistency analysis, test oracle and tolerance, and its fit for the compile-only GPU plan ([#14](https://github.com/pueo-labs/swirltran/issues/14)). All of it is hand-written standard Fortran 2018: no BLAS, no LAPACK, no FFT library, no borrowed kernels.
+
+| File | Content |
+|---|---|
+| [operators](math/operators.md) | grid, exact discrete operators, boundary conditions, the projection theorem, time splitting |
+| [pressure](math/pressure.md) | the Poisson problem: exact transform solve, own FFT, Jacobi, red-black SOR, multigrid, with measured rates and a recommendation |
+| [advection](math/advection.md) | semi-Lagrangian advection, its modified equation and von Neumann analysis, MacCormack and its limiter |
+| [diffusion and forcing](math/diffusion-and-forcing.md) | diffusion, vorticity confinement, buoyancy and stratification |
+| [convection](math/convection.md) | Boussinesq convection: onset from linear theory, exact budgets, Nusselt number |
+| [obstacles and vorticity](math/obstacles-and-vorticity.md) | the cylinder mask (Kármán street) and barotropic vorticity with the Arakawa Jacobian |
+| [weather and lattice Boltzmann](math/weather-and-lbm.md) | moisture and clouds (wave 5), D2Q9 lattice Boltzmann (wave 6) |
+| [display](math/display.md) | random source, colour pipeline and LUT, half-block packing, persistence |
+| [benchmark](math/benchmark.md) | MCUPS, the bytes-moved model, drift, determinism, coarray split, GPU fit |
+| [checks](math/checks/README.md) | the Fortran programs behind every number marked *checked*, with build lines and reference vectors |
+
+## Rules every kernel obeys
+
+- Only the language's own intrinsics (`sqrt`, `exp`, `log`, `sin`, `cos`, `matmul`, `sum`, `maxval`, bit functions). Options that substitute a library are off on every benchmark row: gfortran's `-fexternal-blas` ("generate calls to BLAS functions for some matrix operations like MATMUL", **source**: [gfortran manual](https://gcc.gnu.org/onlinedocs/gfortran/Code-Gen-Options.html)), and nvfortran's `use cutensorex`, which maps `matmul` to cuTENSOR (**source**: NVIDIA technical blog; the module is a source-level `use`, so it is simply never written).
+- Two real kinds, chosen once in one module: `real32` for the display run and `real64` for the reference. Every oracle runs in `real64`. Global diagnostics (energy, budgets, norms) accumulate in `real64` whichever kind the state uses.
+- Procedures called inside `do concurrent` are `pure`. Loops write each output once and never read an array they write in the same loop; every stencil kernel has a distinct output array.
+
+## Notation (defined once)
+
+| Symbol | Meaning |
+|---|---|
+| $`n_x,n_y`$; $`h`$ | cells in $`x`$ and $`y`$; cell width (square cells) |
+| $`(i,j)`$; $`x_i=(i-\tfrac12)h,\;y_j=(j-\tfrac12)h`$ | cell indices and cell-centre coordinates, $`1\le i\le n_x`$, $`1\le j\le n_y`$ |
+| $`p_{i,j},\,T_{i,j},\,q_{i,j},\,\zeta_{i,j}`$ | cell-centred scalars |
+| $`u_{i,j}`$ at $`(ih,\,y_j)`$; $`v_{i,j}`$ at $`(x_i,\,jh)`$ | face velocities (right face of cell $`i`$; top face of cell $`j`$); $`0\le i\le n_x`$, $`0\le j\le n_y`$ |
+| $`\Delta t`$; $`\mathbf u=(u,v)`$ | time step; velocity |
+| $`D,\;G,\;L=DG`$ | divergence, gradient, pressure Laplacian ([operators](math/operators.md)) |
+| $`\mathbf 1`$ | the constant field; $`\langle a,b\rangle=h^2\sum ab`$ over the cells (or over the interior faces) |
+| $`\lVert a\rVert_2,\;\lVert a\rVert_\infty`$ | discrete $`\ell^2`$ norm $`(\sum a^2)^{1/2}`$ and max norm; relative errors divide by the same norm of the reference |
+| $`\epsilon_{\rm m}`$ | machine epsilon of the kind: $`1.19\times10^{-7}`$ (`real32`), $`2.22\times10^{-16}`$ (`real64`) |
+| $`\nu,\kappa,\Pr=\nu/\kappa,\;\mathrm{Ra}`$ | viscosity, diffusivity, Prandtl and Rayleigh numbers |
+| $`d=D_c\Delta t/h^2`$ | diffusion number for diffusivity $`D_c`$ |
+| $`\alpha`$ | fractional part of the semi-Lagrangian displacement in cells |
+
+## Tags and tolerance classes
+
+- **checked**: reproduced numerically here by a program in [checks](math/checks/README.md) (gfortran 16.2, `-std=f2018`, one run unless stated; random right-hand sides, so digits vary slightly between runs); **source**: read in the cited primary source; **derived**: derived here, with the derivation shown; **to verify**: not yet confirmed.
+- Tolerance classes. **R**: round-off, a stated multiple of $`\epsilon_{\rm m}`$ times the natural scale. **D**: discretization, an observed convergence order within 0.25 of the formal order. **T**: a starting target measured once, then frozen at 1.5 times the measured value in the wave that ships the kernel; a T number is never a claim about physics.
+
+## Kernel order
+
+| # | Kernel | Wave | Issue | Needs |
+|---|---|---|---|---|
+| K1 | random source ([display](math/display.md)) | 1 | [#5](https://github.com/pueo-labs/swirltran/issues/5) (also [#12](https://github.com/pueo-labs/swirltran/issues/12) scene generator) | none |
+| K2 | OKLab colour pipeline and 256-entry LUT | 0, 1 | [#9](https://github.com/pueo-labs/swirltran/issues/9) | none |
+| K3 | half-block packing, persistence | 1 | [#5](https://github.com/pueo-labs/swirltran/issues/5) | K2 |
+| K4 | divergence, gradient, masks ([operators](math/operators.md)) | 2 | [#7](https://github.com/pueo-labs/swirltran/issues/7) | none |
+| K5 | semi-Lagrangian advection, MacCormack | 2 | [#7](https://github.com/pueo-labs/swirltran/issues/7) | K4 |
+| K6 | pressure: exact transform, red-black SOR, weighted Jacobi | 2 | [#7](https://github.com/pueo-labs/swirltran/issues/7) | K4 |
+| K7 | vorticity confinement | 2 | [#7](https://github.com/pueo-labs/swirltran/issues/7) | K4, K5 |
+| K8 | diffusion (explicit; implicit by transform) | 2 optional, 4 required | [#7](https://github.com/pueo-labs/swirltran/issues/7); wave 4 has no issue yet | K6 |
+| K9 | benchmark metrics, bytes model, drift | 3 | [#8](https://github.com/pueo-labs/swirltran/issues/8), [#14](https://github.com/pueo-labs/swirltran/issues/14) | all |
+| K6b | own FFT-DCT, multigrid | 3 (as benchmark variants) | [#7](https://github.com/pueo-labs/swirltran/issues/7), [#8](https://github.com/pueo-labs/swirltran/issues/8) | K6 |
+| K10 | Boussinesq buoyancy and temperature | 4 | [#12](https://github.com/pueo-labs/swirltran/issues/12) (`thermal`); no wave-4 issue yet | K5, K6, K8 |
+| K11 | moisture and clouds | 5 | none yet | K10 |
+| K12 | D2Q9 lattice Boltzmann | 6 | none yet | K9, K10 |
+| K13 | cylinder mask (Kármán) | 7 | [#12](https://github.com/pueo-labs/swirltran/issues/12) (`karman`) | K6b |
+| K14 | barotropic vorticity, Arakawa Jacobian | 7 | [#12](https://github.com/pueo-labs/swirltran/issues/12) (`cyclone`) | K6b |
+| K15 | coarray split | 7 (toolchain check earlier) | [#10](https://github.com/pueo-labs/swirltran/issues/10) | K5, K6 |
+
+## Decisions this plan makes
+
+1. **Pressure.** The exact transform solve is the display-size default and the oracle for every other solver. It exists in two forms: explicit loops with a fixed summation order (the reference, bitwise repeatable on one build) and intrinsic `matmul` (a benchmark variant). Its cosine matrices and eigenvalues are built in `real64` and rounded: in `real32` that cuts the post-projection divergence 47-fold (**checked**: $`7.1\times10^{-5}`$ to $`1.5\times10^{-6}`$ relative to $`u_{\max}/h`$). An own FFT-based solve arrives in wave 3 and wins from about $`256^2`$ cells (**checked**, unoptimized). Obstacles and large grids use geometric multigrid V(2,2) with red-black Gauss-Seidel (**checked**: factor about 0.08 per cycle, 3 cycles to $`10^{-4}`$), with tuned red-black SOR as its oracle. Plain Jacobi does not converge on a closed box and is only ever used damped. Details and numbers: [pressure](math/pressure.md).
+2. **Advection.** Bilinear semi-Lagrangian is the baseline; the default is MacCormack with the stencil clamp. Observed orders on solid-body rotation: 1 and 2 respectively, with numbers ([advection](math/advection.md)).
+3. **Time stepping is first order.** The Stam splitting is a Lie splitting, so full-step convergence tests must expect order 1; only kernels are tested for order 2.
+4. **Kármán street.** A feasibility rule decides whether the preset ships at display resolution: the effective numerical viscosity measured from the wave 2 Taylor-Green table must keep $`\mathrm{Re}_{\rm eff}\ge70`$ at the target $`\mathrm{Re}=100`$, i.e. be at most $`0.43`$ of the physical one. A derived bound says bilinear advection at 16 cells across the cylinder would fail it ([obstacles](math/obstacles-and-vorticity.md)).
+5. **Cyclone.** In the non-divergent barotropic equation the constant Coriolis parameter $`f_0`$ drops out; only $`\beta=\partial_y f`$ acts. The preset is a barotropic vortex on a $`\beta`$-plane (beta drift), and is described as that.
+6. **Random numbers.** xoshiro128\*\* held in 32-bit values inside `int64`, so no integer ever overflows; a stateless counter hash for per-cell noise inside `do concurrent`. Verified bit for bit against the authors' C reference ([display](math/display.md)).
+
+## Verification log
+
+What was computed (gfortran 16.2.0, `real64` unless noted; programs in [checks](math/checks/README.md)) and what it confirmed.
+
+| Item | Result | Where used |
+|---|---|---|
+| operator adjointness, spectrum, projector identities | $`10^{-15}`$ to $`10^{-14}`$ | [operators §7](math/operators.md#7-oracles-and-tolerances) |
+| exact solve, own FFT-DCT vs matmul-DCT | residual $`3`$ to $`5\times10^{-14}`$, agree to $`4\times10^{-14}`$ | [pressure §3](math/pressure.md) |
+| `real32` projection, three basis choices | $`7.1\times10^{-5}`$, $`1.5\times10^{-6}`$, $`2.4\times10^{-7}`$ (two passes) | [pressure §3](math/pressure.md) |
+| Jacobi, Gauss-Seidel, SOR, multigrid counts at $`128^2`$ and $`160\times96`$ | tables; SOR formula $`\omega`$ within $`0.005`$ of the scanned optimum; multigrid about $`0.08`$ per V(2,2) cycle | [pressure §4](math/pressure.md#4-iterative-solvers-analysed) |
+| semi-Lagrangian $`\lvert g\rvert`$, variance growth, uniform-shift conservation | formula equals measurement to the digits printed | [advection §3, §5](math/advection.md) |
+| rotation convergence, bilinear vs MacCormack | observed orders $`0.53\to0.80`$ and $`1.54\to1.98`$ | [advection §6](math/advection.md#6-observed-order-solid-body-rotation-of-a-gaussian) |
+| FTCS threshold | growth $`\lvert1-8d\rvert`$ at $`d=0.24,0.26`$ | [diffusion §1](math/diffusion-and-forcing.md) |
+| free-slip neutral curve and growth rates | $`657.5114`$ at $`a=2.22144`$ | [convection §1](math/convection.md) |
+| Arakawa Jacobian conservation and order | three invariants to $`10^{-17}`$; order $`1.99`$ | [obstacles §2](math/obstacles-and-vorticity.md) |
+| saturated-parcel lift, $`q_t`$ | $`0.058`$ K against the ODE; $`q_t`$ drift $`10^{-17}`$ | [weather §2](math/weather-and-lbm.md) |
+| D2Q9 equilibrium moments, viscosity | $`10^{-16}`$; $`\nu`$ within $`0.5`$ to $`0.9`$ percent of $`(\tau-\tfrac12)/3`$ at $`64^2`$ | [weather §6](math/weather-and-lbm.md) |
+| OKLab round trip, hand-written cube root | $`2.6\times10^{-7}`$; $`1.1\times10^{-16}`$ | [display §2](math/display.md) |
+| xoshiro128\*\* against the C reference | 16 of 16 lines identical; $`\chi^2=249.9`$ (255 dof) | [display §1](math/display.md) |
+
+Pitfalls the checks exposed: the slowest Jacobi mode is $`(k,l)=(1,0)`$ along the longer side, so $`\rho_J=\tfrac12(1+\cos\frac{\pi}{n_{\max}})`$ (using the $`(1,1)`$ mode mispredicts the SOR optimum); a uniform-shift bilinear gather conserves mass exactly, so the 45-degree total of $`1.343`$ quoted in an early version of the wave 2 issue cannot occur; the onset of convection is **not** shifted by semi-Lagrangian numerical diffusion, which scales with the velocity; the Strouhal law has two published two-term fits, and the Kármán acceptance has to be conditional on a measured $`\nu_{\rm eff}`$.
+
+## Open items (tagged *to verify* in the text)
+
+Williamson-Brown and $`\mathrm{Re}_c`$ primary papers; Harlow and Welch 1965; Young/Varga SOR theory and the Brandt and Briggs multigrid statements (measured here, not quoted); Bolton 1980 fit quality; Kessler constants; Guo forcing and the D2Q5 diffusivity; the free-slip $`\mathrm{Nu}-1\approx2\epsilon`$ slope; the beta-drift direction; the boundary-layer resolution criterion; whether `matmul` offloads without a library on each compiler.
+
+## References
+
+Read for this document (the files were downloaded and the cited statements located): Stam, "Stable Fluids", SIGGRAPH 1999; Bridson and Müller-Fischer, *Fluid Simulation*, SIGGRAPH 2007 course notes (§3 advection, §5.1 confinement); Selle, Fedkiw, Kim, Liu and Rossignac, "An unconditionally stable MacCormack method", J. Sci. Comput. 35 (2008), preprint; Arakawa, J. Comput. Phys. 1, 119-143 (1966); Ottosson, "A perceptual color space for image processing" (Oklab), 23 Dec 2020, matrices as updated 25 Jan 2021; CSS Color Module Level 4 (gamut mapping, JND); the xoshiro128\*\* 1.1 reference implementation by Blackman and Vigna (public domain).
+
+Bibliographic details confirmed by a catalogue or abstract only: Makhoul, "A fast cosine transform in one and two dimensions", IEEE Trans. ASSP 28(1), 27-34 (1980); Lynch, Rice and Thomas, Numer. Math. 6, 185-199 (1964); Hockney, J. ACM 12(1), 95-113 (1965); Williamson and Brown, J. Fluids Struct. 12 (1998); Scholarpedia, "Rayleigh-Bénard convection" (critical Rayleigh numbers); Malkus and Veronis, J. Fluid Mech. 4, 225 (1958); Shraiman and Siggia, Phys. Rev. A 42, 3650 (1990); Trávníček (2005) for the Strouhal law as quoted.
+
+Cited from memory (tagged *to verify* where used): Chandrasekhar 1961; Courant, Isaacson and Rees 1952; Young 1950; Brandt 1977; Briggs, Henson and McCormick, *A Multigrid Tutorial*; Bolton 1980; Kessler 1969; Guo, Zheng and Shi 2002; Ghia, Ghia and Shin 1982; Higham 1993; McCalpin (STREAM).

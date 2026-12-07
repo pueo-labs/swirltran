@@ -79,6 +79,7 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 
 - [ROADMAP.md](ROADMAP.md): waves of work, each with an exit criterion.
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
+- [docs/math.md](docs/math.md): the mathematics of every kernel, with derivations, stability analysis, test oracles and measured numbers; all hand-written standard Fortran, no libraries.
 - [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
 
 ## License
