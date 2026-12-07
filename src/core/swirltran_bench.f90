@@ -16,6 +16,7 @@ module swirltran_bench
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_reduce, only: bit_checksum_sp, bit_checksum_dp, pairwise_sum2d_dp
+  use swirltran_lbm, only: lbm_eq9_dp, lbm_eq5_dp, lbm_bench_step_sp, lbm_bench_step_dp
   implicit none
   private
 
@@ -23,7 +24,7 @@ module swirltran_bench
   public :: PREC_F32, PREC_F64
   public :: bench_row_t
   public :: variant_name, measure_triad_gbs
-  public :: run_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
+  public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
 
   integer, parameter :: VAR_LOOP       = 1
   integer, parameter :: VAR_ARRAY      = 2
@@ -178,6 +179,233 @@ contains
 
     deallocate(ref_p64, ref_p32_as64, got_p64)
   end subroutine run_bench_case
+
+  !> Run all 3 variants of the Wave 6 D2Q9 + D2Q5 thermal LBM kernel in f32 and f64.
+  !> Reports MLUPS in median_mcups, ns/cell, modeled 112/224 B/cell GB/s, %BW, and drift.
+  subroutine run_lbm_bench_case(nx, ny, steps, reps, triad_gbs, rows, st)
+    integer, intent(in) :: nx, ny, steps, reps
+    real(dp), intent(in) :: triad_gbs
+    type(bench_row_t), intent(out) :: rows(6)
+    type(status_t), intent(out) :: st
+    real(dp), allocatable :: ref_f64(:, :, :), ref_g64(:, :, :)
+    real(dp), allocatable :: ref_f32(:, :, :), ref_g32(:, :, :)
+    real(dp), allocatable :: got_f(:, :, :), got_g(:, :, :)
+    real(dp) :: nrm64, nrm32, diff64, diff32
+    integer :: vid, nrep, q
+
+    st = status_ok()
+    if (nx < 8 .or. ny < 8 .or. steps < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'run_lbm_bench_case: need nx,ny >= 8 and steps >= 1')
+      return
+    end if
+    nrep = max(5, reps)
+    allocate(ref_f64(nx, ny, 0:8), ref_g64(nx, ny, 0:4))
+    allocate(ref_f32(nx, ny, 0:8), ref_g32(nx, ny, 0:4))
+    allocate(got_f(nx, ny, 0:8), got_g(nx, ny, 0:4))
+
+    do vid = 1, NUM_VARIANTS
+      call time_lbm_f64(vid, nx, ny, steps, nrep, triad_gbs, rows(3 + vid), got_f, got_g)
+      if (vid == VAR_LOOP) then
+        ref_f64 = got_f; ref_g64 = got_g
+        nrm64 = 0.0_dp
+        do q = 0, 8; nrm64 = nrm64 + pairwise_sum2d_dp(ref_f64(:, :, q)**2); end do
+        do q = 0, 4; nrm64 = nrm64 + pairwise_sum2d_dp(ref_g64(:, :, q)**2); end do
+        nrm64 = max(sqrt(nrm64), 1.0e-30_dp)
+        rows(3 + vid)%rel_l2_vs_loop = 0.0_dp
+        rows(3 + vid)%rel_l2_vs_f64 = 0.0_dp
+        rows(3 + vid)%valid = .true.
+      else
+        diff64 = 0.0_dp
+        do q = 0, 8; diff64 = diff64 + pairwise_sum2d_dp((got_f(:, :, q) - ref_f64(:, :, q))**2); end do
+        do q = 0, 4; diff64 = diff64 + pairwise_sum2d_dp((got_g(:, :, q) - ref_g64(:, :, q))**2); end do
+        rows(3 + vid)%rel_l2_vs_loop = sqrt(diff64) / nrm64
+        rows(3 + vid)%rel_l2_vs_f64 = rows(3 + vid)%rel_l2_vs_loop
+        rows(3 + vid)%valid = (rows(3 + vid)%rel_l2_vs_loop <= 1.0e-12_dp)
+      end if
+    end do
+
+    do vid = 1, NUM_VARIANTS
+      call time_lbm_f32(vid, nx, ny, steps, nrep, triad_gbs, rows(vid), got_f, got_g)
+      diff64 = 0.0_dp
+      do q = 0, 8; diff64 = diff64 + pairwise_sum2d_dp((got_f(:, :, q) - ref_f64(:, :, q))**2); end do
+      do q = 0, 4; diff64 = diff64 + pairwise_sum2d_dp((got_g(:, :, q) - ref_g64(:, :, q))**2); end do
+      rows(vid)%rel_l2_vs_f64 = sqrt(diff64) / nrm64
+      if (vid == VAR_LOOP) then
+        ref_f32 = got_f; ref_g32 = got_g
+        nrm32 = 0.0_dp
+        do q = 0, 8; nrm32 = nrm32 + pairwise_sum2d_dp(ref_f32(:, :, q)**2); end do
+        do q = 0, 4; nrm32 = nrm32 + pairwise_sum2d_dp(ref_g32(:, :, q)**2); end do
+        nrm32 = max(sqrt(nrm32), 1.0e-30_dp)
+        rows(vid)%rel_l2_vs_loop = 0.0_dp
+        rows(vid)%valid = (rows(vid)%rel_l2_vs_f64 <= 1.0e-3_dp)
+      else
+        diff32 = 0.0_dp
+        do q = 0, 8; diff32 = diff32 + pairwise_sum2d_dp((got_f(:, :, q) - ref_f32(:, :, q))**2); end do
+        do q = 0, 4; diff32 = diff32 + pairwise_sum2d_dp((got_g(:, :, q) - ref_g32(:, :, q))**2); end do
+        rows(vid)%rel_l2_vs_loop = sqrt(diff32) / nrm32
+        rows(vid)%valid = (rows(vid)%rel_l2_vs_loop <= 1.0e-5_dp .and. &
+             rows(vid)%rel_l2_vs_f64 <= 1.0e-3_dp)
+      end if
+    end do
+
+    deallocate(ref_f64, ref_g64, ref_f32, ref_g32, got_f, got_g)
+  end subroutine run_lbm_bench_case
+
+  subroutine init_lbm_bench_dp(f, g, nx, ny)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(out) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
+    integer :: i, j
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, feq(0:8), geq(0:4)
+
+    kx = 2.0_dp * PI_DP / real(nx, dp)
+    ky = 2.0_dp * PI_DP / real(ny, dp)
+    do j = 1, ny
+      y = (real(j, dp) - 0.5_dp) * ky
+      do i = 1, nx
+        x = (real(i, dp) - 0.5_dp) * kx
+        ux0 = -0.04_dp * cos(x) * sin(y)
+        uy0 =  0.04_dp * sin(x) * cos(y)
+        rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
+        t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
+        call lbm_eq9_dp(rho0, ux0, uy0, feq)
+        call lbm_eq5_dp(t0, ux0, uy0, geq)
+        f(i, j, 0:8) = feq
+        g(i, j, 0:4) = geq
+      end do
+    end do
+  end subroutine init_lbm_bench_dp
+
+  subroutine time_lbm_f32(vid, nx, ny, steps, nrep, triad_gbs, row, f_out64, g_out64)
+    integer, intent(in) :: vid, nx, ny, steps, nrep
+    real(dp), intent(in) :: triad_gbs
+    type(bench_row_t), intent(out) :: row
+    real(dp), intent(out) :: f_out64(nx, ny, 0:8), g_out64(nx, ny, 0:4)
+    real(dp), allocatable :: f0_dp(:, :, :), g0_dp(:, :, :)
+    real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
+    real(dp), allocatable :: times(:)
+    real(sp) :: itf, itt, ga
+    integer(i64) :: c0, c1, crate
+    integer :: r, s
+    real(dp) :: cells_total
+
+    allocate(f0_dp(nx, ny, 0:8), g0_dp(nx, ny, 0:4))
+    allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
+    allocate(times(nrep))
+    call init_lbm_bench_dp(f0_dp, g0_dp, nx, ny)
+    itf = 1.0_sp / 0.75_sp
+    itt = 1.0_sp / 0.80_sp
+    ga  = 1.0e-4_sp
+
+    ! Warm-up (excluded from timing).
+    f = real(f0_dp, sp); g = real(g0_dp, sp)
+    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+
+    call system_clock(count_rate=crate)
+    do r = 1, nrep
+      f = real(f0_dp, sp); g = real(g0_dp, sp)
+      call system_clock(c0)
+      do s = 1, steps
+        if (mod(s, 2) == 1) then
+          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+        else
+          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
+        end if
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    if (mod(steps, 2) == 1) then
+      f_out64 = real(fn, dp); g_out64 = real(gn, dp)
+      row%checksum = bit_checksum_sp(fn(:, :, 0))
+    else
+      f_out64 = real(f, dp); g_out64 = real(g, dp)
+      row%checksum = bit_checksum_sp(f(:, :, 0))
+    end if
+
+    call sort_dp(times, nrep)
+    cells_total = real(nx, dp) * real(ny, dp) * real(steps, dp)
+    row%variant = variant_name(vid)
+    row%solver = 'lbm_d2q9_d2q5'
+    row%prec_bits = PREC_F32
+    row%nx = nx; row%ny = ny; row%steps = steps; row%n_sor = 0; row%reps = nrep
+    row%modeled_b_cell = 112
+    row%median_s = times((nrep + 1) / 2)
+    row%min_s = times(1); row%max_s = times(nrep)
+    row%median_mcups = (cells_total * 1.0e-6_dp) / row%median_s
+    row%min_mcups = (cells_total * 1.0e-6_dp) / row%max_s
+    row%max_mcups = (cells_total * 1.0e-6_dp) / row%min_s
+    row%ns_per_cell = (row%median_s * 1.0e9_dp) / cells_total
+    row%est_gbs = (real(row%modeled_b_cell, dp) * cells_total * 1.0e-9_dp) / row%median_s
+    row%triad_gbs = triad_gbs
+    row%bw_frac = row%est_gbs / max(triad_gbs, 1.0e-9_dp)
+    deallocate(f0_dp, g0_dp, f, fn, g, gn, times)
+  end subroutine time_lbm_f32
+
+  subroutine time_lbm_f64(vid, nx, ny, steps, nrep, triad_gbs, row, f_out64, g_out64)
+    integer, intent(in) :: vid, nx, ny, steps, nrep
+    real(dp), intent(in) :: triad_gbs
+    type(bench_row_t), intent(out) :: row
+    real(dp), intent(out) :: f_out64(nx, ny, 0:8), g_out64(nx, ny, 0:4)
+    real(dp), allocatable :: f0_dp(:, :, :), g0_dp(:, :, :)
+    real(dp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: itf, itt, ga, cells_total
+    integer(i64) :: c0, c1, crate
+    integer :: r, s
+
+    allocate(f0_dp(nx, ny, 0:8), g0_dp(nx, ny, 0:4))
+    allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
+    allocate(times(nrep))
+    call init_lbm_bench_dp(f0_dp, g0_dp, nx, ny)
+    itf = 1.0_dp / 0.75_dp
+    itt = 1.0_dp / 0.80_dp
+    ga  = 1.0e-4_dp
+
+    f = f0_dp; g = g0_dp
+    call lbm_bench_step_dp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+
+    call system_clock(count_rate=crate)
+    do r = 1, nrep
+      f = f0_dp; g = g0_dp
+      call system_clock(c0)
+      do s = 1, steps
+        if (mod(s, 2) == 1) then
+          call lbm_bench_step_dp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+        else
+          call lbm_bench_step_dp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
+        end if
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    if (mod(steps, 2) == 1) then
+      f_out64 = fn; g_out64 = gn
+      row%checksum = bit_checksum_dp(fn(:, :, 0))
+    else
+      f_out64 = f; g_out64 = g
+      row%checksum = bit_checksum_dp(f(:, :, 0))
+    end if
+
+    call sort_dp(times, nrep)
+    cells_total = real(nx, dp) * real(ny, dp) * real(steps, dp)
+    row%variant = variant_name(vid)
+    row%solver = 'lbm_d2q9_d2q5'
+    row%prec_bits = PREC_F64
+    row%nx = nx; row%ny = ny; row%steps = steps; row%n_sor = 0; row%reps = nrep
+    row%modeled_b_cell = 224
+    row%median_s = times((nrep + 1) / 2)
+    row%min_s = times(1); row%max_s = times(nrep)
+    row%median_mcups = (cells_total * 1.0e-6_dp) / row%median_s
+    row%min_mcups = (cells_total * 1.0e-6_dp) / row%max_s
+    row%max_mcups = (cells_total * 1.0e-6_dp) / row%min_s
+    row%ns_per_cell = (row%median_s * 1.0e9_dp) / cells_total
+    row%est_gbs = (real(row%modeled_b_cell, dp) * cells_total * 1.0e-9_dp) / row%median_s
+    row%triad_gbs = triad_gbs
+    row%bw_frac = row%est_gbs / max(triad_gbs, 1.0e-9_dp)
+    deallocate(f0_dp, g0_dp, f, fn, g, gn, times)
+  end subroutine time_lbm_f64
 
   !> Time one real32 variant (warm-up + nrep timed repetitions, 64-bit system_clock).
   subroutine time_variant_f32(vid, nx, ny, steps, n_sor, nrep, triad_gbs, row, p_final64)

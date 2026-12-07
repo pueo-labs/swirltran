@@ -14,7 +14,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, FFT-DCT & MG, coarray & GPU checks) (done) | #8, #10, #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction, exact discrete `Ra_c^h` onset, `--preset thermal`) (done) | #12 (`thermal`), #26 | Linux / Windows |
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) (done) | - | Linux / Windows |
-| 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann | - | Linux / Windows |
+| 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann (done) | - | Linux / Windows |
 | 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release | #10, #12, #13 | Linux / macOS |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
@@ -76,12 +76,12 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
 - Moist cumulus solver (`src/core/swirltran_moist.f90`, Kernel K11): Bolton (1980) saturation vapour pressure `e_s(T)`, branch-free 4-step exact-derivative Newton saturation adjustment conserving `q_t` and `theta_l`, moist Boussinesq buoyancy with virtual-temperature and liquid-loading terms, resolution-independent physical-depth surface heating and evaporation, optional Kessler warm rain autoconversion and fallout, diurnal heating/entrainment cycle, optical-depth cloud + thermal display mapping (`--demo clouds`), and `docs/media/swirltran-clouds.png` showcase capture.
 - Verified in `test/check_moist.f90`: lifted saturated parcel 900 to 500 hPa (`4000 x 10 Pa` steps) gives `T_adj = 265.877 K` vs RK4 ODE `265.819 K` (`max|dT| = 0.0576 K <= 0.1 K`, `q_t` drift `7.81e-17`); single-cell condensation and evaporation conserve `q_t` to `<= 1e-15` and `theta_l` to `<= 1e-11` with `|q_v - q_s| <= 1e-12`; closed-domain `48x32` water budget over 120 s shows relative drift `-4.39e-6` (`-1.32e-4` or `-0.013%` per simulated hour, `div_sf = 7.33e-7`); 600 s diurnal cycle forms real cumulus (`peak_qc = 1.21 g/kg`, `peak_cf = 5.0%`) and clears cleanly (`end_cf = 0.0%`, `cw_ratio = 0.00`).
 
-## Wave 6: second solver
+## Wave 6: second solver (done)
 
-- A lattice Boltzmann (D2Q9) solver, with a temperature distribution for convection, behind the same render and benchmark interface.
-- Throughput in million lattice updates per second, across the same variants and grid sizes.
-
-**Exit:** the benchmark table covers both solvers and every variant; the two solvers agree on convection onset within a stated tolerance; the research notes record which solver is the default and why.
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile strict` + `--profile debug` + `--profile release`):
+- Pull-fused SoA D2Q9 BGK + D2Q5 thermal Lattice Boltzmann solver (`src/core/swirltran_lbm.f90`, Kernel K12) with Guo (2002) body forcing, halfway bounce-back channel/obstacle boundaries, exact mass-conserving free-slip specular walls, and Dirichlet anti-bounce-back temperature plates, exposed via `--demo lbm` and `--bench-sweep --solver both`.
+- Verified in `test/check_lbm.f90`: equilibrium moments exact to `<= 1e-14`; periodic mass and momentum conserved to `<= 1e-12`; Taylor-Green viscosity matches `(tau - 0.5)/3` within `0.06-0.09%` across `tau = 0.55, 0.80, 1.20` with error shrinking under refinement; Poiseuille parabolic profile matches to `0.37%` L2 error; Rayleigh-Benard onset on `40x24` (`Ra_LBM = 679.77`) matches exact discrete MAC onset (`Ra_MAC = 681.48`) within **`0.25%`**.
+- Measured MAC vs LBM throughput recorded in [docs/benchmarks.md](docs/benchmarks.md) (`116.4 MLUPS` LBM `whole_array` `f32` in cache at `256x256`; `45.5 MLUPS` `do_concurrent` `f64` at `512x512`; 36/36 valid JSONL rows), and default-solver decision (MAC default, LBM second solver) recorded in [docs/research.md](docs/research.md).
 
 ## Wave 7: coarrays, interaction, scenarios
 
