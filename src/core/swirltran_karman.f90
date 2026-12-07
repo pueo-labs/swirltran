@@ -16,7 +16,7 @@ module swirltran_karman
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: bit_checksum_sp
   use swirltran_grid, only: BC_WALL, mac_grid_t, grid_init, grid_destroy, grid_zero, &
-       compute_divergence, subtract_pressure_grad, scale_free_divergence, max_velocity
+       compute_divergence, scale_free_divergence, max_velocity
   use swirltran_pressure, only: PRES_MG_V22, PRES_RB_SOR, pressure_solver_t, &
        pressure_init, pressure_destroy, pressure_solve
   use swirltran_advect, only: ADV_MACCORMACK, advect_scalar, advect_velocity
@@ -178,25 +178,36 @@ contains
     end do
   end subroutine apply_karman_bc
 
-  !> Enforce exact zero normal velocity on solid obstacle faces without altering
-  !> the projected outflow column u(nx, :).
-  pure subroutine zero_solid_faces(u, v, mask, nx, ny)
+  !> Subtract dt * G p on interior fluid faces only, preserving inflow u(0, :)
+  !> and mass-balanced outflow u(nx, :) while keeping solid faces exactly zero.
+  pure subroutine subtract_karman_pressure_grad(u, v, p, mask, nx, ny, h, dt)
     integer, intent(in) :: nx, ny
     real(sp), intent(inout) :: u(0:nx, 1:ny), v(1:nx, 0:ny)
+    real(sp), intent(in) :: p(1:nx, 1:ny), h, dt
     integer, intent(in) :: mask(1:nx, 1:ny)
+    real(sp) :: scale
     integer :: i, j
 
-    do j = 1, ny
-      do i = 1, nx - 1
-        if (mask(i, j) == 0 .or. mask(i + 1, j) == 0) u(i, j) = 0.0_sp
-      end do
+    scale = dt / h
+    do concurrent (j = 1:ny, i = 1:nx - 1)
+      if (mask(i, j) == 1 .and. mask(i + 1, j) == 1) then
+        u(i, j) = u(i, j) - scale * (p(i + 1, j) - p(i, j))
+      else
+        u(i, j) = 0.0_sp
+      end if
     end do
-    do j = 1, ny - 1
-      do i = 1, nx
-        if (mask(i, j) == 0 .or. mask(i, j + 1) == 0) v(i, j) = 0.0_sp
-      end do
+    do concurrent (j = 1:ny - 1, i = 1:nx)
+      if (mask(i, j) == 1 .and. mask(i, j + 1) == 1) then
+        v(i, j) = v(i, j) - scale * (p(i, j + 1) - p(i, j))
+      else
+        v(i, j) = 0.0_sp
+      end if
     end do
-  end subroutine zero_solid_faces
+    do i = 1, nx
+      v(i, 0) = 0.0_sp
+      v(i, ny) = 0.0_sp
+    end do
+  end subroutine subtract_karman_pressure_grad
 
   !> Auto-substepped FTCS velocity diffusion with exact no-slip ghost reflection
   !> across cylinder solid cells and free-slip on top/bottom channel walls.
@@ -311,9 +322,8 @@ contains
     umax = max_velocity(sim%grid%u, sim%grid%v, nx, ny)
     res_tol = 1.0e-5_dp * max(umax, 1.0e-9_dp) / (real(dt, dp) * real(h, dp))
     call pressure_solve(sim%pres, sim%grid%div, sim%grid%mask, sim%grid%p, res_tol)
-    call subtract_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
-         nx, ny, h, dt, BC_WALL)
-    call zero_solid_faces(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny)
+    call subtract_karman_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
+         nx, ny, h, dt)
     sim%last_div_sf = scale_free_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny)
 
     ! 4. Passive wake tracer ribbon injected upstream of cylinder for display.
