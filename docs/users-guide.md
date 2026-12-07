@@ -17,11 +17,11 @@ dependencies, zero network access, and zero telemetry.
 | `--art` | Full-bleed 6-act CRT phosphor exhibition | Cycles real `smoke` (amber), `thermal`, `clouds` (ice), `karman`, `cyclone` (anomaly), and `smoke` (P1 green) with smooth phosphor fade transitions and default `220 ms` afterglow |
 | `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
-| `--replay DIR` | Offline playback of versioned v1 scene packs | Validates `SWRLPK01` header, endianness, size, finiteness, and payload bit checksum; zero network |
+| `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 18 test suites run in CI under default flags, strict Fortran 2018
+All 19 test suites run in CI under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -39,6 +39,7 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
 | `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)` |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
+| `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
 | `check_modes` | `--scale` visual/bench presets, `auto` clamping, 6-act `--art` playlist & fade | All 4 scale presets, 6 exhibit acts, and fade envelope verified |
 | `check_hygiene` & `check_security` | Language rule & `src/core/` seam scan, `stty -g` & path allowlists, HUD sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
@@ -61,10 +62,15 @@ COLORTERM=truecolor fpm run --profile release -- --demo smoke --interactive --re
 # Deterministically replay a recorded session (identical checksum even headlessly)
 fpm run --profile release -- --demo smoke --headless --replay-input session.log
 
-# Generate and replay the offline Puget Sound Convergence Zone showcase (zero network)
+# Generate and replay the built-in synthetic schematic demo (zero network, no archived data)
 mkdir -p data/puget_sound_pscz
 fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
-COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8 --hud
+COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8
+
+# Or reproduce and query one verified archived Seattle KATX radar + terrain frame (docs/puget-sound-recipe.md)
+python3 tools/build_seattle_pscz_pack.py --out data/seattle_katx_20250421
+COLORTERM=truecolor fpm run --profile release -- --replay data/seattle_katx_20250421 --theme ice --interactive
+fpm run --profile release -- --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
 
 # Run the full MAC + LBM multi-variant benchmark sweep
 fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
