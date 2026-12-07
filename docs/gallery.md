@@ -1,0 +1,35 @@
+# Visual Gallery and Phosphor Themes
+
+Every image below is captured directly from `swirltran`'s pure Fortran 2018
+solvers and written by `swirltran`'s zero-dependency Fortran PNG encoder
+(`fpm run --profile release -- --capture-readme`).
+
+## Solver and Preset Captures
+
+| Amber phosphor smoke (`--demo smoke --theme amber`) | Green phosphor smoke (`--demo smoke --theme green`) |
+|---|---|
+| ![swirltran amber phosphor smoke](media/swirltran-amber.png) | ![swirltran green phosphor smoke](media/swirltran-green.png) |
+
+| Rayleigh-Benard thermal plumes (`--preset thermal`) | Moist cumulus cloud towers (`--demo clouds --theme ice`) |
+|---|---|
+| ![swirltran thermal convection plumes](media/swirltran-thermal.png) | ![swirltran moist cumulus clouds](media/swirltran-clouds.png) |
+
+| von Karman vortex street (`--preset karman`) | Barotropic beta-plane vorticity (`--preset cyclone`) |
+|---|---|
+| ![swirltran von Karman vortex street](media/swirltran-karman.png) | ![swirltran beta-plane cyclone vorticity](media/swirltran-cyclone.png) |
+
+## Perceptual OKLab Phosphor Palettes
+
+![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)
+
+Top to bottom:
+1. `amber` (P3 warm amber phosphor, default)
+2. `green` (P1 classic green phosphor)
+3. `p31` (brighter high-contrast green data-display phosphor)
+4. `p39` (long-persistence green phosphor)
+5. `thermal` (sequential cool-to-warm luminance ramp)
+6. `ice` (cloud/condensate cyan-white optical-depth ramp)
+7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`)
+
+Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
+terminal with `fpm run -- --palette-test`.

@@ -1,0 +1,68 @@
+# swirltran Users' Guide
+
+`swirltran` is a 100% standard Fortran 2018 fluid and weather simulation,
+terminal renderer, and multi-variant Fortran benchmark with zero external
+dependencies, zero network access, and zero telemetry.
+
+## 1. What swirltran Computes
+
+| Command / Preset | Equations | Numerical Method |
+|---|---|---|
+| `--demo smoke` | 2D incompressible Navier-Stokes + passive dye | Staggered MAC grid, RK2 clamped MacCormack advection, FTCS diffusion, exact DCT / FFT-DCT / MG V(2,2) / RB-SOR projection |
+| `--preset thermal` | 2D Boussinesq Rayleigh-Benard convection (+ optional upper inversion cap) | Perturbation `theta = T - (1 - z)` on MAC grid, Dirichlet plates, free-slip insulating side walls, configurable `--ra` and `--pr` |
+| `--demo clouds` | 2D moist Boussinesq cumulus convection | Bolton (1980) `e_s(T)`, 4-step exact-derivative Newton saturation adjustment, virtual-temperature + liquid-loading buoyancy, Kessler warm rain, diurnal cycle |
+| `--demo lbm` | Weakly compressible 2D Navier-Stokes + thermal advection-diffusion | Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal Lattice Boltzmann with Guo (2002) body forcing |
+| `--preset karman` | 2D incompressible flow past a circular cylinder | No-slip masked cylinder on MAC grid (`D_eff = 2h*sqrt(N_s/pi)`), clamped MacCormack, masked geometric multigrid V(2,2) |
+| `--preset cyclone` | 2D barotropic vorticity on a doubly periodic beta-plane | Arakawa (1966) 2nd-order energy/enstrophy-conserving Jacobian, exact periodic spectral Poisson solve, classical RK4 |
+| `--replay DIR` | Offline playback of versioned v1 scene packs | Validates `SWRLPK01` header, endianness, size, finiteness, and payload bit checksum; zero network |
+
+## 2. How Each Kernel Was Verified (Measured CI Errors)
+
+All 17 test suites run in CI under default flags, strict Fortran 2018
+(`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
+traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
+
+| Suite | Physical / Numerical Oracle | Measured CI Result |
+|---|---|---|
+| `check_palette` | OKLab perceptual uniformity + xterm-256 + NaN guard | `max_jnd = 0.0049 <= 0.02`, 7 themes exact |
+| `check_rng` | xoshiro128** 16 reference vectors + 64-bit seed fold + chi2 | `chi2 = 249.91`, 16/16 reference vectors |
+| `check_renderer` | Virtual canvas diff + zero-ESC plain mode + steady byte budget | 160x96 steady mean `49,772 B/frame` (`K=4, s=3`) |
+| `check_operators` | Exact MAC `D`/`G` adjointness + DCT/FFT/MG/SOR projection | 160x96 `div_sf = 8.24e-7 <= 1e-5` |
+| `check_smoke` | 64x64 rotation + Taylor-Green numerical viscosity + determinism | MacCormack `relL2 = 0.0998`, `nu_num = 8.35e-4`, bit-exact |
+| `check_bench` | 3-variant parity + triad BW + JSONL parsing | `dc_vs_loop(f64) = 0.00`, `f32_vs_f64 = 3.5e-5`, 36/36 JSONL valid |
+| `check_convection` | Conduction `Nu=1`, exact discrete MAC `Ra_c^h`, Shraiman-Siggia triad | Bisected onset within `0.24%` of `Ra_c^h`; triad within `3.1%` |
+| `check_moist` | Saturated parcel 900 to 500 hPa vs RK4 ODE + closed water budget + diurnal cycle | `max|dT| = 0.058 K`, `q_t` drift `7.8e-17`, `-0.013%/sim-hr`, diurnal clouds form & clear |
+| `check_lbm` | D2Q9/D2Q5 moments, Taylor-Green `nu`, Poiseuille, RB onset vs MAC | `nu` within `0.09%`, Poiseuille `0.37%`, LBM vs MAC onset within `0.25%` |
+| `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
+| `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)` |
+| `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
+| `check_hygiene` & `check_security` | Language rule (`src/` scan), `stty -g` & path allowlists, HUD sanitization | 44 files clean; zero C/OpenMP/network in default build |
+
+## 3. Running Scenarios, Replay, and Interactive Controls
+
+```sh
+# Load a versioned Fortran namelist preset
+COLORTERM=truecolor fpm run --profile release -- --scenario scenarios/karman.nml --hud
+
+# Run live interactive smoke in a POSIX terminal (p pause, . step, t theme, + burst, q quit)
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --interactive --record-input session.log --hud
+
+# Deterministically replay a recorded session (identical checksum even headlessly)
+fpm run --profile release -- --demo smoke --headless --replay-input session.log
+
+# Generate and replay the offline Puget Sound Convergence Zone showcase (zero network)
+mkdir -p data/puget_sound_pscz
+fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
+COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8 --hud
+
+# Run the full MAC + LBM multi-variant benchmark sweep
+fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
+```
+
+## 4. Expected Use and Unsupported Regimes
+
+- **Expected use:** interactive terminal fluid visualization, educational demonstrations of canonical fluid/atmospheric instabilities, offline replay of local scene packs, and reproducible Fortran 2018 compiler/vectorization/coarray benchmarking.
+- **Not a forecast or engineering CFD tool:** no output from `swirltran` is certified for weather forecasting, aviation, marine, structural, or safety decisions.
+- **LBM BGK regime limits:** single-relaxation-time BGK becomes inaccurate or unstable as `tau -> 0.5` (enforced floor `tau > 0.502`) and incurs `O(Ma^2)` compressibility error above `u ~ 0.1` (`Ma ~ 0.17`). Use the default MAC solver for high-Rayleigh convection or moist clouds.
+- **Barotropic vorticity (`--preset cyclone`):** evolves 2D non-divergent flow on a periodic beta-plane (`f = f_0 + beta*y`), reproducing Rossby waves and cyclonic northwestward beta-drift; it does not model surface friction convergence, eyewall thermodynamics, or 3D tropical cyclones.
+- **Interactive terminal limits:** live single-key polling (`--interactive`) relies on POSIX `stty -g` and `/dev/tty` (Linux, macOS, WSL2). On native Windows consoles, use finite demos, `--headless`, `--scenario`, `--replay-input`, and `--bench`.
