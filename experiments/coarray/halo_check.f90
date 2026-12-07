@@ -57,6 +57,7 @@ program coarray_halo_check
   sync all
   call system_clock(c0)
   do k = 1, N_EXCH
+    u(1, 1) = u(1, 1) + 1.0e-12_real64
     u(:, 0) = u(:, NY_LOC)[south]
     u(:, NY_LOC + 1) = u(:, 1)[north]
     sync all
@@ -71,7 +72,7 @@ program coarray_halo_check
   if (me == 1) then
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0)') &
          'coarray_halo_check: images=', nimg, ' slab=', NX, 'x', NY_LOC, ' exch=', N_EXCH
-    write(output_unit, '(a,f8.3,a,f9.2,a)') &
+    write(output_unit, '(a,f8.3,a,es10.3,a)') &
          'per_image_latency=', us_per_exch, ' us/exch   halo_bw=', mb_per_s, ' MB/s'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()

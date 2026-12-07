@@ -11,7 +11,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 0 | Skeleton, initial ANSI palette, CI (done) | - | Linux / Windows |
 | 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike (core landed; multi-compiler / 3-terminal table ongoing) | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
 | 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core (done) | #7, #12 (core) | Linux / Windows (headless core) |
-| 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, GPU offload) | #8, #10 (early check), #14 | Linux (multi-compiler / GPU) |
+| 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, FFT-DCT & MG, coarray & GPU checks) (done) | #8, #10, #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction/onset control, then `--preset thermal`) | #12 (`thermal`) | Linux / Windows |
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) | - | Linux / Windows |
 | 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann | - | Linux / Windows |
@@ -52,24 +52,15 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
 - 1957-heritage 80-column plain-text run summary (`src/core/swirltran_summary.f90`) and hardened version 1 offline scene-pack I/O + pure-Fortran synthetic scene generators (`src/core/swirltran_scene.f90`, `src/core/swirltran_scene_gen.f90`).
 - Measured CI results: 160x96 projection `div_sf = 1.41e-6` (`<= 1e-5`); 64x64 rotation MacCormack `relL2 = 9.98e-2` / `peak = 0.9419` vs bilinear `3.76e-1` / `0.5325`; 64x64 Taylor-Green `nu_num = 8.35e-4` (MacCormack) vs `2.90e-3` (bilinear); 160x96 `-O3` headless MAC smoke `4.187 ms/step` (239 FPS), `div_sf = 4.50e-6`, deterministic checksum `0xEDDA0F33`; real MAC smoke captures embedded in [README.md](README.md).
 
-## Wave 3: benchmark harness
+## Wave 3: benchmark harness (done)
 
-Issue: #8.
+Issues: #8 (benchmark harness), #10 (early coarray toolchain check), #14 (GPU offload spike). Full measured tables in [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), and [docs/gpu-results.md](docs/gpu-results.md).
 
-- A headless `--bench` mode with no rendering. A default one-command run (starting suggestion: 500 steps on a 512x512 grid) prints MCUPS and an estimated GB/s for each variant that exists; a documented second command produces the full grid-sweep table.
-- Equivalence rule (#8): hold equations, boundaries, precision, pressure solver, and residual target constant within every variant comparison; label solver changes separately and distinguish stage/sweep from full-step metrics.
-- Variants of the same solver: explicit loops (baseline), whole-array statements, and `do concurrent` with Fortran 2018 locality specifiers.
-- A grid-size sweep large enough to leave the cache-resident regime (using red-black SOR, geometric multigrid V(2,2), and own FFT-DCT on power-of-two grids, keeping matmul-DCT as the small-grid reference), reporting MCUPS, nanoseconds per cell update, modeled bytes/cell `B`, and fraction of measured memory bandwidth from an own Fortran triad kernel.
-- Warm-up runs, repeated timed runs (at least 5), median and order-statistic range with stated coverage, `system_clock` with 64-bit counts.
-- Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count, commit hash) and correctness receipt before timing counts: exact bit checksum for same-build deterministic replay and frozen `real64` error norms for cross-variant or cross-toolchain rounding. A mismatch invalidates the timing.
-- Raw results written as JSON lines.
-- A rule for hand-tuned variants: one with manual blocking or unrolling is kept only if it beats the plain whole-array version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported.
-- Independent concurrency evidence: for each variant and flag set, record compiler optimization reports (on gfortran, `-fopt-info-vec` and `-fopt-info-loop`) and runtime thread/device confirmation, marking a serial fallback whenever the compiler did not vectorize or parallelize the hot loops. Never enable `-fexternal-blas`, `-fexternal-blas64`, or `cutensorex`.
-- GPU rows in the same `--bench` table (issue #14): the `do concurrent` variant, same source, offloaded with compile-only flags. Each GPU row reports MCUPS and short-horizon drift against the CPU `do concurrent` reference on the same grid and step count. The default `fpm build` stays on the CPU. gfortran has no `do concurrent` GPU offload, and no Fortran compiler in this plan targets an Apple GPU; those paths are recorded as unsupported rather than stretched to fit.
-- Early coarray toolchain check (#10) runs here or alongside wave 3 so halo latency/bandwidth and `libcaf_shmem` availability are known well before wave 7.
-- A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is allowed under the language rule (for example flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`). Those rows belong in the published tables. The default build does not use the flag.
-
-**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row; each published row records vectorization, parallelization, or a serial fallback; GPU rows, where a compiler can offload, include MCUPS and the drift against the CPU reference.
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, Linux x86_64):
+- Fast pressure solvers (`src/core/swirltran_pressure.f90`, Kernel K6b): own pure-Fortran radix-2 FFT + Makhoul DCT-II/IDCT-II (`PRES_FFT_DCT`) and geometric multigrid V(2,2) with red-black Gauss-Seidel and obstacle-mask support (`PRES_MG_V22`), verified against exact DCT and masked obstacles in `test/check_operators.f90`.
+- Headless `--bench` and `--bench-sweep` harness (`src/core/swirltran_bench.f90`, `test/check_bench.f90`): times `explicit_loop`, `whole_array`, and `do_concurrent` (Fortran 2018 `local(...)` specifiers) in both `real32` and `real64` with 64-bit `system_clock`, warm-up + 5 reps (median + `[min..max]`), own `real64` triad bandwidth ceiling (`44.25 GB/s`), correctness receipts (`dc_vs_loop(f64) = 0.00E+00`, `f32_vs_f64 = 3.50E-05` at `512x512`), JSONL output (`--jsonl`, verified with `json.loads`), and `-fopt-info-vec` / `-fopt-info-loop` serial-fallback audit (`77.7 MCUPS` `f32` / `46.5 MCUPS` `f64` at `512x512`).
+- Early coarray toolchain check (`experiments/coarray/halo_check.f90`, `#10`): confirmed `gcc:latest` ships native `libcaf_shmem`; passed bit-exact 2-image (`10.43 us/exch`, `785.74 MB/s`) and 4-image (`25.55 us/exch`, `320.59 MB/s`) periodic halo exchanges.
+- GPU offload spike (`experiments/gpu/dc_offload_spike.f90`, `#14`): verified zero-directive `do concurrent` CPU reference (`89.23 MCUPS`, `0.000E+00` drift); documented gfortran and Apple GPU as unsupported and NVIDIA/AMD/Intel as not tested on CPU-only CI.
 
 ## Wave 4: dry convection
 
