@@ -48,7 +48,7 @@ Issue: #8.
 - Warm-up runs, repeated timed runs, median and a percentile interval, `system_clock` with 64-bit counts.
 - Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count) and a final-state checksum compared against a reference run. A mismatch invalidates the timing.
 - Raw results written as JSON lines.
-- A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options.
+- A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is allowed under the language rule (for example flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`). Those rows belong in the published tables. The default build does not use the flag.
 
 **Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row.
 
@@ -87,6 +87,5 @@ Issue: #8.
 - **Optional extras module:** how the build flag is expressed in fpm (a preprocessor macro or a manifest feature) has not been tested. It must leave the default build free of any C-library reference.
 - **Frame pacing without a sleep:** standard Fortran has no sleep, so pacing from `system_clock` means waiting in a loop. Wave 1 measures the CPU cost and decides whether a smarter loop is needed.
 - **Interrupt handling:** standard Fortran has no signal handling. With raw mode on, Ctrl-C arrives as a byte the program can handle; outside raw mode it cannot restore the terminal. Wave 1 decides what the non-interactive modes do.
-- **Compiler flag for flang's `do concurrent` mapping:** it requires `-fopenmp` as a compile flag, with no OpenMP in the source. Whether that counts under the language rule is to be confirmed before it appears in a published table.
 - **Native Windows console:** out of scope for interactive features. Whether the non-interactive parts should still build there is open.
 - **Single or double precision:** single precision looks right for the display; the benchmark should report both.

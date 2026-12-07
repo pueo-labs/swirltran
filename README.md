@@ -26,8 +26,8 @@ Two jobs, one program:
 
 What that means in practice:
 
-- **Default build:** zero C calls (no `iso_c_binding`), no OpenMP directives or `-fopenmp`, no dependencies. `fpm build` is all it takes.
-- **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine.
+- **Default build:** zero C calls (no `iso_c_binding`), no OpenMP directives, no dependencies. `fpm build` is all it takes and does not pass `-fopenmp`.
+- **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is also fine. An example is flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`. Those flags belong on benchmark rows, not on the default build.
 - **Terminal:** the keyboard goes into raw mode by running the system `stty` utility through the standard `execute_command_line`. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
 - **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). Live input moves to the optional module only if that test fails.
 - **Optional extras:** a single module, behind a build flag, off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
