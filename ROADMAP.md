@@ -17,10 +17,11 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 
 The terminal is a throughput limit as often as the solver is, so it is built and measured first. Issues: #4 (keyboard test), #5 (renderer), #6 (language-rule enforcement), #9 (palette).
 
+- Half-block cells: the Unicode upper half block `▀` (U+2580), with the foreground color as the top pixel and the background color as the bottom pixel, so a 160x96 grid is drawn as 160 columns by 48 rows and the usual 2:1 cell aspect is compensated.
 - A frame buffer allocated once to a worst-case size, reused across frames, and written once per frame.
 - Palette quantized to a fixed number of levels, with each level's escape sequence precomputed. Run-length color elision, frame diffing, and a hysteresis rule that removes flicker.
 - Synchronized output (DEC private mode 2026) where the terminal supports it, harmless where it does not.
-- Alternate screen and hidden cursor, with the terminal restored on normal exit and on `error stop` paths.
+- Alternate screen (`ESC[?1049h`) and hidden cursor (`ESC[?25l`), with both restored (`ESC[?1049l`, `ESC[?25h`) on normal exit and on `error stop` paths.
 - Terminal size from the terminal's escape-code reply or from environment variables, with a fixed default.
 - Frame pacing from `system_clock`, with CPU use measured.
 - **Keyboard test** (#4): run the raw-mode and non-blocking-read experiment on each available compiler (gfortran, ifx, flang, and LFortran if feasible) and record the results. If a standard route works, live input stays in the default program. If it fails on a target compiler, live input moves to the optional extras module.
@@ -43,7 +44,7 @@ Issue: #7.
 
 Issue: #8.
 
-- A headless `--bench` mode with no rendering.
+- A headless `--bench` mode with no rendering. A default one-command run (starting suggestion: 500 steps on a 512x512 grid) prints MCUPS and an estimated GB/s for each variant that exists; a documented second command produces the full grid-sweep table.
 - Variants of the same solver: whole-array statements and `do concurrent`, plus explicit loops as the baseline.
 - A grid-size sweep large enough to leave the cache-resident regime, reporting nanoseconds per cell update.
 - Warm-up runs, repeated timed runs, median and a percentile interval, `system_clock` with 64-bit counts.
@@ -57,7 +58,7 @@ Issue: #8.
 
 ## Wave 4: dry convection
 
-- A temperature field with Boussinesq buoyancy, Rayleigh and Prandtl numbers exposed as the user-facing knobs, periodic sides, a warm ground and a stably stratified layer above the convecting layer.
+- A temperature field with Boussinesq buoyancy, Rayleigh and Prandtl numbers exposed as the user-facing knobs, periodic sides, a warm ground and a stably stratified layer above the convecting layer. This is the `--preset thermal` case (issue #12).
 - Diagnostics in a status line and the benchmark output: Nusselt number, Reynolds number, kinetic energy.
 
 **Exit:** the onset test passes (perturbations decay below the critical Rayleigh number and grow above it, for the chosen boundary conditions), and Nusselt versus Rayleigh number agrees with a cited published 2D dataset within a stated tolerance. A test checks that heat input raises the mean temperature as expected.
@@ -81,9 +82,13 @@ Issue: #8.
 - Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave.
 - Interactive controls: pause, step, change theme, add heat or smoke. Input path as decided in wave 1.
 - Scenario files read with standard namelist input, plain text with comment lines and a format version so old files keep working or fail clearly, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
-- Distribution decision (packaging, registry listing), a recorded demo, and the benchmark table in the README.
+- Named presets, each a namelist file plus a flag, shipped only when the physics that makes them honest exists (issue #12):
+  - `--preset thermal`: Rayleigh–Bénard plumes, from the wave 4 solver.
+  - `--preset karman`: a vortex street behind a cylinder. This needs a no-slip obstacle and the iterative pressure solver from #7; the exact rectangle transform cannot represent a cylinder.
+  - `--preset cyclone`: barotropic vorticity or shallow water with Coriolis. That is a different equation set from smoke and from Rayleigh–Bénard, so this preset waits for that module and is not faked with the smoke solver.
+- Distribution (issue #13), without changing the existing CI build-and-test job: tagged release binaries for Linux x86_64 and macOS arm64 on GitHub-hosted runners; a Homebrew tap; a short amber-phosphor recording of a real run directly under the README title; and the benchmark table in the README. The program itself stays free of telemetry and of runtime dependencies.
 
-**Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; the README shows a demo and the benchmark table.
+**Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; `--preset thermal` runs once wave 4 exists; the README leads with a real demo recording and documents how to install a release binary.
 
 ## Open questions
 
