@@ -46,7 +46,7 @@ program swirltran_main
   max_frames = -1
   nx = 160
   ny = 96
-  hysteresis = 2
+  hysteresis = 4
   decay_lambda = 0.0_sp
 
   call parse_cli(ok)
@@ -378,7 +378,7 @@ contains
     field = 0.0_sp
 
     call renderer_init(r, w, h, color_mode, tid, rst, &
-         use_sync=sync_on, hysteresis=hyst, decay_lambda=decay)
+         use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
       error stop 1

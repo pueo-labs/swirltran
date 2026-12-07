@@ -37,6 +37,7 @@ module swirltran_render
     integer :: mode = MODE_PLAIN
     logical :: use_sync = .true.
     integer :: hysteresis = 0
+    integer :: quant_step = 1
     real(sp) :: decay_lambda = 0.0_sp
     logical :: has_prev = .false.
     logical :: half_block_ok = .false.
@@ -64,12 +65,13 @@ module swirltran_render
 contains
 
   !> Allocate frame buffer and state arrays once for an (nx, ny) pixel field.
-  subroutine renderer_init(r, nx, ny, mode, theme_id, st, use_sync, hysteresis, decay_lambda)
+  subroutine renderer_init(r, nx, ny, mode, theme_id, st, use_sync, &
+       hysteresis, decay_lambda, quant_step)
     type(renderer_t), intent(out) :: r
     integer, intent(in) :: nx, ny, mode, theme_id
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync
-    integer, intent(in), optional :: hysteresis
+    integer, intent(in), optional :: hysteresis, quant_step
     real(sp), intent(in), optional :: decay_lambda
     integer(i64) :: cap64
     integer :: cap
@@ -99,6 +101,8 @@ contains
     if (present(use_sync)) r%use_sync = use_sync
     r%hysteresis = 0
     if (present(hysteresis)) r%hysteresis = max(0, hysteresis)
+    r%quant_step = 1
+    if (present(quant_step)) r%quant_step = max(1, min(16, quant_step))
     r%decay_lambda = 0.0_sp
     if (present(decay_lambda)) r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
 
@@ -173,6 +177,9 @@ contains
           val = field(i, j)
         end if
         raw_q = quantize_level(val)
+        if (r%quant_step > 1) then
+          raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
+        end if
         if (r%has_prev .and. r%hysteresis > 0) then
           if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
             r%curr_q(i, j) = r%prev_q(i, j)
@@ -212,11 +219,16 @@ contains
         ! 3-byte half block is cheaper than a 7..9-byte cursor jump.
         if (.not. cell_changed) then
           if (r%mode /= MODE_PLAIN .and. cur_row == row .and. cur_col == col .and. &
-              fg == cur_fg .and. bg == cur_bg .and. col < r%nx) then
+              col < r%nx) then
             if (r%curr_q(col + 1, jt) /= r%prev_q(col + 1, jt) .or. &
                 r%curr_q(col + 1, jb) /= r%prev_q(col + 1, jb)) then
-              call append_str(r%buf, pos, HALF_BLOCK)
-              cur_col = cur_col + 1
+              if (fg == bg .and. bg == cur_bg) then
+                call append_char(r%buf, pos, ' ')
+                cur_col = cur_col + 1
+              else if (fg == cur_fg .and. bg == cur_bg) then
+                call append_str(r%buf, pos, HALF_BLOCK)
+                cur_col = cur_col + 1
+              end if
             end if
           end if
           cycle
@@ -231,6 +243,15 @@ contains
 
         if (r%mode == MODE_PLAIN) then
           call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2))
+        else if (fg == bg) then
+          ! Solid cell: emit 1-byte space with background only (saves fg SGR + 2 UTF-8 bytes).
+          if (bg /= cur_bg) then
+            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)))
+            cur_bg = bg
+            sgr_cnt = sgr_cnt + 1
+            emitted_color = .true.
+          end if
+          call append_char(r%buf, pos, ' ')
         else
           if (fg /= cur_fg .and. bg /= cur_bg) then
             call append_str(r%buf, pos, ESC // '[')
@@ -423,8 +444,12 @@ contains
         end if
       end if
 
-      ! Plain single-byte printable character.
+      ! Plain single-byte printable character (space fills both halves with cur_bg).
       if (row >= 1 .and. row <= c%nrows .and. col >= 1 .and. col <= c%nx) then
+        if (bytes(p:p) == ' ') then
+          c%fg(:, col, row) = cur_bg
+          c%bg(:, col, row) = cur_bg
+        end if
         c%ch(col, row) = bytes(p:p)
       end if
       col = col + 1

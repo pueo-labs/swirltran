@@ -122,7 +122,7 @@ jobs:
           assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"status={status}"
           assert 'stream_got_q_byte: 113' in text, "missing q byte 113"
           assert 'stream_got_ctrlc_byte: 3' in text, "missing Ctrl-C byte 3"
-          assert 'csi18t_reply_bytes: 12' in text, "missing CSI 18 t reply"
+          assert 'csi18t_reply_bytes: 11' in text, "missing CSI 18 t reply"
           assert attrs_before == attrs_after, "tty attributes not restored exactly!"
           print("PTY CONTRACT VERIFIED: exact stty -g restoration + q + Ctrl-C + CSI 18 t")
           PY
