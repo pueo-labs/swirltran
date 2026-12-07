@@ -14,14 +14,16 @@ dependencies, zero network access, and zero telemetry.
 | `--demo lbm` | Weakly compressible 2D Navier-Stokes + thermal advection-diffusion | Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal Lattice Boltzmann with Guo (2002) body forcing |
 | `--preset karman` | 2D incompressible flow past a circular cylinder | No-slip masked cylinder on MAC grid (`D_eff = 2h*sqrt(N_s/pi)`), clamped MacCormack, masked geometric multigrid V(2,2) |
 | `--preset cyclone` | 2D barotropic vorticity on a doubly periodic beta-plane | Arakawa (1966) 2nd-order energy/enstrophy-conserving Jacobian, exact periodic spectral Poisson solve, classical RK4 |
-| `--art` | Endless 6-act museum CRT phosphor exhibition | Cycles all 6 real solvers: `smoke` (P3 amber), `thermal`, `clouds` (ice), `karman`, `cyclone` (anomaly), and `lbm` (P39 radar green) with smoothstep analog fades, dark phosphor breaths, `260 ms` afterglow, advancing seeds, and toggleable equation placard (`h`) |
+| `--preset kh` | 2D Boussinesq stratified double shear layer (`--ri R`) | Perturbation buoyancy `b' = b - N^2 y` on doubly periodic MAC grid, exact periodic DFT projection, Miles-Howard (`Ri_c = 1/4`) breaking billows |
+| `--preset fujiwhara` | 2D co-rotating twin-cyclone merger (f-plane, `d/R0 = 2.5`) | Arakawa (1966) Jacobian + RK4 + spectral Poisson, super-Gaussian cores below Melander-Zabusky-McWilliams critical ratio (`3.3`) |
+| `--art` | Endless 8-act museum CRT phosphor exhibition | Cycles all 8 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `lbm`) across 6 phosphor/scientific palettes with smoothstep fades, dark phosphor breaths, `260 ms` afterglow, live swirl pulse (`v`), instant pure-Fortran PNG snapshot (`s`), and 3-way placard toggle (`h`) |
 | `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 19 test suites run in CI under default flags, strict Fortran 2018
+All 21 test suites run in CI under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -37,10 +39,12 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_moist` | Saturated parcel 900 to 500 hPa vs RK4 ODE + closed water budget + diurnal cycle | `max|dT| = 0.058 K`, `q_t` drift `7.8e-17`, `-0.013%/sim-hr`, diurnal clouds form & clear |
 | `check_lbm` | D2Q9/D2Q5 moments, Taylor-Green `nu`, Poiseuille, RB onset vs MAC | `nu` within `0.09%`, Poiseuille `0.37%`, LBM vs MAC onset within `0.25%` |
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
-| `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)` |
+| `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
+| `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v >= 10x` billow rollup vs supercritical stabilized (`> 6x` contrast), `div_sf <= 1e-5`, bit-exact |
+| `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
-| `check_modes` | `--scale` visual/bench presets, `auto` clamping, 6-act `--art` playlist & fade | All 4 scale presets, 6 exhibit acts, and fade envelope verified |
+| `check_modes` | `--scale` visual/bench presets, `auto` clamping, 8-act `--art` playlist & fade | All 4 scale presets, 8 alternating-theme acts, smoothstep envelope, and 3-way placard verified |
 | `check_hygiene` & `check_security` | Language rule & `src/core/` seam scan, `stty -g` & path allowlists, HUD sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls

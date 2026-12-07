@@ -16,7 +16,8 @@ program check_vorticity
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
   use swirltran_reduce, only: pairwise_sum2d_dp
   use swirltran_vorticity, only: vort_sim_t, arakawa_jacobian_dp, vort_init, &
-       vort_destroy, vort_init_mode, vort_init_beta_vortex, vort_step, &
+       vort_destroy, vort_init_mode, vort_init_beta_vortex, &
+       vort_init_fujiwhara_preset, vort_inject_pulse, vort_step, &
        vort_invariants, vort_centroid, vort_checksum
   implicit none
 
@@ -28,6 +29,7 @@ program check_vorticity
   call test_single_mode_and_viscosity()
   call test_rossby_dispersion()
   call test_beta_drift_and_invariants()
+  call test_fujiwhara_critical_merger()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_vorticity: all passed'
@@ -224,6 +226,54 @@ contains
     call expect(abs(en1 - en0) / max(en0, 1.0e-30_dp) <= 1.0e-6_dp, 'inviscid RK4 conserves enstrophy <= 1e-6')
     call vort_destroy(s1)
   end subroutine test_beta_drift_and_invariants
+
+  !> Melander-Zabusky-McWilliams (1988) critical Fujiwhara merger oracle:
+  !> symmetric equal-sign vortices merge for d/r0 = 2.4 < 3.3 and orbit cleanly for d/r0 = 5.0 > 3.3.
+  subroutine test_fujiwhara_critical_merger()
+    type(vort_sim_t) :: s_close, s_far
+    type(status_t) :: st
+    real(dp) :: zmid_c0, zmid_c1, zmax_c, zmid_f1, zmax_f, c0, ke0, en0
+    integer :: step, ic, jc
+
+    call vort_init(s_close, 64, 64, 2.0_dp * PI_DP, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, st)
+    call expect(status_is_ok(st), 'vort_init Fujiwhara close pair')
+    call vort_init(s_far, 64, 64, 2.0_dp * PI_DP, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, st)
+    call expect(status_is_ok(st), 'vort_init Fujiwhara wide pair')
+
+    call vort_init_fujiwhara_preset(s_close, sep_ratio=2.4_dp, amp_in=12.0_dp)
+    call vort_init_fujiwhara_preset(s_far, sep_ratio=5.0_dp, amp_in=12.0_dp)
+
+    ic = s_close%nx / 2 + 1
+    jc = s_close%ny / 2 + 1
+    zmid_c0 = s_close%zeta(ic, jc) / max(1.0e-12_dp, maxval(s_close%zeta))
+
+    do step = 1, 260
+      call vort_step(s_close)
+      call vort_step(s_far)
+    end do
+
+    zmax_c = max(1.0e-12_dp, maxval(s_close%zeta))
+    zmax_f = max(1.0e-12_dp, maxval(s_far%zeta))
+    zmid_c1 = s_close%zeta(ic, jc) / zmax_c
+    zmid_f1 = s_far%zeta(ic, jc) / zmax_f
+
+    write(output_unit, '(a,f6.3,a,f6.3,a,f6.3)') &
+         '[Fujiwhara 64x64] center/max: d=2.4r0 t=0 -> ', zmid_c0, &
+         ' merged -> ', zmid_c1, '  |  d=5.0r0 -> ', zmid_f1
+
+    call expect(zmid_c0 < 0.30_dp, 'Fujiwhara close pair starts as two separated cores')
+    call expect(zmid_c1 > 0.55_dp, 'Fujiwhara d/r0=2.4 < 3.3 merges into a single central core')
+    call expect(zmid_f1 < 0.15_dp, 'Fujiwhara d/r0=5.0 > 3.3 orbits without merging')
+
+    ! Verify live swirl pulse preserves zero mean circulation.
+    call vort_inject_pulse(s_far)
+    call vort_invariants(s_far, c0, ke0, en0)
+    call expect(abs(c0) <= 1.0e-11_dp .and. ke0 > 0.0_dp .and. en0 > 0.0_dp, &
+         'vort_inject_pulse preserves zero net circulation')
+
+    call vort_destroy(s_close)
+    call vort_destroy(s_far)
+  end subroutine test_fujiwhara_critical_merger
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

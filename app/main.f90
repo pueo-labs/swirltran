@@ -9,7 +9,7 @@ program swirltran_main
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
-  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_THERMAL, &
+  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
        palette_init, palette_theme_from_name, palette_theme_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png
@@ -33,16 +33,19 @@ program swirltran_main
   use swirltran_karman, only: karman_sim_t, karman_init, karman_destroy, &
        karman_step, karman_display_field, karman_checksum
   use swirltran_vorticity, only: vort_sim_t, vort_init, vort_destroy, &
-       vort_init_cyclone_preset, vort_step, vort_invariants, &
-       vort_display_field, vort_checksum
+       vort_init_cyclone_preset, vort_init_fujiwhara_preset, vort_inject_pulse, &
+       vort_step, vort_invariants, vort_display_field, vort_checksum
+  use swirltran_kh, only: kh_sim_t, kh_diag_t, kh_init, kh_destroy, &
+       kh_init_shear, kh_step, kh_inject_pulse, kh_diagnostics, &
+       kh_display_field, kh_checksum
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
-  use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_THERMAL, &
-       ART_ACT_CLOUDS, ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_LBM, &
-       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
-       scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
-       art_format_placard
+  use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
+       ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
+       ART_ACT_CYCLONE, ART_ACT_LBM, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
+       art_act_seed, art_format_placard
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -78,7 +81,7 @@ program swirltran_main
   integer :: bench_steps, bench_reps, act_seconds
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
-  real(dp) :: ra_val, pr_val, re_val, beta_val, query_lat, query_lon
+  real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, query_lat, query_lon
   type(scenario_cfg_t) :: scfg
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
@@ -139,6 +142,7 @@ program swirltran_main
   pr_val = 0.7_dp
   re_val = 100.0_dp
   beta_val = 2.2_dp
+  ri_val = 0.04_dp
   query_lat = 0.0_dp
   query_lon = 0.0_dp
 
@@ -160,10 +164,10 @@ program swirltran_main
     fps = scfg%fps
     if (max_frames < 0) max_frames = scfg%frames
     hysteresis = scfg%hysteresis
-    ra_val = scfg%ra; pr_val = scfg%pr; re_val = scfg%re; beta_val = scfg%beta
+    ra_val = scfg%ra; pr_val = scfg%pr; re_val = scfg%re; beta_val = scfg%beta; ri_val = scfg%ri
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -293,6 +297,16 @@ program swirltran_main
     else if (trim(preset_name) == 'cyclone') then
       call run_cyclone_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            beta_val, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else if (trim(preset_name) == 'kh') then
+      call run_kh_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           ri_val, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else if (trim(preset_name) == 'fujiwhara') then
+      call run_fujiwhara_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
       stop
     else
@@ -617,10 +631,22 @@ contains
       case ('--preset')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone'
+          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
+      case ('--ri')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--ri requires a Richardson number in [0, 10]'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, ri_val, ok_num)
+        if (.not. ok_num .or. ri_val < 0.0_dp .or. ri_val > 10.0_dp) then
+          write(error_unit, '(a)') '--ri must be finite and in [0, 10]'
+          parsed_ok = .false.; return
+        end if
       case ('--re')
         i = i + 1
         if (i > argc) then
@@ -797,26 +823,27 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.8.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.9.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --art                   CRT phosphor art gallery cycling real physics acts'
+    write(output_unit, '(a)') '  --art                   8-act CRT museum gallery (n:next t:theme v:vortex s:snap h:placard q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
     write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
-    write(output_unit, '(a)') '  --preset thermal|karman|cyclone  Run named physics preset'
+    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara  Run named physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
     write(output_unit, '(a)') '  --query-latlon LAT,LON  Query raw field values & coverage at (LAT,LON) during --replay'
     write(output_unit, '(a)') '  --field F / --frame K   Select field index (default 1) or query frame (default 1)'
-    write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p pause, . step, t theme, + pulse, q quit)'
+    write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p pause, . step, t theme, v/+ pulse, q quit)'
     write(output_unit, '(a)') '  --record-input FILE     Record interactive keys to SWIRLTRAN_INPUT_V1 log'
     write(output_unit, '(a)') '  --replay-input FILE     Deterministically replay recorded input events'
     write(output_unit, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers for thermal/lbm'
     write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone)'
+    write(output_unit, '(a)') '  --ri R                  Richardson number for Kelvin-Helmholtz (--preset kh, default 0.04)'
     write(output_unit, '(a)') '  --solver mac|lbm|both   Benchmark solver backend (default mac)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
     write(output_unit, '(a)') '  --bench-sweep           Run multi-grid benchmark sweep (160x96 up to 512x512)'
@@ -850,7 +877,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.8.0 (Wave 12: museum art, KATX replay, FIPS SHA-256, security & solver hardening)'
+    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 13: Kelvin-Helmholtz billows, Fujiwhara merger, 8-act museum gallery)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -861,7 +888,7 @@ contains
   subroutine run_default_pattern(color_mode)
     integer, intent(in) :: color_mode
     write(output_unit, '(a)') ''
-    write(output_unit, '(a)') '  swirltran 0.8.0 - 100% Fortran 2018 fluid & weather simulation'
+    write(output_unit, '(a)') '  swirltran 0.9.0 - 100% Fortran 2018 fluid & weather simulation'
     write(output_unit, '(a)') '  > be me'
     write(output_unit, '(a)') '  > simulating weather since 1957'
     write(output_unit, '(a)') ''
@@ -1008,11 +1035,65 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 13 Kelvin-Helmholtz breaking billows (--preset kh, thermal theme).
+    call capture_kh_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
+    ! Capture Wave 13 Fujiwhara twin-cyclone merger (--preset fujiwhara, p31 theme).
+    call capture_fujiwhara_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,palettes}.png'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,palettes}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_kh_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(kh_sim_t) :: ksim
+    real(sp), allocatable :: kdisp(:, :)
+    integer :: step
+
+    call kh_init(ksim, 160, 96, 0.04_dp, 0.008_sp, cst, nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call kh_init_shear(ksim, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
+    do step = 1, 225
+      call kh_step(ksim)
+    end do
+    allocate(kdisp(160, 96))
+    call kh_display_field(ksim, kdisp)
+    call write_field_png('docs/media/swirltran-kh.png', kdisp, 160, 96, &
+         THEME_THERMAL, 3, cst)
+    deallocate(kdisp)
+    call kh_destroy(ksim)
+  end subroutine capture_kh_readme
+
+  subroutine capture_fujiwhara_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(vort_sim_t) :: vsim
+    real(sp), allocatable :: vdisp(:, :)
+    integer :: step
+
+    call vort_init(vsim, 160, 96, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, cst)
+    if (.not. status_is_ok(cst)) return
+    call vort_init_fujiwhara_preset(vsim, sep_ratio=2.5_dp, amp_in=10.0_dp)
+    do step = 1, 135
+      call vort_step(vsim)
+    end do
+    allocate(vdisp(160, 96))
+    call vort_display_field(vsim, vdisp, signed_mode=.false.)
+    call write_field_png('docs/media/swirltran-fujiwhara.png', vdisp, 160, 96, &
+         THEME_P31, 3, cst)
+    deallocate(vdisp)
+    call vort_destroy(vsim)
+  end subroutine capture_fujiwhara_readme
 
   subroutine capture_karman_readme(cst)
     type(status_t), intent(out) :: cst
@@ -1703,7 +1784,7 @@ contains
     integer :: nframes, f, plain_stride, cur_tid, steps_done
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v
-    logical :: paused, do_step, cur_hud, quit_now
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -1737,8 +1818,9 @@ contains
 
     do f = 1, nframes
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now)
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
       if (quit_now) exit
+      if (pulse_req) call vort_inject_pulse(sim)
       if (do_step) then
         call vort_step(sim)
         steps_done = steps_done + 1
@@ -1797,6 +1879,245 @@ contains
     deallocate(disp)
     call vort_destroy(sim)
   end subroutine run_cyclone_preset
+
+  !> Run Wave 13 Kelvin-Helmholtz stratified shear billow preset (--preset kh).
+  subroutine run_kh_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, ri_in, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, live_keys, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: ri_in
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(kh_sim_t) :: sim
+    type(kh_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst, tty_st
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, max_div
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    max_div = 0.0_dp
+    call kh_init(sim, w, h, ri_in, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call kh_init_shear(sim, eps_amp=0.025_dp, seed=42_i64)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) call tty_enter_raw(tty, tty_st)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+      if (quit_now) exit
+      if (pulse_req) call kh_inject_pulse(sim)
+      if (do_step) then
+        call kh_step(sim)
+        steps_done = steps_done + 1
+      end if
+      if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+      call kh_display_field(sim, disp)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            dg = kh_diagnostics(sim)
+            write(hud, '(a,f5.3,a,es8.2,a,es8.1,a,i0)') &
+                 ' kelvin-helmholtz Ri=', ri_in, ' Ev=', dg%ke_vert, &
+                 ' div=', sim%last_div_sf, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (is_headless .or. print_stats) then
+      dg = kh_diagnostics(sim)
+      srec%scenario = 'preset_kh'
+      srec%advection = 'maccormack'
+      srec%pressure = 'exact_dft'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = max_div
+      srec%ke = dg%ke_total
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = kh_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= 1.0e-5_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call kh_destroy(sim)
+  end subroutine run_kh_preset
+
+  !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
+  subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(vort_sim_t) :: sim
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst, tty_st
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, circ, ke_v, enst_v
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    call vort_init(sim, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call vort_init_fujiwhara_preset(sim, sep_ratio=2.5_dp, amp_in=10.0_dp)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) call tty_enter_raw(tty, tty_st)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+      if (quit_now) exit
+      if (pulse_req) call vort_inject_pulse(sim)
+      if (do_step) then
+        call vort_step(sim)
+        steps_done = steps_done + 1
+      end if
+      call vort_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call vort_invariants(sim, circ, ke_v, enst_v)
+            write(hud, '(a,f6.3,a,f6.2,a,i0)') &
+                 ' fujiwhara d/R0=2.5 KE=', ke_v, ' Z=', enst_v, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (is_headless .or. print_stats) then
+      call vort_invariants(sim, circ, ke_v, enst_v)
+      srec%scenario = 'preset_fujiwhara'
+      srec%advection = 'arakawa_rk4'
+      srec%pressure = 'spectral_dft'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = 0.0_dp
+      srec%ke = ke_v
+      srec%enstrophy = enst_v
+      srec%nu_phys = sim%nu
+      srec%checksum = vort_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (ke_v >= 0.0_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call vort_destroy(sim)
+  end subroutine run_fujiwhara_preset
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
@@ -1998,6 +2319,7 @@ contains
     character(len=*), intent(in) :: cap_path
 
     type(smoke_sim_t) :: s_smoke
+    type(kh_sim_t) :: s_kh
     type(convect_sim_t) :: s_therm
     type(moist_sim_t) :: s_cloud
     type(karman_sim_t) :: s_karm
@@ -2006,11 +2328,13 @@ contains
     type(art_act_t) :: act
     type(renderer_t) :: r
     type(tty_state_t) :: tty
-    type(status_t) :: rst, tty_st
+    type(status_t) :: rst, tty_st, snap_st
     real(sp), allocatable :: disp(:, :)
     character(len=180) :: hud
+    character(len=64) :: snap_name
     integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
+    integer :: snap_count, mid_x
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t
     real(sp) :: fade_g
@@ -2040,6 +2364,8 @@ contains
     quit_now = .false.
     acts_shown = 0
     act_idx = 0
+    snap_count = 0
+    mid_x = max(1, w / 2)
     cur_tid = THEME_AMBER
 
     if (.not. is_headless) then
@@ -2082,6 +2408,12 @@ contains
           call smoke_init_plume(s_smoke, seed_act)
           do ws = 1, w_steps; call smoke_step(s_smoke); end do
         end if
+      case (ART_ACT_KH)
+        call kh_init(s_kh, w, h, 0.04_dp, 0.008_sp, rst, nu=1.0e-4_sp, delta=0.045_dp, seed=seed_act)
+        if (status_is_ok(rst)) then
+          call kh_init_shear(s_kh, eps_amp=0.065_dp, seed=seed_act)
+          do ws = 1, w_steps; call kh_step(s_kh); end do
+        end if
       case (ART_ACT_THERMAL)
         call convect_init(s_therm, w, h, 1.2e5_dp, 0.7_dp, 0.025_sp, ADV_MACCORMACK, &
              rst, seed=seed_act)
@@ -2095,6 +2427,13 @@ contains
           call moist_init_clouds(s_cloud, seed_act, warm_rain=.true., diurnal=.true.)
           s_cloud%diurnal_period_s = 1200.0_dp
           do ws = 1, w_steps; call moist_step(s_cloud); end do
+        end if
+      case (ART_ACT_FUJIWHARA)
+        call vort_init(s_vort, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, &
+             0.015_dp, rst)
+        if (status_is_ok(rst)) then
+          call vort_init_fujiwhara_preset(s_vort, sep_ratio=2.5_dp, amp_in=10.0_dp)
+          do ws = 1, w_steps; call vort_step(s_vort); end do
         end if
       case (ART_ACT_KARMAN)
         call karman_init(s_karm, w, h, 100.0_dp, max(4.0_dp, 0.14_dp * real(h, dp)), &
@@ -2153,6 +2492,22 @@ contains
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
             cur_tid = mod(cur_tid, NUM_THEMES) + 1
             call renderer_set_theme(r, cur_tid, rst)
+          else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+            select case (act%solver_kind)
+            case (ART_ACT_SMOKE)
+              s_smoke%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), max(1, h - 6):max(1, h - 1)) = 1.0_sp
+            case (ART_ACT_KH)
+              call kh_inject_pulse(s_kh)
+            case (ART_ACT_THERMAL)
+              s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
+            case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+              call vort_inject_pulse(s_vort)
+            end select
+          else if (key_code == iachar('s')) then
+            snap_count = min(9999, snap_count + 1)
+            write(snap_name, '(a,i4.4,a)') 'swirltran_snap_', snap_count, '.png'
+            call write_field_png(trim(snap_name), disp, w, h, cur_tid, 3, snap_st)
+            if (.not. status_is_ok(snap_st)) snap_count = max(0, snap_count - 1)
           end if
         end if
         f = f + 1
@@ -2161,12 +2516,18 @@ contains
         case (ART_ACT_SMOKE)
           if (.not. paused) call smoke_step(s_smoke)
           disp = tonemap_optical(s_smoke%grid%dye, 2.4_sp)
+        case (ART_ACT_KH)
+          if (.not. paused) call kh_step(s_kh)
+          call kh_display_field(s_kh, disp)
         case (ART_ACT_THERMAL)
           if (.not. paused) call convect_step(s_therm)
           call convect_temperature_field(s_therm, disp)
         case (ART_ACT_CLOUDS)
           if (.not. paused) call moist_step(s_cloud)
           call moist_display_field(s_cloud, disp)
+        case (ART_ACT_FUJIWHARA)
+          if (.not. paused) call vort_step(s_vort)
+          call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
         case (ART_ACT_KARMAN)
           if (.not. paused) call karman_step(s_karm)
           call karman_display_field(s_karm, disp)
@@ -2210,12 +2571,13 @@ contains
       end do
 
       select case (act%solver_kind)
-      case (ART_ACT_SMOKE);   call smoke_destroy(s_smoke)
-      case (ART_ACT_THERMAL); call convect_destroy(s_therm)
-      case (ART_ACT_CLOUDS);  call moist_destroy(s_cloud)
-      case (ART_ACT_KARMAN);  call karman_destroy(s_karm)
-      case (ART_ACT_CYCLONE); call vort_destroy(s_vort)
-      case default;           call lbm_destroy(s_lbm)
+      case (ART_ACT_SMOKE);              call smoke_destroy(s_smoke)
+      case (ART_ACT_KH);                 call kh_destroy(s_kh)
+      case (ART_ACT_THERMAL);            call convect_destroy(s_therm)
+      case (ART_ACT_CLOUDS);             call moist_destroy(s_cloud)
+      case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
+      case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
+      case default;                      call lbm_destroy(s_lbm)
       end select
     end do
 
@@ -2733,19 +3095,21 @@ contains
 
   !> Uniform live POSIX keyboard handler shared across interactive demos & presets.
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-       cur_hud, cur_tid, quit_now)
+       cur_hud, cur_tid, quit_now, pulse_req)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
     logical, intent(inout) :: paused, cur_hud
     logical, intent(out) :: do_step, quit_now
     integer, intent(inout) :: cur_tid
+    logical, intent(out), optional :: pulse_req
     type(status_t) :: tst
     integer :: key_code
     logical :: got_key
 
     do_step = .not. paused
     quit_now = .false.
+    if (present(pulse_req)) pulse_req = .false.
     if (.not. (live_keys .and. (.not. is_headless) .and. tty%raw_active)) return
 
     call tty_poll_byte(tty, key_code, got_key)
@@ -2763,6 +3127,8 @@ contains
     else if (key_code == iachar('t')) then
       cur_tid = mod(cur_tid, NUM_THEMES) + 1
       call renderer_set_theme(r, cur_tid, tst)
+    else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+      if (present(pulse_req)) pulse_req = .true.
     end if
   end subroutine poll_live_controls
 

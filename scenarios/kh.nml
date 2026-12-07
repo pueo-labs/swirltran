@@ -1,0 +1,15 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 13 Kelvin-Helmholtz stratified shear-layer billow instability (Miles-Howard Ri < 1/4).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'kh'
+  theme          = 'thermal'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 360
+  ri             = 0.04d0
+  hysteresis     = 4
+  afterglow_ms   = 180.0
+  seed           = 42
+/

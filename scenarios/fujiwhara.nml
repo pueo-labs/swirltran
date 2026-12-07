@@ -1,0 +1,15 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 13 Fujiwhara twin-cyclone merger (Melander-Zabusky-McWilliams d/R0 = 2.5 < 3.3).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'fujiwhara'
+  theme          = 'p31'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 360
+  beta           = 0.0d0
+  hysteresis     = 4
+  afterglow_ms   = 220.0
+  seed           = 42
+/

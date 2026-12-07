@@ -1,35 +1,40 @@
-!> Wave 9/11 QoL scale presets and museum-grade CRT phosphor art exhibition.
+!> Wave 9/11/13 QoL scale presets and museum-grade CRT phosphor art exhibition.
 !>
 !> Terminal-free pure standard Fortran 2018 helper module:
 !>   - Resolves --scale small|medium|large|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 6-act real-physics playlist (all 6 verified solvers,
-!>     including P39 long-persistence LBM D2Q9+D2Q5), whisper-quiet museum
-!>     equation placards, smoothstep CRT fade envelope with dark phosphor
-!>     breath between acts, and deterministic per-cycle seed progression.
+!>   - Defines the curated 8-act real-physics playlist (all verified solvers:
+!>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Benard
+!>     convection, Fujiwhara twin-cyclone merger, von Karman vortex street,
+!>     Rossby beta-plane vorticity, and P39 long-persistence LBM D2Q9+D2Q5),
+!>     whisper-quiet museum equation placards, smoothstep CRT fade envelope
+!>     with dark phosphor breath between acts, and deterministic per-cycle
+!>     seed progression.
 module swirltran_modes
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
-  use swirltran_palette, only: THEME_AMBER, THEME_P39, THEME_THERMAL, &
+  use swirltran_palette, only: THEME_AMBER, THEME_P31, THEME_P39, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY
   implicit none
   private
 
   public :: ART_NUM_ACTS
-  public :: ART_ACT_SMOKE, ART_ACT_THERMAL, ART_ACT_CLOUDS, &
-            ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_LBM
+  public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_THERMAL, &
+            ART_ACT_FUJIWHARA, ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_LBM
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t
   public :: scale_resolve_dims, art_get_act, art_fade_envelope
   public :: art_act_seed, art_format_placard
 
-  integer, parameter :: ART_NUM_ACTS    = 6
-  integer, parameter :: ART_ACT_SMOKE   = 1
-  integer, parameter :: ART_ACT_THERMAL = 2
-  integer, parameter :: ART_ACT_CLOUDS  = 3
-  integer, parameter :: ART_ACT_KARMAN  = 4
-  integer, parameter :: ART_ACT_CYCLONE = 5
-  integer, parameter :: ART_ACT_LBM     = 6
+  integer, parameter :: ART_NUM_ACTS      = 8
+  integer, parameter :: ART_ACT_SMOKE     = 1
+  integer, parameter :: ART_ACT_KH        = 2
+  integer, parameter :: ART_ACT_CLOUDS    = 3
+  integer, parameter :: ART_ACT_THERMAL   = 4
+  integer, parameter :: ART_ACT_FUJIWHARA = 5
+  integer, parameter :: ART_ACT_KARMAN    = 6
+  integer, parameter :: ART_ACT_CYCLONE   = 7
+  integer, parameter :: ART_ACT_LBM       = 8
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -112,11 +117,11 @@ contains
       act%label = 'I. P3 Amber Plume'
       act%equation = 'Du/Dt = -grad p + nu lap u  |  Fortran 2018'
     case (2)
-      act%solver_kind = ART_ACT_THERMAL
+      act%solver_kind = ART_ACT_KH
       act%theme_id = THEME_THERMAL
-      act%warmup_steps = 80
-      act%label = 'II. Rayleigh-Benard (1900)'
-      act%equation = 'Ra = 1.2e5, Pr = 0.7  |  OKLab Thermal'
+      act%warmup_steps = 110
+      act%label = 'II. Kelvin-Helmholtz Billows (1868)'
+      act%equation = 'Ri = 0.04 < 1/4 (Miles-Howard)  |  OKLab Thermal'
     case (3)
       act%solver_kind = ART_ACT_CLOUDS
       act%theme_id = THEME_ICE
@@ -124,22 +129,34 @@ contains
       act%label = 'III. Cumulus Towers'
       act%equation = 'Bolton (1980) + Kessler Rain  |  Ice'
     case (4)
+      act%solver_kind = ART_ACT_THERMAL
+      act%theme_id = THEME_AMBER
+      act%warmup_steps = 80
+      act%label = 'IV. Rayleigh-Benard (1900)'
+      act%equation = 'Ra = 1.2e5, Pr = 0.7  |  P3 Amber'
+    case (5)
+      act%solver_kind = ART_ACT_FUJIWHARA
+      act%theme_id = THEME_P31
+      act%warmup_steps = 35
+      act%label = 'V. Fujiwhara Cyclone Merger (1921)'
+      act%equation = 'd/R0 = 2.5 < 3.3  |  P31 Phosphor'
+    case (6)
       act%solver_kind = ART_ACT_KARMAN
       act%theme_id = THEME_AMBER
       act%warmup_steps = 160
-      act%label = 'IV. von Karman Street (1911)'
+      act%label = 'VI. von Karman Street (1911)'
       act%equation = 'Re = 100, St = 0.17  |  P3 Amber'
-    case (5)
+    case (7)
       act%solver_kind = ART_ACT_CYCLONE
       act%theme_id = THEME_ANOMALY
       act%warmup_steps = 40
-      act%label = 'V. Rossby Beta-Plane (1939 / Arakawa 1966)'
+      act%label = 'VII. Rossby Beta-Plane (1939)'
       act%equation = 'dq/dt + J(psi,q) = 0  |  Anomaly'
     case default
       act%solver_kind = ART_ACT_LBM
       act%theme_id = THEME_P39
       act%warmup_steps = 45
-      act%label = 'VI. Lattice Boltzmann D2Q9'
+      act%label = 'VIII. Lattice Boltzmann D2Q9'
       act%equation = 'f_i(x+c_i,t+1) = f_i + Omega_i  |  P39 Radar'
     end select
   end function art_get_act
@@ -204,7 +221,7 @@ contains
       line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
     case (ART_CAPTION_CONTROLS)
       line = ' ' // trim(act%label) // ' [' // trim(theme_name) // &
-           ']  n:next  t:theme  p:pause  h:placard  q:quit'
+           ']  n:next t:theme v:vortex s:snap p:pause h:placard q:quit'
     case default
       line = ''
     end select

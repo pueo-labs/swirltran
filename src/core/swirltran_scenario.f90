@@ -38,6 +38,7 @@ module swirltran_scenario
     real(dp) :: pr = 0.7_dp
     real(dp) :: re = 100.0_dp
     real(dp) :: beta = 2.0_dp
+    real(dp) :: ri = 0.04_dp
     real(sp) :: afterglow_ms = 0.0_sp
   end type scenario_cfg_t
 
@@ -80,7 +81,7 @@ contains
     cfg%pressure = 'dct'
     cfg%nx = 160; cfg%ny = 96; cfg%fps = 30; cfg%frames = 120
     cfg%hysteresis = 4; cfg%seed = 42
-    cfg%ra = 1.2e5_dp; cfg%pr = 0.7_dp; cfg%re = 100.0_dp; cfg%beta = 2.0_dp
+    cfg%ra = 1.2e5_dp; cfg%pr = 0.7_dp; cfg%re = 100.0_dp; cfg%beta = 2.0_dp; cfg%ri = 0.04_dp
     cfg%afterglow_ms = 0.0_sp
   end subroutine scenario_defaults
 
@@ -92,11 +93,11 @@ contains
     integer :: u, ios
     integer :: format_version, nx, ny, fps, frames, hysteresis, seed
     character(len=32) :: mode, theme, advection, pressure
-    real(dp) :: ra, pr, re, beta
+    real(dp) :: ra, pr, re, beta, ri
     real(sp) :: afterglow_ms
 
     namelist /swirltran_scenario/ format_version, mode, theme, advection, pressure, &
-         nx, ny, fps, frames, hysteresis, seed, ra, pr, re, beta, afterglow_ms
+         nx, ny, fps, frames, hysteresis, seed, ra, pr, re, beta, ri, afterglow_ms
 
     st = status_ok()
     call scenario_defaults(cfg)
@@ -110,7 +111,7 @@ contains
     advection = cfg%advection; pressure = cfg%pressure
     nx = cfg%nx; ny = cfg%ny; fps = cfg%fps; frames = cfg%frames
     hysteresis = cfg%hysteresis; seed = cfg%seed
-    ra = cfg%ra; pr = cfg%pr; re = cfg%re; beta = cfg%beta
+    ra = cfg%ra; pr = cfg%pr; re = cfg%re; beta = cfg%beta; ri = cfg%ri
     afterglow_ms = cfg%afterglow_ms
 
     open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
@@ -139,12 +140,13 @@ contains
     end if
     if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. &
         .not. ieee_is_finite(re) .or. .not. ieee_is_finite(beta) .or. &
-        .not. ieee_is_finite(afterglow_ms)) then
+        .not. ieee_is_finite(ri) .or. .not. ieee_is_finite(afterglow_ms)) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: non-finite physics parameter')
       return
     end if
     if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. &
-        abs(beta) > 1.0e4_dp .or. afterglow_ms < 0.0_sp) then
+        abs(beta) > 1.0e4_dp .or. ri < 0.0_dp .or. ri > 10.0_dp .or. &
+        afterglow_ms < 0.0_sp) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range')
       return
     end if
@@ -157,7 +159,7 @@ contains
     cfg%nx = nx; cfg%ny = ny; cfg%fps = fps; cfg%frames = frames
     cfg%hysteresis = max(0, min(64, hysteresis))
     cfg%seed = seed
-    cfg%ra = ra; cfg%pr = pr; cfg%re = re; cfg%beta = beta
+    cfg%ra = ra; cfg%pr = pr; cfg%re = re; cfg%beta = beta; cfg%ri = ri
     cfg%afterglow_ms = max(0.0_sp, min(60000.0_sp, afterglow_ms))
   end subroutine scenario_read_nml
 

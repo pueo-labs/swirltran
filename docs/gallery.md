@@ -18,6 +18,10 @@ solvers and written by `swirltran`'s zero-dependency Fortran PNG encoder
 |---|---|
 | ![swirltran von Karman vortex street](media/swirltran-karman.png) | ![swirltran beta-plane cyclone vorticity](media/swirltran-cyclone.png) |
 
+| Kelvin-Helmholtz breaking billows (`--preset kh --theme thermal`) | Fujiwhara twin-cyclone merger (`--preset fujiwhara --theme p31`) |
+|---|---|
+| ![swirltran Kelvin-Helmholtz cat's-eye billows](media/swirltran-kh.png) | ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) |
+
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)

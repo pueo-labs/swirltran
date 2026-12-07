@@ -24,6 +24,7 @@ module swirltran_vorticity
   public :: arakawa_jacobian_dp, periodic_laplacian_dp
   public :: vort_init, vort_destroy, vort_solve_psi
   public :: vort_init_mode, vort_init_beta_vortex, vort_init_cyclone_preset
+  public :: vort_init_fujiwhara_preset, vort_inject_pulse
   public :: vort_step, vort_invariants, vort_centroid, vort_display_field, vort_checksum
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -396,6 +397,82 @@ contains
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine vort_init_cyclone_preset
+
+  !> Initialize a symmetric equal-sign Fujiwhara twin-cyclone pair (Fujiwhara 1921,
+  !> Melander-Zabusky-McWilliams 1988) using steep super-Gaussian cores of radius r0
+  !> separated by center-to-center distance d = sep_ratio * r0.
+  !> Merges below critical d/r0 ~ 3.3 and co-orbits stably above.
+  subroutine vort_init_fujiwhara_preset(sim, sep_ratio, amp_in)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp), intent(in), optional :: sep_ratio, amp_in
+    integer :: i, j
+    real(dp) :: r0, d_sep, amp, x, y, xc1, xc2, yc, dx1, dx2, dy, r1_2, r2_2, zmean
+
+    r0 = 0.085_dp * sim%ly
+    d_sep = 2.5_dp * r0
+    if (present(sep_ratio)) d_sep = max(1.2_dp, min(6.0_dp, sep_ratio)) * r0
+    amp = 10.0_dp
+    if (present(amp_in)) amp = amp_in
+
+    xc1 = 0.5_dp * sim%lx - 0.5_dp * d_sep
+    xc2 = 0.5_dp * sim%lx + 0.5_dp * d_sep
+    yc  = 0.5_dp * sim%ly
+
+    do j = 1, sim%ny
+      y = real(j - 1, dp) * sim%h
+      dy = y - yc
+      if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+      if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
+      do i = 1, sim%nx
+        x = real(i - 1, dp) * sim%h
+        dx1 = x - xc1
+        if (dx1 >  0.5_dp * sim%lx) dx1 = dx1 - sim%lx
+        if (dx1 < -0.5_dp * sim%lx) dx1 = dx1 + sim%lx
+        dx2 = x - xc2
+        if (dx2 >  0.5_dp * sim%lx) dx2 = dx2 - sim%lx
+        if (dx2 < -0.5_dp * sim%lx) dx2 = dx2 + sim%lx
+        r1_2 = (dx1 * dx1 + dy * dy) / (r0 * r0)
+        r2_2 = (dx2 * dx2 + dy * dy) / (r0 * r0)
+        sim%zeta(i, j) = amp * (exp(-r1_2 * r1_2) + exp(-r2_2 * r2_2))
+      end do
+    end do
+    zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
+    sim%zeta = sim%zeta - zmean
+    call vort_solve_psi(sim)
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine vort_init_fujiwhara_preset
+
+  !> Inject a localized cyclonic eddy pulse into the vorticity field (live 'v' key).
+  subroutine vort_inject_pulse(sim)
+    type(vort_sim_t), intent(inout) :: sim
+    integer :: i, j, slot
+    real(dp) :: r0, xc, yc, dx, dy, r2, sgn, zmean
+
+    r0 = 0.075_dp * sim%ly
+    slot = mod(sim%step_count / 7 + 1, 4)
+    select case (slot)
+    case (0); xc = 0.35_dp * sim%lx; yc = 0.35_dp * sim%ly; sgn =  1.0_dp
+    case (1); xc = 0.65_dp * sim%lx; yc = 0.65_dp * sim%ly; sgn =  1.0_dp
+    case (2); xc = 0.35_dp * sim%lx; yc = 0.65_dp * sim%ly; sgn = -0.8_dp
+    case default; xc = 0.65_dp * sim%lx; yc = 0.35_dp * sim%ly; sgn = 1.0_dp
+    end select
+    do j = 1, sim%ny
+      dy = real(j - 1, dp) * sim%h - yc
+      if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+      if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
+      do i = 1, sim%nx
+        dx = real(i - 1, dp) * sim%h - xc
+        if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
+        if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
+        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        sim%zeta(i, j) = sim%zeta(i, j) + sgn * 6.0_dp * exp(-r2)
+      end do
+    end do
+    zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
+    sim%zeta = sim%zeta - zmean
+    call vort_solve_psi(sim)
+  end subroutine vort_inject_pulse
 
   !> Compute discrete circulation, kinetic energy -0.5*sum(psi*zeta)*h^2, and enstrophy.
   pure subroutine vort_invariants(sim, circ, ke, enst)
