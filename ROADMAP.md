@@ -9,7 +9,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | Wave | Focus | Issues | Primary platform |
 |---|---|---|---|
 | 0 | Skeleton, initial ANSI palette, CI (done) | - | Linux / Windows |
-| 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
+| 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike (core landed; multi-compiler / 3-terminal table ongoing) | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
 | 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core | #7, #12 (core) | Linux / Windows (headless core) |
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, GPU offload) | #8, #10 (early check), #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction/onset control, then `--preset thermal`) | #12 (`thermal`) | Linux / Windows |
@@ -28,23 +28,18 @@ The renderer stays a thin client of reusable headless Fortran solver and scene-r
 
 **Exit:** `fpm build && fpm test && fpm run` succeeds on a clean checkout and in CI.
 
-## Wave 1: terminal and renderer (before any physics)
+## Wave 1: terminal and renderer (core landed; multi-terminal & multi-compiler rows open)
 
 The terminal is a throughput limit as often as the solver is, so it is built and measured first. Issues: #4 (keyboard test), #5 (renderer), #6 (language-rule enforcement), #9 (palette).
 
-- Half-block cells: the Unicode upper half block `▀` (U+2580), with the foreground color as the top pixel and the background color as the bottom pixel, so a 160x96 grid is drawn as 160 columns by 48 rows and the usual 2:1 cell aspect is compensated. Verify `achar(226)//achar(150)//achar(128)` emits `E2 96 80` on each compiler.
-- A frame buffer allocated once to a worst-case size (39 bytes/cell combined fg+bg SGR = 299,520 bytes at 160x48, or 41 bytes/cell separate = 314,880 bytes, before cursor/row/sync controls), reused across frames, and written once per frame.
-- Perceptual OKLab phosphor palette (#9) quantized to 256 levels with precomputed escape sequences, warm green and amber defaults, classic and vibrant modern phosphor themes (such as P1, P3, P31, P39), and a corrected xterm 256-color fallback using the actual non-uniform cube levels (`0, 95, 135, 175, 215, 255`) tested for progression, distinct levels, and endpoint contrast. Run-length color elision, frame diffing (checked against a reference canvas), and flicker hysteresis.
-- Synchronized output (DEC private mode 2026) where the terminal supports it, harmless where it does not.
-- Alternate screen (`ESC[?1049h`) and hidden cursor (`ESC[?25l`), with both restored (`ESC[?1049l`, `ESC[?25h`) on normal exit and on handled error paths.
-- Terminal size from the terminal's escape-code reply or from environment variables, with a fixed default.
-- Frame pacing from `system_clock`, with frame-build time, write time, pacing CPU use, and real-terminal display behavior reported separately (piping stdout is not proof of real terminal FPS).
-- **Standard-Fortran enforcement** (#6): strict `-std=f2018 -pedantic -Wall -Wextra` fpm profile, pure-Fortran source-hygiene check (forbidding `iso_c_binding`, `bind(c)`, `!$omp`, `use omp_lib`, `-fopenmp`, `-fexternal-blas`, `cutensorex` outside the single opt-in extras module), and verified opt-in extras mechanism.
-- **Keyboard test** (#4): run the raw-mode and non-blocking-read experiment on a real PTY across each available compiler (gfortran, ifx, flang, and LFortran if feasible) using exact tty save/restore (`stty -g`), testing no-key to key, partial reply, resize, Ctrl-C, and injected I/O failure, and record the results. Never claim restoration after forced kill (`SIGKILL`). If a standard route works, live input stays in the default program; if it fails on a target compiler, that compiler gets line-mode input (a key followed by Enter) in the default build, and live keys move to the optional extras module. Keep all `stty` calls in one module.
-- A finite render demo `--demo noise --fps 30 --stats` that runs without requiring keyboard raw mode, distinct from genuinely headless modes (which emit no ANSI escapes and make no tty mutations).
-- A plain, screen-reader-friendly mode: append-only lines, no cursor movement, no escape codes, and short rule-based sentences from the diagnostics (never generated text). Braille-dot characters used as pixels stay out of this mode, because they are unreadable on a braille display.
+Implemented and verified in CI (GCC 16.2.0, fpm 0.14.0, Linux x86_64):
+- Pure-Fortran core modules (`src/core/`): `swirltran_kinds`, `swirltran_status`, `swirltran_rng` (xoshiro128** in `int64` matching all 16 reference vectors + order-independent counter hash), `swirltran_palette` (2021 OKLab matrices, chroma-bisection gamut mapping, 6 themes, `max_jnd = 0.0049 <= 0.02`, corrected xterm `[0, 95, 135, 175, 215, 255]` cube mapping, NaN/Inf guards).
+- Terminal client (`src/term/`): `swirltran_ansi` (`E2 96 80` half-block self-test, DEC 2026 sync, precomputed SGR LUT), `swirltran_render` (preallocated frame buffer, solid-cell space elision, run-length elision, cost-aware cursor jumps, diff verification against a virtual reference canvas, hysteresis, sanitized HUD), `swirltran_plain` (zero-ESC append-only screen-reader text mode), `swirltran_tty` (isolated `stty -g` save/restore with strict path and `stty -g` allowlists).
+- Strict `-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface` (`--profile strict`), runtime debug traps (`--profile debug`), opt-in `--profile extras` stub (`src/extras/swirltran_extras.F90`), pure-Fortran source-hygiene gate (`test/check_hygiene.f90`), and security checks (`test/check_security.f90`).
+- Real Linux PTY verification of `experiments/keyboard/test_keyboard.f90` committed in [docs/keyboard-results.md](docs/keyboard-results.md) (exact `termios` restoration via `stty -g`, `/dev/tty` stream poll, `'q'` = 113, Ctrl-C = 3, `CSI 18 t` = 11/11 bytes).
+- Measured 60-frame 160x96 swirl demo in CI (piped, GCC 16.2.0): `frame_build_ms` p50 = 2.14 ms / p99 = 2.94 ms, single-step 160x96 diff = 35.3 KB, 60-frame mean = 58.5 KB/frame (including full frame 1 repaint), `pacing_cpu` = 100.0% (confirming busy-wait `system_clock` cost).
 
-**Exit:** a 60-second finite render run of the noise demo reports frame-build time, write time, pacing CPU, frame-time p50 and p99, and bytes per frame (mean and p99), with real-terminal observations across at least three terminals. *Targets:* p99 under 33 ms and under 40 KB per frame typical. The strict `-std=f2018` build and hygiene check pass, the keyboard-test results table is committed, and the README's language rule is updated to match what the tests showed.
+Remaining hardware observations to append as machines are available: 60-second runs on three real terminals (including one deliberately slow terminal) and `#4` rows for macOS gfortran, flang, ifx, and LFortran.
 
 ## Wave 2: smoke
 

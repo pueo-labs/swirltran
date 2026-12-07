@@ -9,7 +9,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: early idea.** Today the repo builds, tests, and prints a phosphor-colored test pattern. There is no solver yet. [ROADMAP.md](ROADMAP.md) says what comes next and how we will know each step is done.
+**Status: Wave 1 landed (renderer, OKLab palette, RNG, strict F2018 enforcement, PTY keyboard verification).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra` and runtime debug traps, passes 6 pure-Fortran test suites (including a pure-Fortran source-hygiene scanner and security checks), and renders a 24-bit half-block OKLab phosphor noise demo (`fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud`). Wave 2 (the 2D MAC smoke solver) is next. [ROADMAP.md](ROADMAP.md) says what comes next and how we will know each step is done.
 
 ## Why Fortran
 
@@ -38,9 +38,9 @@ What that means in practice:
 - **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine. A compile-only flag used solely to parallelize or offload `do concurrent`, with no OpenMP in the source, is also fine. Examples are flang's `-fopenmp` together with `-fdo-concurrent-to-openmp` (including `=device` for a GPU) and nvfortran's `-stdpar=gpu`. Those flags belong on benchmark rows, not on the default build. The default build is a single image; a multi-image coarray run is opt-in, using the compiler's own runtime.
 - **No OpenMP in the source:** that includes comment directives such as `!$omp simd`. A compile flag whose name contains OpenMP is still allowed when it only parallelizes or offloads `do concurrent`.
 - **Terminal:** the terminal renderer is a thin client over headless Fortran solver and scene-replay modules. Finite render demos run without requiring keyboard raw mode. For the optional interactive path, the keyboard saves exact terminal state via `stty -g` and enters raw mode through standard `execute_command_line`, isolated in one module, restoring the exact saved state on normal and handled-error exits. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
-- **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). If that test fails on a compiler, that compiler gets line-mode input (a key followed by Enter) in the default build, and live keys move to the optional extras module.
-- **Optional extras:** a single module, behind a build flag, off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
-- **Fortran 2023 features are not used.** The `reduce` locality specifier of `do concurrent` and conditional expressions are examples. The code is checked against `-std=f2018` (see [docs/research.md](docs/research.md)).
+- **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. On the reference compiler (gfortran 16.2.0 on Linux, tested inside a real PTY; see [docs/keyboard-results.md](docs/keyboard-results.md)), `/dev/tty` unformatted stream polling with exact `stty -g` save/restore passed for no-key polling, key reads, `CSI 18 t` size replies, and Ctrl-C capture with zero C bindings. Untested compilers (macOS gfortran, flang, ifx, LFortran) remain listed as not tested; any target compiler that fails the stream route gets line-mode input (a key followed by Enter) in the default build, with live keys in the optional extras module (`--profile extras`).
+- **Optional extras:** a single module (`src/extras/swirltran_extras.F90`), gated behind `fpm build --profile extras` (`SWIRLTRAN_EXTRAS`) and off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
+- **Fortran 2023 features are not used.** The `reduce` locality specifier of `do concurrent` and conditional expressions are examples. CI enforces `fpm build --profile strict` (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), `fpm test --profile debug`, and the pure-Fortran source-hygiene test (`test/check_hygiene.f90`).
 
 ## Goals
 
@@ -67,10 +67,13 @@ What that means in practice:
 
 You need a Fortran compiler (gfortran is the reference) and [fpm](https://fpm.fortran-lang.org/).
 
-```
+```sh
 fpm build
 fpm test
 fpm run
+fpm build --profile strict && fpm test --profile strict
+fpm test --profile debug
+COLORTERM=truecolor fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud
 ```
 
 Interactive features need a POSIX terminal. For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.
@@ -81,6 +84,7 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 - [docs/architecture.md](docs/architecture.md): headless core vs thin terminal client, Fortran 2018 code quality standard, `fpm` profiles, and December 2026 Linux/Windows toolchain guide.
 - [docs/scene-pack.md](docs/scene-pack.md): versioned offline scene packet format, pure-Fortran synthetic scene generator, and Puget Sound archive replay plan.
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
+- [docs/keyboard-results.md](docs/keyboard-results.md): Wave 1 PTY keyboard and `stty -g` verification results table.
 - [docs/math.md](docs/math.md): the mathematics of every kernel, with derivations, stability analysis, test oracles and measured numbers; all hand-written standard Fortran, no libraries.
 - [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
 

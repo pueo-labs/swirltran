@@ -1,0 +1,175 @@
+!> Unit and byte-budget oracles for swirltran_render and swirltran_plain (K3, #5).
+!>
+!> Verifies LUT SGR fidelity, half-block top=fg / bottom=bg packing, worst-case
+!> 39 bytes/cell budget, constant-frame run-length elision, unchanged-frame
+!> silence, diffed-frame equivalence on a virtual reference canvas across motion,
+!> theme switch, and invalidation, hysteresis suppression, and zero-ESC plain mode.
+program check_renderer
+  use swirltran_kinds, only: sp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_rng, only: counter_noise_f32, swirl_demo_field
+  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, LUT_SIZE, &
+       palette_lut_t, palette_init
+  use swirltran_ansi, only: MODE_TRUE, MODE_256, HALF_BLOCK, ansi_lut_t, &
+       ansi_lut_init, fg_seq, bg_seq, sync_start, sync_end, reset_seq
+  use swirltran_render, only: renderer_t, canvas_t, renderer_init, &
+       renderer_destroy, renderer_set_theme, renderer_invalidate, &
+       renderer_build_frame, renderer_frame_bytes, renderer_frame_slice, &
+       canvas_init, canvas_destroy, canvas_apply_frame
+  use swirltran_plain, only: plain_field_sentence
+  implicit none
+
+  integer :: failures, k, i, j, step
+  type(palette_lut_t) :: plut
+  type(ansi_lut_t) :: alut
+  type(renderer_t) :: r_diff, r_full, r_tiny
+  type(canvas_t) :: c_diff, c_full, c_tiny
+  type(status_t) :: st
+  character(len=:), allocatable :: frame_s
+  character(len=160) :: sentence
+  real(sp) :: f_tiny(4, 4), f_motion(24, 16), f_const(16, 12), f_swirl(160, 96)
+  integer :: expected_top(3), expected_bot(3), n_bytes, max_cell_bytes
+
+  failures = 0
+
+  ! 1. Precomputed ANSI LUT matches fg_seq / bg_seq for all 256 levels.
+  call palette_init(plut, THEME_AMBER, st)
+  call expect(status_is_ok(st), 'palette_init amber')
+  call ansi_lut_init(alut, plut, MODE_TRUE)
+  do k = 0, LUT_SIZE - 1
+    call expect(alut%fg_full(k)(1:alut%fg_flen(k)) == fg_seq(MODE_TRUE, plut%rgb(:, k)), &
+         'truecolor LUT fg matches fg_seq')
+    call expect(alut%bg_full(k)(1:alut%bg_flen(k)) == bg_seq(MODE_TRUE, plut%rgb(:, k)), &
+         'truecolor LUT bg matches bg_seq')
+  end do
+  call ansi_lut_init(alut, plut, MODE_256)
+  do k = 0, LUT_SIZE - 1
+    call expect(alut%fg_full(k)(1:alut%fg_flen(k)) == fg_seq(MODE_256, plut%rgb(:, k)), &
+         '256-color LUT fg matches fg_seq')
+    call expect(alut%bg_full(k)(1:alut%bg_flen(k)) == bg_seq(MODE_256, plut%rgb(:, k)), &
+         '256-color LUT bg matches bg_seq')
+  end do
+
+  ! 2. Half-block top=fg, bottom=bg verification on a 4x4 grid (4 cols x 2 rows).
+  f_tiny = 0.0_sp
+  f_tiny(1, 1) = 1.0_sp  ! top pixel of cell (col=1, row=1) -> LUT 255
+  f_tiny(1, 2) = 0.0_sp  ! bottom pixel of cell (col=1, row=1) -> LUT 0
+  call renderer_init(r_tiny, 4, 4, MODE_TRUE, THEME_AMBER, st, use_sync=.false.)
+  call expect(status_is_ok(st), 'renderer_init tiny')
+  call renderer_build_frame(r_tiny, f_tiny)
+  call canvas_init(c_tiny, 4, 2)
+  call canvas_apply_frame(c_tiny, renderer_frame_slice(r_tiny))
+  expected_top = plut%rgb(:, 255)
+  expected_bot = plut%rgb(:, 0)
+  call expect(all(c_tiny%fg(:, 1, 1) == expected_top), 'half-block top pixel is foreground')
+  call expect(all(c_tiny%bg(:, 1, 1) == expected_bot), 'half-block bottom pixel is background')
+  call canvas_destroy(c_tiny)
+  call renderer_destroy(r_tiny)
+
+  ! 3. Constant frame elision and unchanged-frame silence.
+  f_const = 0.5_sp
+  call renderer_init(r_tiny, 16, 12, MODE_TRUE, THEME_GREEN, st, use_sync=.true.)
+  call renderer_build_frame(r_tiny, f_const)
+  call expect(r_tiny%last_sgr_emitted <= r_tiny%nrows, &
+       'constant frame emits at most 1 SGR per row')
+  call expect(r_tiny%last_sgr_emitted == 1, 'constant frame emits exactly 1 SGR total')
+
+  ! Second identical frame emits only sync_start + sync_end.
+  call renderer_build_frame(r_tiny, f_const)
+  frame_s = renderer_frame_slice(r_tiny)
+  call expect(r_tiny%last_changed_cells == 0, 'unchanged frame has 0 changed cells')
+  call expect(frame_s == sync_start() // sync_end(), &
+       'unchanged frame emits only sync wrapper')
+  call renderer_destroy(r_tiny)
+
+  ! 4. Worst-case cell byte bound: combined SGR + 3-byte half block <= 39 B/cell.
+  call renderer_init(r_tiny, 16, 12, MODE_TRUE, THEME_AMBER, st, use_sync=.false.)
+  do j = 1, 12
+    do i = 1, 16
+      f_const(i, j) = counter_noise_f32(77_i64, i, j, 1)
+    end do
+  end do
+  call renderer_build_frame(r_tiny, f_const)
+  n_bytes = renderer_frame_bytes(r_tiny)
+  ! Upper bound: 39 bytes/cell + row cursor moves (<= 8 B * nrows) + 4 B reset.
+  max_cell_bytes = 39 * (16 * 6) + 8 * 6 + len(reset_seq(MODE_TRUE))
+  call expect(n_bytes <= max_cell_bytes, 'worst-case frame within 39 B/cell + row moves')
+  call renderer_destroy(r_tiny)
+
+  ! 5. Diffed frame equals full repaint across motion, theme switch, invalidation.
+  call renderer_init(r_diff, 24, 16, MODE_TRUE, THEME_AMBER, st, use_sync=.true., hysteresis=0)
+  call renderer_init(r_full, 24, 16, MODE_TRUE, THEME_AMBER, st, use_sync=.true., hysteresis=0)
+  call canvas_init(c_diff, 24, 8)
+  call canvas_init(c_full, 24, 8)
+
+  do step = 1, 10
+    if (step == 5) then
+      call renderer_set_theme(r_diff, THEME_P31, st)
+      call renderer_set_theme(r_full, THEME_P31, st)
+    else if (step == 8) then
+      call renderer_invalidate(r_diff)
+    end if
+    call swirl_demo_field(f_motion, 24, 16, step * 3, 42_i64)
+    call renderer_build_frame(r_diff, f_motion)
+    call renderer_invalidate(r_full)
+    call renderer_build_frame(r_full, f_motion)
+
+    call canvas_apply_frame(c_diff, renderer_frame_slice(r_diff))
+    call canvas_apply_frame(c_full, renderer_frame_slice(r_full))
+    call expect(all(c_diff%fg == c_full%fg) .and. all(c_diff%bg == c_full%bg), &
+         'diffed canvas matches full repaint cell for cell')
+  end do
+
+  call canvas_destroy(c_diff)
+  call canvas_destroy(c_full)
+  call renderer_destroy(r_diff)
+  call renderer_destroy(r_full)
+
+  ! 6. Hysteresis suppresses tiny sub-threshold jitter.
+  call renderer_init(r_tiny, 8, 8, MODE_TRUE, THEME_AMBER, st, use_sync=.false., hysteresis=3)
+  f_tiny = 0.5_sp
+  call renderer_build_frame(r_tiny, reshape([(0.5_sp, i = 1, 64)], [8, 8]))
+  call renderer_build_frame(r_tiny, reshape([(0.5_sp + 2.0_sp / 255.0_sp, i = 1, 64)], [8, 8]))
+  call expect(r_tiny%last_changed_cells == 0, 'hysteresis suppresses <= 3 LUT jitter')
+  call renderer_build_frame(r_tiny, reshape([(0.5_sp + 10.0_sp / 255.0_sp, i = 1, 64)], [8, 8]))
+  call expect(r_tiny%last_changed_cells == 32, 'hysteresis passes > 3 LUT change')
+  call renderer_destroy(r_tiny)
+
+  ! 7. Typical swirl content at 160x96 stays well under 40 KB/frame after frame 1.
+  call renderer_init(r_diff, 160, 96, MODE_TRUE, THEME_AMBER, st, use_sync=.true., hysteresis=2)
+  call swirl_demo_field(f_swirl, 160, 96, 1, 42_i64)
+  call renderer_build_frame(r_diff, f_swirl)
+  call swirl_demo_field(f_swirl, 160, 96, 2, 42_i64)
+  call renderer_build_frame(r_diff, f_swirl)
+  n_bytes = renderer_frame_bytes(r_diff)
+  if (n_bytes >= 40000) then
+    write(*, '(a,i0,a)') 'DEBUG: 160x96 swirl diff emitted ', n_bytes, ' bytes'
+  end if
+  call expect(n_bytes < 40000, '160x96 swirl diff frame under 40 KB target')
+  call renderer_destroy(r_diff)
+
+  ! 8. Plain screen-reader mode: zero ESC bytes, fixed template prefix.
+  call swirl_demo_field(f_motion, 24, 16, 10, 42_i64)
+  call plain_field_sentence(10, f_motion, 24, 16, sentence)
+  call expect(index(sentence, achar(27)) == 0, 'plain mode emits zero ESC bytes')
+  call expect(index(sentence, HALF_BLOCK) == 0, 'plain mode emits no half-block graphics')
+  call expect(sentence(1:5) == 'Step ', 'plain mode uses fixed template')
+
+  if (failures > 0) then
+    write(*, '(a,i0,a)') 'check_renderer: ', failures, ' failed'
+    error stop 1
+  end if
+  write(*, '(a,i0,a)') 'check_renderer: all passed (160x96 diff=', n_bytes, ' B)'
+
+contains
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_renderer

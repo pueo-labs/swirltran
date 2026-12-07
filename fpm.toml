@@ -1,6 +1,6 @@
 name = "swirltran"
-version = "0.0.1"
-description = "Terminal fluid and weather simulation in 100% Fortran, drawn in warm phosphor colors."
+version = "0.1.0"
+description = "Terminal fluid and weather simulation and benchmark in 100% standard Fortran 2018."
 keywords = ["fluid", "weather", "terminal", "benchmark"]
 
 [build]
@@ -11,3 +11,20 @@ auto-tests = true
 implicit-typing = false
 implicit-external = false
 source-form = "free"
+
+[features]
+strict.gfortran.flags = "-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface"
+strict.flang.flags = "-Wall"
+strict.ifx.flags = "-stand f18 -warn all"
+
+debug_checks.gfortran.flags = "-std=f2018 -g -O0 -Wall -Wextra -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan"
+release_opt.gfortran.flags = "-std=f2018 -O3"
+determinism.gfortran.flags = "-std=f2018 -O2 -ffp-contract=off -fprotect-parens"
+extras.preprocess.cpp.macros = ["SWIRLTRAN_EXTRAS"]
+
+[profiles]
+strict = ["strict"]
+debug = ["debug_checks"]
+release = ["release_opt"]
+determinism = ["determinism"]
+extras = ["extras"]

@@ -53,6 +53,8 @@ Exact commands from [.github/workflows/ci.yml](.github/workflows/ci.yml):
 ```sh
 fpm build
 fpm test
+fpm build --profile strict && fpm test --profile strict
+fpm test --profile debug
 fpm run
 ```
 
