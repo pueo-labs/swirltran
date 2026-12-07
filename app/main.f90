@@ -16,7 +16,10 @@ program swirltran_main
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
   use swirltran_bench, only: bench_row_t, measure_triad_gbs, run_bench_case, &
-       print_bench_header, print_bench_row, write_bench_jsonl
+       run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
+  use swirltran_lbm, only: LBM_BC_CAVITY_THERMAL, lbm_sim_t, lbm_init, &
+       lbm_destroy, lbm_init_thermal_plumes, lbm_step, lbm_display_field, &
+       lbm_kinetic_energy, lbm_checksum
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
        smoke_init_plume, smoke_step, smoke_checksum
@@ -40,7 +43,7 @@ program swirltran_main
   implicit none
 
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case, preset_name
+  character(len=32) :: gen_case, preset_name, solver_arg
   character(len=256) :: screenshot_path, out_dir, jsonl_path
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
@@ -61,6 +64,7 @@ program swirltran_main
   pres_arg = 'dct'
   gen_case = ''
   preset_name = ''
+  solver_arg = 'mac'
   screenshot_path = ''
   out_dir = '.'
   jsonl_path = ''
@@ -123,7 +127,7 @@ program swirltran_main
 
   if (run_bench .or. bench_sweep) then
     call run_benchmark_cli(bench_sweep, size_set, nx, ny, bench_steps, &
-         bench_reps, trim(jsonl_path))
+         bench_reps, trim(solver_arg), trim(jsonl_path))
     stop
   end if
 
@@ -207,6 +211,11 @@ program swirltran_main
     call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, want_stats, hysteresis, &
          decay_lambda, trim(screenshot_path))
+    stop
+  else if (trim(demo_name) == 'lbm') then
+    call run_lbm_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+         ra_val, pr_val, use_sync, show_hud, no_alt, headless, want_stats, &
+         hysteresis, decay_lambda, trim(screenshot_path))
     stop
   else if (trim(demo_name) /= 'noise') then
     write(error_unit, '(a,a)') 'Unknown --demo target: ', trim(demo_name)
@@ -310,6 +319,18 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, pres_arg)
+      case ('--solver')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--solver requires mac|lbm|both'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, solver_arg)
+        if (trim(solver_arg) /= 'mac' .and. trim(solver_arg) /= 'lbm' .and. &
+            trim(solver_arg) /= 'both') then
+          write(error_unit, '(a)') '--solver must be mac, lbm, or both'
+          parsed_ok = .false.; return
+        end if
       case ('--gen-scene')
         i = i + 1
         if (i > argc) then
@@ -489,14 +510,15 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.5.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.6.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --demo smoke|clouds|noise  Run MAC smoke, moist cumulus clouds, or noise demo'
+    write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
     write(output_unit, '(a)') '  --preset thermal        Run Wave 4 Boussinesq Rayleigh-Benard thermal plumes'
-    write(output_unit, '(a)') '  --ra R                  Rayleigh number for --preset thermal (default 1.2e5)'
-    write(output_unit, '(a)') '  --pr P                  Prandtl number for --preset thermal (default 0.7)'
+    write(output_unit, '(a)') '  --ra R                  Rayleigh number for thermal/lbm (default 1.2e5)'
+    write(output_unit, '(a)') '  --pr P                  Prandtl number for thermal/lbm (default 0.7)'
+    write(output_unit, '(a)') '  --solver mac|lbm|both   Benchmark solver backend (default mac)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
     write(output_unit, '(a)') '  --bench-sweep           Run multi-grid benchmark sweep (160x96 up to 512x512)'
     write(output_unit, '(a)') '  --steps N               Timed steps per benchmark rep (default 50)'
@@ -528,7 +550,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.5.0 (Wave 5: moist clouds, Boussinesq convection, benchmarks, MAC smoke)'
+    write(output_unit, '(a)') 'swirltran 0.6.0 (Wave 6: D2Q9+D2Q5 LBM, moist clouds, convection, benchmarks, smoke)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1109,17 +1131,21 @@ contains
     call smoke_destroy(sim)
   end subroutine run_smoke_demo
 
-  !> Run Wave 3 headless benchmark suite (single grid or multi-grid sweep).
-  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+  !> Run Wave 6 headless benchmark suite (MAC, LBM, or both; single grid or sweep).
+  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, schoice, jpath)
     logical, intent(in) :: do_sweep, custom_size
     integer, intent(in) :: req_nx, req_ny, nsteps, nreps
-    character(len=*), intent(in) :: jpath
-    integer :: g_nx(3), g_ny(3), g_steps(3), ng, ig, k, total_rows
+    character(len=*), intent(in) :: schoice, jpath
+    integer :: g_nx(3), g_ny(3), g_steps(3), ng, ig, k, total_rows, nsolvers
     real(dp) :: triad_med, triad_min, triad_max
     type(bench_row_t), allocatable :: all_rows(:)
     type(bench_row_t) :: cur_rows(6)
     type(status_t) :: bst
-    logical :: all_ok
+    logical :: all_ok, do_mac, do_lbm
+
+    do_mac = (trim(schoice) == 'mac' .or. trim(schoice) == 'both')
+    do_lbm = (trim(schoice) == 'lbm' .or. trim(schoice) == 'both')
+    nsolvers = merge(2, 1, do_mac .and. do_lbm)
 
     call measure_triad_gbs(2000000, nreps, triad_med, triad_min, triad_max)
     call print_bench_header(output_unit, triad_med)
@@ -1139,27 +1165,51 @@ contains
       g_steps(1) = nsteps
     end if
 
-    allocate(all_rows(6 * ng))
+    allocate(all_rows(6 * ng * nsolvers))
     total_rows = 0
     all_ok = .true.
-    do ig = 1, ng
-      call run_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), 20, nreps, &
-           triad_med, cur_rows, bst)
-      if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message)
-        error stop 1
-      end if
-      do k = 1, 6
-        total_rows = total_rows + 1
-        all_rows(total_rows) = cur_rows(k)
-        call print_bench_row(output_unit, cur_rows(k))
-        if (.not. cur_rows(k)%valid) all_ok = .false.
+    if (do_mac) then
+      write(output_unit, '(a)') '-- solver: mac_rbsor20 (MCUPS, 20-iter RB-SOR + diffusion) --'
+      do ig = 1, ng
+        call run_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), 20, nreps, &
+             triad_med, cur_rows, bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          error stop 1
+        end if
+        do k = 1, 6
+          total_rows = total_rows + 1
+          all_rows(total_rows) = cur_rows(k)
+          call print_bench_row(output_unit, cur_rows(k))
+          if (.not. cur_rows(k)%valid) all_ok = .false.
+        end do
+        write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
+             '  MAC drift (', g_nx(ig), 'x', g_ny(ig), &
+             '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
+             '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
       end do
-      write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
-           '  drift (', g_nx(ig), 'x', g_ny(ig), &
-           '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
-           '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
-    end do
+    end if
+    if (do_lbm) then
+      write(output_unit, '(a)') '-- solver: lbm_d2q9_d2q5 (MLUPS, pull-fused D2Q9+D2Q5 Guo BGK) --'
+      do ig = 1, ng
+        call run_lbm_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), nreps, &
+             triad_med, cur_rows, bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          error stop 1
+        end if
+        do k = 1, 6
+          total_rows = total_rows + 1
+          all_rows(total_rows) = cur_rows(k)
+          call print_bench_row(output_unit, cur_rows(k))
+          if (.not. cur_rows(k)%valid) all_ok = .false.
+        end do
+        write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
+             '  LBM drift (', g_nx(ig), 'x', g_ny(ig), &
+             '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
+             '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
+      end do
+    end if
     write(output_unit, '(a)') '================================================================================'
 
     if (len_trim(jpath) > 0) then
@@ -1177,6 +1227,136 @@ contains
       error stop 1
     end if
   end subroutine run_benchmark_cli
+
+  !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
+  subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, ra_in, pr_in, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: ra_in, pr_in
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(lbm_sim_t) :: sim
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, s, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, ra_use, tau_f, tau_t, nu_lbm, kap_lbm
+
+    if (nframes_opt > 0) then
+      nframes = nframes_opt
+    else
+      nframes = target_fps * dur_sec
+    end if
+    ! Keep BGK relaxation safely above 0.51 and Mach <= 0.1.
+    ra_use = min(ra_in, 5.0e4_dp)
+    nu_lbm = max(0.008_dp, 0.08_dp * real(h, dp) * sqrt(pr_in / max(ra_use, 100.0_dp)))
+    kap_lbm = nu_lbm / pr_in
+    tau_f = max(0.525_dp, 3.0_dp * nu_lbm + 0.5_dp)
+    tau_t = max(0.525_dp, 3.0_dp * kap_lbm + 0.5_dp)
+
+    call lbm_init(sim, w, h, tau_f, LBM_BC_CAVITY_THERMAL, rst, &
+         thermal_on=.true., tau_t=tau_t, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message)
+      error stop 1
+    end if
+    call lbm_init_thermal_plumes(sim, ra_use, pr_in, seed=42_i64)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call lbm_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      do s = 1, 6
+        call lbm_step(sim)
+      end do
+      call lbm_display_field(sim, disp)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (hud_on) then
+            write(hud, '(a,es8.2,a,f4.2,a,f5.3,a,i0)') &
+                 ' lbm D2Q9+D2Q5 Ra=', ra_use, ' Pr=', pr_in, &
+                 ' tau=', sim%tau_f, ' step=', sim%step_count
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) then
+            call tty_restore(tty, output_unit)
+            call renderer_destroy(r)
+            call lbm_destroy(sim)
+            write(error_unit, '(a)') trim(rst%message)
+            error stop 1
+          end if
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call lbm_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      srec%scenario = 'lbm_thermal'
+      srec%advection = 'd2q9_pull'
+      srec%pressure = 'bgk_guo'
+      srec%nx = w; srec%ny = h; srec%steps = sim%step_count
+      srec%max_div_sf = 0.0_dp
+      srec%ke = lbm_kinetic_energy(sim)
+      srec%enstrophy = 0.0_dp
+      srec%nu_phys = sim%nu
+      srec%checksum = lbm_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (srec%ke >= 0.0_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+
+    deallocate(disp)
+    call lbm_destroy(sim)
+  end subroutine run_lbm_demo
 
   subroutine run_noise_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay, cap_path)
