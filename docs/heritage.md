@@ -28,7 +28,7 @@ The project is at an early stage. The entries below describe the intended practi
 
 | Value from the history | What it means in this project |
 |---|---|
-| Source that reads like the formula | Each solver step is a short, named routine. Its header comment states the equation it implements and cites the source, and names follow the symbols in that source. Whole-array statements are preferred where they say the same thing as an index loop. |
+| Source that reads like the formula | Each solver step is a short, named routine. Its header comment states the equation it implements and cites the source, and names follow the symbols in that source. The whole-array form is the teaching source; an explicit-loop form is kept as a measured baseline, and which is faster is published per compiler (ROADMAP wave 3). |
 | Trust the compiler | The whole-array and `do concurrent` variants are the reference source. A hand-tuned variant (manual blocking, unrolling) is kept only if it beats the plain version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported (ROADMAP wave 3). |
 | A person owns the whole program | `fpm build`, `fpm test` and `fpm run` are the whole workflow. There are no dependencies, so one reader can follow a frame from scenario file to terminal without leaving the repository. |
 | Portable numbers | Standard Fortran 2018 only, checked with `-std=f2018` (issue #6). Real kinds are named, never assumed. Reproducibility claims name compiler, flags and CPU, as under Honest limits. |
@@ -56,6 +56,49 @@ SWIRLTRAN RUN SUMMARY
   status         PASS
 ```
 
+
+## Later practice that fits the same values
+
+The history above is from the first years and the library era. Later Fortran practice added habits that still serve those values. This section records the ones this project is taking, including where the advice disagrees, and what the language rule buys and costs. A first look may come from novelty; a tool is kept because it is polished and because its numbers can be checked.
+
+### Where the advice disagrees
+
+| Question | The disagreement | What this project does |
+|---|---|---|
+| Whole-array syntax or explicit loops? | Whole-array form states the result in one go; many performance engineers trust simple loops more. Backus's 1977 lecture argued against word-at-a-time thinking (Backus 1978), which is our reason for keeping a whole-array path, not a claim he endorsed this project. | Keep both. The published variants (explicit loops, whole-array statements, `do concurrent`, and later coarrays) show which wins, per compiler (ROADMAP wave 3). |
+| Derived types in hot code? | Abstract types help at the edges; indirection in inner loops is a risk. | Derived types may be used at the outer level. Kernels use plain arrays and plain loops. If dispatch is used, its cost is measured and must be negligible. |
+| Coarrays or not? | Under the language rule, coarrays are the only standard way to split a run across images. Their value is not assumed. | A coarray run is always compared with a single-image `do concurrent` run on the same problem. Multi-node runs that need an extra library are out of scope. |
+| Bit-for-bit or tolerance? | Some work demands bit-identical results; some accepts a stated tolerance. | Both, clearly labeled: a reproducible mode with a fixed reduction order, and a fast mode with documented tolerances. No speed number is published without saying which mode it used. |
+| Is `execute_command_line` with `stty` still just Fortran? | It is a standard intrinsic, but it runs an external program. | Accepted as the least impure option, isolated in one module. Live input moves to the optional extras module only if the compiler test fails (see the language rule and issue #4). |
+| Directives? | Vendor or OpenMP directives are everyday tools in some shops. | The default build has none. Experiments do not belong in the default build. |
+
+### What we will keep and measure
+
+These are intended practice. The ROADMAP says in which wave each one lands. None of them changes the language rule.
+
+1. **Per-kernel, per-compiler numbers against the machine.** End-to-end times sit beside cells per second as a fraction of measured memory bandwidth, for each variant and each compiler.
+2. **Tests with known answers and stored reference data.** `fpm test` on a clean checkout needs no other program. Closed-form or widely published cases (Taylor-Green decay, convection onset, and other simple known cases as they land) report error versus grid size.
+3. **Budgets and conservation.** As the fields exist, mass, energy, enstrophy, heat and water are accounted for, with forcing and dissipation visible in the run summary and checked in tests. Numerical diffusion is reported separately from any physical diffusion. This is a diagnostic habit, not a claim that the program is a validated CFD code.
+4. **A written reproducibility contract.** It states which results are bit-identical across runs, thread counts, image counts and compilers, and which are not. Stored checksums in CI enforce what is claimed. A fixed-reduction-order mode is available where it is needed, and its cost is measured.
+5. **A compiler matrix with the strict standard.** gfortran is first; others follow as they allow. Builds used for published numbers use strict standard flags. A compile-only flag that only parallelizes `do concurrent` may appear on a labeled benchmark row, never on the default build.
+6. **Named precision.** Real kinds are named. Once both are measured, 32-bit and 64-bit drift is reported.
+7. **A readable reference path kept for good.** A slow, obviously correct version of each solver is kept as the test oracle for every later optimized path, and as the text a new reader starts with.
+8. **A small kernel layer.** Advection, projection, buoyancy and rendering stay as separate, tested routines; the rest of the program is written in terms of them.
+9. **Honest scaling.** For `do concurrent` and coarrays, report both a fixed-size (strong) and a growing-size (weak) series, with a single-image or single-thread baseline in absolute time, and with spread. Speedup is never published without that baseline (Hoefler and Belli, SC 2015).
+10. **A short users' guide.** A plain document that states what the program computes, how it was tested, and its limits. It sits under the README, not in place of it.
+11. **Composability.** A headless mode can write fields in a documented format so another program can read them.
+12. **No GPU feature that needs code changes.** If a compiler can run the same source on a GPU with a flag and no source edits, that is an optional measurement, not a product goal. The display remains the terminal.
+
+### What the language rule buys and costs
+
+The rule (standard Fortran 2018, no C, no OpenMP in the source, no libraries, optional extras in one module off by default) is a portability and honesty constraint, not an aesthetic.
+
+It buys a clean comparison of compiled Fortran with a carefully written competitor, a program that other people can build with `fpm` and a compiler and nothing else, and a single source text that does not depend on a vendor directive set.
+
+It costs vendor directives, OpenMP in the source, MPI, C interop in the default build, and any Fortran library including stdlib. Those are accepted costs. In particular, binding to the C library for raw terminal control is not a loophole in the default build; it stays in the optional extras module, off by default.
+
+The one practical cost is live keyboard input: standard Fortran has no guaranteed non-blocking read. That experiment is scheduled in wave 1. Only a failed compiler test moves live input into the optional extras module.
+
 ## Honest limits
 
 - **Same code, same answers is a claim about a setup, not about the language.** The Fortran standard lets a processor "evaluate any mathematically equivalent expression, provided that the integrity of parentheses is not violated", and states that "mathematically equivalent expressions of numeric type can produce different computational results" (Fortran 2018 draft, 10.1.5.2.4). It also notes that parentheses can be used to control "the magnitude and accuracy of intermediate values". gfortran honours parentheses by default unless `-Ofast` is given (GNU Fortran manual), and fused multiply-add contraction is controlled by `-ffp-contract` (GCC manual). So any bit-for-bit claim here names a compiler, a version, the flags that affect rounding, and a CPU.
@@ -67,6 +110,7 @@ SWIRLTRAN RUN SUMMARY
 ## Style notes
 
 The terminal look is phosphor green or amber on a dark background, in muted tones and never neon. Printed output assumes 80 columns. Retro touches stay in the palette, the run summary and the naming, and they do not get in the way of the physics or of plain output when colors are off.
+
 ## Sources
 
 Accessed 6 December 2026. Page numbers for Backus (1981) are those of the Academic Press printing.
@@ -88,3 +132,4 @@ Accessed 6 December 2026. Page numbers for Backus (1981) are those of the Academ
 - **Lynch 2008.** Peter Lynch, "The ENIAC Forecasts: A Re-creation", Bulletin of the American Meteorological Society 89(1), 2008, pp. 45-55. <https://maths.ucd.ie/~plynch/Publications/ENIAC-BAMS-08.pdf>
 - **WRF.** Weather Research and Forecasting model users' guide, "Compiling". <https://www2.mmm.ucar.edu/wrf/site/users_guide/compiling.html>
 - **SciPy issue 18566.** "META: FORTRAN Code inventory", SciPy project, closed 18 December 2025. <https://github.com/scipy/scipy/issues/18566>
+- **Hoefler and Belli, 2015.** Torsten Hoefler and Roberto Belli, "Scientific benchmarking of parallel computing systems: twelve ways to tell the masses when reporting performance results", SC '15, ACM, 2015. <https://dl.acm.org/doi/10.1145/2807591.2807644>

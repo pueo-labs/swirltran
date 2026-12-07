@@ -36,7 +36,8 @@ Issue: #7.
 - 2D incompressible smoke on a staggered (MAC) grid: semi-Lagrangian advection with a midpoint backtrace, a limited MacCormack correction, and an exact pressure projection. Vorticity confinement as a switchable extra for smoke.
 - Fixed-time-step main loop with double buffering, rendered through the wave 1 renderer.
 - Headless tests: divergence after projection, Taylor-Green decay (which measures the numerical diffusion of each advection scheme), solid-body rotation of a scalar blob, and run-to-run determinism.
-- A plain-text run summary at the end of every headless run: scenario, grid, steps, compiler version and rounding-relevant flags, divergence, mass drift, checksum, timing and a pass or fail line (format sketched in [docs/heritage.md](docs/heritage.md)).
+- A slow, obviously correct path of the solver is kept and is the test oracle for any later optimized path.
+- A plain-text run summary at the end of every headless run: scenario, grid, steps, compiler version and rounding-relevant flags, divergence, mass drift, checksum, timing and a pass or fail line (format sketched in [docs/heritage.md](docs/heritage.md)). As further fields exist, the same summary records energy, enstrophy, heat and water, with numerical diffusion reported separately from any physical diffusion.
 
 **Exit:** a seeded run is reproducible bit for bit on one compiler and flags, with the flags that affect rounding recorded in the run summary; divergence after projection is below a stated tolerance (*target* 1e-5 in single precision); the Taylor-Green table is published for each advection scheme; dye mass is conserved within a stated tolerance in a closed box; the smoke runs at 30 frames per second on a 160x96 grid on a recent laptop CPU.
 
@@ -46,7 +47,7 @@ Issue: #8.
 
 - A headless `--bench` mode with no rendering. A default one-command run (starting suggestion: 500 steps on a 512x512 grid) prints MCUPS and an estimated GB/s for each variant that exists; a documented second command produces the full grid-sweep table.
 - Variants of the same solver: whole-array statements and `do concurrent`, plus explicit loops as the baseline.
-- A grid-size sweep large enough to leave the cache-resident regime, reporting nanoseconds per cell update.
+- A grid-size sweep large enough to leave the cache-resident regime, reporting nanoseconds per cell update and cells per second as a fraction of measured memory bandwidth.
 - Warm-up runs, repeated timed runs, median and a percentile interval, `system_clock` with 64-bit counts.
 - Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count) and a final-state checksum compared against a reference run. A mismatch invalidates the timing.
 - Raw results written as JSON lines.
@@ -79,13 +80,15 @@ Issue: #8.
 
 ## Wave 7: coarrays, interaction, scenarios
 
-- Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave.
+- Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave. Published coarray numbers include a single-image `do concurrent` baseline in absolute time, a fixed-size and a growing-size series, and spread (see [docs/heritage.md](docs/heritage.md)).
 - Interactive controls: pause, step, change theme, add heat or smoke. Input path as decided in wave 1.
 - Scenario files read with standard namelist input, plain text with comment lines and a format version so old files keep working or fail clearly, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
 - Named presets, each a namelist file plus a flag, shipped only when the physics that makes them honest exists (issue #12):
   - `--preset thermal`: Rayleigh–Bénard plumes, from the wave 4 solver.
   - `--preset karman`: a vortex street behind a cylinder. This needs a no-slip obstacle and the iterative pressure solver from #7; the exact rectangle transform cannot represent a cylinder.
   - `--preset cyclone`: barotropic vorticity or shallow water with Coriolis. That is a different equation set from smoke and from Rayleigh–Bénard, so this preset waits for that module and is not faked with the smoke solver.
+- A headless mode that can write fields in a documented format.
+- A short users' guide: what the program computes, how it was tested, and its limits.
 - Distribution (issue #13), without changing the existing CI build-and-test job: tagged release binaries for Linux x86_64 and macOS arm64 on GitHub-hosted runners; a Homebrew tap; a short amber-phosphor recording of a real run directly under the README title; and the benchmark table in the README. The program itself stays free of telemetry and of runtime dependencies.
 
 **Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; `--preset thermal` runs once wave 4 exists; the README leads with a real demo recording and documents how to install a release binary.
