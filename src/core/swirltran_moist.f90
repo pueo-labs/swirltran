@@ -245,8 +245,8 @@ contains
       z_m = (real(j, dp) - 0.5_dp) * h_m
       t_env = real(sim%theta_bg(j), dp) * real(sim%exner(j), dp)
       qs_bg = qsat_dp(t_env, real(sim%p_ref(j), dp))
-      ! Humid lower boundary layer (RH ~ 84%), drier free troposphere aloft.
-      rh_z = 0.84_dp * exp(-z_m / 2600.0_dp) + 0.15_dp
+      ! Humid marine boundary layer (RH ~ 90%), drier free troposphere aloft.
+      rh_z = 0.90_dp * exp(-z_m / 2800.0_dp) + 0.12_dp
       do i = 1, nx
         x_frac = (real(i, dp) - 0.5_dp) / real(nx, dp)
         call rng_uniform32(sim%rng, r)
