@@ -54,6 +54,5 @@ Status: early idea. Waves are ordered; each one has an exit criterion that can b
 
 ## Open questions
 
-- License. None is set yet.
 - Minimum compiler: the code should stay inside the Fortran 2018 subset gfortran supports well. Fortran 2023 features are used only when more than one compiler accepts them.
 - Terminal size without C: standard Fortran has no ioctl. Options are an environment variable, a command-line option, or an ANSI cursor-position query read back from stdin. Wave 1 decides.
