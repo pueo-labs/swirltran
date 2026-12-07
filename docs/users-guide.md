@@ -14,11 +14,14 @@ dependencies, zero network access, and zero telemetry.
 | `--demo lbm` | Weakly compressible 2D Navier-Stokes + thermal advection-diffusion | Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal Lattice Boltzmann with Guo (2002) body forcing |
 | `--preset karman` | 2D incompressible flow past a circular cylinder | No-slip masked cylinder on MAC grid (`D_eff = 2h*sqrt(N_s/pi)`), clamped MacCormack, masked geometric multigrid V(2,2) |
 | `--preset cyclone` | 2D barotropic vorticity on a doubly periodic beta-plane | Arakawa (1966) 2nd-order energy/enstrophy-conserving Jacobian, exact periodic spectral Poisson solve, classical RK4 |
+| `--art` | Full-bleed 6-act CRT phosphor exhibition | Cycles real `smoke` (amber), `thermal`, `clouds` (ice), `karman`, `cyclone` (anomaly), and `smoke` (P1 green) with smooth phosphor fade transitions and default `220 ms` afterglow |
+| `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
+| `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback of versioned v1 scene packs | Validates `SWRLPK01` header, endianness, size, finiteness, and payload bit checksum; zero network |
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 17 test suites run in CI under default flags, strict Fortran 2018
+All 18 test suites run in CI under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -36,15 +39,23 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
 | `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)` |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
-| `check_hygiene` & `check_security` | Language rule (`src/` scan), `stty -g` & path allowlists, HUD sanitization | 44 files clean; zero C/OpenMP/network in default build |
+| `check_modes` | `--scale` visual/bench presets, `auto` clamping, 6-act `--art` playlist & fade | All 4 scale presets, 6 exhibit acts, and fade envelope verified |
+| `check_hygiene` & `check_security` | Language rule & `src/core/` seam scan, `stty -g` & path allowlists, HUD sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
 
 ```sh
+# Run the CRT phosphor art / gallery exhibition (auto-fitted to your terminal, live keys on)
+COLORTERM=truecolor fpm run --profile release -- --art --scale auto --hud
+
+# Quick ergonomic benchmark presets (small=160x96, medium=256x256, large=512x512, or all)
+fpm run --profile release -- --bench --scale small
+fpm run --profile release -- --bench-all --jsonl bench.jsonl
+
 # Load a versioned Fortran namelist preset
 COLORTERM=truecolor fpm run --profile release -- --scenario scenarios/karman.nml --hud
 
-# Run live interactive smoke in a POSIX terminal (p pause, . step, t theme, + burst, q quit)
+# Run any demo or preset with live POSIX keys (p pause, . step, t theme, h hud, + burst, q quit)
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --interactive --record-input session.log --hud
 
 # Deterministically replay a recorded session (identical checksum even headlessly)

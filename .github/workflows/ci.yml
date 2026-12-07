@@ -72,6 +72,8 @@ jobs:
           fpm run --profile release -- --demo lbm --headless --size 160x96 --frames 40
           fpm run --profile release -- --preset karman --headless --size 96x48 --frames 40
           fpm run --profile release -- --preset cyclone --headless --size 96x64 --frames 40
+          fpm run --profile release -- --art --headless --scale small --frames 24
+          fpm run --profile release -- --bench --scale small --steps 5 --reps 5
           fpm run --profile release -- --scenario scenarios/karman.nml --headless --size 64x32 --frames 15
           mkdir -p /tmp/pscz_pack
           fpm run --profile release -- --gen-scene puget_sound_pscz --out /tmp/pscz_pack --size 80x48 --frames 8

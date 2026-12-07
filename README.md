@@ -19,7 +19,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Waves 0 through 7 complete and CI-verified on `main`.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes 17 pure-Fortran test suites (exact MAC projection, Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`), and verifies 2-image and 4-image Fortran coarrays (`libcaf_shmem`, bit-exact `0.000E+00` parity).
+**Status: Waves 0 through 9 complete and CI-verified on Linux x86_64 and macOS arm64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes 18 pure-Fortran test suites (exact MAC projection, Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
 
 ## Install and run
 
@@ -41,16 +41,16 @@ fpm run
 Try the live solvers, presets, and offline replay (set `COLORTERM=truecolor` for 24-bit OKLab output, or `NO_COLOR=1` / `--plain` for screen-reader text):
 
 ```sh
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --interactive --hud
+COLORTERM=truecolor fpm run --profile release -- --art --scale auto --hud
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset thermal --theme thermal --hud
 COLORTERM=truecolor fpm run --profile release -- --demo clouds --theme ice --hud
 COLORTERM=truecolor fpm run --profile release -- --preset karman --theme amber --hud
 COLORTERM=truecolor fpm run --profile release -- --preset cyclone --theme anomaly --hud
-COLORTERM=truecolor fpm run --profile release -- --scenario scenarios/karman.nml --hud
-fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
+fpm run --profile release -- --bench-all --jsonl bench.jsonl
 ```
 
-Full usage, interactive keys (`p` pause, `.` step, `t` theme, `+` pulse, `q` quit), recorded input replay (`--record-input`, `--replay-input`), and offline Puget Sound scene-pack playback (`--replay`) are in [docs/users-guide.md](docs/users-guide.md).
+Use `--art` for a full-bleed CRT phosphor exhibition cycling all real physics solvers (`n`/Space skips acts, `t` cycles OKLab themes, `h` toggles captions, `p` pauses, `q` exits cleanly), `--scale small|medium|large|auto` to size visual or benchmark grids ergonomically, and `--bench-all` for a one-flag MAC + LBM sweep. Full usage, namelist presets (`--scenario`), recorded input replay (`--record-input`, `--replay-input`), and offline Puget Sound scene-pack playback (`--replay`) are in [docs/users-guide.md](docs/users-guide.md).
 
 ## Benchmark summary (GCC 16.2.0 `-std=f2018 -O3`)
 
