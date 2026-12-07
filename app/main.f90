@@ -9,8 +9,16 @@ program swirltran_main
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, NUM_THEMES, LUT_SIZE, &
-       palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name
+       palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name, &
+       tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png
+  use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
+  use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR
+  use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
+  use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
+       smoke_init_plume, smoke_step, smoke_checksum
+  use swirltran_summary, only: run_summary_t, write_run_summary
+  use swirltran_scene_gen, only: generate_scene_pack
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
@@ -22,20 +30,26 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=32) :: demo_name, demo_mode, theme_arg
-  character(len=256) :: screenshot_path
+  character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
+  character(len=32) :: gen_case
+  character(len=256) :: screenshot_path, out_dir
   logical :: show_help, show_version, show_palette, want_stats, force_plain
-  logical :: use_sync, show_hud, no_alt, capture_readme, ok
-  integer :: fps, seconds, max_frames, nx, ny, hysteresis
+  logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   real(sp) :: decay_lambda
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
   type(status_t) :: st
+  character(len=8) :: gen_ck
 
   demo_name = ''
   demo_mode = 'swirl'
   theme_arg = 'amber'
+  adv_arg = 'maccormack'
+  pres_arg = 'dct'
+  gen_case = ''
   screenshot_path = ''
+  out_dir = '.'
   show_help = .false.
   show_version = .false.
   show_palette = .false.
@@ -45,6 +59,7 @@ program swirltran_main
   show_hud = .false.
   no_alt = .false.
   capture_readme = .false.
+  headless = .false.
   fps = 30
   seconds = 60
   max_frames = -1
@@ -80,6 +95,18 @@ program swirltran_main
     stop
   end if
 
+  if (len_trim(gen_case) > 0) then
+    call generate_scene_pack(trim(gen_case), trim(out_dir), nx, ny, &
+         max(1, merge(max_frames, 5, max_frames > 0)), gen_ck, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a,a)') 'generated scene_pack ', trim(gen_case), &
+         ' -> ', trim(out_dir), '  checksum=0x', trim(gen_ck)
+    stop
+  end if
+
   if (show_palette) then
     call run_palette_showcase(mode)
     if (len_trim(screenshot_path) > 0) then
@@ -98,7 +125,32 @@ program swirltran_main
     stop
   end if
 
-  if (trim(demo_name) /= 'noise') then
+  if (trim(demo_name) == 'smoke') then
+    select case (trim(adv_arg))
+    case ('bilinear')
+      adv_scheme = ADV_BILINEAR
+    case ('maccormack')
+      adv_scheme = ADV_MACCORMACK
+    case default
+      write(error_unit, '(a,a)') 'Unknown --advection: ', trim(adv_arg)
+      error stop 2
+    end select
+    select case (trim(pres_arg))
+    case ('dct')
+      pres_method = PRES_EXACT_DCT
+    case ('loop')
+      pres_method = PRES_EXACT_LOOP
+    case ('sor')
+      pres_method = PRES_RB_SOR
+    case default
+      write(error_unit, '(a,a)') 'Unknown --pressure: ', trim(pres_arg)
+      error stop 2
+    end select
+    call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+         adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
+         want_stats, hysteresis, decay_lambda, trim(screenshot_path))
+    stop
+  else if (trim(demo_name) /= 'noise') then
     write(error_unit, '(a,a)') 'Unknown --demo target: ', trim(demo_name)
     error stop 2
   end if
@@ -146,8 +198,38 @@ contains
         show_hud = .true.
       case ('--no-alt')
         no_alt = .true.
+      case ('--headless')
+        headless = .true.
       case ('--capture-readme')
         capture_readme = .true.
+      case ('--advection')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--advection requires bilinear|maccormack'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, adv_arg)
+      case ('--pressure')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--pressure requires dct|loop|sor'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, pres_arg)
+      case ('--gen-scene')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--gen-scene requires taylor_green|ridge_split'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, gen_case)
+      case ('--out')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--out requires a directory path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, out_dir)
       case ('--screenshot')
         i = i + 1
         if (i > argc) then
@@ -269,18 +351,23 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.1.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.2.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --demo noise            Run Wave 1 finite render demo'
-    write(output_unit, '(a)') '  --mode swirl|white      Animated swirl field (default) or white noise'
+    write(output_unit, '(a)') '  --demo smoke|noise      Run Wave 2 MAC smoke solver or Wave 1 noise demo'
+    write(output_unit, '(a)') '  --advection A           bilinear or maccormack (default maccormack)'
+    write(output_unit, '(a)') '  --pressure P            dct, loop, or sor (default dct)'
+    write(output_unit, '(a)') '  --headless              Zero ANSI escapes, print 1957-style run summary'
+    write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split)'
+    write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene'
+    write(output_unit, '(a)') '  --mode swirl|white      Noise demo field: swirl (default) or white'
     write(output_unit, '(a)') '  --fps N                 Target frame rate (default 30)'
     write(output_unit, '(a)') '  --seconds S             Duration in seconds (default 60)'
     write(output_unit, '(a)') '  --frames N              Exact frame count (overrides --seconds)'
     write(output_unit, '(a)') '  --size WxH              Pixel dimensions, even H (default 160x96)'
     write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice'
-    write(output_unit, '(a)') '  --hysteresis K          LUT flicker threshold 0..64 (default 2)'
+    write(output_unit, '(a)') '  --hysteresis K          LUT flicker threshold 0..64 (default 4)'
     write(output_unit, '(a)') '  --decay L               Phosphor persistence 0..0.99 (default 0.0)'
     write(output_unit, '(a)') '  --hud                   Show restrained single-line instrument strip'
     write(output_unit, '(a)') '  --plain                 Screen-reader-friendly append-only text mode'
@@ -294,7 +381,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.1.0 (Wave 1: terminal, OKLab palette, frame buffer)'
+    write(output_unit, '(a)') 'swirltran 0.2.0 (Wave 2: 2D MAC smoke solver, scene packs, OKLab renderer)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
     write(output_unit, '(a,l1)') 'utf8-half-block-ok: ', verify_half_block_bytes()
@@ -304,7 +391,7 @@ contains
   subroutine run_default_pattern(color_mode)
     integer, intent(in) :: color_mode
     write(output_unit, '(a)') ''
-    write(output_unit, '(a)') '  swirltran 0.1.0 - Wave 1 (OKLab phosphor palette & half-block renderer)'
+    write(output_unit, '(a)') '  swirltran 0.2.0 - Wave 2 (2D MAC smoke solver & OKLab phosphor renderer)'
     write(output_unit, '(a)') '  > be me'
     write(output_unit, '(a)') '  > simulating weather since 1957'
     write(output_unit, '(a)') ''
@@ -321,7 +408,7 @@ contains
     case default
       write(output_unit, '(a)') '  color: off (plain mode; set COLORTERM=truecolor to light it up)'
     end select
-    write(output_unit, '(a)') '  try:   fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud'
+    write(output_unit, '(a)') '  try:   fpm run -- --demo smoke --fps 30 --seconds 10 --hud'
     write(output_unit, '(a)') ''
   end subroutine run_default_pattern
 
@@ -375,22 +462,40 @@ contains
     write(output_unit, '(a)') line
   end subroutine print_theme_bar
 
+  !> Capture real 2D MAC Navier-Stokes smoke plume frames (amber and green)
+  !> plus the 6-theme OKLab palette sheet into docs/media/*.png.
   subroutine run_capture_readme()
-    real(sp), allocatable :: field(:, :)
+    type(smoke_sim_t) :: sim
     type(status_t) :: cst
+    real(sp), allocatable :: disp(:, :)
+    integer :: step
     integer(i64), parameter :: CAP_SEED = 42_i64
 
-    allocate(field(160, 96))
-    call swirl_demo_field(field, 160, 96, 32, CAP_SEED)
-    call write_field_png('docs/media/swirltran-amber.png', field, 160, 96, &
+    call smoke_init(sim, 160, 96, 1.0_sp / 96.0_sp, 0.025_sp, BC_WALL, &
+         ADV_MACCORMACK, PRES_EXACT_DCT, cst, seed=CAP_SEED)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+    call smoke_init_plume(sim, CAP_SEED)
+    allocate(disp(160, 96))
+
+    do step = 1, 130
+      call smoke_step(sim)
+    end do
+    disp = tonemap_optical(sim%grid%dye, 2.4_sp)
+    call write_field_png('docs/media/swirltran-amber.png', disp, 160, 96, &
          THEME_AMBER, 3, cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
       error stop 1
     end if
 
-    call swirl_demo_field(field, 160, 96, 48, CAP_SEED)
-    call write_field_png('docs/media/swirltran-green.png', field, 160, 96, &
+    do step = 131, 175
+      call smoke_step(sim)
+    end do
+    disp = tonemap_optical(sim%grid%dye, 2.4_sp)
+    call write_field_png('docs/media/swirltran-green.png', disp, 160, 96, &
          THEME_GREEN, 3, cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
@@ -402,9 +507,141 @@ contains
       write(error_unit, '(a)') trim(cst%message)
       error stop 1
     end if
-    deallocate(field)
-    write(output_unit, '(a)') 'captured docs/media/swirltran-{amber,green,palettes}.png'
+
+    deallocate(disp)
+    call smoke_destroy(sim)
+    write(output_unit, '(a)') 'captured real MAC smoke docs/media/swirltran-{amber,green,palettes}.png'
   end subroutine run_capture_readme
+
+  !> Run the Wave 2 2D MAC incompressible smoke simulation (headless or rendered).
+  subroutine run_smoke_demo(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, adv_s, pres_m, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt
+    integer, intent(in) :: adv_s, pres_m, hyst
+    character(len=*), intent(in) :: cap_path
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    real(sp), intent(in) :: decay
+
+    type(smoke_sim_t) :: sim
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: max_div, target_dt_s
+
+    if (nframes_opt > 0) then
+      nframes = nframes_opt
+    else
+      nframes = target_fps * dur_sec
+    end if
+
+    call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
+         adv_s, pres_m, rst, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message)
+      error stop 1
+    end if
+    call smoke_init_plume(sim, 42_i64)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call smoke_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    max_div = 0.0_dp
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call smoke_step(sim)
+      if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+      disp = tonemap_optical(sim%grid%dye, 2.4_sp)
+
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (hud_on) then
+            write(hud, '(a,i0,a,i0,a,i0,a,es8.1,a,f5.1,a)') &
+                 ' swirltran smoke ', w, 'x', h, '  step=', f, &
+                 '  div=', sim%last_div_sf, &
+                 '  frame=', real(renderer_frame_bytes(r), dp) / 1000.0_dp, ' KB'
+          end if
+          call renderer_build_frame(r, disp, hud)
+          call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) then
+            call tty_restore(tty, output_unit)
+            call renderer_destroy(r)
+            call smoke_destroy(sim)
+            write(error_unit, '(a)') trim(rst%message)
+            error stop 1
+          end if
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call smoke_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      srec%scenario = 'smoke_plume'
+      srec%advection = merge('bilinear  ', 'maccormack', adv_s == ADV_BILINEAR)
+      select case (pres_m)
+      case (PRES_EXACT_DCT);  srec%pressure = 'exact_dct'
+      case (PRES_EXACT_LOOP); srec%pressure = 'exact_loop'
+      case default;           srec%pressure = 'rb_sor'
+      end select
+      srec%nx = w; srec%ny = h; srec%steps = nframes
+      srec%max_div_sf = max_div
+      srec%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h, BC_WALL)
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = smoke_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= 1.0e-5_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+
+    deallocate(disp)
+    call smoke_destroy(sim)
+  end subroutine run_smoke_demo
 
   subroutine run_noise_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay, cap_path)
