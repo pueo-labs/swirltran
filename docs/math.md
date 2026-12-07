@@ -17,7 +17,7 @@ Status: plan with checked numbers. Every kernel the [roadmap](../ROADMAP.md) imp
 
 ## Rules every kernel obeys
 
-- Only the language's own intrinsics (`sqrt`, `exp`, `log`, `sin`, `cos`, `matmul`, `sum`, `maxval`, bit functions). Options that substitute a library are off on every benchmark row: gfortran's `-fexternal-blas` ("generate calls to BLAS functions for some matrix operations like MATMUL", **source**: [gfortran manual](https://gcc.gnu.org/onlinedocs/gfortran/Code-Gen-Options.html)), and nvfortran's `use cutensorex`, which maps `matmul` to cuTENSOR (**source**: NVIDIA technical blog; the module is a source-level `use`, so it is simply never written).
+- Only the language's own intrinsics (`sqrt`, `exp`, `log`, `sin`, `cos`, `matmul`, `sum`, `maxval`, bit functions). Options that substitute a library are off on every benchmark row: gfortran's `-fexternal-blas` and GCC 16's `-fexternal-blas64` ("generate calls to BLAS functions for some matrix operations like MATMUL", **source**: [gfortran manual](https://gcc.gnu.org/onlinedocs/gfortran/Code-Gen-Options.html)), and nvfortran's `use cutensorex`, which maps `matmul` to cuTENSOR (**source**: NVIDIA technical blog; the module is a source-level `use`, so it is simply never written).
 - Two real kinds, chosen once in one module: `real32` for the display run and `real64` for the reference. Every oracle runs in `real64`. Global diagnostics (energy, budgets, norms) accumulate in `real64` whichever kind the state uses.
 - Procedures called inside `do concurrent` are `pure`. Loops write each output once and never read an array they write in the same loop; every stencil kernel has a distinct output array.
 

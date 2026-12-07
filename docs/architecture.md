@@ -1,0 +1,143 @@
+# Architecture, code quality, and toolchain guide
+
+Status: design contract for waves 1 to 7. Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+
+## 1. Core separation: headless library, thin terminal client
+
+The solver, diagnostics, colour pipeline, random source, and scene-pack I/O form a reusable, terminal-free Fortran library under `src/`. The terminal renderer and optional interactive controller are thin clients on top of it. An outside test harness or research script can `use` any core module and reproduce a run without a terminal, without ANSI escape codes, and without `stty`.
+
+### Planned module layout
+
+```text
+src/
+  core/
+    swirltran_kinds.f90        ! Single source of truth for wp, sp, dp, i32, i64
+    swirltran_status.f90       ! Status codes and fixed-length error messages
+    swirltran_reduce.f90       ! Fixed-tree pairwise real64 sum, norms, bit checksum
+    swirltran_rng.f90          ! xoshiro128** in int64 + stateless counter hash (K1)
+    swirltran_palette.f90      ! OKLab transforms, gamut bisection, 256-entry LUT (K2)
+    swirltran_grid.f90         ! MAC grid state, masks, boundary conditions, D and G (K4)
+    swirltran_advect.f90       ! Bilinear and clamped MacCormack advection (K5)
+    swirltran_pressure.f90     ! Exact DCT (loop + matmul), red-black SOR, FFT-DCT, MG (K6)
+    swirltran_forcing.f90      ! Diffusion, vorticity confinement, buoyancy (K7, K8, K10)
+    swirltran_smoke.f90        ! Wave 2 incompressible smoke stepper and reference oracle
+    swirltran_convect.f90      ! Wave 4 Boussinesq convection stepper and budgets
+    swirltran_moist.f90        ! Wave 5 moist thermodynamics and saturation adjustment (K11)
+    swirltran_lbm.f90          ! Wave 6 D2Q9 + D2Q5 lattice Boltzmann solver (K12)
+    swirltran_vorticity.f90    ! Wave 7 barotropic vorticity with Arakawa Jacobian (K14)
+    swirltran_scene.f90        ! Versioned offline scene-pack reader/writer + validator
+    swirltran_summary.f90      ! Plain-text run summary, JSON-lines bench emitter
+  term/
+    swirltran_ansi.f90         ! Escape sequences, NO_COLOR/COLORTERM/TERM detection
+    swirltran_render.f90       ! Preallocated frame buffer, half-block pack, diff, sync (K3)
+    swirltran_plain.f90        ! Screen-reader-friendly append-only text mode
+    swirltran_tty.f90          ! Isolated stty -g save/restore, /dev/tty poll, size query
+  extras/                      ! Compiled ONLY when the opt-in extras feature is enabled
+    swirltran_extras_c.f90     ! Optional C-interop fallback if Wave 1 #4 requires it
+app/
+  main.f90                     ! CLI dispatch, terminal lifecycle guard, demo/sim/bench
+  scene_gen.f90                ! Offline pure-Fortran synthetic scene-pack generator
+test/
+  check_*.f90                  ! Unit, oracle, convergence, determinism, and hygiene checks
+experiments/                   ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
+```
+
+### Dependency rule
+
+Dependencies flow strictly downward:
+
+```text
+app/ -> src/term/ -> src/core/
+app/ -> src/core/
+test/ -> src/core/ and src/term/
+```
+
+No module in `src/core/` may `use` any module in `src/term/` or `src/extras/`, emit escape codes, query environment variables for colour, or call `execute_command_line`. All `stty` invocations live exclusively in `src/term/swirltran_tty.f90`.
+
+## 2. Fortran 2018 code quality standard
+
+Code quality is enforced by compiler flags, automated hygiene tests, and review rules. Every file in `src/`, `app/`, and `test/` follows these rules:
+
+### Declarations and visibility
+- **No implicit typing or external interfaces:** `fpm.toml` sets `implicit-typing = false`, `implicit-external = false`, and `source-form = "free"`. Every module and program also writes `implicit none` explicitly (and uses module procedures so interfaces are always explicit).
+- **Private by default:** every module starts with `private` and exports only its documented API via explicit `public :: ...` statements.
+- **Explicit imports:** every `use` statement specifies `only:` (for example `use, intrinsic :: iso_fortran_env, only: real32, real64, int64`).
+- **Explicit intent:** every dummy argument declares `intent(in)`, `intent(out)`, or `intent(inout)`.
+- **No implicit `save`:** never initialize a local variable in its declaration (`real(wp) :: acc = 0.0_wp` gives `acc` the `save` attribute in Fortran and breaks re-entrancy). Use `parameter` for constants and executable assignment for local variables.
+
+### Precision, determinism, and array discipline
+- **Single kind module:** `swirltran_kinds` defines `sp = real32`, `dp = real64`, `i32 = int32`, `i64 = int64`, and the solver working precision `wp`. Default `real` without a kind specifier is forbidden in numerical code.
+- **Suffixed literals:** every floating literal carries an explicit kind suffix (`0.5_wp`, `1.0_dp`) so single-precision constants never silently contaminate double-precision expressions.
+- **Double-precision reductions:** all global diagnostics (energy, enstrophy, Nusselt budgets, mass/water drift, norms) accumulate in `real64` using the fixed-tree pairwise sum in `swirltran_reduce`, regardless of `wp`.
+- **No-overflow integers:** bit-level RNG and hash algorithms hold 32-bit unsigned values inside `integer(i64)` masked with `iand(..., 4294967295_i64)` so signed overflow never occurs (see [docs/math/display.md](math/display.md)).
+- **Column-major layout:** 2D fields are stored `(nx, ny)` with `i` (the x-axis) contiguous and innermost in every loop nest. Multi-population LBM arrays use structure-of-arrays layout `f(nx, ny, 0:8)` so each direction is a contiguous plane.
+- **Vector and `do concurrent` readiness:** every computational routine called inside `do concurrent` is `pure` (or `pure elemental`). Every stencil kernel reads from an input array and writes to a distinct output array (no in-place read/write aliasing). Use `do concurrent` with Fortran 2018 locality specifiers (`local`, `local_init`, `shared`, `default(none)`); never use Fortran 2023 `reduce`.
+- **Zero hot-loop allocation:** workspaces, transform matrices, LUTs, and the terminal frame buffer are allocated once in `init` and reused across every step and frame.
+
+### Error handling and lifecycle
+- **Library routines never abort:** no procedure in `src/core/` or `src/term/` calls `stop` or `error stop`. Failures return an integer `stat` (`STAT_OK = 0`, non-zero on error) and populate a caller-provided or module-defined message buffer.
+- **Guaranteed cleanup at the app boundary:** `app/main.f90` tracks whether alternate screen, hidden cursor, or raw tty mode were entered, and calls a single `terminal_restore` routine before returning on normal exit or calling `error stop` on failure.
+
+### Documentation and provenance
+- **Equation citations in code:** every physics kernel carries a short docblock naming the equation, the corresponding section of [docs/math.md](math.md), the boundary conditions assumed, and the relevant stability or conservation property.
+- **Clean writing rules:** no AI or tool attribution anywhere in source, comments, commits, or docs; no em dashes, en dashes, or emoji in repository files.
+
+## 3. Standard enforcement, `fpm` profiles, and source hygiene (Issue #6)
+
+`fpm` v0.14.0 (released November 2026) supports `[features]` and `[profiles]` directly in `fpm.toml` alongside default parallel builds (`--jobs`). Wave 1 wires these profiles into `fpm.toml` without changing the zero-flag developer workflow (`fpm build && fpm test && fpm run`):
+
+| Profile / feature | Purpose | gfortran flags (starting point) |
+|---|---|---|
+| default (`fpm build`) | Clean pure-Fortran build | Standard fpm defaults; no C, no OpenMP, no extras |
+| `--profile strict` | Language-rule conformance gate | `-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface` |
+| `--profile debug` | Bounds, overflow, and NaN traps | `-std=f2018 -g -O0 -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan` |
+| `--profile release` | Display and benchmark optimization | `-std=f2018 -O3` (never `-fexternal-blas` or `-fexternal-blas64`) |
+| `--profile determinism` | Bitwise-repeatable verification | `-std=f2018 -O2 -ffp-contract=off -fprotect-parens` |
+| `--features extras` | Opt-in C-interop module (off by default) | Compiles `src/extras/` only when explicitly enabled |
+
+Exact compiler-specific profiles for LLVM Flang and Intel `ifx` are added as each compiler is verified on real hardware (issues #4, #6, #8).
+
+### Pure-Fortran source hygiene checker
+
+Instead of requiring Python or a shell script, the source-hygiene gate (issue #6) can be written as a small standard Fortran 2018 test program (`test/check_hygiene.f90`) run automatically by `fpm test`. It reads the source tree and fails if any file outside `src/extras/` contains `iso_c_binding`, `bind(c)`, `!$omp` (including `!$omp simd`), `use omp_lib`, `omp_`, `-fopenmp`, `-fexternal-blas`, or `cutensorex`. Because it is pure Fortran, it runs identically on Linux, macOS, and native Windows. A self-test feeds a synthetic string containing `bind(c)` and verifies the checker rejects it.
+
+## 4. Execution modes and terminal contract
+
+Four distinct modes keep terminal behavior separate from numerical verification:
+
+1. **Headless mode** (`--bench`, `--verify`, `--gen-scene`, `--replay --headless`): emits zero ANSI escape bytes, never mutates tty state, never reads `/dev/tty`, and prints a plain-text run summary (and optional JSON-lines metrics). Works identically on Linux, macOS, WSL2, and native Windows.
+2. **Plain / screen-reader mode** (`--plain`, `NO_COLOR=1`, or `TERM=dumb`): append-only plain ASCII lines, zero escape codes, zero cursor addressing, no braille-dot pixel art, and short rule-based diagnostic sentences from a fixed template list.
+3. **Finite render mode** (`--demo noise --fps 30 --seconds 60 --stats`, or finite smoke/preset runs): draws to the terminal for a fixed duration or frame count without requiring raw keyboard input or `stty`, then restores cursor and alternate screen and prints frame-build, write, byte-count, and pacing statistics. Piping stdout is never treated as proof of real terminal frame rate.
+4. **Interactive mode** (Wave 7, POSIX terminals only): isolates all `stty` calls in `swirltran_tty`. Saves the exact prior terminal state via `stty -g` before entering raw mode, restores that exact saved state plus cursor, colours, and alternate screen on normal exit, Ctrl-C byte, and handled errors, and never claims restoration after a forced kill (`SIGKILL`).
+
+## 5. Development environment and latest toolchains (December 2026)
+
+Toolchain versions checked on 7 December 2026:
+
+| Component | Latest stable (Dec 2026) | Role in swirltran |
+|---|---|---|
+| GCC / gfortran | **16.2** (Aug 2026; 16.1 Apr 2026) | Reference compiler; CI uses `gcc:latest` (16.2.0); native shared-memory coarrays (`-fcoarray=lib -lcaf_shmem`) |
+| fpm | **0.14.0** (Nov 2026) | Build, test, and run workflow; parallel builds, `[features]` and `[profiles]` |
+| `fortran-lang/setup-fpm` | **v12** (defaults to fpm 0.14.0) | Pinned by commit SHA in `.github/workflows/ci.yml` |
+| `actions/checkout` | **v7.0.1** (Jun 2026+) | Pinned by commit SHA in `.github/workflows/ci.yml` |
+| LLVM Flang | **23.1.7** (Dec 2026) | Secondary CPU compiler; host and experimental device `do concurrent` rows |
+| Intel oneAPI (`ifx`) | **2026** (`ifort` discontinued) | Secondary CPU compiler; Intel GPU `do concurrent` offload spike (#14) |
+| NVIDIA HPC SDK (`nvfortran`) | **26.11** (Nov 2026; plus `26.11ng-beta` LLVM Flang) | NVIDIA GPU `-stdpar=gpu` offload spike (#14) |
+| LFortran | **0.69** (late 2026, alpha) | Periodic conformance and build check |
+
+### Linux primary workflow (recommended)
+
+Install GCC 16.2 (or run inside the official `gcc:latest` container matching CI) and `fpm` 0.14.0, then run:
+
+```sh
+fpm build
+fpm test
+fpm run
+```
+
+CI runs on GitHub-hosted `ubuntu-latest` inside `gcc:latest` with `fortran-lang/setup-fpm@v12`, keeping the CI environment and local Linux container identical.
+
+### Working from Windows right now
+
+- **For full development (including Wave 1 terminal, PTY, and `stty` work):** use **WSL2** (Ubuntu) with GCC 16.2 and fpm 0.14.0 (or Docker Desktop running `gcc:latest`), launched in Windows Terminal (which supports 24-bit colour, UTF-8 half-blocks, and DEC synchronized output). This gives a real POSIX PTY and matches Linux CI.
+- **For native Windows (headless core only):** MSYS2 UCRT64 (MinGW gfortran) + fpm 0.14.0 can build and test the headless library, unit oracles, synthetic scene generator, and CPU benchmarks, because `src/core/` has zero POSIX dependency. Interactive `stty` / `/dev/tty` features remain POSIX-only (Linux, macOS, WSL2).

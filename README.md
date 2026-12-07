@@ -21,12 +21,12 @@ The history, with sources and its limits, is in [docs/heritage.md](docs/heritage
 
 ## Pitch
 
-Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (whole-array statements, `do concurrent`, coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU — and, with compile-only flags, on a GPU.
+Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (explicit loops, whole-array statements, `do concurrent`, and later coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU, and with compile-only flags on a GPU?
 
 Two jobs, one program:
 
-1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT look. Warm green or amber by default, with other retro phosphor themes as fun options, never neon.
-2. **A benchmark.** The same solver written three ways (whole-array statements, `do concurrent`, coarrays), timed on the same grid, swept across grid sizes, with the numbers published. When a compiler can offload `do concurrent` with a compile-only flag, that run is a row in the same table.
+1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT phosphor look (warm green or amber by default, with other retro phosphor themes as options, never neon), backed by a reusable headless Fortran solver and offline scene-replay core.
+2. **A benchmark.** The same solver written across explicit loops (baseline), whole-array statements, and `do concurrent`, timed on the same grid and swept across grid sizes, with the numbers published. Coarrays join as a later toolchain-gated experiment. When a compiler can offload `do concurrent` with a compile-only flag, that run is a row in the same table.
 
 ## The language rule
 
@@ -37,7 +37,7 @@ What that means in practice:
 - **Default build:** zero C calls (no `iso_c_binding`), no OpenMP directives, no dependencies. `fpm build` is all it takes and does not pass `-fopenmp`.
 - **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine. A compile-only flag used solely to parallelize or offload `do concurrent`, with no OpenMP in the source, is also fine. Examples are flang's `-fopenmp` together with `-fdo-concurrent-to-openmp` (including `=device` for a GPU) and nvfortran's `-stdpar=gpu`. Those flags belong on benchmark rows, not on the default build. The default build is a single image; a multi-image coarray run is opt-in, using the compiler's own runtime.
 - **No OpenMP in the source:** that includes comment directives such as `!$omp simd`. A compile flag whose name contains OpenMP is still allowed when it only parallelizes or offloads `do concurrent`.
-- **Terminal:** the keyboard goes into raw mode by running the system `stty` utility through the standard `execute_command_line`, isolated in one module. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
+- **Terminal:** the terminal renderer is a thin client over headless Fortran solver and scene-replay modules. Finite render demos run without requiring keyboard raw mode. For the optional interactive path, the keyboard saves exact terminal state via `stty -g` and enters raw mode through standard `execute_command_line`, isolated in one module, restoring the exact saved state on normal and handled-error exits. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
 - **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). If that test fails on a compiler, that compiler gets line-mode input (a key followed by Enter) in the default build, and live keys move to the optional extras module.
 - **Optional extras:** a single module, behind a build flag, off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
 - **Fortran 2023 features are not used.** The `reduce` locality specifier of `do concurrent` and conditional expressions are examples. The code is checked against `-std=f2018` (see [docs/research.md](docs/research.md)).
@@ -78,6 +78,8 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 ## Docs
 
 - [ROADMAP.md](ROADMAP.md): waves of work, each with an exit criterion.
+- [docs/architecture.md](docs/architecture.md): headless core vs thin terminal client, Fortran 2018 code quality standard, `fpm` profiles, and December 2026 Linux/Windows toolchain guide.
+- [docs/scene-pack.md](docs/scene-pack.md): versioned offline scene packet format, pure-Fortran synthetic scene generator, and Puget Sound archive replay plan.
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
 - [docs/math.md](docs/math.md): the mathematics of every kernel, with derivations, stability analysis, test oracles and measured numbers; all hand-written standard Fortran, no libraries.
 - [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
