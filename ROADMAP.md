@@ -98,6 +98,23 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
 - Coarray 2D MAC solver (`experiments/coarray/mac_coarray_solver.f90`, [docs/coarray-results.md](docs/coarray-results.md)): verified bit-exact (`rel_L2 = 0.000E+00`) against single-image `do concurrent` on 1, 2, and 4 images via GCC 16.2.0 `libcaf_shmem`, measuring `1.40x` fixed-size speedup (`6.99` vs `9.75 ms/step`) on 2 images with fixed-size and growing-size series published.
 - Users' guide ([docs/users-guide.md](docs/users-guide.md)), visual gallery ([docs/gallery.md](docs/gallery.md)), tag-triggered Linux x86_64 and macOS arm64 release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)), and Homebrew formula template ([packaging/homebrew/swirltran.rb](packaging/homebrew/swirltran.rb)).
 
+## Wave 8: cross-platform verification and architectural seam enforcement (done)
+
+Issues: #4 (closed after Apple Silicon macOS PTY verification).
+
+Implemented and verified in CI (Ubuntu `gcc:latest` + Apple Silicon `macos-15` Homebrew GCC 16.2.0):
+- Added `macos-verify` CI job running full `fpm build` and `fpm test` (default and `--profile strict`) plus live BSD `stty -g` (`gfmt1:`) + split/partial `CSI 18 t` + `'q'` (113) + Ctrl-C (3) verification in a real macOS PTY (`604,701` empty polls); recorded row in [docs/keyboard-results.md](docs/keyboard-results.md).
+- Hardened `test/check_hygiene.f90` to permanently enforce `AGENTS.md` seams: `src/core/` never imports `src/term/` or `src/extras/`, never calls `execute_command_line`, and never calls `stop`/`error stop`; only `src/term/swirltran_tty.f90` in `src/` may call `execute_command_line`.
+
+## Wave 9: QoL scale presets, CRT phosphor art mode, and uniform interactive controls (done)
+
+Implemented and verified in CI (18 pure-Fortran test suites on Linux x86_64 and macOS arm64):
+- Pure terminal-free Fortran 2018 helper module (`src/core/swirltran_modes.f90`, `test/check_modes.f90`):
+  - `--scale small|medium|large|auto` resolving validated even-height grid sizes for both visual demos (`80x48`, `160x96`, `240x120`, terminal-fitted `auto`) and benchmarks (`160x96`, `256x256`, `512x512`).
+  - `--art` (and `--act-sec S`): full-bleed 6-act CRT phosphor exhibition cycling real `smoke` (amber), `thermal`, `clouds` (ice), `karman`, `cyclone` (anomaly), and `smoke` (P1 green) with smooth phosphor fade transitions, default `220 ms` afterglow, and live keys (`n`/Space next act, `t` theme, `p` pause, `h` caption, `q`/Ctrl-C clean `stty -g` restore).
+  - `--bench-all`: one-flag MAC + LBM multi-variant benchmark sweep.
+- Unified live POSIX keyboard controls (`--interactive`) across all individual visual solvers (`smoke`, `thermal`, `clouds`, `karman`, `cyclone`, and `lbm`).
+
 ## Open questions
 
 - **Optional extras module:** `fpm` v0.14.0 supports `[features]` and `[profiles]` in `fpm.toml`; wave 1 (#6) tests the exact manifest feature versus preprocessor mechanism to guarantee the default build has zero C-library references.

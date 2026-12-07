@@ -1,5 +1,5 @@
 name = "swirltran"
-version = "0.7.0"
+version = "0.8.0"
 description = "Terminal fluid and weather simulation and benchmark in 100% standard Fortran 2018."
 keywords = ["fluid", "weather", "terminal", "benchmark"]
 
