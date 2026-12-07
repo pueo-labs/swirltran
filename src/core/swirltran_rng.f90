@@ -170,34 +170,42 @@ contains
 
   !> Smooth animated swirling phosphor test field with fine grain for Wave 1
   !> visual and typical-content byte-budget testing (no physics yet).
+  !> Uses smooth domain warping with no polar singularity.
   pure subroutine swirl_demo_field(field, nx, ny, step, seed_val)
     integer, intent(in) :: nx, ny, step
     real(sp), intent(out) :: field(nx, ny)
     integer(i64), intent(in) :: seed_val
     real(sp), parameter :: PI = 3.14159265_sp
-    real(sp) :: t, x, y, dx, dy, r, ang, v1, v2, plume, grain, val
+    real(sp) :: t, x, y, dx, dy, r2, wx, wy, ang, spiral, filaments
+    real(sp) :: plume, env, grain, val
     integer :: i, j
 
     t = real(step, sp) * 0.035_sp
     do concurrent (j = 1:ny, i = 1:nx) &
-         local(x, y, dx, dy, r, ang, v1, v2, plume, grain, val)
+         local(x, y, dx, dy, r2, wx, wy, ang, spiral, filaments, plume, env, grain, val)
       x = (real(i, sp) - 0.5_sp) / real(nx, sp)
       y = (real(j, sp) - 0.5_sp) / real(ny, sp)
 
-      ! Soft rising plume core drifting slowly with double-vortex curl.
-      dx = (x - (0.5_sp + 0.14_sp * sin(0.6_sp * t))) * 1.6_sp
-      dy = (y - (0.52_sp - 0.08_sp * cos(0.45_sp * t)))
-      r = sqrt(dx * dx + dy * dy) + 1.0e-4_sp
-      ang = atan2(dy, dx)
+      ! Centered aspect-corrected coordinates around drifting plume core.
+      dx = (x - (0.50_sp + 0.10_sp * sin(0.55_sp * t))) * 1.65_sp
+      dy = (y - (0.52_sp - 0.06_sp * cos(0.42_sp * t)))
+      r2 = dx * dx + dy * dy
 
-      v1 = 0.5_sp + 0.5_sp * sin(2.0_sp * ang + 9.0_sp * r - 1.8_sp * t)
-      v2 = 0.5_sp + 0.5_sp * cos(3.0_sp * PI * x + 2.0_sp * PI * y - 1.1_sp * t &
-           + 1.3_sp * sin(2.5_sp * PI * y + 0.7_sp * t))
-      plume = exp(-3.4_sp * r * r) * (0.55_sp + 0.45_sp * v1)
-      ! Subtle static phosphor faceplate grain (does not flip every pixel per frame).
-      grain = (counter_noise_f32(seed_val, i, j, 0) - 0.5_sp) * 0.014_sp
+      ! Smooth domain-warped curl coordinates (completely singularity-free).
+      wx = dx + 0.22_sp * sin(2.6_sp * PI * y - 0.9_sp * t) * exp(-1.2_sp * r2)
+      wy = dy + 0.22_sp * cos(2.2_sp * PI * x + 0.8_sp * t) * exp(-1.2_sp * r2)
 
-      val = 0.72_sp * plume + 0.28_sp * v2 * exp(-1.6_sp * r * r) + grain
+      ! Smooth swirl envelope vanishing cleanly at r=0 (eliminates atan2 pinch).
+      env = r2 / (r2 + 0.045_sp)
+      ang = atan2(wy, wx)
+      spiral = 0.5_sp + 0.5_sp * sin(2.0_sp * ang + 7.5_sp * sqrt(r2 + 0.01_sp) - 1.5_sp * t)
+      filaments = 0.5_sp + 0.5_sp * cos(3.2_sp * PI * wx - 2.4_sp * PI * wy + 1.1_sp * t)
+
+      plume = exp(-2.4_sp * r2) * (0.48_sp + 0.34_sp * env * spiral + 0.18_sp * filaments)
+      ! Subtle static phosphor faceplate grain.
+      grain = (counter_noise_f32(seed_val, i, j, 0) - 0.5_sp) * 0.012_sp
+
+      val = 0.88_sp * plume + 0.14_sp * filaments * exp(-1.4_sp * r2) + grain
       field(i, j) = max(0.0_sp, min(1.0_sp, val))
     end do
   end subroutine swirl_demo_field
