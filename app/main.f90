@@ -684,8 +684,8 @@ contains
     call moist_init(msim, 160, 96, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, cst, seed=42_i64)
     if (.not. status_is_ok(cst)) return
     call moist_init_clouds(msim, 42_i64, warm_rain=.true., diurnal=.true.)
-    msim%diurnal_period_s = 600.0_dp
-    do step = 1, 90
+    msim%diurnal_period_s = 900.0_dp
+    do step = 1, 130
       call moist_step(msim)
     end do
     allocate(cdisp(160, 96))

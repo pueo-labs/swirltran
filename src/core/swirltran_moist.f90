@@ -267,8 +267,8 @@ contains
   !> Advance one time step of the moist cumulus cloud solver.
   pure subroutine moist_step(sim)
     type(moist_sim_t), intent(inout) :: sim
-    integer :: nx, ny, i, j
-    real(sp) :: h, dt, b_lo, b_hi, phase_gain, auto_r, fall_frac
+    integer :: nx, ny, i, j, j_heat
+    real(sp) :: h, dt, b_lo, b_hi, phase_gain, auto_r, fall_frac, w_z, z_m
     real(dp) :: umax, res_tol, phase
 
     nx = sim%grid%nx
@@ -285,15 +285,18 @@ contains
       else
         phase_gain = 1.0_sp
       end if
-      do j = 1, min(3, ny)
+      j_heat = max(1, min(ny, nint(375.0_sp / h)))
+      do j = 1, j_heat
+        z_m = (real(j, sp) - 0.5_sp) * h
+        w_z = 1.25_sp * exp(-z_m / 230.0_sp)
         do i = 1, nx
           if (phase_gain >= 0.0_sp) then
-            sim%theta(i, j) = sim%theta(i, j) + dt * sim%heat_flux * phase_gain / real(j, sp)
-            sim%qv(i, j) = sim%qv(i, j) + dt * sim%evap_flux * phase_gain / real(j, sp)
+            sim%theta(i, j) = sim%theta(i, j) + dt * sim%heat_flux * phase_gain * w_z
+            sim%qv(i, j) = sim%qv(i, j) + dt * sim%evap_flux * phase_gain * w_z
           else
             ! Evening surface cooling relaxes warm surface layer back toward background.
             sim%theta(i, j) = sim%theta(i, j) + dt * 0.015_sp * phase_gain * &
-                 max(0.0_sp, sim%theta(i, j) - sim%theta_bg(j)) / real(j, sp)
+                 max(0.0_sp, sim%theta(i, j) - sim%theta_bg(j)) * w_z
           end if
         end do
       end do
@@ -426,9 +429,9 @@ contains
     do j = 1, ny
       j_disp = ny - j + 1
       do i = 1, sim%grid%nx
-        cloud_lum = 1.0_sp - exp(-750.0_sp * max(0.0_sp, sim%qc(i, j)))
-        therm_glow = 0.24_sp * max(0.0_sp, min(1.0_sp, (sim%theta(i, j) - sim%theta_bg(j)) / 2.2_sp))
-        out_field(i, j_disp) = max(0.0_sp, min(1.0_sp, max(cloud_lum, therm_glow) + 0.12_sp * cloud_lum))
+        cloud_lum = 1.0_sp - exp(-950.0_sp * max(0.0_sp, sim%qc(i, j)))
+        therm_glow = 0.22_sp * max(0.0_sp, min(1.0_sp, (sim%theta(i, j) - sim%theta_bg(j)) / 2.2_sp))
+        out_field(i, j_disp) = max(0.0_sp, min(1.0_sp, max(cloud_lum, therm_glow) + 0.16_sp * cloud_lum))
       end do
     end do
   end subroutine moist_display_field
