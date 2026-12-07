@@ -190,7 +190,7 @@ contains
     ! (dry-stable since < 9.8 K/km, moist-unstable once lifted past LCL).
     do j = 1, ny
       z_m = (real(j, dp) - 0.5_dp) * real(h_m, dp)
-      t_env = 296.0_dp - 0.0080_dp * z_m
+      t_env = max(180.0_dp, 296.0_dp - 0.0080_dp * z_m)
       p_z = P0_REF * (t_env / 296.0_dp)**(G_ACCEL / (RD_DRY * 0.0080_dp))
       sim%p_ref(j) = real(p_z, sp)
       sim%exner(j) = real((p_z / P0_REF)**KAPPA_DRY, sp)
@@ -298,12 +298,12 @@ contains
       end do
       if (sim%diurnal_on .and. phase_gain < 0.0_sp) then
         ! Evening dry-air entrainment and subsidence mixing dissolves clouds once
-        ! daytime solar heating ends.
+        ! daytime solar heating ends (rate-independent exponential decay).
         do concurrent (j = 1:ny, i = 1:nx)
-          sim%theta(i, j) = sim%theta(i, j) + dt * 0.004_sp * phase_gain * &
-               (sim%theta(i, j) - sim%theta_bg(j))
-          sim%qv(i, j) = max(0.0_sp, sim%qv(i, j) * (1.0_sp + dt * 0.0055_sp * phase_gain))
-          sim%qc(i, j) = max(0.0_sp, sim%qc(i, j) * (1.0_sp + dt * 0.0065_sp * phase_gain))
+          sim%theta(i, j) = sim%theta_bg(j) + (sim%theta(i, j) - sim%theta_bg(j)) * &
+               exp(dt * 0.014_sp * phase_gain)
+          sim%qv(i, j) = sim%qv(i, j) * exp(dt * 0.015_sp * phase_gain)
+          sim%qc(i, j) = sim%qc(i, j) * exp(dt * 0.018_sp * phase_gain)
         end do
       end if
     end if
