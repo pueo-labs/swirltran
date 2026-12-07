@@ -126,8 +126,16 @@ contains
         call build_periodic_basis(nx, ps%tx, evx)
         call build_periodic_basis(ny, ps%ty, evy)
       end if
-      ps%tx_t = transpose(ps%tx)
-      ps%ty_t = transpose(ps%ty)
+      do j = 1, nx
+        do i = 1, nx
+          ps%tx_t(i, j) = ps%tx(j, i)
+        end do
+      end do
+      do j = 1, ny
+        do i = 1, ny
+          ps%ty_t(i, j) = ps%ty(j, i)
+        end do
+      end do
 
       h_dp = real(h, dp)
       do j = 1, ny
