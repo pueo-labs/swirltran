@@ -44,7 +44,8 @@ program swirltran_main
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
-       renderer_build_frame, renderer_write_frame, renderer_frame_bytes
+       renderer_set_theme, renderer_build_frame, renderer_write_frame, &
+       renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: tty_state_t, tty_query_env_size, &
        tty_enter_display, tty_enter_raw, tty_poll_byte, tty_restore
@@ -680,7 +681,7 @@ contains
   subroutine run_default_pattern(color_mode)
     integer, intent(in) :: color_mode
     write(output_unit, '(a)') ''
-    write(output_unit, '(a)') '  swirltran 0.2.0 - Wave 2 (2D MAC smoke solver & OKLab phosphor renderer)'
+    write(output_unit, '(a)') '  swirltran 0.7.0 - 100% Fortran 2018 fluid & weather simulation'
     write(output_unit, '(a)') '  > be me'
     write(output_unit, '(a)') '  > simulating weather since 1957'
     write(output_unit, '(a)') ''
@@ -693,11 +694,13 @@ contains
     case (MODE_TRUE)
       write(output_unit, '(a)') '  color: 24-bit OKLab truecolor'
     case (MODE_256)
-      write(output_unit, '(a)') '  color: xterm 256-color (non-uniform cube levels)'
+      write(output_unit, '(a)') '  color: xterm 256-color (OKLab cube + grey ramp)'
     case default
       write(output_unit, '(a)') '  color: off (plain mode; set COLORTERM=truecolor to light it up)'
     end select
-    write(output_unit, '(a)') '  try:   fpm run -- --demo smoke --fps 30 --seconds 10 --hud'
+    write(output_unit, '(a)') '  try:   fpm run --profile release -- --demo smoke --interactive --hud'
+    write(output_unit, '(a)') '         fpm run --profile release -- --preset karman --theme amber --hud'
+    write(output_unit, '(a)') '         fpm run --profile release -- --preset cyclone --theme anomaly --hud'
     write(output_unit, '(a)') ''
   end subroutine run_default_pattern
 
@@ -1193,7 +1196,7 @@ contains
     integer :: nframes, f, plain_stride, cur_tid, key_code, mid_x, steps_done
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: max_div, target_dt_s
-    logical :: paused, do_step, got_key, ok_app, use_rep, use_rec
+    logical :: paused, do_step, got_key, ok_app, use_rep, use_rec, cur_hud
 
     if (nframes_opt > 0) then
       nframes = nframes_opt
@@ -1201,6 +1204,7 @@ contains
       nframes = target_fps * dur_sec
     end if
     cur_tid = tid
+    cur_hud = hud_on
     paused = .false.
     steps_done = 0
     use_rep = (len_trim(rep_path) > 0)
@@ -1266,11 +1270,11 @@ contains
           do_step = .true.
         else if (key_code == iachar('+')) then
           sim%grid%dye(mid_x - 2:mid_x + 2, 2:min(h - 1, 6)) = 1.0_sp
+        else if (key_code == iachar('h')) then
+          cur_hud = .not. cur_hud
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
           cur_tid = mod(cur_tid, NUM_THEMES) + 1
-          call renderer_destroy(r)
-          call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-               use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+          call renderer_set_theme(r, cur_tid, rst)
         end if
       end if
 
@@ -1288,9 +1292,9 @@ contains
           end if
         else
           hud = ''
-          if (hud_on) then
+          if (cur_hud) then
             write(hud, '(a,i0,a,i0,a,i0,a,es8.1,a,f5.1,a)') &
-                 ' swirltran smoke ', w, 'x', h, '  step=', f, &
+                 ' swirltran smoke ', w, 'x', h, '  step=', steps_done, &
                  '  div=', sim%last_div_sf, &
                  '  frame=', real(renderer_frame_bytes(r), dp) / 1000.0_dp, ' KB'
           end if
