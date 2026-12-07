@@ -1338,7 +1338,7 @@ contains
       case (PRES_MG_V22);     srec%pressure = 'mg_v22'
       case default;           srec%pressure = 'rb_sor'
       end select
-      srec%nx = w; srec%ny = h; srec%steps = nframes
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
       srec%max_div_sf = max_div
       srec%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h, BC_WALL)
       srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)

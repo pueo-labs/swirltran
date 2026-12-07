@@ -237,51 +237,61 @@ contains
     if (allocated(sim%w2)) deallocate(sim%w2)
   end subroutine vort_destroy
 
-  !> Exact doubly-periodic spectral Poisson solve lap(psi) = zeta (zero mean).
-  pure subroutine vort_solve_psi(sim, zeta_in, psi_out)
-    type(vort_sim_t), intent(inout) :: sim
-    real(dp), intent(in) :: zeta_in(sim%nx, sim%ny)
-    real(dp), intent(out) :: psi_out(sim%nx, sim%ny)
+  !> Alias-free spectral Poisson solve lap(psi_out) = zeta_in (zero mean).
+  pure subroutine solve_psi_arrays(tx, tx_t, ty, ty_t, inv_lam, nx, ny, zeta_in, psi_out, w1, w2)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: tx(nx, nx), tx_t(nx, nx), ty(ny, ny), ty_t(ny, ny)
+    real(dp), intent(in) :: inv_lam(nx, ny), zeta_in(nx, ny)
+    real(dp), intent(out) :: psi_out(nx, ny), w1(nx, ny), w2(nx, ny)
 
-    sim%w1 = matmul(sim%tx_t, zeta_in)
-    sim%w2 = matmul(sim%w1, sim%ty)
-    sim%w2 = sim%w2 * sim%inv_lam
-    sim%w1 = matmul(sim%tx, sim%w2)
-    psi_out = matmul(sim%w1, sim%ty_t)
+    w1 = matmul(tx_t, zeta_in)
+    w2 = matmul(w1, ty)
+    w2 = w2 * inv_lam
+    w1 = matmul(tx, w2)
+    psi_out = matmul(w1, ty_t)
+  end subroutine solve_psi_arrays
+
+  !> Exact doubly-periodic spectral Poisson solve lap(psi) = zeta (zero mean).
+  pure subroutine vort_solve_psi(sim)
+    type(vort_sim_t), intent(inout) :: sim
+    call solve_psi_arrays(sim%tx, sim%tx_t, sim%ty, sim%ty_t, sim%inv_lam, &
+         sim%nx, sim%ny, sim%zeta, sim%psi, sim%w1, sim%w2)
   end subroutine vort_solve_psi
 
-  !> Evaluate RHS: d(zeta)/dt = -J_A(psi, zeta) - beta * d(psi)/dx + nu * lap(zeta) - mu * zeta.
-  pure subroutine vort_rhs(sim, z_in, rhs_out)
-    type(vort_sim_t), intent(inout) :: sim
-    real(dp), intent(in) :: z_in(sim%nx, sim%ny)
-    real(dp), intent(out) :: rhs_out(sim%nx, sim%ny)
-    integer :: i, j, im, ip, nx, ny
+  !> Alias-free RHS: d(zeta)/dt = -J_A(psi, zeta) - beta * d(psi)/dx + nu * lap(zeta) - mu * zeta.
+  pure subroutine vort_rhs_arrays(z_in, psi_tmp, rhs_out, tx, tx_t, ty, ty_t, &
+       inv_lam, w1, w2, nx, ny, h, beta, nu, mu)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: z_in(nx, ny), tx(nx, nx), tx_t(nx, nx)
+    real(dp), intent(in) :: ty(ny, ny), ty_t(ny, ny), inv_lam(nx, ny)
+    real(dp), intent(in) :: h, beta, nu, mu
+    real(dp), intent(out) :: psi_tmp(nx, ny), rhs_out(nx, ny), w1(nx, ny), w2(nx, ny)
+    integer :: i, j, im, ip
     real(dp) :: inv_2h, dpsidx
 
-    nx = sim%nx; ny = sim%ny
-    call vort_solve_psi(sim, z_in, sim%psi)
-    call arakawa_jacobian_dp(sim%psi, z_in, nx, ny, sim%h, rhs_out)
+    call solve_psi_arrays(tx, tx_t, ty, ty_t, inv_lam, nx, ny, z_in, psi_tmp, w1, w2)
+    call arakawa_jacobian_dp(psi_tmp, z_in, nx, ny, h, rhs_out)
     rhs_out = -rhs_out
 
-    if (sim%beta /= 0.0_dp) then
-      inv_2h = 0.5_dp / sim%h
+    if (beta /= 0.0_dp) then
+      inv_2h = 0.5_dp / h
       do concurrent (j = 1:ny, i = 1:nx) local(im, ip, dpsidx)
         im = i - 1; if (im < 1) im = nx
         ip = i + 1; if (ip > nx) ip = 1
-        dpsidx = (sim%psi(ip, j) - sim%psi(im, j)) * inv_2h
-        rhs_out(i, j) = rhs_out(i, j) - sim%beta * dpsidx
+        dpsidx = (psi_tmp(ip, j) - psi_tmp(im, j)) * inv_2h
+        rhs_out(i, j) = rhs_out(i, j) - beta * dpsidx
       end do
     end if
 
-    if (sim%nu > 0.0_dp) then
-      call periodic_laplacian_dp(z_in, nx, ny, sim%h, sim%w1)
-      rhs_out = rhs_out + sim%nu * sim%w1
+    if (nu > 0.0_dp) then
+      call periodic_laplacian_dp(z_in, nx, ny, h, w1)
+      rhs_out = rhs_out + nu * w1
     end if
 
-    if (sim%mu > 0.0_dp) then
-      rhs_out = rhs_out - sim%mu * z_in
+    if (mu > 0.0_dp) then
+      rhs_out = rhs_out - mu * z_in
     end if
-  end subroutine vort_rhs
+  end subroutine vort_rhs_arrays
 
   !> Advance one classical RK4 step of the barotropic vorticity equation.
   pure subroutine vort_step(sim)
@@ -289,16 +299,20 @@ contains
     real(dp) :: dt
 
     dt = sim%dt
-    call vort_rhs(sim, sim%zeta, sim%k1)
+    call vort_rhs_arrays(sim%zeta, sim%psi, sim%k1, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
+         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k1
-    call vort_rhs(sim, sim%ztmp, sim%k2)
+    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k2, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
+         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k2
-    call vort_rhs(sim, sim%ztmp, sim%k3)
+    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k3, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
+         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
     sim%ztmp = sim%zeta + dt * sim%k3
-    call vort_rhs(sim, sim%ztmp, sim%k4)
+    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k4, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
+         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
 
     sim%zeta = sim%zeta + (dt / 6.0_dp) * (sim%k1 + 2.0_dp * sim%k2 + 2.0_dp * sim%k3 + sim%k4)
-    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    call vort_solve_psi(sim)
     sim%step_count = sim%step_count + 1
     sim%sim_time = sim%sim_time + dt
   end subroutine vort_step
@@ -320,7 +334,7 @@ contains
         sim%zeta(i, j) = amp * cos(kx * x + ky * y)
       end do
     end do
-    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    call vort_solve_psi(sim)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine vort_init_mode
@@ -345,7 +359,7 @@ contains
     end do
     zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
     sim%zeta = sim%zeta - zmean
-    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    call vort_solve_psi(sim)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine vort_init_beta_vortex
@@ -373,7 +387,7 @@ contains
     end do
     zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
     sim%zeta = sim%zeta - zmean
-    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    call vort_solve_psi(sim)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine vort_init_cyclone_preset

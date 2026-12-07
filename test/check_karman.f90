@@ -9,7 +9,7 @@
 !>   5. Bitwise determinism and invalid-argument rejection.
 program check_karman
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: dp
+  use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_karman, only: karman_sim_t, karman_init, karman_destroy, &
        karman_step, karman_solid_face_max_vel, karman_probe_v, karman_checksum
@@ -36,7 +36,7 @@ contains
     type(status_t) :: st
     integer :: step, xp, jc, dy
     real(dp) :: vp_hi, vp_lo, asym_err, v_center, max_div
-    real :: svel
+    real(sp) :: svel
 
     call karman_init(sim, 64, 32, 20.0_dp, 6.0_dp, st, asym_cells=0.0_dp)
     call expect(status_is_ok(st), 'karman_init Re=20 64x32 succeeds')
@@ -70,7 +70,7 @@ contains
     type(status_t) :: st
     integer :: step, xp, jp, n_cross
     real(dp) :: vp, vp_prev, v_peak, t_first, t_last, period_s, strouhal, max_div
-    real :: svel
+    real(sp) :: svel
 
     ! 96x48 channel, D = 8 cells (D/H = 1/6), mild off-axis asymmetry 0.35 cells
     ! to trigger laminar shedding promptly without waiting for round-off growth.

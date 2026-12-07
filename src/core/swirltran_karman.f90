@@ -178,6 +178,26 @@ contains
     end do
   end subroutine apply_karman_bc
 
+  !> Enforce exact zero normal velocity on solid obstacle faces without altering
+  !> the projected outflow column u(nx, :).
+  pure subroutine zero_solid_faces(u, v, mask, nx, ny)
+    integer, intent(in) :: nx, ny
+    real(sp), intent(inout) :: u(0:nx, 1:ny), v(1:nx, 0:ny)
+    integer, intent(in) :: mask(1:nx, 1:ny)
+    integer :: i, j
+
+    do j = 1, ny
+      do i = 1, nx - 1
+        if (mask(i, j) == 0 .or. mask(i + 1, j) == 0) u(i, j) = 0.0_sp
+      end do
+    end do
+    do j = 1, ny - 1
+      do i = 1, nx
+        if (mask(i, j) == 0 .or. mask(i, j + 1) == 0) v(i, j) = 0.0_sp
+      end do
+    end do
+  end subroutine zero_solid_faces
+
   !> Auto-substepped FTCS velocity diffusion with exact no-slip ghost reflection
   !> across cylinder solid cells and free-slip on top/bottom channel walls.
   pure subroutine diffuse_karman_velocity(u, v, mask, nx, ny, h, dt, nu, u_in, u_tmp, v_tmp)
@@ -293,7 +313,7 @@ contains
     call pressure_solve(sim%pres, sim%grid%div, sim%grid%mask, sim%grid%p, res_tol)
     call subtract_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
          nx, ny, h, dt, BC_WALL)
-    call apply_karman_bc(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny, sim%u_in)
+    call zero_solid_faces(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny)
     sim%last_div_sf = scale_free_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny)
 
     ! 4. Passive wake tracer ribbon injected upstream of cylinder for display.

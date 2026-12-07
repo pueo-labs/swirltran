@@ -122,7 +122,7 @@ contains
         else if (kc == iachar('.')) then
           do_step = .true.
         else if (kc == iachar('+')) then
-          sim%grid%dye(mid_x - 2:mid_x + 2, 2:5) = 1.0
+          sim%grid%dye(mid_x - 2:mid_x + 2, 2:5) = 1.0_sp
         else if (kc == iachar('q')) then
           exit
         end if

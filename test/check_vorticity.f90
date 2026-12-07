@@ -11,7 +11,7 @@
 !>   7. RK4 inviscid energy & enstrophy conservation and bitwise determinism.
 program check_vorticity
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: dp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
   use swirltran_reduce, only: pairwise_sum2d_dp
@@ -42,7 +42,7 @@ contains
     integer, parameter :: N = 48
     real(dp) :: psi(N, N), zeta(N, N), jac(N, N)
     type(rng_t) :: rng
-    real :: rv
+    real(sp) :: rv
     integer :: i, j, ng
     real(dp) :: sj, spj, szj, err(3), ord1, ord2
 
