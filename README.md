@@ -2,11 +2,11 @@
 
 A real fluid and weather simulation that runs and draws itself in your terminal, written in 100% Fortran, in luminous green and amber phosphor colors.
 
-| Amber phosphor (P3 default) | Green phosphor (P1 classic) |
-|---|---|
-| ![swirltran amber phosphor render](docs/media/swirltran-amber.png) | ![swirltran green phosphor render](docs/media/swirltran-green.png) |
+| Amber phosphor smoke (P3 default) | Green phosphor smoke (P1 classic) | Rayleigh-Benard thermal plumes (`--preset thermal`) |
+|---|---|---|
+| ![swirltran amber phosphor render](docs/media/swirltran-amber.png) | ![swirltran green phosphor render](docs/media/swirltran-green.png) | ![swirltran thermal convection plumes](docs/media/swirltran-thermal.png) |
 
-*Real Wave 2 captures from swirltran's 160x96 2D MAC incompressible Navier-Stokes smoke solver (clamped MacCormack advection, exact `real64`-basis DCT projection, Beer-Lambert optical density), written directly by swirltran's zero-dependency Fortran 2018 PNG encoder (`fpm run -- --capture-readme`).*
+*Real 160x96 captures from swirltran's 2D MAC Navier-Stokes smoke solver and Wave 4 Boussinesq Rayleigh-Benard convection preset (`--preset thermal`), written directly by swirltran's zero-dependency Fortran 2018 PNG encoder (`fpm run --profile release -- --capture-readme`).*
 
 ![swirltran OKLab phosphor palettes](docs/media/swirltran-palettes.png)
 
@@ -19,7 +19,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Wave 3 landed (multi-variant benchmark harness, own FFT-DCT and geometric multigrid V(2,2), early `libcaf_shmem` coarray verification, and GPU offload spike).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 11 pure-Fortran test suites, runs a 160x96 2D MAC smoke plume at `4.19 ms/step`, benchmarks `explicit_loop`, `whole_array`, and `do_concurrent` in `real32`/`real64` against an own triad bandwidth ceiling (`77.7 MCUPS` at `512x512` `f32`, `46.5 MCUPS` `f64`, JSONL output), and verifies 2-image and 4-image shared-memory coarrays on GCC 16.2.0 (`libcaf_shmem`). Wave 4 (Rayleigh-Benard dry convection + `--preset thermal`) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
+**Status: Wave 4 landed (Boussinesq Rayleigh-Benard dry convection, exact discrete MAC onset oracle `Ra_c^h`, Shraiman-Siggia Nusselt budgets, and `--preset thermal`).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 12 pure-Fortran test suites (bisected convection onset within `0.24%` of exact discrete `Ra_c^h`, three independent Nusselt estimates within `3.1%` and tightening under refinement), runs 160x96 MAC smoke at `4.19 ms/step`, benchmarks `explicit_loop`, `whole_array`, and `do_concurrent` in `real32`/`real64` (`77.7 MCUPS` `f32` / `46.5 MCUPS` `f64` at `512x512`), and verifies 2-image and 4-image shared-memory coarrays on GCC 16.2.0 (`libcaf_shmem`). Wave 5 (moisture and clouds) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
 
 ## Why Fortran
 
@@ -83,7 +83,7 @@ fpm test
 fpm run
 fpm build --profile strict && fpm test --profile strict
 fpm test --profile debug
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --fps 30 --seconds 10 --hud
+COLORTERM=truecolor fpm run --profile release -- --preset thermal --theme thermal --fps 30 --seconds 10 --hud
 fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
 fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl bench.jsonl
 ```

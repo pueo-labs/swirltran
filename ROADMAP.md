@@ -12,7 +12,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike (core landed; multi-compiler / 3-terminal table ongoing) | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
 | 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core (done) | #7, #12 (core) | Linux / Windows (headless core) |
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, FFT-DCT & MG, coarray & GPU checks) (done) | #8, #10, #14 | Linux (multi-compiler / GPU) |
-| 4 | Dry convection (canonical conduction/onset control, then `--preset thermal`) | #12 (`thermal`) | Linux / Windows |
+| 4 | Dry convection (canonical conduction, exact discrete `Ra_c^h` onset, `--preset thermal`) (done) | #12 (`thermal`), #26 | Linux / Windows |
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) | - | Linux / Windows |
 | 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann | - | Linux / Windows |
 | 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release | #10, #12, #13 | Linux / macOS |
@@ -62,13 +62,13 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, Linux x86_64):
 - Early coarray toolchain check (`experiments/coarray/halo_check.f90`, `#10`): confirmed `gcc:latest` ships native `libcaf_shmem`; passed bit-exact 2-image (`10.43 us/exch`, `785.74 MB/s`) and 4-image (`25.55 us/exch`, `320.59 MB/s`) periodic halo exchanges.
 - GPU offload spike (`experiments/gpu/dc_offload_spike.f90`, `#14`): verified zero-directive `do concurrent` CPU reference (`89.23 MCUPS`, `0.000E+00` drift); documented gfortran and Apple GPU as unsupported and NVIDIA/AMD/Intel as not tested on CPU-only CI.
 
-## Wave 4: dry convection
+## Wave 4: dry convection (done)
 
-- Canonical Rayleigh-Benard control first: conduction profile (`T = 1 - z`), exact box onset test (`Ra_c(W)`), and Shraiman-Siggia energy and thermal dissipation budgets (`<w theta>`, three independent Nusselt estimates whose spread measures numerical diffusion and shrinks under refinement).
-- Stylized atmosphere preset (`--preset thermal`, issue #12): Boussinesq buoyancy with Rayleigh and Prandtl numbers exposed as user-facing knobs, periodic sides, a warm ground, and a stably stratified layer above the convecting layer.
-- Diagnostics in a restrained optional instrument line and the headless summary: Nusselt number, boundary-layer resolution `delta / h`, Reynolds number, kinetic energy, and budget spread.
+Issues: #26 (exact discrete MAC onset `Ra_c^h` oracle, closed), #12 (`--preset thermal` landed).
 
-**Exit:** the canonical conduction and onset tests pass (perturbations decay below `Ra_c(W)` and grow above it with measured growth rate matching linear theory, and box onset bisection within tolerance), the three Nusselt estimates and dissipation budgets agree within tolerance and tighten under refinement, and heat input raises the mean temperature as expected. Any comparison against published 2D DNS (such as Johnston and Doering 2009, `arXiv:0811.0401`) is reported only with matching geometry, boundary conditions, Prandtl number, and averaging, and is otherwise informational rather than a gate.
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile strict` + `--profile debug` + `--profile release`):
+- Boussinesq Rayleigh-Benard solver (`src/core/swirltran_convect.f90`, Kernel K10): evolves perturbation `theta = T - (1 - z)` with Dirichlet top/bottom plates (preserving `T = 1 - z` identically), free-slip insulating side walls, configurable `--ra` and `--pr`, and `--preset thermal` with a stably stratified upper inversion layer.
+- Verified in `test/check_convection.f90`: pure conduction motionless (`Nu = 1.0000`); exact discrete `Ra_c^h` matches issue #26 (`681.4804` at `ny=24`, `680.8452` at `48`, `680.6869` at `96`); nonlinear MAC solver growth rates match discrete theory within `2.4%` (`-0.5796 vs -0.5661` subcritical, `+0.5264 vs +0.5393` supercritical) and bisected onset `683.1309` matches `Ra_c^h` within `0.242%`; Shraiman-Siggia Nusselt triad at `Ra = 4000` (`Nu_wall = 3.369`, `Nu_flux = 3.475`, `Nu_diss = 3.392`) agrees within `3.1%` and shrinks spread from `0.172` (`30x18`) to `0.106` (`50x30`); real 160x96 `--preset thermal` capture embedded in [README.md](README.md).
 
 ## Wave 5: moisture and clouds
 
