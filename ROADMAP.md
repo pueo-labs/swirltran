@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: early idea. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: all 7 planned waves implemented and verified in CI on green `main`. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -15,7 +15,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 4 | Dry convection (canonical conduction, exact discrete `Ra_c^h` onset, `--preset thermal`) (done) | #12 (`thermal`), #26 | Linux / Windows |
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) (done) | - | Linux / Windows |
 | 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann (done) | - | Linux / Windows |
-| 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release | #10, #12, #13 | Linux / macOS |
+| 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release (done) | #10, #12, #13 | Linux / macOS |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -83,21 +83,20 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
 - Verified in `test/check_lbm.f90`: equilibrium moments exact to `<= 1e-14`; periodic mass and momentum conserved to `<= 1e-12`; Taylor-Green viscosity matches `(tau - 0.5)/3` within `0.06-0.09%` across `tau = 0.55, 0.80, 1.20` with error shrinking under refinement; Poiseuille parabolic profile matches to `0.37%` L2 error; Rayleigh-Benard onset on `40x24` (`Ra_LBM = 679.77`) matches exact discrete MAC onset (`Ra_MAC = 681.48`) within **`0.25%`**.
 - Measured MAC vs LBM throughput recorded in [docs/benchmarks.md](docs/benchmarks.md) (`116.4 MLUPS` LBM `whole_array` `f32` in cache at `256x256`; `45.5 MLUPS` `do_concurrent` `f64` at `512x512`; 36/36 valid JSONL rows), and default-solver decision (MAC default, LBM second solver) recorded in [docs/research.md](docs/research.md).
 
-## Wave 7: coarrays, interaction, scenarios
+## Wave 7: coarrays, interaction, scenarios (done)
 
-- Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave. Published coarray numbers include a single-image `do concurrent` baseline in absolute time, a fixed-size and a growing-size series, and spread (see [docs/heritage.md](docs/heritage.md)).
-- Interactive controls: pause, step, change theme, add heat or smoke. Input path as decided in wave 1.
-- Scenario files read with standard namelist input, plain text with comment lines and a format version so old files keep working or fail clearly, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
-- Named presets, each a namelist file plus a flag, shipped only when the physics that makes them honest exists (issue #12):
-  - `--preset thermal`: Rayleigh-Benard plumes, from the wave 4 solver.
-  - `--preset karman`: a vortex street behind a cylinder. This needs a no-slip obstacle and the iterative pressure solver (red-black SOR or multigrid) from #7, and ships only if the measured numerical viscosity from wave 2 meets the feasibility rule (`Re_eff >= 70` at target `Re = 100`).
-  - `--preset cyclone`: barotropic vorticity on a beta-plane with the Arakawa Jacobian. That is a different equation set from smoke and from Rayleigh-Benard, so this preset waits for that module and is not faked with the smoke solver.
-- Real-world archive replay showcase ([docs/scene-pack.md](docs/scene-pack.md), issue #12): offline replay of a verified historical Puget Sound Convergence Zone episode (candidate: Seattle and I-90, April 20, 2025) from a pinned local scene pack, with a separate developer-side open-data recipe, provenance manifest, and no-network playback test. Can be prototyped as soon as the wave 1 renderer and wave 2 scene-pack reader exist, kept strictly separate from synthetic solver validation.
-- A headless mode that can write fields in the documented versioned scene-pack format.
-- A short users' guide: what the program computes, how it was tested, measured error, expected use, and unsupported regimes.
-- Distribution (issue #13), without changing the existing CI build-and-test job: tagged release binaries for Linux x86_64 and macOS arm64 on GitHub-hosted runners; a Homebrew tap; a short amber-phosphor recording of a real run directly under the README title (shipped as soon as wave 2 smoke is watchable, without waiting for coarrays or live controls); and the benchmark table in the README. The program itself stays free of telemetry and of runtime dependencies.
+Issues: #10 (coarray solver), #12 (named presets + PSCZ offline replay, closed), #13 (distribution, release workflow, Homebrew formula, README showcase).
 
-**Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; `--preset thermal` runs once wave 4 exists; the README leads with a real demo recording and documents how to install a release binary.
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile strict` + `--profile debug` + `--profile release`):
+- Named presets and oracles:
+  - `--preset karman` (`src/core/swirltran_karman.f90`, `test/check_karman.f90`): no-slip circular cylinder mask (`D_eff = 2h*sqrt(N_s/pi)`), clamped MacCormack, masked geometric multigrid V(2,2); exact zero solid-face velocity, `Re=20` symmetry `4.32e-7` (`div_sf = 9.65e-6`), `Re=100` periodic shedding `St = 0.1737` (`div_sf = 9.90e-6`), verified capture `docs/media/swirltran-karman.png`.
+  - `--preset cyclone` (`src/core/swirltran_vorticity.f90`, `test/check_vorticity.f90`): barotropic beta-plane vorticity with Arakawa (1966) Jacobian, exact periodic spectral Poisson solve, and RK4; conservation `<= 7.6e-18`, 2nd-order `p = 1.94`, Rossby dispersion `rel_err = 5.14e-10`, northwestward beta-drift `dx = -0.1063, dy = +0.4809`, verified capture `docs/media/swirltran-cyclone.png`.
+- Scenarios, live keys, and offline archive replay (`src/core/swirltran_scenario.f90`, `test/check_scenario.f90`, `scenarios/*.nml`, `docs/puget-sound-recipe.md`):
+  - Versioned Fortran 2018 namelist scenario files (`--scenario scenarios/{smoke,thermal,karman,cyclone}.nml`) with `format_version` and path-safety checks.
+  - Interactive POSIX controls (`--interactive`: `p` pause, `.` step, `t` cycle theme, `+` pulse, `q`/Ctrl-C clean `stty -g` restore) and deterministic `SWIRLTRAN_INPUT_V1` recorded input replay (`--record-input`, `--replay-input`), verified bit-exact.
+  - Zero-network offline scene-pack replay (`--replay DIR`) and Puget Sound Convergence Zone generator (`--gen-scene puget_sound_pscz`) strictly separated from synthetic solver validation.
+- Coarray 2D MAC solver (`experiments/coarray/mac_coarray_solver.f90`, [docs/coarray-results.md](docs/coarray-results.md)): verified bit-exact (`rel_L2 = 0.000E+00`) against single-image `do concurrent` on 1, 2, and 4 images via GCC 16.2.0 `libcaf_shmem`, measuring `1.40x` fixed-size speedup (`6.99` vs `9.75 ms/step`) on 2 images with fixed-size and growing-size series published.
+- Users' guide ([docs/users-guide.md](docs/users-guide.md)), visual gallery ([docs/gallery.md](docs/gallery.md)), tag-triggered Linux x86_64 and macOS arm64 release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)), and Homebrew formula template ([packaging/homebrew/swirltran.rb](packaging/homebrew/swirltran.rb)).
 
 ## Open questions
 
