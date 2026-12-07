@@ -31,11 +31,11 @@ program check
   call expect(all(phosphor_rgb(PHOSPHOR_AMBER, 2.0_sp) == &
        phosphor_rgb(PHOSPHOR_AMBER, 1.0_sp)), 'clamp high')
 
-  ! Corrected xterm 256-color cube bounds and non-uniform threshold.
+  ! Corrected xterm 256-color mapping including grey ramp 232..255 (#23).
   call expect(rgb_to_256([0, 0, 0]) == 16, '256 black corner')
   call expect(rgb_to_256([255, 255, 255]) == 231, '256 white corner')
-  call expect(rgb_to_256([40, 40, 40]) == 16, '256 dark channel 40 maps to 0')
-  call expect(rgb_to_256([48, 48, 48]) == 59, '256 channel 48 maps to 95')
+  call expect(rgb_to_256([38, 38, 38]) == 235, '256 dark grey 38 maps to grey ramp 235')
+  call expect(rgb_to_256([48, 48, 48]) == 236, '256 grey 48 maps to exact grey ramp 236')
 
   ! Exact escape strings.
   call expect(fg_seq(MODE_TRUE, [1, 2, 3]) == achar(27) // '[38;2;1;2;3m', 'truecolor fg')
