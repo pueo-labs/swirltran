@@ -22,6 +22,10 @@ solvers and written by `swirltran`'s zero-dependency Fortran PNG encoder
 |---|---|
 | ![swirltran Kelvin-Helmholtz cat's-eye billows](media/swirltran-kh.png) | ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) |
 
+| Rotating shallow-water interference (`--preset shallow-water --theme ice`) |
+|---|
+| ![swirltran rotating shallow-water waves](media/swirltran-swe.png) |
+
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)

@@ -18,11 +18,21 @@ program check_scene_pack
   type(status_t) :: st
   character(len=8) :: ck
   character(len=*), parameter :: DIR_TMP = 'swirltran_scene_test_tmp'
-  integer :: ex_st, cmd_st
+  character(len=32) :: os_val
+  integer :: ex_st, cmd_st, os_len
+  logical :: is_win
 
   failures = 0
 
-  call execute_command_line('mkdir -p ' // DIR_TMP, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  os_val = ''
+  call get_environment_variable('OS', os_val, length=os_len)
+  is_win = (os_len > 0 .and. index(os_val, 'Windows') > 0)
+  if (is_win) then
+    call execute_command_line('if not exist ' // DIR_TMP // ' mkdir ' // DIR_TMP, &
+         wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  else
+    call execute_command_line('mkdir -p ' // DIR_TMP, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  end if
 
   ! 1. Hand-calculated 4x4 oracle (independent of scene_gen).
   call scene_init(sc_w, 4, 4, 2, 1, st)
@@ -152,7 +162,12 @@ program check_scene_pack
   call expect(.not. status_is_ok(st), 'scene_read rejects truncated binary')
 
   ! Clean up temp directory.
-  call execute_command_line('rm -rf ' // DIR_TMP, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  if (is_win) then
+    call execute_command_line('if exist ' // DIR_TMP // ' rmdir /s /q ' // DIR_TMP, &
+         wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  else
+    call execute_command_line('rm -rf ' // DIR_TMP, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+  end if
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_scene_pack: ', failures, ' failed'

@@ -1,0 +1,14 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 14 2D rotating shallow-water equations (Sadourny energy-conserving C-grid).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'shallow-water'
+  theme          = 'ice'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 360
+  hysteresis     = 4
+  afterglow_ms   = 200.0
+  seed           = 42
+/

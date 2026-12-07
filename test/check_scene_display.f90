@@ -228,10 +228,10 @@ contains
     type(scene_prov_t) :: pw, pr
     type(scene_cell_query_t) :: q_sea, q_dry, q_nd
     type(status_t) :: st
-    integer :: ix, iy, ex_st, cmd_st
+    integer :: ix, iy
     character(len=*), parameter :: D = 'build_prov_test_tmp'
 
-    call execute_command_line('mkdir -p ' // D, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    call make_tmp_dir(D)
     call scene_init(sc_w, 16, 12, 1, 2, st)
     sc_w%scene_kind = 'archive'
     sc_w%scene_id = 'katx_unit_test'
@@ -294,7 +294,7 @@ contains
          'no-coverage cell classifies as NO_COVERAGE')
 
     call scene_destroy(sc_w); call scene_destroy(sc_r)
-    call execute_command_line('rm -rf ' // D, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    call remove_tmp_dir(D)
   end subroutine test_provenance_sidecar_and_query
 
   !> 5. Anti-confusion: observed, modeled, and synthetic packs carry distinct badges.
@@ -302,7 +302,6 @@ contains
     type(scene_pack_t) :: sc
     type(status_t) :: st
     character(len=8) :: ck
-    integer :: ex_st, cmd_st
     character(len=*), parameter :: D = 'build_synth_badge_tmp'
 
     call expect(scene_kind_badge('archive') == 'OBSERVED ARCHIVE', 'archive badge')
@@ -311,15 +310,43 @@ contains
     call expect(scene_kind_badge('archive_demo') == 'SYNTHETIC SCHEMATIC; NO ARCHIVED DATA', &
          'legacy v1 archive_demo pack is honestly labeled synthetic')
 
-    call execute_command_line('mkdir -p ' // D, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    call make_tmp_dir(D)
     call generate_scene_pack('puget_sound_pscz', D, 32, 24, 2, ck, st)
     call scene_read(sc, D, st)
     call expect(status_is_ok(st) .and. index(sc%source_desc, 'Synthetic schematic; no archived data') > 0 .and. &
          index(sc%scene_id, '20250420') == 0, &
          'puget_sound_pscz relabeled synthetic without misleading date stamp')
     call scene_destroy(sc)
-    call execute_command_line('rm -rf ' // D, wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    call remove_tmp_dir(D)
   end subroutine test_synthetic_relabeling
+
+  subroutine make_tmp_dir(d)
+    character(len=*), intent(in) :: d
+    character(len=32) :: os_val
+    integer :: os_len, ex_st, cmd_st
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
+      call execute_command_line('if not exist ' // trim(d) // ' mkdir ' // trim(d), &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('mkdir -p ' // trim(d), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
+  end subroutine make_tmp_dir
+
+  subroutine remove_tmp_dir(d)
+    character(len=*), intent(in) :: d
+    character(len=32) :: os_val
+    integer :: os_len, ex_st, cmd_st
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
+      call execute_command_line('if exist ' // trim(d) // ' rmdir /s /q ' // trim(d), &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('rm -rf ' // trim(d), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
+  end subroutine remove_tmp_dir
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

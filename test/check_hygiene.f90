@@ -8,9 +8,10 @@ program check_hygiene
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  integer :: failures, scanned, u, ios, ex_st, cmd_st
+  integer :: failures, scanned, u, ios, ex_st, cmd_st, os_len
   character(len=256) :: fpath, tmp_list, tok_bind, tok_omp, tok_iso
-  logical :: has_violation
+  character(len=32) :: os_val, null_dev
+  logical :: has_violation, is_win
 
   failures = 0
   scanned = 0
@@ -57,11 +58,19 @@ program check_hygiene
 
   ! Enumerate source files via git ls-files (portable across Linux, macOS, Windows),
   ! falling back to POSIX find if not in a git worktree.
+  os_val = ''
+  call get_environment_variable('OS', os_val, length=os_len)
+  is_win = (os_len > 0 .and. index(os_val, 'Windows') > 0)
+  if (is_win) then
+    null_dev = 'NUL'
+  else
+    null_dev = '/dev/null'
+  end if
   tmp_list = 'swirltran_hygiene_files.tmp'
   call execute_command_line( &
-       'git ls-files src app test fpm.toml > ' // trim(tmp_list) // ' 2>/dev/null', &
+       'git ls-files src app test fpm.toml > ' // trim(tmp_list) // ' 2>' // trim(null_dev), &
        wait=.true., exitstat=ex_st, cmdstat=cmd_st)
-  if (cmd_st /= 0 .or. ex_st /= 0) then
+  if ((cmd_st /= 0 .or. ex_st /= 0) .and. (.not. is_win)) then
     call execute_command_line( &
          'find src app test -type f > ' // trim(tmp_list) // ' 2>/dev/null', &
          wait=.true., exitstat=ex_st, cmdstat=cmd_st)

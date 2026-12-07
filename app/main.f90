@@ -38,14 +38,17 @@ program swirltran_main
   use swirltran_kh, only: kh_sim_t, kh_diag_t, kh_init, kh_destroy, &
        kh_init_shear, kh_step, kh_inject_pulse, kh_diagnostics, &
        kh_display_field, kh_checksum
+  use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
+       swe_step, swe_init_preset, swe_inject_drop, swe_diagnostics, &
+       swe_display_field, swe_checksum
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-       ART_ACT_CYCLONE, ART_ACT_LBM, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
-       art_act_seed, art_format_placard
+       ART_ACT_CYCLONE, ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_PLACARD, &
+       ART_CAPTION_CONTROLS, art_act_t, scale_resolve_dims, art_get_act, &
+       art_fade_envelope, art_act_seed, art_format_placard
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -167,7 +170,7 @@ program swirltran_main
     ra_val = scfg%ra; pr_val = scfg%pr; re_val = scfg%re; beta_val = scfg%beta; ri_val = scfg%ri
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'shallow-water', 'swe')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -306,6 +309,11 @@ program swirltran_main
       stop
     else if (trim(preset_name) == 'fujiwhara') then
       call run_fujiwhara_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else if (trim(preset_name) == 'shallow-water' .or. trim(preset_name) == 'swe') then
+      call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
       stop
@@ -631,7 +639,7 @@ contains
       case ('--preset')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara'
+          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara|shallow-water'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -827,12 +835,12 @@ contains
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --art                   8-act CRT museum gallery (n:next t:theme v:vortex s:snap h:placard q:quit)'
+    write(output_unit, '(a)') '  --art                   9-act CRT museum gallery (n:next t:theme v:vortex s:snap h:placard q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
     write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
-    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara  Run named physics preset'
+    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|shallow-water  Run named physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
@@ -877,7 +885,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 13: Kelvin-Helmholtz billows, Fujiwhara merger, 8-act museum gallery)'
+    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 14: rotating shallow-water, Ghia cavity oracle, 9-act gallery, 3-OS CI)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1049,11 +1057,38 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 14 rotating shallow-water wave interference (--preset shallow-water, ice theme).
+    call capture_swe_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,palettes}.png'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,swe,palettes}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_swe_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(swe_sim_t) :: ssim
+    real(sp), allocatable :: sdisp(:, :)
+    integer :: step
+
+    call swe_init(ssim, 160, 96, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, 0.008_dp, cst)
+    if (.not. status_is_ok(cst)) return
+    call swe_init_preset(ssim)
+    do step = 1, 75
+      call swe_step(ssim)
+    end do
+    allocate(sdisp(160, 96))
+    call swe_display_field(ssim, sdisp, signed_mode=.false.)
+    call write_field_png('docs/media/swirltran-swe.png', sdisp, 160, 96, &
+         THEME_ICE, 3, cst)
+    deallocate(sdisp)
+    call swe_destroy(ssim)
+  end subroutine capture_swe_readme
 
   subroutine capture_kh_readme(cst)
     type(status_t), intent(out) :: cst
@@ -2119,6 +2154,124 @@ contains
     call vort_destroy(sim)
   end subroutine run_fujiwhara_preset
 
+  !> Run Wave 14 rotating shallow-water equations preset (--preset shallow-water).
+  subroutine run_swe_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(swe_sim_t) :: sim
+    type(swe_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst, tty_st
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, 0.008_dp, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call swe_init_preset(sim)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) call tty_enter_raw(tty, tty_st)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+      if (quit_now) exit
+      if (pulse_req) call swe_inject_drop(sim)
+      if (do_step) then
+        call swe_step(sim)
+        steps_done = steps_done + 1
+      end if
+      call swe_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            dg = swe_diagnostics(sim)
+            write(hud, '(a,f6.3,a,f6.3,a,i0)') &
+                 ' shallow-water f=2.0 eta_max=', dg%max_eta, ' KE=', dg%ke, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (is_headless .or. print_stats) then
+      dg = swe_diagnostics(sim)
+      srec%scenario = 'preset_shallow_water'
+      srec%advection = 'sadourny_cgrid'
+      srec%pressure = 'rk4_explicit'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = 0.0_dp
+      srec%ke = dg%ke
+      srec%enstrophy = 0.0_dp
+      srec%nu_phys = sim%nu
+      srec%checksum = swe_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (dg%energy > 0.0_dp .and. minval(sim%h) > 0.0_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call swe_destroy(sim)
+  end subroutine run_swe_preset
+
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
   subroutine run_scene_replay(dir_path, color_mode, tid, target_fps, sync_on, &
@@ -2324,6 +2477,7 @@ contains
     type(moist_sim_t) :: s_cloud
     type(karman_sim_t) :: s_karm
     type(vort_sim_t) :: s_vort
+    type(swe_sim_t) :: s_swe
     type(lbm_sim_t) :: s_lbm
     type(art_act_t) :: act
     type(renderer_t) :: r
@@ -2448,6 +2602,13 @@ contains
           call vort_init_cyclone_preset(s_vort)
           do ws = 1, w_steps; call vort_step(s_vort); end do
         end if
+      case (ART_ACT_SWE)
+        call swe_init(s_swe, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, &
+             4.0e-4_dp, 0.008_dp, rst)
+        if (status_is_ok(rst)) then
+          call swe_init_preset(s_swe)
+          do ws = 1, w_steps; call swe_step(s_swe); end do
+        end if
       case (ART_ACT_LBM)
         ! Act VI: P39 long-persistence Lattice Boltzmann thermal plumes.
         nu_lbm = max(0.008_dp, 0.08_dp * real(h, dp) * sqrt(0.7_dp / 3.5e4_dp))
@@ -2502,6 +2663,8 @@ contains
               s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
             case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
               call vort_inject_pulse(s_vort)
+            case (ART_ACT_SWE)
+              call swe_inject_drop(s_swe)
             end select
           else if (key_code == iachar('s')) then
             snap_count = min(9999, snap_count + 1)
@@ -2534,6 +2697,9 @@ contains
         case (ART_ACT_CYCLONE)
           if (.not. paused) call vort_step(s_vort)
           call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+        case (ART_ACT_SWE)
+          if (.not. paused) call swe_step(s_swe)
+          call swe_display_field(s_swe, disp, signed_mode=(cur_tid == THEME_ANOMALY))
         case default
           if (.not. paused) then
             do s = 1, 5; call lbm_step(s_lbm); end do
@@ -2577,6 +2743,7 @@ contains
       case (ART_ACT_CLOUDS);             call moist_destroy(s_cloud)
       case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
       case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
+      case (ART_ACT_SWE);                call swe_destroy(s_swe)
       case default;                      call lbm_destroy(s_lbm)
       end select
     end do
