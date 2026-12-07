@@ -56,8 +56,12 @@ contains
     real(sp), intent(in), optional :: nu, kappa, vort_eps
     integer(i64), intent(in), optional :: seed
 
-    if (.not. ieee_is_finite(dt) .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'smoke_init: dt must be finite and > 0')
+    if (.not. ieee_is_finite(dt)) then
+      st = status_fail(STAT_INVALID_ARG, 'smoke_init: dt must be finite')
+      return
+    end if
+    if (dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'smoke_init: dt must be > 0')
       return
     end if
 

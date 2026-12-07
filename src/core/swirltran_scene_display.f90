@@ -248,16 +248,22 @@ contains
       return
     end if
     if (prov%has_explicit_scale) then
-      if (.not. ieee_is_finite(prov%scale_min) .or. .not. ieee_is_finite(prov%scale_max) .or. &
-          prov%scale_max <= prov%scale_min) then
+      if (.not. ieee_is_finite(prov%scale_min) .or. .not. ieee_is_finite(prov%scale_max)) then
+        st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: non-finite scale_min/scale_max')
+        return
+      end if
+      if (prov%scale_max <= prov%scale_min) then
         st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: invalid scale_min/scale_max')
         return
       end if
     end if
     if (prov%has_bbox) then
       if (.not. ieee_is_finite(prov%lon_min) .or. .not. ieee_is_finite(prov%lon_max) .or. &
-          .not. ieee_is_finite(prov%lat_min) .or. .not. ieee_is_finite(prov%lat_max) .or. &
-          prov%lon_max <= prov%lon_min .or. prov%lat_max <= prov%lat_min .or. &
+          .not. ieee_is_finite(prov%lat_min) .or. .not. ieee_is_finite(prov%lat_max)) then
+        st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: non-finite lon/lat bbox')
+        return
+      end if
+      if (prov%lon_max <= prov%lon_min .or. prov%lat_max <= prov%lat_min .or. &
           prov%lon_min < -180.0_dp .or. prov%lon_max > 180.0_dp .or. &
           prov%lat_min < -90.0_dp .or. prov%lat_max > 90.0_dp) then
         st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: invalid lon/lat bbox')
@@ -387,15 +393,22 @@ contains
     end if
     if (has_explicit_scale) then
       if (.not. ieee_is_finite(scale_min) .or. .not. ieee_is_finite(scale_max) .or. &
-          .not. ieee_is_finite(no_echo_threshold) .or. scale_max <= scale_min) then
+          .not. ieee_is_finite(no_echo_threshold)) then
+        st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: non-finite scale bounds')
+        return
+      end if
+      if (scale_max <= scale_min) then
         st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: invalid scale_min/scale_max')
         return
       end if
     end if
     if (has_bbox) then
       if (.not. ieee_is_finite(lon_min) .or. .not. ieee_is_finite(lon_max) .or. &
-          .not. ieee_is_finite(lat_min) .or. .not. ieee_is_finite(lat_max) .or. &
-          lon_max <= lon_min .or. lat_max <= lat_min .or. &
+          .not. ieee_is_finite(lat_min) .or. .not. ieee_is_finite(lat_max)) then
+        st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: non-finite lon/lat bbox')
+        return
+      end if
+      if (lon_max <= lon_min .or. lat_max <= lat_min .or. &
           lon_min < -180.0_dp .or. lon_max > 180.0_dp .or. &
           lat_min < -90.0_dp .or. lat_max > 90.0_dp) then
         st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: invalid lon/lat bbox')

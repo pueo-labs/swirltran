@@ -66,8 +66,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'grid_init: nx, ny must be in 4..2048')
       return
     end if
-    if (.not. ieee_is_finite(h) .or. h <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'grid_init: cell width h must be finite and > 0')
+    if (.not. ieee_is_finite(h)) then
+      st = status_fail(STAT_INVALID_ARG, 'grid_init: cell width h must be finite')
+      return
+    end if
+    if (h <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'grid_init: cell width h must be > 0')
       return
     end if
     if (bc /= BC_WALL .and. bc /= BC_PERIODIC) then

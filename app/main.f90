@@ -2651,7 +2651,9 @@ contains
 
     val = 0; ok = .false.
     i1 = 1
-    do while (i1 <= len(s) .and. s(i1:i1) == ' ')
+    do
+      if (i1 > len(s)) exit
+      if (s(i1:i1) /= ' ') exit
       i1 = i1 + 1
     end do
     i2 = len_trim(s)
@@ -2684,7 +2686,9 @@ contains
 
     val = 0.0_dp; ok = .false.
     i1 = 1
-    do while (i1 <= len(s) .and. s(i1:i1) == ' ')
+    do
+      if (i1 > len(s)) exit
+      if (s(i1:i1) /= ' ') exit
       i1 = i1 + 1
     end do
     i2 = len_trim(s)
@@ -2701,7 +2705,10 @@ contains
     end do
     if (.not. has_digit) return
     read(s(i1:i2), *, iostat=ios) val
-    if (ios /= 0 .or. .not. ieee_is_finite(val)) then
+    if (ios /= 0) then
+      val = 0.0_dp; return
+    end if
+    if (.not. ieee_is_finite(val)) then
       val = 0.0_dp; return
     end if
     ok = .true.

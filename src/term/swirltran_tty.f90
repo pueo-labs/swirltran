@@ -94,7 +94,9 @@ contains
 
     val = 0; ok = .false.
     i1 = 1
-    do while (i1 <= len(s) .and. s(i1:i1) == ' ')
+    do
+      if (i1 > len(s)) exit
+      if (s(i1:i1) /= ' ') exit
       i1 = i1 + 1
     end do
     i2 = len_trim(s)

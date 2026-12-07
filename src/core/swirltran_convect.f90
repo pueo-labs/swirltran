@@ -129,9 +129,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'convect_init: nx and ny must be >= 4')
       return
     end if
-    if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. .not. ieee_is_finite(dt) .or. &
-        ra <= 0.0_dp .or. pr <= 0.0_dp .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be finite and > 0')
+    if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. .not. ieee_is_finite(dt)) then
+      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be finite')
+      return
+    end if
+    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be > 0')
       return
     end if
     h = 1.0_sp / real(ny, sp)

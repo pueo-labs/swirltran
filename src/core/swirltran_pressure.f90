@@ -101,8 +101,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'pressure_init: nx, ny out of range')
       return
     end if
-    if (.not. ieee_is_finite(h) .or. h <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'pressure_init: cell width h must be finite and > 0')
+    if (.not. ieee_is_finite(h)) then
+      st = status_fail(STAT_INVALID_ARG, 'pressure_init: cell width h must be finite')
+      return
+    end if
+    if (h <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'pressure_init: cell width h must be > 0')
       return
     end if
     if (method /= PRES_EXACT_DCT .and. method /= PRES_EXACT_LOOP .and. &

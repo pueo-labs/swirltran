@@ -162,9 +162,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'moist_init: nx and ny must be >= 4')
       return
     end if
-    if (.not. ieee_is_finite(domain_h_m) .or. .not. ieee_is_finite(dt) .or. &
-        domain_h_m <= 100.0_sp .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'moist_init: finite domain_h_m > 100 and dt > 0 required')
+    if (.not. ieee_is_finite(domain_h_m) .or. .not. ieee_is_finite(dt)) then
+      st = status_fail(STAT_INVALID_ARG, 'moist_init: domain_h_m and dt must be finite')
+      return
+    end if
+    if (domain_h_m <= 100.0_sp .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'moist_init: domain_h_m > 100 and dt > 0 required')
       return
     end if
     h_m = domain_h_m / real(ny, sp)

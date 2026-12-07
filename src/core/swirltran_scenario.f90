@@ -139,10 +139,13 @@ contains
     end if
     if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. &
         .not. ieee_is_finite(re) .or. .not. ieee_is_finite(beta) .or. &
-        .not. ieee_is_finite(afterglow_ms) .or. &
-        ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. &
+        .not. ieee_is_finite(afterglow_ms)) then
+      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: non-finite physics parameter')
+      return
+    end if
+    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. &
         abs(beta) > 1.0e4_dp .or. afterglow_ms < 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range or non-finite')
+      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range')
       return
     end if
 
@@ -280,27 +283,35 @@ contains
     a = 0; b = 0; ok = .false.
     n = len_trim(s)
     i = 1
-    do while (i <= n .and. (s(i:i) == ' ' .or. iachar(s(i:i)) == 9))
+    do
+      if (i > n) exit
+      if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) exit
       i = i + 1
     end do
     nd1 = 0
-    do while (i <= n .and. iachar(s(i:i)) >= iachar('0') .and. iachar(s(i:i)) <= iachar('9'))
+    do
+      if (i > n) exit
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) exit
       nd1 = nd1 + 1
       if (nd1 > 9) return
-      d = iachar(s(i:i)) - iachar('0')
       a = a * 10 + d
       i = i + 1
     end do
     if (nd1 == 0 .or. i > n) return
     if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) return
-    do while (i <= n .and. (s(i:i) == ' ' .or. iachar(s(i:i)) == 9))
+    do
+      if (i > n) exit
+      if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) exit
       i = i + 1
     end do
     nd2 = 0
-    do while (i <= n .and. iachar(s(i:i)) >= iachar('0') .and. iachar(s(i:i)) <= iachar('9'))
+    do
+      if (i > n) exit
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) exit
       nd2 = nd2 + 1
       if (nd2 > 9) return
-      d = iachar(s(i:i)) - iachar('0')
       b = b * 10 + d
       i = i + 1
     end do
