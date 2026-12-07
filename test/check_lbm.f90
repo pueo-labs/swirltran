@@ -96,7 +96,7 @@ contains
     taus = [0.55_dp, 0.80_dp, 1.20_dp]
     do k = 1, 3
       nu_th = (taus(k) - 0.5_dp) / 3.0_dp
-      nu_meas = measure_tg_nu(64, taus(k))
+      nu_meas = measure_tg_nu(64, taus(k), 0.04_dp)
       ratio = nu_meas / nu_th
       write(output_unit, '(a,f5.2,a,es10.3,a,es10.3,a,f7.4)') &
            '[LBM Taylor-Green 64x64 tau=', taus(k), '] nu_meas=', nu_meas, &
@@ -104,23 +104,23 @@ contains
       call expect(abs(ratio - 1.0_dp) <= 0.015_dp, 'LBM Taylor-Green nu within 1.5% of (tau-0.5)/3')
     end do
 
-    ! Refinement check at tau = 0.8: 64x64 must beat 32x32.
-    nu_th = (0.80_dp - 0.5_dp) / 3.0_dp
-    err32 = abs(measure_tg_nu(32, 0.80_dp) / nu_th - 1.0_dp)
-    err64 = abs(measure_tg_nu(64, 0.80_dp) / nu_th - 1.0_dp)
+    ! Spatial refinement check at low Mach (u0 = 0.005, tau = 1.2): 64x64 beats 32x32.
+    nu_th = (1.20_dp - 0.5_dp) / 3.0_dp
+    err32 = abs(measure_tg_nu(32, 1.20_dp, 0.005_dp) / nu_th - 1.0_dp)
+    err64 = abs(measure_tg_nu(64, 1.20_dp, 0.005_dp) / nu_th - 1.0_dp)
     call expect(err64 < err32, 'LBM Taylor-Green viscosity error shrinks from 32x32 to 64x64')
   end subroutine test_taylor_green_viscosity
 
-  real(dp) function measure_tg_nu(n, tau_f)
+  real(dp) function measure_tg_nu(n, tau_f, u0)
     integer, intent(in) :: n
-    real(dp), intent(in) :: tau_f
+    real(dp), intent(in) :: tau_f, u0
     type(lbm_sim_t) :: sim
     type(status_t) :: st
     real(dp) :: nu_th, k2, ke0, ke1
     integer :: step, nsteps, warm
 
     call lbm_init(sim, n, n, tau_f, LBM_BC_PERIODIC, st)
-    call lbm_init_taylor_green(sim, 0.04_dp)
+    call lbm_init_taylor_green(sim, u0)
     nu_th = (tau_f - 0.5_dp) / 3.0_dp
     k2 = 2.0_dp * (2.0_dp * PI_DP / real(n, dp))**2
     ! Warm up briefly so non-equilibrium shear stress settles, then measure decay.
@@ -214,14 +214,15 @@ contains
     integer :: step, i, j
     real(dp) :: a, aspect_w, x_n, z_n, amp0, amp1, t_diff
 
-    call lbm_init(sim, nx, ny, 0.65_dp, LBM_BC_CAVITY_THERMAL, st, &
-         thermal_on=.true., tau_t=0.7142857_dp)
+    call lbm_init(sim, nx, ny, 0.85_dp, LBM_BC_CAVITY_THERMAL, st, &
+         thermal_on=.true., tau_t=1.0_dp)
     call lbm_init_rb_eigenmode(sim, ra, pr, 1.0e-4_dp, mode_m=1)
     aspect_w = real(nx, dp) / real(ny, dp)
     a = PI_DP / aspect_w
     t_diff = real(ny * ny, dp) / sim%kappa
 
-    do step = 1, 500
+    ! Settle for ~0.46 diffusive time units so the fast damped mode vanishes (< 0.5%).
+    do step = 1, 1600
       call lbm_step(sim)
     end do
     amp0 = 0.0_dp
@@ -233,7 +234,7 @@ contains
       end do
     end do
 
-    do step = 1, 700
+    do step = 1, 1200
       call lbm_step(sim)
     end do
     amp1 = 0.0_dp
@@ -246,7 +247,7 @@ contains
     end do
 
     measure_lbm_growth = log(max(abs(amp1), 1.0e-30_dp) / max(abs(amp0), 1.0e-30_dp)) / &
-         (700.0_dp / t_diff)
+         (1200.0_dp / t_diff)
     call lbm_destroy(sim)
   end function measure_lbm_growth
 

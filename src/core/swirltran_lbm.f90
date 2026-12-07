@@ -249,7 +249,7 @@ contains
     real(dp), intent(in) :: ra, pr, eps_amp
     integer, intent(in), optional :: mode_m
     integer :: i, j, nx, ny, m
-    real(dp) :: x_n, z_n, t_lin, t_val, dtdz, a, ux0, uy0, aspect_w
+    real(dp) :: x_n, z_n, t_lin, t_val, dtdz, a, ux0, uy0, aspect_w, rho0, k2_lat, w_amp
     real(dp) :: feq(0:8), geq(0:4)
 
     m = 1
@@ -268,19 +268,24 @@ contains
     sim%step_count = 0
 
     dtdz = -1.0_dp / real(ny, dp)
+    k2_lat = (a * a + PI_DP * PI_DP) / (real(ny, dp)**2)
+    ! Divergence-free Stokes eigenmode velocity amplitude for fast settling.
+    w_amp = eps_amp * sim%g_alpha * (a * a / (a * a + PI_DP * PI_DP)) / max(sim%nu * k2_lat, 1.0e-30_dp)
     do j = 1, ny
       z_n = (real(j, dp) - 0.5_dp) / real(ny, dp)
       t_lin = 1.0_dp - z_n
+      ! Hydrostatic density balancing linear-conduction buoyancy g_alpha*(0.5 - z).
+      rho0 = 1.0_dp + 3.0_dp * sim%g_alpha * real(ny, dp) * (0.5_dp * z_n - 0.5_dp * z_n * z_n - 1.0_dp / 12.0_dp)
       do i = 1, nx
         x_n = (real(i, dp) - 0.5_dp) / real(ny, dp)
         t_val = t_lin + eps_amp * cos(a * x_n) * sin(PI_DP * z_n)
-        ux0 = 0.0_dp
-        uy0 = 0.0_dp
-        sim%rho(i, j) = 1.0_dp
+        ux0 = -(PI_DP / a) * w_amp * sin(a * x_n) * cos(PI_DP * z_n)
+        uy0 =  w_amp * cos(a * x_n) * sin(PI_DP * z_n)
+        sim%rho(i, j) = rho0
         sim%ux(i, j) = ux0
         sim%uy(i, j) = uy0
         sim%temp(i, j) = t_val
-        call lbm_eq9_dp(1.0_dp, ux0, uy0, feq)
+        call lbm_eq9_dp(rho0, ux0, uy0, feq)
         sim%f(i, j, 0:8) = feq
         ! Include exact Chapman-Enskog non-equilibrium linear conduction term.
         call lbm_eq5_dp(t_val, ux0, uy0, geq)
