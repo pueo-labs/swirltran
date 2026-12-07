@@ -1,0 +1,15 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 7 von Karman vortex street behind a no-slip circular cylinder at Re=100.
+&swirltran_scenario
+  format_version = 1
+  mode           = 'karman'
+  theme          = 'amber'
+  pressure       = 'mg'
+  nx             = 160
+  ny             = 80
+  fps            = 30
+  frames         = 400
+  re             = 100.0d0
+  hysteresis     = 4
+  seed           = 42
+/

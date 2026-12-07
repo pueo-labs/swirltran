@@ -1,0 +1,455 @@
+!> Wave 7 barotropic beta-plane vorticity solver (--preset cyclone, issue #12).
+!>
+!> Solves the 2D incompressible barotropic vorticity equation on a doubly
+!> periodic beta-plane in real64:
+!>   d(zeta)/dt + J_A(psi, zeta) + beta * d(psi)/dx = nu * lap(zeta) - mu * zeta
+!>   lap(psi) = zeta,   u = -d(psi)/dy,   v = d(psi)/dx
+!>
+!> Uses Arakawa's (1966) 2nd-order Jacobian J_A = (J++ + J+x + Jx+)/3 which
+!> conserves discrete mean vorticity, kinetic energy, and enstrophy to machine
+!> precision, coupled to an exact doubly-periodic spectral Poisson solver for
+!> the 5-point discrete Laplacian and classical RK4 time integration.
+!>
+!> Note: this is a barotropic vortex on a beta-plane (producing Rossby waves
+!> and northwestward beta drift for zeta > 0, beta > 0), not a full shallow-water
+!> or primitive-equation tropical cyclone. See docs/math/obstacles-and-vorticity.md.
+module swirltran_vorticity
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  implicit none
+  private
+
+  public :: vort_sim_t
+  public :: arakawa_jacobian_dp, periodic_laplacian_dp
+  public :: vort_init, vort_destroy, vort_solve_psi
+  public :: vort_init_mode, vort_init_beta_vortex, vort_init_cyclone_preset
+  public :: vort_step, vort_invariants, vort_centroid, vort_display_field, vort_checksum
+
+  real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
+
+  type :: vort_sim_t
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: step_count = 0
+    real(dp) :: h = 1.0_dp
+    real(dp) :: lx = 1.0_dp
+    real(dp) :: ly = 1.0_dp
+    real(dp) :: dt = 0.01_dp
+    real(dp) :: beta = 0.0_dp
+    real(dp) :: nu = 0.0_dp
+    real(dp) :: mu = 0.0_dp
+    real(dp) :: sim_time = 0.0_dp
+    real(dp), allocatable :: zeta(:, :)
+    real(dp), allocatable :: psi(:, :)
+    ! Preallocated orthonormal real-DFT bases and inverse 5-point eigenvalues.
+    real(dp), allocatable :: tx(:, :)
+    real(dp), allocatable :: tx_t(:, :)
+    real(dp), allocatable :: ty(:, :)
+    real(dp), allocatable :: ty_t(:, :)
+    real(dp), allocatable :: inv_lam(:, :)
+    ! Preallocated RK4 and spectral workspaces (zero per-step allocation).
+    real(dp), allocatable :: k1(:, :), k2(:, :), k3(:, :), k4(:, :)
+    real(dp), allocatable :: ztmp(:, :), w1(:, :), w2(:, :)
+  end type vort_sim_t
+
+contains
+
+  !> Arakawa (1966) 2nd-order Jacobian J_A = (J++ + J+x + Jx+)/3 on periodic grid.
+  pure subroutine arakawa_jacobian_dp(psi, zeta, nx, ny, h, jac)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: psi(nx, ny), zeta(nx, ny), h
+    real(dp), intent(out) :: jac(nx, ny)
+    integer :: i, j, im, ip, jm, jp
+    real(dp) :: inv_12h2, jpp, jpx, jxp
+
+    inv_12h2 = 1.0_dp / (12.0_dp * h * h)
+    do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, jpp, jpx, jxp)
+      im = i - 1; if (im < 1) im = nx
+      ip = i + 1; if (ip > nx) ip = 1
+      jm = j - 1; if (jm < 1) jm = ny
+      jp = j + 1; if (jp > ny) jp = 1
+
+      jpp = (psi(ip, j) - psi(im, j)) * (zeta(i, jp) - zeta(i, jm)) - &
+            (psi(i, jp) - psi(i, jm)) * (zeta(ip, j) - zeta(im, j))
+
+      jpx = psi(ip, j) * (zeta(ip, jp) - zeta(ip, jm)) - &
+            psi(im, j) * (zeta(im, jp) - zeta(im, jm)) - &
+            psi(i, jp) * (zeta(ip, jp) - zeta(im, jp)) + &
+            psi(i, jm) * (zeta(ip, jm) - zeta(im, jm))
+
+      jxp = zeta(i, jp) * (psi(ip, jp) - psi(im, jp)) - &
+            zeta(i, jm) * (psi(ip, jm) - psi(im, jm)) - &
+            zeta(ip, j) * (psi(ip, jp) - psi(ip, jm)) + &
+            zeta(im, j) * (psi(im, jp) - psi(im, jm))
+
+      jac(i, j) = inv_12h2 * (jpp + jpx + jxp)
+    end do
+  end subroutine arakawa_jacobian_dp
+
+  !> Standard 5-point doubly-periodic discrete Laplacian.
+  pure subroutine periodic_laplacian_dp(a, nx, ny, h, lap)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: a(nx, ny), h
+    real(dp), intent(out) :: lap(nx, ny)
+    integer :: i, j, im, ip, jm, jp
+    real(dp) :: inv_h2
+
+    inv_h2 = 1.0_dp / (h * h)
+    do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp)
+      im = i - 1; if (im < 1) im = nx
+      ip = i + 1; if (ip > nx) ip = 1
+      jm = j - 1; if (jm < 1) jm = ny
+      jp = j + 1; if (jp > ny) jp = 1
+      lap(i, j) = inv_h2 * (a(im, j) + a(ip, j) + a(i, jm) + a(i, jp) - 4.0_dp * a(i, j))
+    end do
+  end subroutine periodic_laplacian_dp
+
+  !> Build orthonormal real-DFT basis matrix T(n, n) and 1D 5-point eigenvalues.
+  pure subroutine build_periodic_basis_dp(n, h, tmat, ev)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: h
+    real(dp), intent(out) :: tmat(n, n), ev(n)
+    integer :: col, i, k, half
+    real(dp) :: sc, ang
+
+    tmat = 0.0_dp
+    ev = 0.0_dp
+    ! Mode k = 0 (constant).
+    sc = 1.0_dp / sqrt(real(n, dp))
+    do i = 1, n
+      tmat(i, 1) = sc
+    end do
+    ev(1) = 0.0_dp
+
+    col = 1
+    half = (n - 1) / 2
+    sc = sqrt(2.0_dp / real(n, dp))
+    do k = 1, half
+      col = col + 1
+      do i = 1, n
+        ang = 2.0_dp * PI_DP * real(k, dp) * real(i - 1, dp) / real(n, dp)
+        tmat(i, col) = sc * cos(ang)
+      end do
+      ev(col) = -(4.0_dp / (h * h)) * sin(PI_DP * real(k, dp) / real(n, dp))**2
+
+      col = col + 1
+      do i = 1, n
+        ang = 2.0_dp * PI_DP * real(k, dp) * real(i - 1, dp) / real(n, dp)
+        tmat(i, col) = sc * sin(ang)
+      end do
+      ev(col) = ev(col - 1)
+    end do
+
+    if (mod(n, 2) == 0) then
+      col = col + 1
+      sc = 1.0_dp / sqrt(real(n, dp))
+      do i = 1, n
+        tmat(i, col) = sc * merge(1.0_dp, -1.0_dp, mod(i - 1, 2) == 0)
+      end do
+      ev(col) = -4.0_dp / (h * h)
+    end if
+  end subroutine build_periodic_basis_dp
+
+  !> Initialize barotropic vorticity solver on [0, Lx] x [0, Ly] with cell size h = Ly/ny.
+  subroutine vort_init(sim, nx, ny, ly, beta, nu, mu, dt, st)
+    type(vort_sim_t), intent(out) :: sim
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: ly, beta, nu, mu, dt
+    type(status_t), intent(out) :: st
+    real(dp), allocatable :: evx(:), evy(:)
+    real(dp) :: lam
+    integer :: i, j
+
+    st = status_ok()
+    if (nx < 8 .or. ny < 8 .or. nx > 512 .or. ny > 512) then
+      st = status_fail(STAT_INVALID_ARG, 'vort_init: nx, ny must be in 8..512')
+      return
+    end if
+    if (ly <= 0.0_dp .or. dt <= 0.0_dp .or. nu < 0.0_dp .or. mu < 0.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'vort_init: invalid ly, dt, nu, or mu')
+      return
+    end if
+
+    sim%nx = nx
+    sim%ny = ny
+    sim%ly = ly
+    sim%h = ly / real(ny, dp)
+    sim%lx = sim%h * real(nx, dp)
+    sim%beta = beta
+    sim%nu = nu
+    sim%mu = mu
+    sim%dt = dt
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+
+    allocate(sim%zeta(nx, ny), sim%psi(nx, ny))
+    allocate(sim%tx(nx, nx), sim%tx_t(nx, nx), sim%ty(ny, ny), sim%ty_t(ny, ny))
+    allocate(sim%inv_lam(nx, ny))
+    allocate(sim%k1(nx, ny), sim%k2(nx, ny), sim%k3(nx, ny), sim%k4(nx, ny))
+    allocate(sim%ztmp(nx, ny), sim%w1(nx, ny), sim%w2(nx, ny))
+    allocate(evx(nx), evy(ny))
+
+    call build_periodic_basis_dp(nx, sim%h, sim%tx, evx)
+    call build_periodic_basis_dp(ny, sim%h, sim%ty, evy)
+    do j = 1, nx
+      do i = 1, nx
+        sim%tx_t(i, j) = sim%tx(j, i)
+      end do
+    end do
+    do j = 1, ny
+      do i = 1, ny
+        sim%ty_t(i, j) = sim%ty(j, i)
+      end do
+    end do
+
+    do j = 1, ny
+      do i = 1, nx
+        lam = evx(i) + evy(j)
+        if (i == 1 .and. j == 1) then
+          sim%inv_lam(i, j) = 0.0_dp
+        else
+          sim%inv_lam(i, j) = 1.0_dp / lam
+        end if
+      end do
+    end do
+
+    sim%zeta = 0.0_dp
+    sim%psi = 0.0_dp
+    deallocate(evx, evy)
+  end subroutine vort_init
+
+  subroutine vort_destroy(sim)
+    type(vort_sim_t), intent(inout) :: sim
+    if (allocated(sim%zeta)) deallocate(sim%zeta)
+    if (allocated(sim%psi)) deallocate(sim%psi)
+    if (allocated(sim%tx)) deallocate(sim%tx)
+    if (allocated(sim%tx_t)) deallocate(sim%tx_t)
+    if (allocated(sim%ty)) deallocate(sim%ty)
+    if (allocated(sim%ty_t)) deallocate(sim%ty_t)
+    if (allocated(sim%inv_lam)) deallocate(sim%inv_lam)
+    if (allocated(sim%k1)) deallocate(sim%k1)
+    if (allocated(sim%k2)) deallocate(sim%k2)
+    if (allocated(sim%k3)) deallocate(sim%k3)
+    if (allocated(sim%k4)) deallocate(sim%k4)
+    if (allocated(sim%ztmp)) deallocate(sim%ztmp)
+    if (allocated(sim%w1)) deallocate(sim%w1)
+    if (allocated(sim%w2)) deallocate(sim%w2)
+  end subroutine vort_destroy
+
+  !> Exact doubly-periodic spectral Poisson solve lap(psi) = zeta (zero mean).
+  pure subroutine vort_solve_psi(sim, zeta_in, psi_out)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: zeta_in(sim%nx, sim%ny)
+    real(dp), intent(out) :: psi_out(sim%nx, sim%ny)
+
+    sim%w1 = matmul(sim%tx_t, zeta_in)
+    sim%w2 = matmul(sim%w1, sim%ty)
+    sim%w2 = sim%w2 * sim%inv_lam
+    sim%w1 = matmul(sim%tx, sim%w2)
+    psi_out = matmul(sim%w1, sim%ty_t)
+  end subroutine vort_solve_psi
+
+  !> Evaluate RHS: d(zeta)/dt = -J_A(psi, zeta) - beta * d(psi)/dx + nu * lap(zeta) - mu * zeta.
+  pure subroutine vort_rhs(sim, z_in, rhs_out)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: z_in(sim%nx, sim%ny)
+    real(dp), intent(out) :: rhs_out(sim%nx, sim%ny)
+    integer :: i, j, im, ip, nx, ny
+    real(dp) :: inv_2h, dpsidx
+
+    nx = sim%nx; ny = sim%ny
+    call vort_solve_psi(sim, z_in, sim%psi)
+    call arakawa_jacobian_dp(sim%psi, z_in, nx, ny, sim%h, rhs_out)
+    rhs_out = -rhs_out
+
+    if (sim%beta /= 0.0_dp) then
+      inv_2h = 0.5_dp / sim%h
+      do concurrent (j = 1:ny, i = 1:nx) local(im, ip, dpsidx)
+        im = i - 1; if (im < 1) im = nx
+        ip = i + 1; if (ip > nx) ip = 1
+        dpsidx = (sim%psi(ip, j) - sim%psi(im, j)) * inv_2h
+        rhs_out(i, j) = rhs_out(i, j) - sim%beta * dpsidx
+      end do
+    end if
+
+    if (sim%nu > 0.0_dp) then
+      call periodic_laplacian_dp(z_in, nx, ny, sim%h, sim%w1)
+      rhs_out = rhs_out + sim%nu * sim%w1
+    end if
+
+    if (sim%mu > 0.0_dp) then
+      rhs_out = rhs_out - sim%mu * z_in
+    end if
+  end subroutine vort_rhs
+
+  !> Advance one classical RK4 step of the barotropic vorticity equation.
+  pure subroutine vort_step(sim)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp) :: dt
+
+    dt = sim%dt
+    call vort_rhs(sim, sim%zeta, sim%k1)
+    sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k1
+    call vort_rhs(sim, sim%ztmp, sim%k2)
+    sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k2
+    call vort_rhs(sim, sim%ztmp, sim%k3)
+    sim%ztmp = sim%zeta + dt * sim%k3
+    call vort_rhs(sim, sim%ztmp, sim%k4)
+
+    sim%zeta = sim%zeta + (dt / 6.0_dp) * (sim%k1 + 2.0_dp * sim%k2 + 2.0_dp * sim%k3 + sim%k4)
+    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    sim%step_count = sim%step_count + 1
+    sim%sim_time = sim%sim_time + dt
+  end subroutine vort_step
+
+  !> Initialize a single Fourier Rossby mode zeta = amp * cos(kx*x + ky*y).
+  subroutine vort_init_mode(sim, mkx, mky, amp)
+    type(vort_sim_t), intent(inout) :: sim
+    integer, intent(in) :: mkx, mky
+    real(dp), intent(in) :: amp
+    integer :: i, j
+    real(dp) :: kx, ky, x, y
+
+    kx = 2.0_dp * PI_DP * real(mkx, dp) / sim%lx
+    ky = 2.0_dp * PI_DP * real(mky, dp) / sim%ly
+    do j = 1, sim%ny
+      y = real(j - 1, dp) * sim%h
+      do i = 1, sim%nx
+        x = real(i - 1, dp) * sim%h
+        sim%zeta(i, j) = amp * cos(kx * x + ky * y)
+      end do
+    end do
+    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine vort_init_mode
+
+  !> Initialize a localized zero-mean cyclonic Gaussian vortex (zeta > 0 at core)
+  !> for the beta-drift oracle.
+  subroutine vort_init_beta_vortex(sim, amp, r0)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: amp, r0
+    integer :: i, j
+    real(dp) :: xc, yc, dx, dy, r2, zmean
+
+    xc = 0.5_dp * sim%lx
+    yc = 0.5_dp * sim%ly
+    do j = 1, sim%ny
+      dy = (real(j - 1, dp) * sim%h) - yc
+      do i = 1, sim%nx
+        dx = (real(i - 1, dp) * sim%h) - xc
+        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        sim%zeta(i, j) = amp * exp(-r2)
+      end do
+    end do
+    zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
+    sim%zeta = sim%zeta - zmean
+    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine vort_init_beta_vortex
+
+  !> Initialize a visually rich multi-vortex beta-plane cyclone + Rossby wave
+  !> interaction field for --preset cyclone.
+  subroutine vort_init_cyclone_preset(sim)
+    type(vort_sim_t), intent(inout) :: sim
+    integer :: i, j
+    real(dp) :: x, y, r1, r2, r3, r4, s0, zmean
+
+    s0 = 0.13_dp * sim%ly
+    do j = 1, sim%ny
+      y = real(j - 1, dp) * sim%h
+      do i = 1, sim%nx
+        x = real(i - 1, dp) * sim%h
+        r1 = ((x - 0.56_dp * sim%lx)**2 + (y - 0.44_dp * sim%ly)**2) / (s0 * s0)
+        r2 = ((x - 0.34_dp * sim%lx)**2 + (y - 0.56_dp * sim%ly)**2) / ((0.85_dp * s0)**2)
+        r3 = ((x - 0.72_dp * sim%lx)**2 + (y - 0.64_dp * sim%ly)**2) / ((0.95_dp * s0)**2)
+        r4 = ((x - 0.24_dp * sim%lx)**2 + (y - 0.34_dp * sim%ly)**2) / ((0.80_dp * s0)**2)
+        ! Primary cyclone core + companion eddies + gentle Rossby wave background.
+        sim%zeta(i, j) = 5.5_dp * exp(-r1) + 3.2_dp * exp(-r2) - 2.6_dp * exp(-r3) - 2.0_dp * exp(-r4) + &
+             0.55_dp * sin(2.0_dp * PI_DP * x / sim%lx) * cos(2.0_dp * PI_DP * y / sim%ly)
+      end do
+    end do
+    zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
+    sim%zeta = sim%zeta - zmean
+    call vort_solve_psi(sim, sim%zeta, sim%psi)
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine vort_init_cyclone_preset
+
+  !> Compute discrete circulation, kinetic energy -0.5*sum(psi*zeta)*h^2, and enstrophy.
+  pure subroutine vort_invariants(sim, circ, ke, enst)
+    type(vort_sim_t), intent(in) :: sim
+    real(dp), intent(out) :: circ, ke, enst
+    real(dp) :: h2
+
+    h2 = sim%h * sim%h
+    circ = pairwise_sum2d_dp(sim%zeta) * h2
+    ke   = -0.5_dp * pairwise_sum2d_dp(sim%psi * sim%zeta) * h2
+    enst = 0.5_dp * pairwise_sum2d_dp(sim%zeta * sim%zeta) * h2
+  end subroutine vort_invariants
+
+  !> Compute positive-vorticity weighted centroid (xc, yc) for beta-drift tracking.
+  pure subroutine vort_centroid(sim, xc, yc)
+    type(vort_sim_t), intent(in) :: sim
+    real(dp), intent(out) :: xc, yc
+    integer :: i, j
+    real(dp) :: w, sw, sx, sy, x, y
+
+    sw = 0.0_dp; sx = 0.0_dp; sy = 0.0_dp
+    do j = 1, sim%ny
+      y = real(j - 1, dp) * sim%h
+      do i = 1, sim%nx
+        x = real(i - 1, dp) * sim%h
+        if (sim%zeta(i, j) > 0.2_dp * maxval(sim%zeta)) then
+          w = sim%zeta(i, j)**2
+          sw = sw + w
+          sx = sx + w * x
+          sy = sy + w * y
+        end if
+      end do
+    end do
+    if (sw > 0.0_dp) then
+      xc = sx / sw
+      yc = sy / sw
+    else
+      xc = 0.5_dp * sim%lx
+      yc = 0.5_dp * sim%ly
+    end if
+  end subroutine vort_centroid
+
+  !> Build top-down [0, 1] display field mapping signed vorticity cleanly
+  !> (diverging around 0.5 for anomaly theme, or luminous magnitude).
+  pure subroutine vort_display_field(sim, out_field, signed_mode)
+    type(vort_sim_t), intent(in) :: sim
+    real(sp), intent(out) :: out_field(sim%nx, sim%ny)
+    logical, intent(in), optional :: signed_mode
+    integer :: i, j, ny, j_disp
+    real(dp) :: zscale, v
+    logical :: is_signed
+
+    is_signed = .true.
+    if (present(signed_mode)) is_signed = signed_mode
+    ny = sim%ny
+    zscale = max(0.5_dp, 0.55_dp * maxval(abs(sim%zeta)))
+    do j = 1, ny
+      j_disp = ny - j + 1
+      do i = 1, sim%nx
+        if (is_signed) then
+          v = 0.5_dp + 0.5_dp * tanh(sim%zeta(i, j) / zscale)
+        else
+          v = 1.0_dp - exp(-1.6_dp * abs(sim%zeta(i, j)) / zscale)
+        end if
+        out_field(i, j_disp) = real(max(0.0_dp, min(1.0_dp, v)), sp)
+      end do
+    end do
+  end subroutine vort_display_field
+
+  pure function vort_checksum(sim) result(h)
+    type(vort_sim_t), intent(in) :: sim
+    integer(i64) :: h
+    h = bit_checksum_dp(sim%zeta)
+  end function vort_checksum
+
+end module swirltran_vorticity

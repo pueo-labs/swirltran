@@ -1,0 +1,15 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 4 Boussinesq Rayleigh-Benard thermal plumes with stratified upper cap.
+&swirltran_scenario
+  format_version = 1
+  mode           = 'thermal'
+  theme          = 'thermal'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 240
+  ra             = 1.2d5
+  pr             = 0.7d0
+  hysteresis     = 4
+  seed           = 42
+/
