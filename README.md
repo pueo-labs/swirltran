@@ -21,12 +21,12 @@ The history, with sources and its limits, is in [docs/heritage.md](docs/heritage
 
 ## Pitch
 
-Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (whole-array statements, `do concurrent`, coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU?
+Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (whole-array statements, `do concurrent`, coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU — and, with compile-only flags, on a GPU.
 
 Two jobs, one program:
 
 1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT look. Warm green or amber by default, with other retro phosphor themes as fun options, never neon.
-2. **A CPU benchmark.** The same solver written three ways (whole-array statements, `do concurrent`, coarrays), timed on the same grid, swept across grid sizes, with the numbers published.
+2. **A benchmark.** The same solver written three ways (whole-array statements, `do concurrent`, coarrays), timed on the same grid, swept across grid sizes, with the numbers published. When a compiler can offload `do concurrent` with a compile-only flag, that run is a row in the same table.
 
 ## The language rule
 
@@ -35,9 +35,10 @@ Two jobs, one program:
 What that means in practice:
 
 - **Default build:** zero C calls (no `iso_c_binding`), no OpenMP directives, no dependencies. `fpm build` is all it takes and does not pass `-fopenmp`.
-- **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is also fine. An example is flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`. Those flags belong on benchmark rows, not on the default build.
-- **Terminal:** the keyboard goes into raw mode by running the system `stty` utility through the standard `execute_command_line`. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
-- **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). Live input moves to the optional module only if that test fails.
+- **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine. A compile-only flag used solely to parallelize or offload `do concurrent`, with no OpenMP in the source, is also fine. Examples are flang's `-fopenmp` together with `-fdo-concurrent-to-openmp` (including `=device` for a GPU) and nvfortran's `-stdpar=gpu`. Those flags belong on benchmark rows, not on the default build. The default build is a single image; a multi-image coarray run is opt-in, using the compiler's own runtime.
+- **No OpenMP in the source:** that includes comment directives such as `!$omp simd`. A compile flag whose name contains OpenMP is still allowed when it only parallelizes or offloads `do concurrent`.
+- **Terminal:** the keyboard goes into raw mode by running the system `stty` utility through the standard `execute_command_line`, isolated in one module. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
+- **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). If that test fails on a compiler, that compiler gets line-mode input (a key followed by Enter) in the default build, and live keys move to the optional extras module.
 - **Optional extras:** a single module, behind a build flag, off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
 - **Fortran 2023 features are not used.** The `reduce` locality specifier of `do concurrent` and conditional expressions are examples. The code is checked against `-std=f2018` (see [docs/research.md](docs/research.md)).
 
@@ -55,7 +56,8 @@ What that means in practice:
 ## Non-goals
 
 - Not a research-grade or validated CFD code. It is a visual simulation that is physically motivated, with checks against simple known cases.
-- No GUI, no windowing system, no GPU graphics. The terminal is the display.
+- No GUI, no windowing system, no GPU graphics. The terminal is the display. A GPU may run the solver in the benchmark, through compile-only `do concurrent` offload, but it is never the display.
+- Not a forecast tool. No run is presented as advice for real-world weather or safety decisions.
 - No third-party dependencies, including other Fortran packages, unless a later decision says otherwise.
 - No telemetry, accounts, or network features.
 - Not tied to one compiler. gfortran is the first target; others are tracked in [docs/research.md](docs/research.md). The codebase is small, standard Fortran 2018 with zero dependencies, so it can serve as a real-world test case for compilers such as Flang and, where it compiles, LFortran, and compiler bugs found get reported upstream.

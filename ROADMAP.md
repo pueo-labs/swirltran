@@ -24,8 +24,9 @@ The terminal is a throughput limit as often as the solver is, so it is built and
 - Alternate screen (`ESC[?1049h`) and hidden cursor (`ESC[?25l`), with both restored (`ESC[?1049l`, `ESC[?25h`) on normal exit and on `error stop` paths.
 - Terminal size from the terminal's escape-code reply or from environment variables, with a fixed default.
 - Frame pacing from `system_clock`, with CPU use measured.
-- **Keyboard test** (#4): run the raw-mode and non-blocking-read experiment on each available compiler (gfortran, ifx, flang, and LFortran if feasible) and record the results. If a standard route works, live input stays in the default program. If it fails on a target compiler, live input moves to the optional extras module.
+- **Keyboard test** (#4): run the raw-mode and non-blocking-read experiment on each available compiler (gfortran, ifx, flang, and LFortran if feasible) and record the results. If a standard route works, live input stays in the default program. If it fails on a target compiler, that compiler gets line-mode input (a key followed by Enter) in the default build, and live keys move to the optional extras module. Keep the `stty` calls in one module.
 - A headless `--demo noise --fps 30 --stats` mode.
+- A plain, screen-reader-friendly mode: append-only lines, no cursor movement, no escape codes, and short rule-based sentences from the diagnostics (never generated text). Braille-dot characters used as pixels stay out of this mode, because they are unreadable on a braille display.
 
 **Exit:** a 60-second run of the noise demo prints frame-time p50 and p99 and bytes per frame (mean and p99). *Targets:* p99 under 33 ms and under 40 KB per frame typical. The keyboard-test results table is committed, and the README's language rule is updated to match what the tests showed.
 
@@ -53,9 +54,10 @@ Issue: #8.
 - Raw results written as JSON lines.
 - A rule for hand-tuned variants: one with manual blocking or unrolling is kept only if it beats the plain whole-array version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported.
 - For each variant and flag set, record whether the compiler actually vectorized or parallelized the hot loops (on gfortran, from `-fopt-info-vec` and `-fopt-info-loop`), and mark a serial fallback when the report or the timing against the explicit-loop baseline shows that it did not.
+- GPU rows in the same `--bench` table (issue #14): the `do concurrent` variant, same source, offloaded with compile-only flags. Each GPU row reports MCUPS and a stated drift or tolerance against a CPU reference on the same grid and step count. The default `fpm build` stays on the CPU. gfortran has no `do concurrent` GPU offload, and no Fortran compiler in this plan targets an Apple GPU; those paths are recorded as unsupported rather than stretched to fit.
 - A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is allowed under the language rule (for example flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`). Those rows belong in the published tables. The default build does not use the flag.
 
-**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row; each published row records vectorization, parallelization, or a serial fallback.
+**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row; each published row records vectorization, parallelization, or a serial fallback; GPU rows, where a compiler can offload, include MCUPS and the drift against the CPU reference.
 
 ## Wave 4: dry convection
 
@@ -99,4 +101,4 @@ Issue: #8.
 - **Frame pacing without a sleep:** standard Fortran has no sleep, so pacing from `system_clock` means waiting in a loop. Wave 1 measures the CPU cost and decides whether a smarter loop is needed.
 - **Interrupt handling:** standard Fortran has no signal handling. With raw mode on, Ctrl-C arrives as a byte the program can handle; outside raw mode it cannot restore the terminal. Wave 1 decides what the non-interactive modes do.
 - **Native Windows console:** out of scope for interactive features. Whether the non-interactive parts should still build there is open.
-- **Single or double precision:** single precision looks right for the display; the benchmark should report both.
+- **Single or double precision (plan):** Float32 for the display run; the benchmark reports both Float32 and Float64, and the drift between them.
