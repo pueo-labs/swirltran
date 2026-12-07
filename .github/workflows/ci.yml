@@ -68,6 +68,7 @@ jobs:
           fpm run -- --palette-test
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
+          fpm run --profile release -- --demo clouds --headless --size 160x96 --frames 60
           NO_COLOR=1 fpm run -- --demo noise --fps 60 --frames 5 --plain --stats
           COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
           tail -n 12 /tmp/noise_out.txt
@@ -83,6 +84,7 @@ jobs:
               ('docs/media/swirltran-amber.png', 500, 308),
               ('docs/media/swirltran-green.png', 500, 308),
               ('docs/media/swirltran-thermal.png', 500, 308),
+              ('docs/media/swirltran-clouds.png', 500, 308),
               ('docs/media/swirltran-palettes.png', 540, 270),
           ]:
               data = open(path, 'rb').read()
