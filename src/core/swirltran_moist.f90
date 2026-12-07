@@ -289,8 +289,9 @@ contains
             sim%theta(i, j) = sim%theta(i, j) + dt * sim%heat_flux * phase_gain / real(j, sp)
             sim%qv(i, j) = sim%qv(i, j) + dt * sim%evap_flux * phase_gain / real(j, sp)
           else
-            ! Gentle evening radiative cooling (reduces buoyancy and dissolves clouds).
-            sim%theta(i, j) = sim%theta(i, j) + dt * 0.06_sp * phase_gain / real(j, sp)
+            ! Evening surface cooling relaxes warm surface layer back toward background.
+            sim%theta(i, j) = sim%theta(i, j) + dt * 0.015_sp * phase_gain * &
+                 max(0.0_sp, sim%theta(i, j) - sim%theta_bg(j)) / real(j, sp)
           end if
         end do
       end do
