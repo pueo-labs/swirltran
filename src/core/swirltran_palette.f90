@@ -287,8 +287,8 @@ contains
     type(status_t), intent(out) :: st
     real(dp) :: l_min, l_max, hue_deg, c_end, c_peak
     real(dp) :: t, light, chroma, hue_rad, srgb(3), lin(3), lab(3)
-    real(dp) :: u
-    integer :: k
+    real(dp) :: u, xterm_lab(3, 16:255), d2, best_d2
+    integer :: k, cand, crgb(3), best_idx
 
     st = status_ok()
     lut%theme_id = theme_id
@@ -331,6 +331,15 @@ contains
 
     lut%design_hue_deg = hue_deg
 
+    ! Precompute OKLab coordinates of xterm indices 16..255 once per palette_init.
+    do cand = 16, 255
+      crgb = xterm_256_rgb(cand)
+      lin(1) = srgb_to_linear(real(crgb(1), dp) / 255.0_dp)
+      lin(2) = srgb_to_linear(real(crgb(2), dp) / 255.0_dp)
+      lin(3) = srgb_to_linear(real(crgb(3), dp) / 255.0_dp)
+      xterm_lab(:, cand) = linear_to_oklab(lin)
+    end do
+
     do k = 0, LUT_SIZE - 1
       t = real(k, dp) / real(LUT_SIZE - 1, dp)
       if (lut%is_diverging) then
@@ -366,7 +375,22 @@ contains
       lut%lin_rgb(:, k) = lin
       lut%oklab(:, k) = lab
       lut%rgb(:, k) = max(0, min(255, nint(srgb * 255.0_dp)))
-      lut%idx256(k) = rgb_to_256_xterm(lut%rgb(:, k))
+      lin(1) = srgb_to_linear(real(lut%rgb(1, k), dp) / 255.0_dp)
+      lin(2) = srgb_to_linear(real(lut%rgb(2, k), dp) / 255.0_dp)
+      lin(3) = srgb_to_linear(real(lut%rgb(3, k), dp) / 255.0_dp)
+      lab = linear_to_oklab(lin)
+      best_idx = 16
+      best_d2 = huge(1.0_dp)
+      do cand = 16, 255
+        d2 = (xterm_lab(1, cand) - lab(1))**2 + &
+             (xterm_lab(2, cand) - lab(2))**2 + &
+             (xterm_lab(3, cand) - lab(3))**2
+        if (d2 < best_d2) then
+          best_d2 = d2
+          best_idx = cand
+        end if
+      end do
+      lut%idx256(k) = best_idx
     end do
   end subroutine palette_init
 
