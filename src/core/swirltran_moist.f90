@@ -186,11 +186,12 @@ contains
     allocate(sim%p_ref(ny), sim%exner(ny), sim%theta_bg(ny))
     allocate(sim%theta(nx, ny), sim%qv(nx, ny), sim%qc(nx, ny), sim%qr(nx, ny), sim%tmp(nx, ny))
 
-    ! Standard hydrostatic profile: T_surf = 296 K, lapse rate 6.5 K/km.
+    ! Conditionally unstable cumulus sounding: T_surf = 296 K, lapse rate 8.0 K/km
+    ! (dry-stable since < 9.8 K/km, moist-unstable once lifted past LCL).
     do j = 1, ny
       z_m = (real(j, dp) - 0.5_dp) * real(h_m, dp)
-      t_env = 296.0_dp - 0.0065_dp * z_m
-      p_z = P0_REF * (t_env / 296.0_dp)**(G_ACCEL / (RD_DRY * 0.0065_dp))
+      t_env = 296.0_dp - 0.0080_dp * z_m
+      p_z = P0_REF * (t_env / 296.0_dp)**(G_ACCEL / (RD_DRY * 0.0080_dp))
       sim%p_ref(j) = real(p_z, sp)
       sim%exner(j) = real((p_z / P0_REF)**KAPPA_DRY, sp)
       sim%theta_bg(j) = real(t_env / ((p_z / P0_REF)**KAPPA_DRY), sp)
