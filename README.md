@@ -56,4 +56,4 @@ For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` 
 
 ## License
 
-Not chosen yet.
+Apache License 2.0. See [LICENSE](LICENSE).

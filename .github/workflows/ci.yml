@@ -12,15 +12,20 @@ permissions:
 jobs:
   build-test:
     name: fpm build and test
-    runs-on: [self-hosted, Linux, X64, pueo-linux]
+    runs-on: ubuntu-latest
+    # The official GCC image supplies the latest stable gfortran.
+    container: gcc:latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The toolchain must be a permanent install on the runner. This job never
-      # installs it. If something is missing, say exactly what.
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
       - name: Toolchain present
         run: |
           missing=0
@@ -28,7 +33,7 @@ jobs:
             if command -v "$tool" >/dev/null 2>&1; then
               echo "found $tool: $(command -v "$tool")"
             else
-              echo "MISSING: $tool is not on PATH on this runner"
+              echo "::error::MISSING: $tool is not on PATH"
               missing=1
             fi
           done
@@ -45,5 +50,5 @@ jobs:
       - name: fpm test
         run: fpm test
 
-      - name: Run the test pattern
+      - name: fpm run
         run: fpm run
