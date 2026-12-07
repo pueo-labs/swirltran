@@ -137,9 +137,19 @@ contains
     type(scene_pack_t) :: sc
     type(status_t) :: st
     character(len=8) :: ck
-    integer :: ex_st, cmd_st
+    character(len=32) :: os_val
+    integer :: ex_st, cmd_st, os_len
+    logical :: is_win
 
-    call execute_command_line('mkdir -p build_pscz_pack', wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    is_win = (os_len > 0 .and. index(os_val, 'Windows') > 0)
+    if (is_win) then
+      call execute_command_line('if not exist build_pscz_pack mkdir build_pscz_pack', &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('mkdir -p build_pscz_pack', wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
     call generate_scene_pack('puget_sound_pscz', 'build_pscz_pack', 48, 32, 6, ck, st)
     call expect(status_is_ok(st), 'generate_scene_pack puget_sound_pscz succeeds')
     call scene_read(sc, 'build_pscz_pack', st)
@@ -148,7 +158,12 @@ contains
          index(sc%source_desc, 'Synthetic schematic; no archived data') > 0, &
          'puget_sound_pscz metadata explicitly marks synthetic schematic')
     call scene_destroy(sc)
-    call execute_command_line('rm -rf build_pscz_pack', wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    if (is_win) then
+      call execute_command_line('if exist build_pscz_pack rmdir /s /q build_pscz_pack', &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('rm -rf build_pscz_pack', wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
   end subroutine test_puget_sound_offline_pack
 
   subroutine expect(ok, what)

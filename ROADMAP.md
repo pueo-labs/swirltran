@@ -143,6 +143,13 @@ Implemented and verified in CI (21 pure-Fortran test suites on Linux x86_64 and 
 - Fujiwhara twin-cyclone merger (`vort_init_fujiwhara_preset` and `vort_inject_pulse` in `src/core/swirltran_vorticity.f90`, `--preset fujiwhara`, `scenarios/fujiwhara.nml`): verified against the Melander-Zabusky-McWilliams (1988) critical merger threshold (`d/R0 = 2.4 < 3.3` merges into a single central core vs `d/R0 = 5.0 > 3.3` co-orbits stably).
 - Expanded `--art` to 8 curated alternating-theme acts across all verified physics solvers (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `lbm`) with live swirl/vortex pulse injection (`v`) and instant pure-Fortran PNG exhibition snapshots (`s`), plus pure-Fortran showcase captures `docs/media/swirltran-kh.png` and `docs/media/swirltran-fujiwhara.png`.
 
+## Wave 14: rotating shallow-water equations, Ghia (1982) cavity oracle, and 3-OS native CI (done)
+
+Implemented and verified in CI (23 pure-Fortran test suites across Linux x86_64, macOS arm64, and native Windows x86_64 MSYS2 UCRT64):
+- Pure terminal-free Fortran 2018 2D rotating shallow-water solver (`src/core/swirltran_swe.f90`, `test/check_swe.f90`, `--preset shallow-water`, `scenarios/shallow_water.nml`): Sadourny (1975) energy-conserving Arakawa C-grid + RK4, verified against exact Poincare inertia-gravity wave dispersion (`omega^2 = f^2 + g H k^2`), inviscid mass (`<= 1e-13`) and energy (`<= 1e-5`) conservation, and Rossby (1938) anticyclonic geostrophic adjustment. Added as Act VIII (`Ice` theme) of the 9-act museum `--art` exhibition with live splash drops (`v`) and showcase capture `docs/media/swirltran-swe.png`.
+- Canonical CFD validation oracle (`test/check_ghia.f90`): validates `swirltran_grid` + `swirltran_pressure` (`PRES_EXACT_DCT`) against all 17 published `u(0.5, y)` and `v(x, 0.5)` centerline reference points from Ghia, Ghia & Shin (1982) for the `Re = 100` lid-driven cavity.
+- Native Windows CI (`windows-verify` on `windows-latest` MSYS2 UCRT64 `gfortran` + `fpm`) and OS-portable test directory/enumeration helpers across `check_hygiene`, `check_scenario`, `check_scene_pack`, and `check_scene_display`.
+
 ## Resolved and remaining open questions
 
 - **Optional extras module (resolved, Wave 1):** `[features]` and `[profiles]` in `fpm.toml` (`--profile extras` with `SWIRLTRAN_EXTRAS`) keep the default build 100% free of C/interop, enforced by `test/check_hygiene.f90`.
@@ -151,4 +158,4 @@ Implemented and verified in CI (21 pure-Fortran test suites on Linux x86_64 and 
 - **Single vs double precision (resolved, Waves 2, 3, and 6):** `real32` for display runs with `real64` transform bases and pairwise reductions; benchmarks report both `real32` and `real64` plus exact `rel_L2` drift (`3.5e-5` at `512x512`).
 - **Remaining hardware checks (open):**
   - Issue #5: 60-second runs on three physical terminal emulators (including one deliberately slow terminal) remain open for real-hardware observation.
-  - Native Windows toolchain: `src/core/` is headless standard Fortran designed to build on MSYS2/MinGW gfortran + fpm; native Windows CI remains optional when a Windows Fortran runner is configured.
+  - Issue #41: Package registry publication (`fortran-lang/packages`, `fpm-registry`, Homebrew tap, conda-forge) tracked for `v1.0.0`.
