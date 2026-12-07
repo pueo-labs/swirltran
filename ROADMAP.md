@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: all 7 planned waves implemented and verified in CI on green `main`. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: Waves 0 through 10 implemented and verified in CI on green `main`. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -115,10 +115,21 @@ Implemented and verified in CI (18 pure-Fortran test suites on Linux x86_64 and 
   - `--bench-all`: one-flag MAC + LBM multi-variant benchmark sweep.
 - Unified live POSIX keyboard controls (`--interactive`) across all individual visual solvers (`smoke`, `thermal`, `clouds`, `karman`, `cyclone`, and `lbm`).
 
-## Open questions
+## Wave 10: honest observed radar replay, provenance sidecar, and cell query (done)
 
-- **Optional extras module:** `fpm` v0.14.0 supports `[features]` and `[profiles]` in `fpm.toml`; wave 1 (#6) tests the exact manifest feature versus preprocessor mechanism to guarantee the default build has zero C-library references.
-- **Frame pacing without a sleep:** standard Fortran has no sleep, so pacing from `system_clock` means waiting in a loop. Wave 1 measures the CPU cost and decides whether a smarter loop is needed.
-- **Interrupt handling:** standard Fortran has no signal handling. With raw mode on, Ctrl-C arrives as a byte the program can handle and restore `stty -g`; outside raw mode it cannot restore the terminal. Wave 1 decides what the non-interactive modes do.
-- **Native Windows console:** interactive `stty` / `/dev/tty` is POSIX-only (Linux, macOS, WSL2). Because `src/core/` is headless standard Fortran, the non-interactive library, unit tests, scene generator, and CPU benchmarks are designed to build on Windows (MSYS2/MinGW gfortran + fpm 0.14.0) as well, verified when a native Windows toolchain is tested.
-- **Single or double precision (plan):** `real32` for the display run (with `real64`-built transform bases and `real64` reductions); the benchmark reports both `real32` and `real64`, and the drift between them.
+Issues: #36 (verified archived Seattle KATX radar + terrain replay, fixed physical scale, distinct no-coverage/gap handling, provenance sidecar, raw cell query).
+
+Implemented and verified in CI (19 pure-Fortran test suites on Linux x86_64 and macOS arm64):
+- Pure terminal-free Fortran 2018 module (`src/core/swirltran_scene_display.f90`, `test/check_scene_display.f90`): fixed physical field scaling (`-10..65 dBZ` standard NWS scale, never per-frame min/max), explicit separation of valid clear-air no-echo vs no-coverage sentinel (`-9999`), unavailable-timestamp gap clearing, documented `provenance.nml` sidecar (required for `archive`/`model` packs, 100% backward compatible with v1 synthetic packs), unmistakable data-kind badges (`OBSERVED ARCHIVE`, `MODELED FIELD`, `SYNTHETIC SCHEMATIC; NO ARCHIVED DATA`), and exact raw cell query (`--query ix,iy`, `--query-latlon lat,lon`).
+- Renderer no-coverage hatch (`src/term/swirltran_render.f90`): renders no-coverage cells as neutral slate-grey `'/'` (and plain-mode `'/'` with zero ESC bytes) distinct from dark clear-air no-echo, verified against the virtual reference canvas.
+- Reproducible external archive builder (`tools/build_seattle_pscz_pack.py`, strictly outside `fpm build`/`fpm test`, Python 3 stdlib only) and verified clock-audit recipe ([docs/puget-sound-recipe.md](docs/puget-sound-recipe.md)) pinning NOAA NEXRAD Level II `KATX20250421_052529_V06` (`2025-04-21T05:25:29Z`, SHA-256 verified) + 4 zoom-7 Terrarium terrain tiles (`payload_checksum = 0x81D02F90`).
+
+## Resolved and remaining open questions
+
+- **Optional extras module (resolved, Wave 1):** `[features]` and `[profiles]` in `fpm.toml` (`--profile extras` with `SWIRLTRAN_EXTRAS`) keep the default build 100% free of C/interop, enforced by `test/check_hygiene.f90`.
+- **Frame pacing without sleep (resolved, Wave 1):** measured `system_clock` busy-wait CPU use (`100%` in piped CI), accepted for standard Fortran 2018 purity with `--headless` and finite `--frames` available for low-CPU batch runs.
+- **Interrupt handling (resolved, Waves 1 and 8):** raw mode catches Ctrl-C (byte 3) and `'q'` (byte 113) and restores exact `stty -g`, verified in real Linux x86_64 and macOS arm64 PTYs ([docs/keyboard-results.md](docs/keyboard-results.md)).
+- **Single vs double precision (resolved, Waves 2, 3, and 6):** `real32` for display runs with `real64` transform bases and pairwise reductions; benchmarks report both `real32` and `real64` plus exact `rel_L2` drift (`3.5e-5` at `512x512`).
+- **Remaining hardware checks (open):**
+  - Issue #5: 60-second runs on three physical terminal emulators (including one deliberately slow terminal) remain open for real-hardware observation.
+  - Native Windows toolchain: `src/core/` is headless standard Fortran designed to build on MSYS2/MinGW gfortran + fpm; native Windows CI remains optional when a Windows Fortran runner is configured.

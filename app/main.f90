@@ -41,6 +41,10 @@ program swirltran_main
        ART_ACT_CLOUDS, ART_ACT_KARMAN, ART_ACT_CYCLONE, art_act_t, &
        scale_resolve_dims, art_get_act, art_fade_envelope
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
+  use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
+       scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
+       scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
+       scene_format_hud, scene_format_plain_line, scene_cell_status_name
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
@@ -62,10 +66,12 @@ program swirltran_main
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, interactive_on, art_mode
+  logical :: has_query_ij, has_query_ll
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   integer :: bench_steps, bench_reps, act_seconds
+  integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
-  real(dp) :: ra_val, pr_val, re_val, beta_val
+  real(dp) :: ra_val, pr_val, re_val, beta_val, query_lat, query_lon
   type(scenario_cfg_t) :: scfg
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
@@ -103,6 +109,8 @@ program swirltran_main
   size_set = .false.
   interactive_on = .false.
   art_mode = .false.
+  has_query_ij = .false.
+  has_query_ll = .false.
   fps = 30
   seconds = 60
   act_seconds = 12
@@ -112,12 +120,18 @@ program swirltran_main
   hysteresis = 4
   bench_steps = 50
   bench_reps = 5
+  query_ix = 1
+  query_iy = 1
+  replay_field = 1
+  query_frame = 1
   decay_lambda = 0.0_sp
   afterglow_ms = 0.0_sp
   ra_val = 1.2e5_dp
   pr_val = 0.7_dp
   re_val = 100.0_dp
   beta_val = 2.2_dp
+  query_lat = 0.0_dp
+  query_lon = 0.0_dp
 
   call parse_cli(ok)
   if (.not. ok) error stop 2
@@ -208,8 +222,13 @@ program swirltran_main
       write(error_unit, '(a)') trim(st%message)
       error stop 1
     end if
-    write(output_unit, '(a,a,a,a,a,a)') 'generated scene_pack ', trim(gen_case), &
-         ' -> ', trim(out_dir), '  checksum=0x', trim(gen_ck)
+    if (trim(gen_case) == 'puget_sound_pscz') then
+      write(output_unit, '(a,a,a,a,a)') 'generated Synthetic schematic; no archived data (', &
+           trim(gen_case), ') -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
+    else
+      write(output_unit, '(a,a,a,a,a,a)') 'generated scene_pack ', trim(gen_case), &
+           ' -> ', trim(out_dir), '  checksum=0x', trim(gen_ck)
+    end if
     stop
   end if
 
@@ -228,7 +247,9 @@ program swirltran_main
 
   if (len_trim(replay_dir) > 0) then
     call run_scene_replay(trim(replay_dir), mode, theme_id, fps, use_sync, &
-         show_hud, no_alt, headless, hysteresis, decay_lambda, trim(screenshot_path))
+         show_hud, no_alt, headless, interactive_on, hysteresis, decay_lambda, &
+         trim(screenshot_path), replay_field, has_query_ij, query_ix, query_iy, &
+         has_query_ll, query_lat, query_lon, query_frame)
     stop
   end if
 
@@ -372,6 +393,76 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, replay_dir)
+      case ('--query')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--query requires ix,iy (1-based cell indices)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, ',')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--query format must be ix,iy (e.g. 92,52)'
+          parsed_ok = .false.; return
+        end if
+        read(val(1:x_pos - 1), *, iostat=ios) query_ix
+        if (ios /= 0 .or. query_ix < 1) then
+          write(error_unit, '(a)') '--query ix must be a positive integer'
+          parsed_ok = .false.; return
+        end if
+        read(val(x_pos + 1:), *, iostat=ios) query_iy
+        if (ios /= 0 .or. query_iy < 1) then
+          write(error_unit, '(a)') '--query iy must be a positive integer'
+          parsed_ok = .false.; return
+        end if
+        has_query_ij = .true.
+      case ('--query-latlon')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--query-latlon requires lat,lon in degrees'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, ',')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--query-latlon format must be lat,lon (e.g. 47.6062,-122.3321)'
+          parsed_ok = .false.; return
+        end if
+        read(val(1:x_pos - 1), *, iostat=ios) query_lat
+        if (ios /= 0 .or. query_lat < -90.0_dp .or. query_lat > 90.0_dp) then
+          write(error_unit, '(a)') '--query-latlon lat must be in [-90, 90]'
+          parsed_ok = .false.; return
+        end if
+        read(val(x_pos + 1:), *, iostat=ios) query_lon
+        if (ios /= 0 .or. query_lon < -180.0_dp .or. query_lon > 180.0_dp) then
+          write(error_unit, '(a)') '--query-latlon lon must be in [-180, 180]'
+          parsed_ok = .false.; return
+        end if
+        has_query_ll = .true.
+      case ('--field')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--field requires a 1-based field index'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) replay_field
+        if (ios /= 0 .or. replay_field < 1 .or. replay_field > 8) then
+          write(error_unit, '(a)') '--field must be in 1..8'
+          parsed_ok = .false.; return
+        end if
+      case ('--frame')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--frame requires a 1-based frame index'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) query_frame
+        if (ios /= 0 .or. query_frame < 1 .or. query_frame > 1000) then
+          write(error_unit, '(a)') '--frame must be in 1..1000'
+          parsed_ok = .false.; return
+        end if
       case ('--record-input')
         i = i + 1
         if (i > argc) then
@@ -689,7 +780,10 @@ contains
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
     write(output_unit, '(a)') '  --preset thermal|karman|cyclone  Run named physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
-    write(output_unit, '(a)') '  --replay DIR            Replay an offline v1 scene pack (zero network)'
+    write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
+    write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
+    write(output_unit, '(a)') '  --query-latlon LAT,LON  Query raw field values & coverage at (LAT,LON) during --replay'
+    write(output_unit, '(a)') '  --field F / --frame K   Select field index (default 1) or query frame (default 1)'
     write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p pause, . step, t theme, + pulse, q quit)'
     write(output_unit, '(a)') '  --record-input FILE     Record interactive keys to SWIRLTRAN_INPUT_V1 log'
     write(output_unit, '(a)') '  --replay-input FILE     Deterministically replay recorded input events'
@@ -1675,64 +1769,143 @@ contains
     call vort_destroy(sim)
   end subroutine run_cyclone_preset
 
-  !> Replay any versioned v1 offline scene pack (zero network, issue #12).
+  !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
+  !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
   subroutine run_scene_replay(dir_path, color_mode, tid, target_fps, sync_on, &
-       hud_on, skip_alt, is_headless, hyst, decay, cap_path)
+       hud_on, skip_alt, is_headless, live_keys, hyst, decay, cap_path, &
+       field_idx, do_qij, q_ix, q_iy, do_qll, q_lat, q_lon, q_frame)
     character(len=*), intent(in) :: dir_path, cap_path
     integer, intent(in) :: color_mode, tid, target_fps, hyst
-    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless
+    integer, intent(in) :: field_idx, q_ix, q_iy, q_frame
+    real(dp), intent(in) :: q_lat, q_lon
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, live_keys
+    logical, intent(in) :: do_qij, do_qll
     real(sp), intent(in) :: decay
 
     type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(scene_frame_stats_t) :: fstats
+    type(scene_cell_query_t) :: cq
     type(renderer_t) :: r
     type(tty_state_t) :: tty
-    type(status_t) :: rst
+    type(status_t) :: rst, tty_st
     real(sp), allocatable :: disp(:, :)
-    character(len=160) :: hud
-    integer :: f, i, j, w, h, j_disp
+    logical, allocatable :: nd_mask(:, :)
+    character(len=240) :: hud
+    character(len=320) :: pline
+    integer :: f, fld, w, h, cur_tid, qx, qy, qf, k
     integer(i64) :: c_rate, c_run0, c_now, c_target
     real(dp) :: target_dt_s
-    real(sp) :: fmin, fmax, inv_span
+    logical :: paused, do_step, cur_hud, quit_now
 
     call scene_read(sc, trim(dir_path), rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
+    call scene_read_provenance(sc, trim(dir_path), prov, rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc)
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+
+    fld = field_idx
+    if (fld < 1 .or. fld > sc%nfields) then
+      call scene_destroy(sc)
+      write(error_unit, '(a,i0,a,i0)') 'Invalid --field ', fld, ' for pack with nfields=', sc%nfields
+      error stop 2
+    end if
+
+    if (do_qij .or. do_qll) then
+      qf = max(1, min(sc%nt, q_frame))
+      if (do_qll) then
+        call scene_latlon_to_ij(sc, prov, q_lat, q_lon, qx, qy, rst)
+        if (.not. status_is_ok(rst)) then
+          call scene_destroy(sc)
+          write(error_unit, '(a)') trim(rst%message); error stop 2
+        end if
+      else
+        qx = q_ix; qy = q_iy
+      end if
+      call scene_query_cell(sc, prov, qf, qx, qy, cq, rst)
+      if (.not. status_is_ok(rst)) then
+        call scene_destroy(sc)
+        write(error_unit, '(a)') trim(rst%message); error stop 2
+      end if
+      write(output_unit, '(a,a,a,a,a,i0,a,i0,a,a)') &
+           'query [', scene_kind_badge(sc%scene_kind), '] ', trim(sc%scene_id), &
+           ' frame=', qf, '/', sc%nt, ' valid_utc=', trim(cq%valid_utc)
+      if (cq%has_latlon) then
+        write(output_unit, '(a,i0,a,i0,a,f8.4,a,f9.4,a,a)') &
+             '  cell=(', cq%ix, ',', cq%iy, ') center=(', cq%lat, 'N, ', cq%lon, &
+             'E) status=', scene_cell_status_name(cq%primary_status)
+      else
+        write(output_unit, '(a,i0,a,i0,a,a)') &
+             '  cell=(', cq%ix, ',', cq%iy, ') status=', scene_cell_status_name(cq%primary_status)
+      end if
+      do k = 1, cq%nfields
+        if (cq%is_nodata(k)) then
+          write(output_unit, '(a,a,a,es11.4,a)') '  ', trim(sc%field_names(k)), &
+               ' = NO_COVERAGE (sentinel ', sc%nodata_value, ')'
+        else
+          write(output_unit, '(a,a,a,f10.3,a,a)') '  ', trim(sc%field_names(k)), &
+               ' = ', cq%values(k), ' ', trim(sc%field_units(k))
+        end if
+      end do
+      write(output_unit, '(a,a)') '  source: ', trim(sc%source_desc)
+      if (prov%loaded) then
+        write(output_unit, '(a,a,a,a)') '  product: ', trim(prov%product_id), &
+             '  object: ', trim(prov%archive_object)
+        write(output_unit, '(a,a,a,a)') '  archive_sha256: ', trim(prov%archive_sha256), &
+             '  pack_checksum=0x', trim(sc%payload_checksum)
+      end if
+      call scene_destroy(sc)
+      return
+    end if
+
     w = sc%nx; h = sc%ny
-    allocate(disp(w, h))
+    allocate(disp(w, h), nd_mask(w, h))
+    disp = 0.0_sp; nd_mask = .false.
+    cur_tid = tid
+    ! Always keep scale/units, UTC timestamp, and data-kind visible in ordinary replay.
+    cur_hud = .true.
+    if (hud_on) cur_hud = .true.
+    paused = .false.
+    quit_now = .false.
 
     if (.not. is_headless) then
-      call renderer_init(r, w, h, color_mode, tid, rst, &
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
       if (.not. status_is_ok(rst)) then
+        deallocate(disp, nd_mask)
         call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
-      if (color_mode /= MODE_PLAIN) call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) call tty_enter_raw(tty, tty_st)
+      end if
     end if
 
     call system_clock(count_rate=c_rate)
     target_dt_s = 1.0_dp / real(target_fps, dp)
     call system_clock(c_run0)
 
-    do f = 1, sc%nt
-      fmin = minval(sc%data(:, :, 1, f))
-      fmax = maxval(sc%data(:, :, 1, f))
-      inv_span = 1.0_sp / max(1.0e-6_sp, fmax - fmin)
-      do j = 1, h
-        j_disp = h - j + 1
-        do i = 1, w
-          disp(i, j_disp) = max(0.0_sp, min(1.0_sp, (sc%data(i, j, 1, f) - fmin) * inv_span))
-        end do
-      end do
-      if (.not. is_headless) then
+    f = 1
+    do while (f <= sc%nt .and. (.not. quit_now))
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now)
+      if (quit_now) exit
+
+      call scene_map_frame(sc, prov, f, fld, disp, nd_mask, fstats)
+      if (is_headless) then
+        pline = scene_format_plain_line(sc, prov, f, fld, fstats)
+        write(output_unit, '(a)') trim(pline)
+      else
         if (color_mode == MODE_PLAIN) then
-          call plain_write_sentence(output_unit, f, disp, w, h)
+          pline = scene_format_plain_line(sc, prov, f, fld, fstats)
+          write(output_unit, '(a)') trim(pline)
         else
-          hud = ''
-          if (hud_on) then
-            write(hud, '(a,a,a,i0,a,i0)') ' replay ', trim(sc%scene_id), ' frame=', f, '/', sc%nt
-          end if
-          call renderer_build_frame(r, disp, hud, rst)
+          hud = scene_format_hud(sc, prov, f, fld, fstats)
+          call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
           if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -1741,6 +1914,14 @@ contains
           if (c_now >= c_target) exit
         end do
       end if
+      if (do_step) then
+        if (live_keys .and. (.not. is_headless) .and. sc%nt == 1 .and. tty%raw_active) then
+          ! Hold single-frame observed replay on screen until user presses q / Ctrl-C.
+          f = 1
+        else
+          f = f + 1
+        end if
+      end if
     end do
 
     if (.not. is_headless) then
@@ -1748,18 +1929,24 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, tid, 3, rst)
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
+        deallocate(disp, nd_mask)
         call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
     if (is_headless) then
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,a)') &
-           'replayed scene_pack ', trim(sc%scene_id), ' [', trim(sc%scene_kind), '] ', &
-           w, 'x', h, ' frames=', sc%nt, ' checksum=0x', trim(sc%payload_checksum)
+           'replayed [', scene_kind_badge(sc%scene_kind), '] ', trim(sc%scene_id), &
+           ' ', w, 'x', h, ' frames=', sc%nt, ' checksum=0x', trim(sc%payload_checksum)
+      write(output_unit, '(a,a)') '  source: ', trim(sc%source_desc)
+      if (prov%loaded) then
+        write(output_unit, '(a,a,a,a)') '  product: ', trim(prov%product_id), &
+             '  archive_sha256: ', trim(prov%archive_sha256)
+      end if
     end if
-    deallocate(disp)
+    deallocate(disp, nd_mask)
     call scene_destroy(sc)
   end subroutine run_scene_replay
 

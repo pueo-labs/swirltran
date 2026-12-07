@@ -29,6 +29,9 @@ module swirltran_render
   integer, parameter :: MAX_CELL_BYTES = 39  ! 36 SGR + 3 UTF-8 U+2580
   integer, parameter :: MAX_RENDER_W   = 2048
   integer, parameter :: MAX_RENDER_H   = 2048
+  integer, parameter :: Q_NODATA       = -2
+  character(len=*), parameter :: SGR_NODATA_TRUE = ESC // '[38;2;124;130;140;48;2;34;38;44m'
+  character(len=*), parameter :: SGR_NODATA_256  = ESC // '[38;5;244;48;5;236m'
 
   type :: renderer_t
     integer :: nx = 0
@@ -162,24 +165,33 @@ contains
   !> In MODE_PLAIN emits pure ASCII rows separated by newlines with zero ESC bytes (#27).
   !> Sets r%overflowed (and optional st) if output exceeds r%buf capacity without
   !> advancing diff state.
-  pure subroutine renderer_build_frame(r, field, hud_line, st)
+  pure subroutine renderer_build_frame(r, field, hud_line, st, mask_nodata)
     type(renderer_t), intent(inout) :: r
     real(sp), intent(in) :: field(r%nx, r%ny)
     character(len=*), intent(in), optional :: hud_line
     type(status_t), intent(out), optional :: st
+    logical, intent(in), optional :: mask_nodata(r%nx, r%ny)
     integer :: i, j, row, col, jt, jb, raw_q, fg, bg
     integer :: cur_row, cur_col, cur_fg, cur_bg, pos, hlen
     integer :: changed, sgr_cnt
-    logical :: cell_changed, emitted_color, use_hud, ovf
+    logical :: cell_changed, emitted_color, use_hud, ovf, has_mask, is_nd
     real(sp) :: val
 
     if (present(st)) st = status_ok()
     r%overflowed = .false.
     ovf = .false.
+    has_mask = present(mask_nodata)
 
-    ! Step 1: optional persistence + quantize + flicker hysteresis.
+    ! Step 1: optional persistence + quantize + flicker hysteresis (bypassed for no-coverage).
     do j = 1, r%ny
       do i = 1, r%nx
+        is_nd = .false.
+        if (has_mask) is_nd = mask_nodata(i, j)
+        if (is_nd) then
+          r%curr_q(i, j) = Q_NODATA
+          r%persist(i, j) = 0.0_sp
+          cycle
+        end if
         if (r%decay_lambda > 0.0_sp) then
           val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
           r%persist(i, j) = val
@@ -190,7 +202,7 @@ contains
         if (r%quant_step > 1) then
           raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
         end if
-        if (r%has_prev .and. r%hysteresis > 0) then
+        if (r%has_prev .and. r%hysteresis > 0 .and. r%prev_q(i, j) >= 0) then
           if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
             r%curr_q(i, j) = r%prev_q(i, j)
           else
@@ -221,7 +233,11 @@ contains
           bg = r%curr_q(col, jb)
           if ((.not. r%has_prev) .or. (fg /= r%prev_q(col, jt)) .or. &
               (bg /= r%prev_q(col, jb))) changed = changed + 1
-          call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2), ovf)
+          if (fg == Q_NODATA .or. bg == Q_NODATA) then
+            call append_char(r%buf, pos, '/', ovf)
+          else
+            call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2), ovf)
+          end if
         end do
         call append_char(r%buf, pos, achar(10), ovf)
       end do
@@ -262,7 +278,8 @@ contains
         ! matches the active SGR and is followed by a changed cell, emitting the
         ! 3-byte half block is cheaper than a 7..9-byte cursor jump.
         if (.not. cell_changed) then
-          if (cur_row == row .and. cur_col == col .and. col < r%nx) then
+          if (cur_row == row .and. cur_col == col .and. col < r%nx .and. &
+              fg >= 0 .and. bg >= 0) then
             if (r%curr_q(col + 1, jt) /= r%prev_q(col + 1, jt) .or. &
                 r%curr_q(col + 1, jb) /= r%prev_q(col + 1, jb)) then
               if (fg == bg .and. bg == cur_bg) then
@@ -284,7 +301,21 @@ contains
           cur_col = col
         end if
 
-        if (fg == bg) then
+        if (fg == Q_NODATA .or. bg == Q_NODATA) then
+          ! Distinct neutral slate-grey hatch for no-coverage cells (never confused with clear air).
+          if (cur_fg /= Q_NODATA .or. cur_bg /= Q_NODATA) then
+            if (r%mode == MODE_TRUE) then
+              call append_str(r%buf, pos, SGR_NODATA_TRUE, ovf)
+            else
+              call append_str(r%buf, pos, SGR_NODATA_256, ovf)
+            end if
+            cur_fg = Q_NODATA
+            cur_bg = Q_NODATA
+            sgr_cnt = sgr_cnt + 1
+            emitted_color = .true.
+          end if
+          call append_char(r%buf, pos, '/', ovf)
+        else if (fg == bg) then
           ! Solid cell: emit 1-byte space with background only (saves fg SGR + 2 UTF-8 bytes).
           if (bg /= cur_bg) then
             call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)), ovf)
@@ -490,10 +521,14 @@ contains
         end if
       end if
 
-      ! Plain single-byte printable character (space fills both halves with cur_bg).
+      ! Plain single-byte printable character (space fills both halves with cur_bg;
+      ! '/' no-coverage hatch records distinct cur_fg and cur_bg).
       if (row >= 1 .and. row <= c%nrows .and. col >= 1 .and. col <= c%nx) then
         if (bytes(p:p) == ' ') then
           c%fg(:, col, row) = cur_bg
+          c%bg(:, col, row) = cur_bg
+        else
+          c%fg(:, col, row) = cur_fg
           c%bg(:, col, row) = cur_bg
         end if
         c%ch(col, row) = bytes(p:p)

@@ -19,7 +19,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Waves 0 through 9 complete and CI-verified on Linux x86_64 and macOS arm64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes 18 pure-Fortran test suites (exact MAC projection, Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
+**Status: Waves 0 through 10 complete and CI-verified on Linux x86_64 and macOS arm64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes 19 pure-Fortran test suites (exact MAC projection, Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`, fixed-scale/no-coverage/provenance scene replay), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
 
 ## Install and run
 

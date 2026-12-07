@@ -118,9 +118,9 @@ contains
     end do
   end subroutine build_ridge_split_pack
 
-  !> Build offline Puget Sound Convergence Zone (Seattle / I-90) showcase pack.
-  !> Strictly labeled scene_kind='archive_demo' (schematic offline replay; real
-  !> historical HRRR/MRMS conversion recipe documented in docs/puget-sound-recipe.md).
+  !> Build synthetic Puget Sound Convergence Zone schematic showcase pack.
+  !> Explicitly labeled synthetic schematic (no archived data); real archived
+  !> KATX radar + terrain replay recipe is in docs/puget-sound-recipe.md.
   subroutine build_puget_sound_pscz_pack(pack, w, h, nsteps, cst)
     type(scene_pack_t), intent(out) :: pack
     integer, intent(in) :: w, h, nsteps
@@ -131,10 +131,10 @@ contains
     call scene_init(pack, w, h, nsteps, 4, cst)
     if (.not. status_is_ok(cst)) return
 
-    pack%scene_kind = 'archive_demo'
-    pack%scene_id = 'puget_sound_pscz_20250420'
-    pack%title = 'Puget Sound Convergence Zone offline replay (Seattle / I-90 corridor)'
-    pack%source_desc = 'Offline PSCZ showcase pack (not live weather; see docs/puget-sound-recipe.md)'
+    pack%scene_kind = 'showcase'
+    pack%scene_id = 'puget_sound_pscz_synthetic'
+    pack%title = 'Synthetic schematic; no archived data (Puget Sound convergence demo)'
+    pack%source_desc = 'Synthetic schematic; no archived data (formula-built demo)'
     pack%crs_desc = 'WGS84-box:46.8N-48.3N,124.2W-121.4W'
     pack%dx_m = 1500.0_dp
     pack%dy_m = 1500.0_dp

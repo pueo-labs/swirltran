@@ -18,13 +18,14 @@ A scene pack is a single directory containing a human-readable standard Fortran 
 
 ```text
 <scene_dir>/
-  scene.nml      ! Standard Fortran 2018 namelist manifest (metadata, provenance, oracles)
-  fields.bin     ! Fortran unformatted stream payload with fixed header and field slabs
+  scene.nml      ! Standard Fortran 2018 namelist manifest (format v1)
+  fields.bin     ! Fortran unformatted stream payload with 40-byte header and slabs
+  provenance.nml ! Optional v1 sidecar (required when scene_kind is 'archive' or 'model')
 ```
 
-### Manifest (`scene.nml`)
+### Manifest (`scene.nml`) and Provenance Sidecar (`provenance.nml`)
 
-Standard Fortran namelist input needs no parser library. Comments start with `!`. Every manifest begins with `&scene_meta` and declares `format_version = 1`; the reader rejects unknown versions with a clear message instead of guessing.
+Standard Fortran namelist input needs no parser library. Comments start with `!`. Every manifest begins with `&scene_meta` and declares `format_version = 1`; the reader rejects unknown versions with a clear message instead of guessing. Every key in `scene.nml` is read strictly by `swirltran_scene`; extended archive provenance, fixed display scale bounds, geographic bounding box, and per-frame UTC timestamps live in the explicit documented sidecar `provenance.nml` (`provenance_version = 1`), read and strictly validated by `swirltran_scene_display` so no manifest key is ever silently ignored. Existing format v1 synthetic packs remain 100% compatible without a sidecar.
 
 ```fortran
 ! swirltran scene pack manifest (format v1)

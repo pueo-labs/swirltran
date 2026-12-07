@@ -144,8 +144,9 @@ contains
     call expect(status_is_ok(st), 'generate_scene_pack puget_sound_pscz succeeds')
     call scene_read(sc, 'build_pscz_pack', st)
     call expect(status_is_ok(st), 'scene_read puget_sound_pscz verifies header + checksum')
-    call expect(trim(sc%scene_kind) == 'archive_demo' .and. sc%nfields == 4 .and. sc%nt == 6, &
-         'puget_sound_pscz metadata matches archive_demo contract')
+    call expect(trim(sc%scene_kind) == 'showcase' .and. sc%nfields == 4 .and. sc%nt == 6 .and. &
+         index(sc%source_desc, 'Synthetic schematic; no archived data') > 0, &
+         'puget_sound_pscz metadata explicitly marks synthetic schematic')
     call scene_destroy(sc)
     call execute_command_line('rm -rf build_pscz_pack', wait=.true., exitstat=ex_st, cmdstat=cmd_st)
   end subroutine test_puget_sound_offline_pack
