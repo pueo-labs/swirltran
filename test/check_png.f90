@@ -1,0 +1,101 @@
+!> Unit and RFC-vector checks for the zero-dependency PNG writer (swirltran_png).
+program check_png
+  use swirltran_kinds, only: sp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_palette, only: THEME_AMBER
+  use swirltran_rng, only: swirl_demo_field
+  use swirltran_png, only: crc32_bytes, adler32_bytes, write_rgb_png, &
+       write_field_png, write_palette_sheet_png, MAX_PNG_DIM
+  implicit none
+
+  integer :: failures, i, u, ios, fsize
+  character(len=1) :: v_crc(9), v_adler(9), iend_tag(4)
+  character(len=9), parameter :: S_CRC   = '123456789'
+  character(len=9), parameter :: S_ADLER = 'Wikipedia'
+  character(len=4), parameter :: S_IEND  = 'IEND'
+  integer(i64), parameter :: REF_CRC   = 3421780262_i64  ! 0xCBF43926
+  integer(i64), parameter :: REF_ADLER =  300286872_i64  ! 0x11E60398
+  integer(i64), parameter :: REF_IEND  = 2923585666_i64  ! 0xAE426082
+  integer :: rgb(3, 4, 3)
+  real(sp) :: field(16, 12)
+  type(status_t) :: st
+  character(len=1), allocatable :: raw(:)
+  character(len=*), parameter :: TMP_PNG = 'swirltran_test_check.png'
+
+  failures = 0
+
+  ! 1. Canonical IEEE 802.3 CRC-32 and RFC 1950 Adler-32 reference vectors.
+  do i = 1, 9
+    v_crc(i) = S_CRC(i:i)
+    v_adler(i) = S_ADLER(i:i)
+  end do
+  do i = 1, 4
+    iend_tag(i) = S_IEND(i:i)
+  end do
+  call expect(crc32_bytes(v_crc, 9) == REF_CRC, 'CRC-32("123456789") == 0xCBF43926')
+  call expect(adler32_bytes(v_adler, 9) == REF_ADLER, 'Adler-32("Wikipedia") == 0x11E60398')
+  call expect(crc32_bytes(iend_tag, 4) == REF_IEND, 'CRC-32("IEND") == 0xAE426082')
+
+  ! 2. Bounds checks reject invalid paths and oversized dimensions.
+  rgb = 128
+  call write_rgb_png('', rgb, 4, 3, st)
+  call expect(.not. status_is_ok(st), 'reject empty path')
+  call write_rgb_png(TMP_PNG, rgb, MAX_PNG_DIM + 1, 1, st)
+  call expect(.not. status_is_ok(st), 'reject width > MAX_PNG_DIM')
+
+  ! 3. Write tiny 4x3 RGB PNG and inspect binary header + IEND trailer.
+  call write_rgb_png(TMP_PNG, rgb, 4, 3, st)
+  call expect(status_is_ok(st), 'write_rgb_png 4x3 succeeded')
+
+  inquire(file=TMP_PNG, size=fsize, iostat=ios)
+  call expect(ios == 0 .and. fsize > 60, 'PNG file size valid')
+  allocate(raw(fsize))
+  open(newunit=u, file=TMP_PNG, access='stream', form='unformatted', &
+       action='read', status='old', iostat=ios)
+  call expect(ios == 0, 'open generated PNG for verification')
+  read(u, iostat=ios) raw
+  close(u, status='delete', iostat=ios)
+
+  ! Verify 8-byte PNG signature and IHDR tag at bytes 13..16.
+  call expect(iachar(raw(1)) == 137 .and. raw(2) == 'P' .and. &
+              raw(3) == 'N' .and. raw(4) == 'G', 'PNG magic signature valid')
+  call expect(raw(13) == 'I' .and. raw(14) == 'H' .and. &
+              raw(15) == 'D' .and. raw(16) == 'R', 'IHDR chunk present')
+  ! Verify IEND trailer at end of file (0 length + "IEND" + 0xAE426082).
+  call expect(raw(fsize - 7) == 'I' .and. raw(fsize - 6) == 'E' .and. &
+              raw(fsize - 5) == 'N' .and. raw(fsize - 4) == 'D', 'IEND chunk at EOF')
+  call expect(iachar(raw(fsize - 3)) == 174 .and. iachar(raw(fsize - 2)) == 66 .and. &
+              iachar(raw(fsize - 1)) == 96 .and. iachar(raw(fsize)) == 130, &
+              'IEND CRC matches 0xAE426082')
+  deallocate(raw)
+
+  ! 4. Write field PNG and palette sheet PNG cleanly, then delete temp files.
+  call swirl_demo_field(field, 16, 12, 10, 42_i64)
+  call write_field_png(TMP_PNG, field, 16, 12, THEME_AMBER, 2, st)
+  call expect(status_is_ok(st), 'write_field_png succeeded')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  call write_palette_sheet_png(TMP_PNG, st)
+  call expect(status_is_ok(st), 'write_palette_sheet_png succeeded')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  if (failures > 0) then
+    write(*, '(a,i0,a)') 'check_png: ', failures, ' failed'
+    error stop 1
+  end if
+  write(*, '(a)') 'check_png: all passed'
+
+contains
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_png

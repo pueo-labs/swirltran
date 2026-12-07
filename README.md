@@ -1,6 +1,16 @@
 # swirltran
 
-A real fluid and weather simulation that runs and draws itself in your terminal, written in 100% Fortran, in warm green and amber phosphor colors.
+A real fluid and weather simulation that runs and draws itself in your terminal, written in 100% Fortran, in luminous green and amber phosphor colors.
+
+| Amber phosphor (P3 default) | Green phosphor (P1 classic) |
+|---|---|
+| ![swirltran amber phosphor render](docs/media/swirltran-amber.png) | ![swirltran green phosphor render](docs/media/swirltran-green.png) |
+
+*Real Wave 1 captures written directly by swirltran's zero-dependency Fortran 2018 PNG encoder (`fpm run -- --capture-readme`). Wave 2 replaces the synthetic swirl test field with the 2D MAC Navier-Stokes smoke solver.*
+
+![swirltran OKLab phosphor palettes](docs/media/swirltran-palettes.png)
+
+*Perceptual OKLab themes (top to bottom): `amber` (P3), `green` (P1), `p31`, `p39`, `thermal` (diverging), and `ice`.*
 
 ```
 > be me
