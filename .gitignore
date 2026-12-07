@@ -9,3 +9,5 @@
 *.mod
 *.smod
 *.a
+# agent scratch directory
+/.agents/
