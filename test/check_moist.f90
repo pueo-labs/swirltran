@@ -150,7 +150,7 @@ contains
     type(moist_diag_t) :: d
     type(status_t) :: st
     integer :: step
-    real(dp) :: peak_qc, end_qc
+    real(dp) :: peak_qc, peak_cw, peak_cf, end_cw
 
     ! 10-minute (600 s) diurnal cycle: 200 steps at dt = 3.0 s.
     call moist_init(s1, 48, 32, 4000.0_sp, 3.0_sp, ADV_MACCORMACK, st, seed=42_i64)
@@ -161,6 +161,8 @@ contains
     s2%diurnal_period_s = 600.0_dp
 
     peak_qc = 0.0_dp
+    peak_cw = 0.0_dp
+    peak_cf = 0.0_dp
     do step = 1, 200
       call moist_step(s1)
       if (step <= 25) call moist_step(s2)
@@ -170,14 +172,18 @@ contains
       end if
       d = moist_diagnostics(s1)
       if (d%max_qc > peak_qc) peak_qc = d%max_qc
+      if (d%cloud_water > peak_cw) peak_cw = d%cloud_water
+      if (d%cloud_frac > peak_cf) peak_cf = d%cloud_frac
     end do
-    end_qc = d%max_qc
+    end_cw = d%cloud_water
 
-    write(output_unit, '(a,es10.3,a,es10.3,a,f6.3)') &
-         '[diurnal 600s 48x32] peak_qc=', peak_qc, ' end_qc=', end_qc, &
-         ' end_cloud_frac=', d%cloud_frac
-    call expect(peak_qc > 5.0e-4_dp, 'diurnal heating forms real cumulus cloud (qc > 0.5 g/kg)')
-    call expect(end_qc < 0.45_dp * peak_qc, 'diurnal cooling + rain dissipates cloud cleanly')
+    write(output_unit, '(a,es10.3,a,f6.3,a,f6.3,a,es9.2)') &
+         '[diurnal 600s 48x32] peak_qc=', peak_qc, ' peak_cf=', peak_cf, &
+         ' end_cf=', d%cloud_frac, ' cw_ratio=', end_cw / max(peak_cw, 1.0e-30_dp)
+    call expect(peak_qc > 5.0e-4_dp .and. peak_cf > 0.05_dp, &
+         'diurnal heating forms real cumulus cloud (qc > 0.5 g/kg, cf > 5%)')
+    call expect(end_cw < 0.15_dp * peak_cw .and. d%cloud_frac < 0.02_dp, &
+         'diurnal cooling + rain dissipates > 85% of cloud water and < 2% cover')
     call expect(d%div_sf <= 1.0e-5_dp, 'diurnal moist solver div_sf <= 1e-5')
 
     call moist_destroy(s1)
