@@ -42,8 +42,8 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
 | `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
 | `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v = 72.3x` billow rollup vs supercritical `1.00x`, `div_sf = 1.23e-7`, bit-exact |
-| `check_swe` | Poincare dispersion (`omega^2 = f^2 + g H k^2`), Sadourny mass/energy conservation, Rossby geostrophic adjustment | Discrete dispersion `<= 0.1%`, mass `<= 1e-13`, energy `<= 1e-5`, anticyclonic adjustment |
-| `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100`, 17-pt `u(0.5,y)` & `v(x,0.5)`) | `L2 <= 0.025`, `L_inf <= 0.05`, `div_sf <= 1e-5` on `48x48` MAC grid |
+| `check_swe` | Poincare dispersion (`omega^2 = f^2 + g H k^2`), Sadourny mass/energy conservation, Rossby geostrophic adjustment | Discrete dispersion `5.94e-10` (continuum `0.28%`), mass `1.79e-16`, energy `1.19e-11`, anticyclonic swirl `(-0.039, +0.039)` |
+| `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100`, 17-pt `u(0.5,y)` & `v(x,0.5)`) | `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`, `div_sf = 9.15e-8` on `48x48` MAC grid |
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
