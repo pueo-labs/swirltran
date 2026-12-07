@@ -13,11 +13,11 @@ module swirltran_palette
   private
 
   public :: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_P39
-  public :: THEME_THERMAL, THEME_ICE, NUM_THEMES, LUT_SIZE
+  public :: THEME_THERMAL, THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE
   public :: palette_lut_t
   public :: cbrt_dp, srgb_to_linear, linear_to_srgb
   public :: linear_to_oklab, oklab_to_linear, oklch_to_oklab
-  public :: oklch_gamut_clip, rgb_to_256_xterm
+  public :: oklch_gamut_clip, rgb_to_256_xterm, xterm_256_rgb
   public :: palette_init, palette_theme_from_name, palette_theme_name
   public :: quantize_level, tonemap_optical, apply_persistence
 
@@ -27,7 +27,8 @@ module swirltran_palette
   integer, parameter :: THEME_P39     = 4
   integer, parameter :: THEME_THERMAL = 5
   integer, parameter :: THEME_ICE     = 6
-  integer, parameter :: NUM_THEMES    = 6
+  integer, parameter :: THEME_ANOMALY = 7
+  integer, parameter :: NUM_THEMES    = 7
   integer, parameter :: LUT_SIZE      = 256
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -37,6 +38,7 @@ module swirltran_palette
     integer :: theme_id = THEME_AMBER
     character(len=16) :: name = 'amber'
     logical :: is_diverging = .false.
+    logical :: is_single_hue = .true.
     real(dp) :: design_hue_deg = 70.0_dp
     integer :: rgb(3, 0:LUT_SIZE - 1) = 0
     integer :: idx256(0:LUT_SIZE - 1) = 16
@@ -164,26 +166,51 @@ contains
     lin_rgb = max(0.0_dp, min(1.0_dp, lin_rgb))
   end subroutine oklch_gamut_clip
 
-  !> Nearest xterm 256-color cube index (16..231) using actual xterm cube
-  !> channel levels [0, 95, 135, 175, 215, 255].
+  !> Return sRGB [0..255] triplet for any xterm-256 index in 16..255.
+  pure function xterm_256_rgb(idx) result(rgb)
+    integer, intent(in) :: idx
+    integer :: rgb(3), c, r, g, b, gr
+
+    if (idx >= 232 .and. idx <= 255) then
+      gr = 8 + 10 * (idx - 232)
+      rgb = [gr, gr, gr]
+    else if (idx >= 16 .and. idx <= 231) then
+      c = idx - 16
+      r = c / 36
+      g = mod(c / 6, 6)
+      b = mod(c, 6)
+      rgb = [XTERM_LEVELS(r), XTERM_LEVELS(g), XTERM_LEVELS(b)]
+    else
+      rgb = [0, 0, 0]
+    end if
+  end function xterm_256_rgb
+
+  !> Nearest xterm-256 index over both the 6x6x6 cube (16..231) and the 24-step
+  !> grey ramp (232..255, 8 + 10*n), chosen by perceptual OKLab distance (#23).
   pure function rgb_to_256_xterm(rgb) result(idx)
     integer, intent(in) :: rgb(3)
-    integer :: idx, q(3), ch, k, best_k, best_d, d, val
+    integer :: idx, cand, crgb(3)
+    real(dp) :: lin_t(3), lab_t(3), lin_c(3), lab_c(3), d2, best_d2
 
-    do ch = 1, 3
-      val = max(0, min(255, rgb(ch)))
-      best_k = 0
-      best_d = abs(val - XTERM_LEVELS(0))
-      do k = 1, 5
-        d = abs(val - XTERM_LEVELS(k))
-        if (d < best_d) then
-          best_d = d
-          best_k = k
-        end if
-      end do
-      q(ch) = best_k
+    lin_t(1) = srgb_to_linear(real(max(0, min(255, rgb(1))), dp) / 255.0_dp)
+    lin_t(2) = srgb_to_linear(real(max(0, min(255, rgb(2))), dp) / 255.0_dp)
+    lin_t(3) = srgb_to_linear(real(max(0, min(255, rgb(3))), dp) / 255.0_dp)
+    lab_t = linear_to_oklab(lin_t)
+
+    idx = 16
+    best_d2 = huge(1.0_dp)
+    do cand = 16, 255
+      crgb = xterm_256_rgb(cand)
+      lin_c(1) = srgb_to_linear(real(crgb(1), dp) / 255.0_dp)
+      lin_c(2) = srgb_to_linear(real(crgb(2), dp) / 255.0_dp)
+      lin_c(3) = srgb_to_linear(real(crgb(3), dp) / 255.0_dp)
+      lab_c = linear_to_oklab(lin_c)
+      d2 = (lab_c(1) - lab_t(1))**2 + (lab_c(2) - lab_t(2))**2 + (lab_c(3) - lab_t(3))**2
+      if (d2 < best_d2) then
+        best_d2 = d2
+        idx = cand
+      end if
     end do
-    idx = 16 + 36 * q(1) + 6 * q(2) + q(3)
   end function rgb_to_256_xterm
 
   !> Return canonical theme name for a theme_id.
@@ -204,6 +231,8 @@ contains
       name = 'thermal'
     case (THEME_ICE)
       name = 'ice'
+    case (THEME_ANOMALY)
+      name = 'anomaly'
     case default
       name = 'unknown'
     end select
@@ -237,15 +266,17 @@ contains
       theme_id = THEME_P31
     case ('p39')
       theme_id = THEME_P39
-    case ('thermal', 'diverging')
+    case ('thermal')
       theme_id = THEME_THERMAL
     case ('ice', 'cyan')
       theme_id = THEME_ICE
+    case ('anomaly', 'diverging')
+      theme_id = THEME_ANOMALY
     case default
       theme_id = THEME_AMBER
       st = status_fail(STAT_INVALID_ARG, &
            'Unknown theme: ' // trim(name) // &
-           ' (valid: amber, green, p31, p39, thermal, ice)')
+           ' (valid: amber, green, p31, p39, thermal, ice, anomaly)')
     end select
   end subroutine palette_theme_from_name
 
@@ -263,6 +294,7 @@ contains
     lut%theme_id = theme_id
     lut%name = palette_theme_name(theme_id)
     lut%is_diverging = .false.
+    lut%is_single_hue = .true.
 
     select case (theme_id)
     case (THEME_AMBER)
@@ -281,9 +313,17 @@ contains
       l_min = 0.12_dp; l_max = 0.96_dp; hue_deg = 218.0_dp
       c_end = 0.015_dp; c_peak = 0.140_dp
     case (THEME_THERMAL)
-      lut%is_diverging = .true.
+      ! Sequential cool-to-warm luminance ramp (monotone L, multi-hue).
+      lut%is_diverging = .false.
+      lut%is_single_hue = .false.
       l_min = 0.15_dp; l_max = 0.96_dp; hue_deg = 68.0_dp
       c_end = 0.015_dp; c_peak = 0.170_dp
+    case (THEME_ANOMALY)
+      ! Symmetric dark-CRT diverging ramp: neutral at t=0.5, symmetric L wings (#23).
+      lut%is_diverging = .true.
+      lut%is_single_hue = .false.
+      l_min = 0.16_dp; l_max = 0.88_dp; hue_deg = 68.0_dp
+      c_end = 0.0_dp; c_peak = 0.140_dp
     case default
       st = status_fail(STAT_INVALID_ARG, 'Invalid theme_id in palette_init')
       return
@@ -293,12 +333,23 @@ contains
 
     do k = 0, LUT_SIZE - 1
       t = real(k, dp) / real(LUT_SIZE - 1, dp)
-      light = l_min + (l_max - l_min) * t
-      if (.not. lut%is_diverging) then
+      if (lut%is_diverging) then
+        ! Symmetric diverging ramp around neutral midpoint t = 0.5.
+        u = abs(2.0_dp * t - 1.0_dp)  ! 0 at neutral center, 1 at +/- extremes
+        light = l_min + (l_max - l_min) * u
+        chroma = c_peak * sin(PI_DP * u)
+        if (t < 0.5_dp) then
+          hue_rad = 222.0_dp * PI_DP / 180.0_dp
+        else
+          hue_rad = 68.0_dp * PI_DP / 180.0_dp
+        end if
+      else if (lut%is_single_hue) then
+        light = l_min + (l_max - l_min) * t
         hue_rad = hue_deg * PI_DP / 180.0_dp
         chroma = c_end + (c_peak - c_end) * sin(PI_DP * t)
       else
-        ! Smooth diverging sweep: cool phosphor cyan-blue -> neutral -> warm amber
+        ! Sequential cool-to-warm ramp (thermal).
+        light = l_min + (l_max - l_min) * t
         if (t < 0.42_dp) then
           u = t / 0.42_dp
           hue_rad = 222.0_dp * PI_DP / 180.0_dp

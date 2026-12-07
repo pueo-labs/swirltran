@@ -49,6 +49,7 @@ module swirltran_render
     character(len=:), allocatable :: buf
     integer :: buf_cap = 0
     integer :: buf_len = 0
+    logical :: overflowed = .false.
     integer :: last_changed_cells = 0
     integer :: last_sgr_emitted = 0
   end type renderer_t
@@ -121,6 +122,7 @@ contains
     allocate(character(len=cap) :: r%buf)
     r%buf_cap = cap
     r%buf_len = 0
+    r%overflowed = .false.
     r%last_changed_cells = 0
     r%last_sgr_emitted = 0
   end subroutine renderer_init
@@ -157,15 +159,23 @@ contains
   end subroutine renderer_invalidate
 
   !> Assemble the next frame into the preallocated buffer (zero heap allocations).
-  pure subroutine renderer_build_frame(r, field, hud_line)
+  !> In MODE_PLAIN emits pure ASCII rows separated by newlines with zero ESC bytes (#27).
+  !> Sets r%overflowed (and optional st) if output exceeds r%buf capacity without
+  !> advancing diff state.
+  pure subroutine renderer_build_frame(r, field, hud_line, st)
     type(renderer_t), intent(inout) :: r
     real(sp), intent(in) :: field(r%nx, r%ny)
     character(len=*), intent(in), optional :: hud_line
+    type(status_t), intent(out), optional :: st
     integer :: i, j, row, col, jt, jb, raw_q, fg, bg
     integer :: cur_row, cur_col, cur_fg, cur_bg, pos, hlen
     integer :: changed, sgr_cnt
-    logical :: cell_changed, emitted_color, use_hud
+    logical :: cell_changed, emitted_color, use_hud, ovf
     real(sp) :: val
+
+    if (present(st)) st = status_ok()
+    r%overflowed = .false.
+    ovf = .false.
 
     ! Step 1: optional persistence + quantize + flicker hysteresis.
     do j = 1, r%ny
@@ -201,8 +211,42 @@ contains
     cur_fg = -1
     cur_bg = -1
 
-    if (r%use_sync .and. r%mode /= MODE_PLAIN) then
-      call append_str(r%buf, pos, sync_start())
+    ! MODE_PLAIN: emit zero ANSI escapes (plain ASCII rows + newline, #27).
+    if (r%mode == MODE_PLAIN) then
+      do row = 1, r%nrows
+        jt = 2 * row - 1
+        jb = 2 * row
+        do col = 1, r%nx
+          fg = r%curr_q(col, jt)
+          bg = r%curr_q(col, jb)
+          if ((.not. r%has_prev) .or. (fg /= r%prev_q(col, jt)) .or. &
+              (bg /= r%prev_q(col, jb))) changed = changed + 1
+          call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2), ovf)
+        end do
+        call append_char(r%buf, pos, achar(10), ovf)
+      end do
+      if (present(hud_line)) then
+        hlen = len_trim(hud_line)
+        if (hlen > 0) then
+          call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+          call append_char(r%buf, pos, achar(10), ovf)
+        end if
+      end if
+      r%buf_len = pos
+      r%overflowed = ovf
+      r%last_changed_cells = changed
+      r%last_sgr_emitted = 0
+      if (ovf) then
+        if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer frame buffer overflow')
+      else
+        r%prev_q = r%curr_q
+        r%has_prev = .true.
+      end if
+      return
+    end if
+
+    if (r%use_sync) then
+      call append_str(r%buf, pos, sync_start(), ovf)
     end if
 
     ! Step 2: diff against previous frame with cost-aware cursor jumps.
@@ -218,15 +262,14 @@ contains
         ! matches the active SGR and is followed by a changed cell, emitting the
         ! 3-byte half block is cheaper than a 7..9-byte cursor jump.
         if (.not. cell_changed) then
-          if (r%mode /= MODE_PLAIN .and. cur_row == row .and. cur_col == col .and. &
-              col < r%nx) then
+          if (cur_row == row .and. cur_col == col .and. col < r%nx) then
             if (r%curr_q(col + 1, jt) /= r%prev_q(col + 1, jt) .or. &
                 r%curr_q(col + 1, jb) /= r%prev_q(col + 1, jb)) then
               if (fg == bg .and. bg == cur_bg) then
-                call append_char(r%buf, pos, ' ')
+                call append_char(r%buf, pos, ' ', ovf)
                 cur_col = cur_col + 1
               else if (fg == cur_fg .and. bg == cur_bg) then
-                call append_str(r%buf, pos, HALF_BLOCK)
+                call append_str(r%buf, pos, HALF_BLOCK, ovf)
                 cur_col = cur_col + 1
               end if
             end if
@@ -236,45 +279,43 @@ contains
 
         changed = changed + 1
         if (cur_row /= row .or. cur_col /= col) then
-          call append_cursor_move(r%buf, pos, row, col)
+          call append_cursor_move(r%buf, pos, row, col, ovf)
           cur_row = row
           cur_col = col
         end if
 
-        if (r%mode == MODE_PLAIN) then
-          call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2))
-        else if (fg == bg) then
+        if (fg == bg) then
           ! Solid cell: emit 1-byte space with background only (saves fg SGR + 2 UTF-8 bytes).
           if (bg /= cur_bg) then
-            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)))
+            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)), ovf)
             cur_bg = bg
             sgr_cnt = sgr_cnt + 1
             emitted_color = .true.
           end if
-          call append_char(r%buf, pos, ' ')
+          call append_char(r%buf, pos, ' ', ovf)
         else
           if (fg /= cur_fg .and. bg /= cur_bg) then
-            call append_str(r%buf, pos, ESC // '[')
-            call append_str(r%buf, pos, r%alut%fg_params(fg)(1:r%alut%fg_plen(fg)))
-            call append_char(r%buf, pos, ';')
-            call append_str(r%buf, pos, r%alut%bg_params(bg)(1:r%alut%bg_plen(bg)))
-            call append_char(r%buf, pos, 'm')
+            call append_str(r%buf, pos, ESC // '[', ovf)
+            call append_str(r%buf, pos, r%alut%fg_params(fg)(1:r%alut%fg_plen(fg)), ovf)
+            call append_char(r%buf, pos, ';', ovf)
+            call append_str(r%buf, pos, r%alut%bg_params(bg)(1:r%alut%bg_plen(bg)), ovf)
+            call append_char(r%buf, pos, 'm', ovf)
             cur_fg = fg
             cur_bg = bg
             sgr_cnt = sgr_cnt + 1
             emitted_color = .true.
           else if (fg /= cur_fg) then
-            call append_str(r%buf, pos, r%alut%fg_full(fg)(1:r%alut%fg_flen(fg)))
+            call append_str(r%buf, pos, r%alut%fg_full(fg)(1:r%alut%fg_flen(fg)), ovf)
             cur_fg = fg
             sgr_cnt = sgr_cnt + 1
             emitted_color = .true.
           else if (bg /= cur_bg) then
-            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)))
+            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)), ovf)
             cur_bg = bg
             sgr_cnt = sgr_cnt + 1
             emitted_color = .true.
           end if
-          call append_str(r%buf, pos, HALF_BLOCK)
+          call append_str(r%buf, pos, HALF_BLOCK, ovf)
         end if
 
         cur_col = cur_col + 1
@@ -287,28 +328,33 @@ contains
       use_hud = (hlen > 0)
       if (use_hud) then
         if (emitted_color) then
-          call append_str(r%buf, pos, reset_seq(r%mode))
+          call append_str(r%buf, pos, reset_seq(r%mode), ovf)
           emitted_color = .false.
         end if
-        call append_cursor_move(r%buf, pos, r%nrows + 1, 1)
-        call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)))
-        if (r%mode /= MODE_PLAIN) call append_str(r%buf, pos, ESC // '[K')
+        call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+        call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+        call append_str(r%buf, pos, ESC // '[K', ovf)
       end if
     end if
 
     if (emitted_color) then
-      call append_str(r%buf, pos, reset_seq(r%mode))
+      call append_str(r%buf, pos, reset_seq(r%mode), ovf)
     end if
 
-    if (r%use_sync .and. r%mode /= MODE_PLAIN) then
-      call append_str(r%buf, pos, sync_end())
+    if (r%use_sync) then
+      call append_str(r%buf, pos, sync_end(), ovf)
     end if
 
     r%buf_len = pos
+    r%overflowed = ovf
     r%last_changed_cells = changed
     r%last_sgr_emitted = sgr_cnt
-    r%prev_q = r%curr_q
-    r%has_prev = .true.
+    if (ovf) then
+      if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer frame buffer overflow')
+    else
+      r%prev_q = r%curr_q
+      r%has_prev = .true.
+    end if
   end subroutine renderer_build_frame
 
   !> Write the assembled frame to unit in one un-split write + flush.
@@ -487,38 +533,48 @@ contains
     end if
   end subroutine parse_csi_ints
 
-  pure subroutine append_str(buf, pos, str)
+  pure subroutine append_str(buf, pos, str, ovf)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
     character(len=*), intent(in) :: str
+    logical, intent(inout) :: ovf
     integer :: n
 
     n = len(str)
-    if (n <= 0 .or. pos + n > len(buf)) return
+    if (n <= 0) return
+    if (pos + n > len(buf)) then
+      ovf = .true.
+      return
+    end if
     buf(pos + 1:pos + n) = str
     pos = pos + n
   end subroutine append_str
 
-  pure subroutine append_char(buf, pos, ch)
+  pure subroutine append_char(buf, pos, ch, ovf)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
     character(len=1), intent(in) :: ch
+    logical, intent(inout) :: ovf
 
-    if (pos + 1 > len(buf)) return
+    if (pos + 1 > len(buf)) then
+      ovf = .true.
+      return
+    end if
     pos = pos + 1
     buf(pos:pos) = ch
   end subroutine append_char
 
-  pure subroutine append_uint(buf, pos, val)
+  pure subroutine append_uint(buf, pos, val, ovf)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
     integer, intent(in) :: val
+    logical, intent(inout) :: ovf
     character(len=12) :: digits
     integer :: v, n, k
 
     v = max(0, val)
     if (v == 0) then
-      call append_char(buf, pos, '0')
+      call append_char(buf, pos, '0', ovf)
       return
     end if
     n = 0
@@ -528,38 +584,40 @@ contains
       v = v / 10
     end do
     do k = n, 1, -1
-      call append_char(buf, pos, digits(k:k))
+      call append_char(buf, pos, digits(k:k), ovf)
     end do
   end subroutine append_uint
 
-  pure subroutine append_sanitized_ascii(buf, pos, str)
+  pure subroutine append_sanitized_ascii(buf, pos, str, ovf)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
     character(len=*), intent(in) :: str
+    logical, intent(inout) :: ovf
     integer :: i, ic
 
     do i = 1, len(str)
       ic = iachar(str(i:i))
       if (ic >= 32 .and. ic <= 126) then
-        call append_char(buf, pos, str(i:i))
+        call append_char(buf, pos, str(i:i), ovf)
       else
-        call append_char(buf, pos, ' ')
+        call append_char(buf, pos, ' ', ovf)
       end if
     end do
   end subroutine append_sanitized_ascii
 
-  pure subroutine append_cursor_move(buf, pos, row, col)
+  pure subroutine append_cursor_move(buf, pos, row, col, ovf)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
     integer, intent(in) :: row, col
+    logical, intent(inout) :: ovf
 
-    call append_str(buf, pos, ESC // '[')
+    call append_str(buf, pos, ESC // '[', ovf)
     if (row /= 1 .or. col /= 1) then
-      call append_uint(buf, pos, row)
-      call append_char(buf, pos, ';')
-      call append_uint(buf, pos, col)
+      call append_uint(buf, pos, row, ovf)
+      call append_char(buf, pos, ';', ovf)
+      call append_uint(buf, pos, col, ovf)
     end if
-    call append_char(buf, pos, 'H')
+    call append_char(buf, pos, 'H', ovf)
   end subroutine append_cursor_move
 
 end module swirltran_render

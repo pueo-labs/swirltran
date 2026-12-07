@@ -6,12 +6,14 @@
 program check_rng
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_rng, only: rng_t, rng_seed, rng_set_state, rng_next_u32, &
-       rng_jump, rng_uniform64, counter_hash_u32, counter_noise_f32
+       rng_jump, rng_uniform64, counter_hash_u32, counter_noise_f32, swirl_demo_field
   implicit none
 
   integer :: failures, i, j, bit_in, bit_out
-  type(rng_t) :: g
-  integer(i64) :: v, h0, h1, diff
+  type(rng_t) :: g, g_hi
+  integer(i64) :: v, v_hi, h0, h1, diff
+  real(sp) :: f_swirl(160, 96), max_jump
+  integer :: dim_sel
   integer(i64), parameter :: RAW_REF(6) = [ &
        2576881682_i64, & ! 99981812
        1717987682_i64, & ! 66666962
@@ -67,6 +69,16 @@ program check_rng
     call expect(v == SEED42_REF(i), 'seed 42 draw match')
   end do
 
+  ! 1b. High 32 bits of 64-bit seeds produce distinct streams and counter hashes (#21).
+  call rng_seed(g, 42_i64)
+  call rng_seed(g_hi, 42_i64 + shiftl(1_i64, 32))
+  call rng_next_u32(g, v)
+  call rng_next_u32(g_hi, v_hi)
+  call expect(v /= v_hi, 'rng_seed distinguishes seed and seed + 2**32')
+  call expect(counter_hash_u32(42_i64, 7, 13, 3) /= &
+       counter_hash_u32(42_i64 + shiftl(1_i64, 32), 7, 13, 3), &
+       'counter_hash_u32 distinguishes seed and seed + 2**32')
+
   ! 2. Uniformity: top-byte chi-square over 1e6 draws within 255 +/- 3*sqrt(510).
   call rng_seed(g, 7_i64)
   cnt = 0_i64
@@ -95,21 +107,35 @@ program check_rng
   call expect(abs(mean_u - 0.5_dp) < 0.002_dp, 'uniform64 mean near 0.5')
   call expect(abs(var_u - 1.0_dp / 12.0_dp) < 0.002_dp, 'uniform64 var near 1/12')
 
-  ! 4. Counter-hash avalanche: flipping 1 input bit flips each output bit ~50%.
-  flip_cnt = 0
-  bit_in = 0
-  do k = 1, N_AVAL
-    h0 = counter_hash_u32(12345_i64, k, k * 3 + 7, k / 16)
-    h1 = counter_hash_u32(ieor(12345_i64, shiftl(1_i64, bit_in)), k, k * 3 + 7, k / 16)
-    diff = ieor(h0, h1)
-    do bit_out = 0, 31
-      if (btest(diff, bit_out)) flip_cnt(bit_out) = flip_cnt(bit_out) + 1
+  ! 4. Counter-hash avalanche across seed (64-bit), i, j, and step (#21).
+  do dim_sel = 1, 4
+    flip_cnt = 0
+    bit_in = 0
+    do k = 1, N_AVAL
+      h0 = counter_hash_u32(12345_i64, k, k * 3 + 7, k / 16)
+      select case (dim_sel)
+      case (1)
+        h1 = counter_hash_u32(ieor(12345_i64, shiftl(1_i64, bit_in)), k, k * 3 + 7, k / 16)
+        bit_in = mod(bit_in + 1, 63)
+      case (2)
+        h1 = counter_hash_u32(12345_i64, ieor(k, shiftl(1, bit_in)), k * 3 + 7, k / 16)
+        bit_in = mod(bit_in + 1, 30)
+      case (3)
+        h1 = counter_hash_u32(12345_i64, k, ieor(k * 3 + 7, shiftl(1, bit_in)), k / 16)
+        bit_in = mod(bit_in + 1, 30)
+      case default
+        h1 = counter_hash_u32(12345_i64, k, k * 3 + 7, ieor(k / 16, shiftl(1, bit_in)))
+        bit_in = mod(bit_in + 1, 30)
+      end select
+      diff = ieor(h0, h1)
+      do bit_out = 0, 31
+        if (btest(diff, bit_out)) flip_cnt(bit_out) = flip_cnt(bit_out) + 1
+      end do
     end do
-    bit_in = mod(bit_in + 1, 32)
-  end do
-  do bit_out = 0, 31
-    p_flip = real(flip_cnt(bit_out), dp) / real(N_AVAL, dp)
-    call expect(abs(p_flip - 0.5_dp) <= 0.02_dp, 'counter-hash avalanche within 0.5 +/- 0.02')
+    do bit_out = 0, 31
+      p_flip = real(flip_cnt(bit_out), dp) / real(N_AVAL, dp)
+      call expect(abs(p_flip - 0.5_dp) <= 0.02_dp, 'counter-hash avalanche within 0.5 +/- 0.02')
+    end do
   end do
 
   ! 5. Order independence: do concurrent matches serial loop bit for bit.
@@ -122,6 +148,17 @@ program check_rng
     a_conc(i, j) = counter_noise_f32(99_i64, i, j, 7)
   end do
   call expect(all(a_serial == a_conc), 'do concurrent counter noise matches serial exactly')
+
+  ! 6. swirl_demo_field smoothness across warped atan2 branch point (#22).
+  call swirl_demo_field(f_swirl, 160, 96, 60, 42_i64)
+  max_jump = 0.0_sp
+  do j = 1, 95
+    do i = 1, 159
+      max_jump = max(max_jump, abs(f_swirl(i + 1, j) - f_swirl(i, j)), &
+           abs(f_swirl(i, j + 1) - f_swirl(i, j)))
+    end do
+  end do
+  call expect(max_jump < 0.06_sp, 'swirl_demo_field has no sharp atan2 seam (< 15 levels)')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_rng: ', failures, ' failed'

@@ -25,12 +25,12 @@ MacCormack reduces relative L2 error by **3.76x** and preserves **94.2%** of pea
 
 ## 3. Periodic Taylor-Green Vortex Decay (`64x64`, `nu_phys = 5.0e-3`, `dt = 8.0e-3`, 50 steps)
 
-| Advection scheme | Effective viscosity `nu_eff` | Numerical viscosity `nu_num` | Post-projection `div_sf` |
+| Advection scheme | Total viscosity `nu_tot = nu + nu_num` | Numerical viscosity `nu_num` | Post-projection `div_sf` |
 |---|---|---|---|
 | Semi-Lagrangian bilinear (`ADV_BILINEAR`) | `7.899e-3` | `2.899e-3` | `2.71e-7` |
 | Clamped MacCormack (`ADV_MACCORMACK`) | `5.835e-3` | `8.351e-4` | `2.61e-7` |
 
-Clamped MacCormack cuts numerical viscosity by **3.47x** relative to bilinear semi-Lagrangian advection (`nu_num = 8.35e-4`), comfortably satisfying the Wave 7 Karman vortex-shedding feasibility rule (`Re_eff >= 70` at target `Re = 100`).
+Clamped MacCormack cuts numerical viscosity by **3.47x** relative to bilinear semi-Lagrangian advection (`nu_num = 8.35e-4`, or `0.167 * nu_phys <= 0.43 * nu_phys`), comfortably satisfying the Wave 7 Karman vortex-shedding feasibility rule (`Re_eff >= 70` at target `Re = 100`).
 
 ## 4. Vorticity Confinement Oracles (`test/check_smoke.f90`)
 

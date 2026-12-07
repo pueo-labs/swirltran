@@ -5,6 +5,7 @@ program rb
   real(wp), parameter :: pi = 3.14159265358979323846_wp
   real(wp) :: a, ra, best, abest, pr, k2, sig
   integer :: i
+  character(len=10) :: lbl
   best = huge(1.0_wp)
   do i = 1, 400000
     a = 0.5_wp + 4.0_wp*i/400000
@@ -16,6 +17,13 @@ program rb
   do i = 1, 3
     ra = 0.8_wp*best + 0.1_wp*i*best
     sig = (-(1+pr)*k2 + sqrt((1-pr)**2*k2*k2 + 4*pr*ra*a*a/k2))/2
-    print '(a,f8.1,a,f10.5,a)', 'Ra = ', ra, ':  growth rate sigma (units kappa/d^2) = ', sig, merge('  (decays)', '  (grows) ', sig < 0)
+    if (abs(sig) <= 1.0e-6_wp) then
+      lbl = ' (neutral)'
+    else if (sig < 0.0_wp) then
+      lbl = '  (decays)'
+    else
+      lbl = '  (grows) '
+    end if
+    print '(a,f8.1,a,f10.5,a)', 'Ra = ', ra, ':  growth rate sigma (units kappa/d^2) = ', sig, lbl
   end do
 end program

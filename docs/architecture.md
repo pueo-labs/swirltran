@@ -117,7 +117,7 @@ Toolchain versions checked on 7 December 2026:
 
 | Component | Latest stable (Dec 2026) | Role in swirltran |
 |---|---|---|
-| GCC / gfortran | **16.2** (Aug 2026; 16.1 Apr 2026) | Reference compiler; CI uses `gcc:latest` (16.2.0); native shared-memory coarrays (`-fcoarray=lib -lcaf_shmem`) |
+| GCC / gfortran | **16.2** (Aug 2026; minimum **15.0** for `do concurrent` locality specifiers) | Reference compiler; CI uses `gcc:latest` (16.2.0); native shared-memory coarrays (`-fcoarray=lib -lcaf_shmem`) |
 | fpm | **0.14.0** (Nov 2026) | Build, test, and run workflow; parallel builds, `[features]` and `[profiles]` |
 | `fortran-lang/setup-fpm` | **v12** (defaults to fpm 0.14.0) | Pinned by commit SHA in `.github/workflows/ci.yml` |
 | `actions/checkout` | **v7.0.1** (Jun 2026+) | Pinned by commit SHA in `.github/workflows/ci.yml` |

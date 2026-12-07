@@ -36,7 +36,7 @@ program swirltran_main
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
-  real(sp) :: decay_lambda
+  real(sp) :: decay_lambda, afterglow_ms
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
   type(status_t) :: st
@@ -67,9 +67,19 @@ program swirltran_main
   ny = 96
   hysteresis = 4
   decay_lambda = 0.0_sp
+  afterglow_ms = 0.0_sp
 
   call parse_cli(ok)
   if (.not. ok) error stop 2
+
+  if (afterglow_ms > 0.0_sp) then
+    ! Convert physical afterglow time constant tau_ms to per-frame lambda = exp(-dt/tau) (#24).
+    decay_lambda = min(0.99_sp, exp(-1000.0_sp / (real(fps, sp) * afterglow_ms)))
+  end if
+  if (hysteresis > 0 .and. hysteresis < 3) then
+    write(error_unit, '(a,i0,a)') 'warning: --hysteresis ', hysteresis, &
+         ' is below quant_step=3 and acts identically to 0 (use >= 3 or 0)'
+  end if
 
   if (show_help) then
     call print_help()
@@ -318,6 +328,18 @@ contains
           write(error_unit, '(a)') '--decay must be in [0, 0.99]'
           parsed_ok = .false.; return
         end if
+      case ('--afterglow')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--afterglow requires a time constant in ms (0..60000)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) afterglow_ms
+        if (ios /= 0 .or. afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
+          write(error_unit, '(a)') '--afterglow must be in [0, 60000] ms'
+          parsed_ok = .false.; return
+        end if
       case ('--size')
         i = i + 1
         if (i > argc) then
@@ -366,9 +388,10 @@ contains
     write(output_unit, '(a)') '  --seconds S             Duration in seconds (default 60)'
     write(output_unit, '(a)') '  --frames N              Exact frame count (overrides --seconds)'
     write(output_unit, '(a)') '  --size WxH              Pixel dimensions, even H (default 160x96)'
-    write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice'
-    write(output_unit, '(a)') '  --hysteresis K          LUT flicker threshold 0..64 (default 4)'
-    write(output_unit, '(a)') '  --decay L               Phosphor persistence 0..0.99 (default 0.0)'
+    write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
+    write(output_unit, '(a)') '  --hysteresis K          LUT flicker threshold 0..64 (default 4; quant_step=3)'
+    write(output_unit, '(a)') '  --afterglow MS          Phosphor persistence time constant in ms (rate-independent)'
+    write(output_unit, '(a)') '  --decay L               Raw per-frame persistence factor 0..0.99 (test knob)'
     write(output_unit, '(a)') '  --hud                   Show restrained single-line instrument strip'
     write(output_unit, '(a)') '  --plain                 Screen-reader-friendly append-only text mode'
     write(output_unit, '(a)') '  --no-sync               Disable DEC 2026 synchronized output'
@@ -382,6 +405,7 @@ contains
 
   subroutine print_version()
     write(output_unit, '(a)') 'swirltran 0.2.0 (Wave 2: 2D MAC smoke solver, scene packs, OKLab renderer)'
+    write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
     write(output_unit, '(a,l1)') 'utf8-half-block-ok: ', verify_half_block_bytes()
@@ -654,12 +678,12 @@ contains
     type(tty_state_t) :: tty
     type(status_t) :: rst
     real(sp), allocatable :: field(:, :)
-    real(dp), allocatable :: build_ms(:), write_ms(:), total_ms(:), fbytes(:)
+    real(dp), allocatable :: gen_ms(:), build_ms(:), write_ms(:), total_ms(:), fbytes(:)
     character(len=160) :: hud
-    integer :: nframes, f, i, j, plain_stride
-    integer(i64) :: c_rate, c_run0, c_run1, c0, c1, c2, c_target
+    integer :: nframes, f, i, j, plain_stride, steady_start, steady_n
+    integer(i64) :: c_rate, c_run0, c_run1, c0, c_gen, c1, c2, c_target
     real(dp) :: cpu0, cpu1, inv_rate_ms, target_dt_s, wall_s, cpu_pct
-    real(dp) :: p50_b, p99_b, p50_w, p99_w, p50_t, p99_t
+    real(dp) :: p50_g, p99_g, p50_b, p99_b, p50_w, p99_w, p50_t, p99_t
     real(dp) :: mean_bytes, p50_bytes, p99_bytes
     integer(i64), parameter :: DEMO_SEED = 42_i64
 
@@ -670,7 +694,7 @@ contains
     end if
 
     allocate(field(w, h))
-    allocate(build_ms(nframes), write_ms(nframes), total_ms(nframes), fbytes(nframes))
+    allocate(gen_ms(nframes), build_ms(nframes), write_ms(nframes), total_ms(nframes), fbytes(nframes))
     field = 0.0_sp
 
     call renderer_init(r, w, h, color_mode, tid, rst, &
@@ -702,6 +726,7 @@ contains
       else
         call swirl_demo_field(field, w, h, f, DEMO_SEED)
       end if
+      call system_clock(c_gen)
 
       if (color_mode == MODE_PLAIN) then
         call system_clock(c1)
@@ -718,9 +743,9 @@ contains
                '  grid=', w, 'x', h, '  step=', f, &
                '  last=', real(renderer_frame_bytes(r), dp) / 1000.0_dp, ' KB'
         end if
-        call renderer_build_frame(r, field, hud)
+        call renderer_build_frame(r, field, hud, rst)
         call system_clock(c1)
-        call renderer_write_frame(r, output_unit, rst)
+        if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
         call system_clock(c2)
         if (.not. status_is_ok(rst)) then
           call tty_restore(tty, output_unit)
@@ -731,7 +756,8 @@ contains
         fbytes(f) = real(renderer_frame_bytes(r), dp)
       end if
 
-      build_ms(f) = real(c1 - c0, dp) * inv_rate_ms
+      gen_ms(f)   = real(c_gen - c0, dp) * inv_rate_ms
+      build_ms(f) = real(c1 - c_gen, dp) * inv_rate_ms
       write_ms(f) = real(c2 - c1, dp) * inv_rate_ms
       total_ms(f) = real(c2 - c0, dp) * inv_rate_ms
 
@@ -760,11 +786,14 @@ contains
     if (print_stats) then
       wall_s = max(1.0e-9_dp, real(c_run1 - c_run0, dp) / real(c_rate, dp))
       cpu_pct = 100.0_dp * max(0.0_dp, cpu1 - cpu0) / wall_s
+      steady_start = merge(2, 1, nframes >= 2)
+      steady_n = nframes - steady_start + 1
+      call percentiles(gen_ms, nframes, p50_g, p99_g)
       call percentiles(build_ms, nframes, p50_b, p99_b)
       call percentiles(write_ms, nframes, p50_w, p99_w)
       call percentiles(total_ms, nframes, p50_t, p99_t)
-      mean_bytes = sum(fbytes) / real(nframes, dp)
-      call percentiles(fbytes, nframes, p50_bytes, p99_bytes)
+      mean_bytes = sum(fbytes(steady_start:nframes)) / real(steady_n, dp)
+      call percentiles(fbytes(steady_start:nframes), steady_n, p50_bytes, p99_bytes)
       write(output_unit, '(a)') '--- swirltran Wave 1 noise demo stats ---'
       write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0)') &
            'mode=', trim(dmode), ' grid=', w, 'x', h, &
@@ -773,20 +802,24 @@ contains
            'theme=', trim(palette_theme_name(tid)), ' hysteresis=', hyst, &
            ' decay=', decay, ' sync=', sync_on
       write(output_unit, '(a,f7.3,a,f7.3,a)') &
+           'field_gen_ms:    p50=', p50_g, '  p99=', p99_g, ' ms'
+      write(output_unit, '(a,f7.3,a,f7.3,a)') &
            'frame_build_ms:  p50=', p50_b, '  p99=', p99_b, ' ms'
       write(output_unit, '(a,f7.3,a,f7.3,a)') &
            'frame_write_ms:  p50=', p50_w, '  p99=', p99_w, ' ms'
       write(output_unit, '(a,f7.3,a,f7.3,a)') &
            'frame_total_ms:  p50=', p50_t, '  p99=', p99_t, ' ms'
+      write(output_unit, '(a,f8.1,a)') &
+           'frame1_bytes:    ', fbytes(1), ' B (initial full paint)'
       write(output_unit, '(a,f8.1,a,f8.1,a,f8.1,a)') &
            'bytes_per_frame: mean=', mean_bytes, '  p50=', p50_bytes, &
-           '  p99=', p99_bytes, ' B'
+           '  p99=', p99_bytes, ' B (frames 2..N)'
       write(output_unit, '(a,f7.3,a,f6.1,a)') &
            'wall_seconds:    ', wall_s, ' s   pacing_cpu=', cpu_pct, '%'
       write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     end if
 
-    deallocate(field, build_ms, write_ms, total_ms, fbytes)
+    deallocate(field, gen_ms, build_ms, write_ms, total_ms, fbytes)
   end subroutine run_noise_demo
 
   subroutine percentiles(arr, n, p50, p99)
