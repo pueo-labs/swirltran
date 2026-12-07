@@ -13,7 +13,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core (done) | #7, #12 (core) | Linux / Windows (headless core) |
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, FFT-DCT & MG, coarray & GPU checks) (done) | #8, #10, #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction, exact discrete `Ra_c^h` onset, `--preset thermal`) (done) | #12 (`thermal`), #26 | Linux / Windows |
-| 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) | - | Linux / Windows |
+| 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) (done) | - | Linux / Windows |
 | 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann | - | Linux / Windows |
 | 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release | #10, #12, #13 | Linux / macOS |
 
@@ -70,12 +70,11 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
 - Boussinesq Rayleigh-Benard solver (`src/core/swirltran_convect.f90`, Kernel K10): evolves perturbation `theta = T - (1 - z)` with Dirichlet top/bottom plates (preserving `T = 1 - z` identically), free-slip insulating side walls, configurable `--ra` and `--pr`, and `--preset thermal` with a stably stratified upper inversion layer.
 - Verified in `test/check_convection.f90`: pure conduction motionless (`Nu = 1.0000`); exact discrete `Ra_c^h` matches issue #26 (`681.4804` at `ny=24`, `680.8452` at `48`, `680.6869` at `96`); nonlinear MAC solver growth rates match discrete theory within `2.4%` (`-0.5796 vs -0.5661` subcritical, `+0.5264 vs +0.5393` supercritical) and bisected onset `683.1309` matches `Ra_c^h` within `0.242%`; Shraiman-Siggia Nusselt triad at `Ra = 4000` (`Nu_wall = 3.369`, `Nu_flux = 3.475`, `Nu_diss = 3.392`) agrees within `3.1%` and shrinks spread from `0.172` (`30x18`) to `0.106` (`50x30`); real 160x96 `--preset thermal` capture embedded in [README.md](README.md).
 
-## Wave 5: moisture and clouds
+## Wave 5: moisture and clouds (done)
 
-- Potential temperature, vapor and cloud water, saturation adjustment, surface evaporation, optional warm rain, and a slow diurnal cycle.
-- Palette modes that map temperature and condensate onto the phosphor ramps (for example one phosphor per field).
-
-**Exit:** a lifted saturated parcel follows the moist adiabat in a test; total water budget drift is measured and reported per hour of simulated time; a documented scenario forms and dissipates clouds within a ten-minute run.
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile strict` + `--profile debug` + `--profile release`):
+- Moist cumulus solver (`src/core/swirltran_moist.f90`, Kernel K11): Bolton (1980) saturation vapour pressure `e_s(T)`, branch-free 4-step exact-derivative Newton saturation adjustment conserving `q_t` and `theta_l`, moist Boussinesq buoyancy with virtual-temperature and liquid-loading terms, resolution-independent physical-depth surface heating and evaporation, optional Kessler warm rain autoconversion and fallout, diurnal heating/entrainment cycle, optical-depth cloud + thermal display mapping (`--demo clouds`), and `docs/media/swirltran-clouds.png` showcase capture.
+- Verified in `test/check_moist.f90`: lifted saturated parcel 900 to 500 hPa (`4000 x 10 Pa` steps) gives `T_adj = 265.877 K` vs RK4 ODE `265.819 K` (`max|dT| = 0.0576 K <= 0.1 K`, `q_t` drift `7.81e-17`); single-cell condensation and evaporation conserve `q_t` to `<= 1e-15` and `theta_l` to `<= 1e-11` with `|q_v - q_s| <= 1e-12`; closed-domain `48x32` water budget over 120 s shows relative drift `-4.39e-6` (`-1.32e-4` or `-0.013%` per simulated hour, `div_sf = 7.33e-7`); 600 s diurnal cycle forms real cumulus (`peak_qc = 1.21 g/kg`, `peak_cf = 5.0%`) and clears cleanly (`end_cf = 0.0%`, `cw_ratio = 0.00`).
 
 ## Wave 6: second solver
 
