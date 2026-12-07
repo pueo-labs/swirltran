@@ -23,7 +23,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Wave 5 landed (Bolton moist thermodynamics, exact-derivative Newton saturation adjustment, moist Boussinesq cumulus clouds, Kessler warm rain, diurnal cycle, and `--demo clouds`).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 13 pure-Fortran test suites (moist parcel 900 to 500 hPa within `0.058 K` of RK4 ODE with `7.81e-17` water conservation, closed-domain water drift `-0.013% / sim-hr`, bisected convection onset within `0.24%` of exact discrete `Ra_c^h`), runs 160x96 MAC smoke at `4.19 ms/step`, benchmarks `explicit_loop`, `whole_array`, and `do_concurrent` in `real32`/`real64` (`77.7 MCUPS` `f32` / `46.5 MCUPS` `f64` at `512x512`), and verifies 2-image and 4-image shared-memory coarrays on GCC 16.2.0 (`libcaf_shmem`). Wave 6 (D2Q9 + D2Q5 lattice Boltzmann second solver) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
+**Status: Wave 6 landed (D2Q9 + D2Q5 thermal Lattice Boltzmann second solver, `0.25%` MAC-vs-LBM Rayleigh-Benard onset agreement, and MAC vs LBM MLUPS/MCUPS benchmarks).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 14 pure-Fortran test suites (LBM Taylor-Green viscosity within `0.09%`, Poiseuille profile `0.37%`, LBM vs MAC convection onset within `0.25%`, moist parcel within `0.058 K` of RK4 ODE, closed-domain water drift `-0.013% / sim-hr`), runs 160x96 MAC smoke at `4.19 ms/step`, benchmarks both MAC and LBM across `explicit_loop`, `whole_array`, and `do_concurrent` in `real32`/`real64` (`116.4 MLUPS` LBM `whole_array` `f32` in cache; `46.5 MCUPS` MAC / `45.5 MLUPS` LBM `do_concurrent` `f64` at `512x512`), and verifies 2-image and 4-image shared-memory coarrays on GCC 16.2.0 (`libcaf_shmem`). Wave 7 (presets `karman` and `cyclone`, Puget Sound replay, coarray solver, interactive controls, users' guide, and release packaging) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
 
 ## Why Fortran
 
@@ -90,7 +90,7 @@ fpm test --profile debug
 COLORTERM=truecolor fpm run --profile release -- --preset thermal --theme thermal --fps 30 --seconds 10 --hud
 COLORTERM=truecolor fpm run --profile release -- --demo clouds --theme ice --fps 30 --seconds 15 --hud
 fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
-fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl bench.jsonl
+fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
 ```
 
 Interactive features need a POSIX terminal. For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.

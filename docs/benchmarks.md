@@ -1,11 +1,11 @@
-# Wave 3 Benchmark Results
+# Wave 3 and Wave 6 Benchmark Results
 
 Measured on GitHub-hosted Linux x86_64 CI (`gcc:latest`, GCC 16.2.0, `fpm 0.14.0`, `-std=f2018 -O3 -march=x86-64`).
 
-Reproduce with one command:
+Reproduce both solvers with one command:
 
 ```sh
-fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl bench.jsonl
+fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
 ```
 
 ## Methodology and Equivalence Rule (Issue #8)
@@ -50,6 +50,37 @@ fpm run --profile release -- --bench-sweep --steps 20 --reps 5 --jsonl bench.jso
 | `160x96` | `0.00E+00` | `2.14E-06` |
 | `256x256` | `0.00E+00` | `3.81E-05` |
 | `512x512` | `0.00E+00` | `3.50E-05` |
+
+## Wave 6 LBM Grid Sweep (`lbm_d2q9_d2q5`, MLUPS, GCC 16.2.0 `-std=f2018 -O3`)
+
+Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal lattice with Guo (2002) forcing (`modeled_b_cell = 112 B/cell` in `f32`, `224 B/cell` in `f64`, measured alongside `39.48 GB/s` own real64 triad BW on CI run `47897664991`):
+
+| Grid | Variant | Precision | Median MLUPS | `[min..max]` | ns/cell | Est. GB/s | % Triad BW | `f32` vs `f64` / `dc` vs `loop` | Receipt |
+|---|---|---|---:|---|---:|---:|---:|---|---|
+| `160x96` | `explicit_loop` | `f32` | `26.65` | `[26.58..26.71]` | `37.52` | `2.98` | `8%` | `3.89E-07` | PASS |
+| `160x96` | `whole_array` | `f32` | `115.21` | `[114.03..115.50]` | `8.68` | `12.90` | `33%` | `3.89E-07` | PASS |
+| `160x96` | `do_concurrent` | `f32` | `26.91` | `[26.85..26.91]` | `37.17` | `3.01` | `8%` | `3.89E-07` | PASS |
+| `160x96` | `explicit_loop` | `f64` | `20.10` | `[19.97..20.11]` | `49.76` | `4.50` | `11%` | `0.00E+00` | PASS |
+| `160x96` | `whole_array` | `f64` | `59.47` | `[59.12..59.54]` | `16.82` | `13.32` | `34%` | `0.00E+00` | PASS |
+| `160x96` | `do_concurrent` | `f64` | `56.90` | `[56.82..56.95]` | `17.58` | `12.75` | `32%` | `0.00E+00` | PASS |
+| `256x256` | `explicit_loop` | `f32` | `21.91` | `[20.49..22.43]` | `45.63` | `2.45` | `6%` | `3.10E-07` | PASS |
+| `256x256` | `whole_array` | `f32` | `116.44` | `[115.34..117.28]` | `8.59` | `13.04` | `33%` | `3.10E-07` | PASS |
+| `256x256` | `do_concurrent` | `f32` | `22.97` | `[22.83..22.99]` | `43.53` | `2.57` | `7%` | `3.10E-07` | PASS |
+| `256x256` | `explicit_loop` | `f64` | `20.30` | `[20.19..20.31]` | `49.25` | `4.55` | `12%` | `0.00E+00` | PASS |
+| `256x256` | `whole_array` | `f64` | `54.00` | `[52.96..55.05]` | `18.52` | `12.10` | `31%` | `0.00E+00` | PASS |
+| `256x256` | `do_concurrent` | `f64` | `56.51` | `[55.87..56.85]` | `17.70` | `12.66` | `32%` | `0.00E+00` | PASS |
+| `512x512` | `explicit_loop` | `f32` | `22.15` | `[22.13..22.19]` | `45.15` | `2.48` | `6%` | `2.30E-07` | PASS |
+| `512x512` | `whole_array` | `f32` | `75.35` | `[72.05..76.12]` | `13.27` | `8.44` | `21%` | `2.30E-07` | PASS |
+| `512x512` | `do_concurrent` | `f32` | `22.80` | `[22.77..22.84]` | `43.86` | `2.55` | `6%` | `2.30E-07` | PASS |
+| `512x512` | `explicit_loop` | `f64` | `16.52` | `[16.48..16.52]` | `60.53` | `3.70` | `9%` | `0.00E+00` | PASS |
+| `512x512` | `whole_array` | `f64` | `10.25` | `[9.08..10.27]` | `97.56` | `2.30` | `6%` | `0.00E+00` | PASS |
+| `512x512` | `do_concurrent` | `f64` | `45.53` | `[45.50..45.60]` | `21.96` | `10.20` | `26%` | `0.00E+00` | PASS |
+
+### Key MAC vs LBM Observations
+
+- **Whole-array `cshift` wins in cache (`256x256 f32`: `116.44` vs `21.91 MLUPS`, 5.3x faster):** lifting periodic wrap-around out of the inner cell loop lets gfortran vectorize the D2Q9+D2Q5 arithmetic cleanly.
+- **Whole-array spills out of L3 cache (`512x512 f64`: `10.25 MLUPS`):** allocating 20 temporary `512x512` `real64` planes (`~40 MB`) causes DRAM thrashing, whereas `do_concurrent` stays fused in registers (`45.53 MLUPS`, 2.75x faster than `explicit_loop` and 4.4x faster than `whole_array`).
+- **MAC vs LBM wall-clock parity:** at `512x512 f64`, MAC `do_concurrent` (`46.45 MCUPS`) and LBM `do_concurrent` (`45.53 MLUPS`) run at nearly identical cell rates, while LBM uses 2.5x less modeled traffic per update (`224` vs `560 B/cell`) and requires no global elliptic pressure solve, at the cost of acoustic CFL time-step sizing (`u <= 0.1` lattice units per step).
 
 ## Optimization Report Audit (`-fopt-info-vec-optimized -fopt-info-loop-optimized`)
 

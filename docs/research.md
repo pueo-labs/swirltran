@@ -46,7 +46,16 @@ The search found Fortran fluid solvers that write files, and terminal fluid simu
 
 **Limit of the exact solver (derived):** the dense transform costs about `2 * (ny * nx^2 + nx * ny^2)` multiply-adds, which is cubic in grid size. At 160x96 that is about 7.9 million; at 1280x768 it is about 4.0 billion per solve. It is the right default for the screen-sized grid and the wrong one for the large end of the benchmark sweep, where red-black SOR, multigrid, or a hand-written FFT is needed. The harness must keep that in mind, or it will measure matrix multiplication instead of the solver.
 
-Add buoyancy and a moisture field for the weather waves. Keep the solver behind an interface so a lattice Boltzmann solver can be dropped in and benchmarked against it. This is a plan; the roadmap waves are where it gets tested.
+Add buoyancy and a moisture field for the weather waves. Keep the solver behind an interface so a lattice Boltzmann solver can be dropped in and benchmarked against it.
+
+### Default-solver decision (recorded after Wave 6 measurements)
+
+Both solvers are implemented, verified, and benchmarked head-to-head in CI (`test/check_convection.f90`, `test/check_lbm.f90`, [docs/benchmarks.md](benchmarks.md)):
+- **Cross-solver physics agreement (checked):** on a `40x24` Rayleigh-Benard box (`Pr = 0.7`), the D2Q9+D2Q5 Guo-forced LBM solver's bisected onset (`Ra_c = 679.77`) matches the MAC solver's exact discrete onset (`Ra_c^h = 681.48`) within **`0.25%`**, and LBM reproduces Taylor-Green viscosity `nu = (tau - 0.5)/3` within `0.09%` and Poiseuille parabolic velocity within `0.37%`.
+- **Decision: staggered MAC remains the default solver (`--demo smoke`, `--preset thermal`, `--demo clouds`).** Reasons:
+  1. **No Mach ceiling or BGK stability floor:** MAC solves the exact incompressible projection (`div_sf <= 1e-6`) with large advective steps (`CFL ~ 0.5-1.0`) across arbitrary Rayleigh numbers (`Ra = 1e5`+) and moist thermodynamic fields, whereas single-relaxation-time BGK LBM is restricted to `u <= 0.1` (`Ma <= 0.17`) and `tau > 0.505`, requiring many small sub-steps per displayed frame at high `Ra`.
+  2. **Sharp scalar transport and moisture:** clamped MacCormack on the MAC grid keeps smoke filaments, thermal plumes, and cloud boundaries crisp while coupling directly to Bolton saturation adjustment and hydrostatic vertical profiles.
+  3. **Where LBM excels (`--demo lbm`, `--solver lbm`):** local bounce-back obstacle handling, zero global elliptic solve, and a textbook Fortran array/vectorization benchmark (`116.4 MLUPS` `whole_array` in cache at `256x256 f32`, `45.5 MLUPS` `do_concurrent` out of cache at `512x512 f64`). Keeping both solvers gives users the strongest visual/weather default and an honest two-solver numerical benchmark.
 
 ## 3. Modern Fortran and toolchain status
 
