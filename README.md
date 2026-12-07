@@ -6,7 +6,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 |---|---|
 | ![swirltran amber phosphor render](docs/media/swirltran-amber.png) | ![swirltran green phosphor render](docs/media/swirltran-green.png) |
 
-*Real Wave 1 captures written directly by swirltran's zero-dependency Fortran 2018 PNG encoder (`fpm run -- --capture-readme`). Wave 2 replaces the synthetic swirl test field with the 2D MAC Navier-Stokes smoke solver.*
+*Real Wave 2 captures from swirltran's 160x96 2D MAC incompressible Navier-Stokes smoke solver (clamped MacCormack advection, exact `real64`-basis DCT projection, Beer-Lambert optical density), written directly by swirltran's zero-dependency Fortran 2018 PNG encoder (`fpm run -- --capture-readme`).*
 
 ![swirltran OKLab phosphor palettes](docs/media/swirltran-palettes.png)
 
@@ -19,7 +19,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Wave 1 landed (renderer, OKLab palette, RNG, strict F2018 enforcement, PTY keyboard verification).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra` and runtime debug traps, passes 6 pure-Fortran test suites (including a pure-Fortran source-hygiene scanner and security checks), and renders a 24-bit half-block OKLab phosphor noise demo (`fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud`). Wave 2 (the 2D MAC smoke solver) is next. [ROADMAP.md](ROADMAP.md) says what comes next and how we will know each step is done.
+**Status: Wave 2 landed (2D MAC Navier-Stokes smoke solver, exact/SOR projection, MacCormack advection, offline scene-pack core, OKLab phosphor renderer, pure-Fortran PNG capture).** Today the repo builds under strict `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps, passes 10 pure-Fortran test suites (including source-hygiene, security, operator adjointness, Taylor-Green numerical viscosity, solid-body rotation, and scene-pack fault-injection checks), and runs a real 160x96 2D MAC smoke plume at `4.19 ms/step` (`div_sf = 4.50e-6`, `fpm run -- --demo smoke --fps 30 --seconds 10 --hud`). Wave 3 (multi-variant benchmark harness, geometric multigrid + FFT-DCT, early coarray check, and GPU offload spike) is next. [ROADMAP.md](ROADMAP.md) tracks every wave and exit criterion.
 
 ## Why Fortran
 
@@ -83,7 +83,8 @@ fpm test
 fpm run
 fpm build --profile strict && fpm test --profile strict
 fpm test --profile debug
-COLORTERM=truecolor fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud
+COLORTERM=truecolor fpm run --flag "-O3" -- --demo smoke --fps 30 --seconds 10 --hud
+fpm run --flag "-O3" -- --demo smoke --headless --size 160x96 --frames 60
 ```
 
 Interactive features need a POSIX terminal. For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.
@@ -95,6 +96,7 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 - [docs/scene-pack.md](docs/scene-pack.md): versioned offline scene packet format, pure-Fortran synthetic scene generator, and Puget Sound archive replay plan.
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
 - [docs/keyboard-results.md](docs/keyboard-results.md): Wave 1 PTY keyboard and `stty -g` verification results table.
+- [docs/wave2-validation.md](docs/wave2-validation.md): Wave 2 MAC operator, rotation, Taylor-Green numerical viscosity, 160x96 performance, and scene-pack validation results.
 - [docs/math.md](docs/math.md): the mathematics of every kernel, with derivations, stability analysis, test oracles and measured numbers; all hand-written standard Fortran, no libraries.
 - [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
 

@@ -10,7 +10,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 |---|---|---|---|
 | 0 | Skeleton, initial ANSI palette, CI (done) | - | Linux / Windows |
 | 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike (core landed; multi-compiler / 3-terminal table ongoing) | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
-| 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core | #7, #12 (core) | Linux / Windows (headless core) |
+| 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core (done) | #7, #12 (core) | Linux / Windows (headless core) |
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, GPU offload) | #8, #10 (early check), #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction/onset control, then `--preset thermal`) | #12 (`thermal`) | Linux / Windows |
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) | - | Linux / Windows |
@@ -41,18 +41,16 @@ Implemented and verified in CI (GCC 16.2.0, fpm 0.14.0, Linux x86_64):
 
 Remaining hardware observations to append as machines are available: 60-second runs on three real terminals (including one deliberately slow terminal) and `#4` rows for macOS gfortran, flang, ifx, and LFortran.
 
-## Wave 2: smoke
+## Wave 2: smoke (done)
 
-Issue: #7.
+Issue: #7 (closed with measured CI evidence; full tables in [docs/wave2-validation.md](docs/wave2-validation.md)).
 
-- 2D incompressible smoke on a staggered (MAC) grid: semi-Lagrangian advection with a midpoint backtrace, a limited MacCormack correction (bilinear retained as selectable baseline), and an exact pressure projection (DCT basis and eigenvalues built in `real64` and rounded for `real32`, plus red-black SOR behind the same interface). Vorticity confinement as a switchable extra for smoke only.
-- Fixed-time-step main loop with double buffering, rendered through the wave 1 renderer (finite deterministic amber demo shipped without waiting for live keyboard input).
-- Headless tests with matching fixtures: operator adjointness and projection identities, closed-wall manufactured fixture for the cosine backend, periodic fixture for Taylor-Green vortex decay (measuring numerical diffusion per advection scheme), solid-body rotation of a scalar blob (L2 error, peak loss, signed and max dye drift under refinement), uniform-shift exact conservation, and same-build bitwise determinism.
-- Versioned offline scene-pack reader/writer and pure-Fortran synthetic scene generator ([docs/scene-pack.md](docs/scene-pack.md)) producing solver-independent truth sets and showcase/fault-injection sets.
-- A slow, obviously correct path of the solver is kept and is the test oracle for any later optimized path.
-- A plain-text run summary at the end of every headless run: scenario, grid, steps, compiler version and rounding-relevant flags, divergence, signed/max dye drift, checksum, timing and a pass or fail line (format sketched in [docs/heritage.md](docs/heritage.md)). As further fields exist, the same summary records energy, enstrophy, heat and water, with numerical diffusion reported separately from any physical diffusion.
-
-**Exit:** a seeded run is reproducible bit for bit on one compiler and flags, with the flags that affect rounding recorded in the run summary; scale-free divergence after projection satisfies `h * max|Du| / max|u| <= 1e-5` in single precision; the Taylor-Green table is published for each advection scheme; signed and max dye drift are measured against explicit scenario tolerances (without falsely claiming non-uniform semi-Lagrangian interpolation is conservative); the synthetic truth-set round-trip passes; and solver speed is reported separately from real terminal frame rate at 160x96 (target 30 FPS on a recent laptop CPU).
+Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile strict` + `--profile debug` + `-O3`):
+- Staggered MAC operators and exact adjoint `D`/`G` (`src/core/swirltran_grid.f90`), fixed-tree `real64` pairwise reductions and canonicalized `-0.0` raw IEEE bit checksums (`src/core/swirltran_reduce.f90`).
+- Interchangeable pressure projection backends (`src/core/swirltran_pressure.f90`): exact `real64`-basis DCT/periodic-DFT matmul, explicit fixed-order loop oracle, and stride-2 red-black SOR with Young's optimal `omega` and odd-periodic rejection.
+- Midpoint RK2 semi-Lagrangian bilinear and clamped MacCormack advection (`src/core/swirltran_advect.f90`), auto-substepped FTCS diffusion and vorticity confinement (`src/core/swirltran_forcing.f90`), and the 2D MAC rising smoke plume solver (`src/core/swirltran_smoke.f90`).
+- 1957-heritage 80-column plain-text run summary (`src/core/swirltran_summary.f90`) and hardened version 1 offline scene-pack I/O + pure-Fortran synthetic scene generators (`src/core/swirltran_scene.f90`, `src/core/swirltran_scene_gen.f90`).
+- Measured CI results: 160x96 projection `div_sf = 1.41e-6` (`<= 1e-5`); 64x64 rotation MacCormack `relL2 = 9.98e-2` / `peak = 0.9419` vs bilinear `3.76e-1` / `0.5325`; 64x64 Taylor-Green `nu_num = 8.35e-4` (MacCormack) vs `2.90e-3` (bilinear); 160x96 `-O3` headless MAC smoke `4.187 ms/step` (239 FPS), `div_sf = 4.50e-6`, deterministic checksum `0xEDDA0F33`; real MAC smoke captures embedded in [README.md](README.md).
 
 ## Wave 3: benchmark harness
 

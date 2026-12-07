@@ -61,11 +61,12 @@ jobs:
       - name: fpm build (opt-in extras feature check)
         run: fpm build --profile extras
 
-      - name: fpm run (default, palette, noise demo, plain mode)
+      - name: fpm run (default, palette, noise demo, headless MAC smoke, plain mode)
         run: |
           fpm run
           fpm run -- --version
           fpm run -- --palette-test
+          fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           NO_COLOR=1 fpm run -- --demo noise --fps 60 --frames 5 --plain --stats
           COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
           tail -n 12 /tmp/noise_out.txt
@@ -73,7 +74,7 @@ jobs:
       - name: Capture and validate pure-Fortran PNG screenshots
         run: |
           mkdir -p docs/media
-          fpm run -- --capture-readme
+          fpm run --profile release -- --capture-readme
           if command -v python3 >/dev/null 2>&1; then
             python3 - <<'PY'
           import struct, zlib
