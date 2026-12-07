@@ -5,13 +5,9 @@
 !> + FTCS diffusion step across num_images() 1D row slabs with periodic
 !> north/south coindexed halo exchange and sync all.
 !>
-!> On every run:
-!>   1. Verifies the multi-image coarray solution matches the single-image
-!>      serial do-concurrent baseline to <= 1e-12 relative L2 error.
-!>   2. Times a fixed-size benchmark (512x512, 20 steps, 5 reps) and a
-!>      growing-size benchmark (512 x (128 * num_images), 20 steps, 5 reps),
-!>      reporting absolute ms/step, median MCUPS, [min..max] spread, and
-!>      speedup relative to single-image do concurrent.
+!> Note: uses allocatable coarrays with direct coindexed access (avoiding
+!> explicit-shape dummy coarray bounds, which trigger an internal compiler
+!> error in GCC 16.2.0's _caf_accessor generator).
 !>
 !> Build & run (GCC 16.2+):
 !>   gfortran -std=f2018 -O3 -fcoarray=lib experiments/coarray/mac_coarray_solver.f90 \
@@ -27,7 +23,7 @@ program mac_coarray_solver
   integer, parameter :: N_SOR = 20, N_REPS = 5
 
   integer :: me, nimg
-  real(real64) :: rel_err, ser_ms, par_ms, mcups_med, mcups_min, mcups_max
+  real(real64) :: rel_err
 
   me = this_image()
   nimg = num_images()
@@ -50,12 +46,10 @@ program mac_coarray_solver
   if (rel_err > 1.0e-12_real64) error stop 1
 
   ! 2. Fixed-size strong-scaling series: 512x512 total grid across all images.
-  call bench_series('fixed_512x512', 512, 512, 12, ser_ms, par_ms, &
-       mcups_med, mcups_min, mcups_max)
+  call bench_series('fixed_512x512', 512, 512, 12)
 
   ! 3. Growing-size weak-scaling series: 512 x (128 * nimg) (constant slab/image).
-  call bench_series('weak_512x128n', 512, 128 * nimg, 12, ser_ms, par_ms, &
-       mcups_med, mcups_min, mcups_max)
+  call bench_series('weak_512x128n', 512, 128 * nimg, 12)
 
   if (me == 1) then
     write(output_unit, '(a)') '================================================================================'
@@ -63,7 +57,7 @@ program mac_coarray_solver
 
 contains
 
-  subroutine init_slab(u, v, p, q, nx, ny_loc, ny_glob, j_off)
+  subroutine init_slab_arrays(u, v, p, q, nx, ny_loc, ny_glob, j_off)
     integer, intent(in) :: nx, ny_loc, ny_glob, j_off
     real(real64), intent(out) :: u(0:nx, 0:ny_loc + 1), v(nx, 0:ny_loc + 1)
     real(real64), intent(out) :: p(nx, 0:ny_loc + 1), q(nx, 0:ny_loc + 1)
@@ -84,75 +78,7 @@ contains
       end do
       u(0, j) = u(nx, j)
     end do
-  end subroutine init_slab
-
-  subroutine exchange_halo(a, nx, ny_loc, south, north)
-    integer, intent(in) :: nx, ny_loc, south, north
-    real(real64), intent(inout) :: a(nx, 0:ny_loc + 1)[*]
-
-    sync all
-    a(:, 0) = a(:, ny_loc)[south]
-    a(:, ny_loc + 1) = a(:, 1)[north]
-    sync all
-  end subroutine exchange_halo
-
-  subroutine coarray_mac_step(u, v, p, div, q, q_tmp, nx, ny_loc, j_off, &
-       h, dt, d_diff, omega, south, north)
-    integer, intent(in) :: nx, ny_loc, j_off, south, north
-    real(real64), intent(inout) :: u(0:nx, 0:ny_loc + 1), v(nx, 0:ny_loc + 1)[*]
-    real(real64), intent(inout) :: p(nx, 0:ny_loc + 1)[*], q(nx, 0:ny_loc + 1)[*]
-    real(real64), intent(out) :: div(nx, ny_loc), q_tmp(nx, ny_loc)
-    real(real64), intent(in) :: h, dt, d_diff, omega
-    integer :: i, j, k, col, im, ip, jg
-    real(real64) :: inv_h, h2, sc, s_val
-
-    inv_h = 1.0_real64 / h
-    h2 = h * h
-    sc = dt / h
-
-    ! 1. Halo exchange v(:, 0) from south neighbor so divergence at j=1 is exact.
-    call exchange_halo(v, nx, ny_loc, south, north)
-
-    do concurrent (j = 1:ny_loc, i = 1:nx)
-      div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_h / dt
-    end do
-
-    ! 2. 20 red-black SOR sweeps with exact global parity (i + j_global).
-    do k = 1, N_SOR
-      do col = 0, 1
-        call exchange_halo(p, nx, ny_loc, south, north)
-        do concurrent (j = 1:ny_loc, i = 1:nx) local(jg, im, ip, s_val)
-          jg = j_off + j
-          if (mod(i + jg, 2) == col) then
-            im = i - 1; if (im < 1) im = nx
-            ip = i + 1; if (ip > nx) ip = 1
-            s_val = 0.25_real64 * (p(im, j) + p(ip, j) + p(i, j - 1) + p(i, j + 1) - h2 * div(i, j))
-            p(i, j) = p(i, j) + omega * (s_val - p(i, j))
-          end if
-        end do
-      end do
-    end do
-
-    ! 3. Final p halo exchange + pressure gradient projection.
-    call exchange_halo(p, nx, ny_loc, south, north)
-    do concurrent (j = 1:ny_loc, i = 1:nx) local(ip)
-      ip = i + 1; if (ip > nx) ip = 1
-      u(i, j) = u(i, j) - sc * (p(ip, j) - p(i, j))
-      v(i, j) = v(i, j) - sc * (p(i, j + 1) - p(i, j))
-    end do
-    do j = 1, ny_loc
-      u(0, j) = u(nx, j)
-    end do
-
-    ! 4. FTCS scalar diffusion with north/south halo exchange.
-    call exchange_halo(q, nx, ny_loc, south, north)
-    do concurrent (j = 1:ny_loc, i = 1:nx) local(im, ip)
-      im = i - 1; if (im < 1) im = nx
-      ip = i + 1; if (ip > nx) ip = 1
-      q_tmp(i, j) = q(i, j) + d_diff * (q(im, j) + q(ip, j) + q(i, j - 1) + q(i, j + 1) - 4.0_real64 * q(i, j))
-    end do
-    q(:, 1:ny_loc) = q_tmp(:, 1:ny_loc)
-  end subroutine coarray_mac_step
+  end subroutine init_slab_arrays
 
   !> Exact single-image serial do_concurrent baseline on full (nx, ny) grid.
   subroutine serial_mac_step(u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega)
@@ -207,8 +133,8 @@ contains
   subroutine verify_vs_serial(nx, ny, steps, rel_err)
     integer, intent(in) :: nx, ny, steps
     real(real64), intent(out) :: rel_err
-    integer :: ny_loc, j_off, south, north, s, img, j0, j1
-    real(real64) :: h, dt, d_diff, omega, num2, den2
+    integer :: ny_loc, j_off, south, north, s, img, j0, j1, i, j, k, col, im, ip, jg
+    real(real64) :: h, dt, d_diff, omega, inv_h, h2, sc, s_val, num2, den2
     real(real64), allocatable :: u(:,:), div(:,:), q_tmp(:,:)
     real(real64), allocatable :: v(:,:)[:], p(:,:)[:], q(:,:)[:]
     real(real64), allocatable :: us(:,:), vs(:,:), ps(:,:), divs(:,:), qs(:,:), qts(:,:)
@@ -218,16 +144,59 @@ contains
     south = merge(nimg, me - 1, me == 1)
     north = merge(1, me + 1, me == nimg)
     h = 1.0_real64 / real(ny, real64)
-    dt = 0.01_real64; d_diff = 0.05_real64
+    inv_h = 1.0_real64 / h; h2 = h * h
+    dt = 0.01_real64; d_diff = 0.05_real64; sc = dt / h
     omega = 2.0_real64 / (1.0_real64 + sin(2.0_real64 * PI_DP / real(max(nx, ny), real64)))
 
     allocate(u(0:nx, 0:ny_loc + 1), div(nx, ny_loc), q_tmp(nx, ny_loc))
     allocate(v(nx, 0:ny_loc + 1)[*], p(nx, 0:ny_loc + 1)[*], q(nx, 0:ny_loc + 1)[*])
-    call init_slab(u, v, p, q, nx, ny_loc, ny, j_off)
+    call init_slab_arrays(u, v, p, q, nx, ny_loc, ny, j_off)
 
     do s = 1, steps
-      call coarray_mac_step(u, v, p, div, q, q_tmp, nx, ny_loc, j_off, &
-           h, dt, d_diff, omega, south, north)
+      sync all
+      v(:, 0) = v(:, ny_loc)[south]
+      v(:, ny_loc + 1) = v(:, 1)[north]
+      sync all
+      do concurrent (j = 1:ny_loc, i = 1:nx)
+        div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_h / dt
+      end do
+      do k = 1, N_SOR
+        do col = 0, 1
+          sync all
+          p(:, 0) = p(:, ny_loc)[south]
+          p(:, ny_loc + 1) = p(:, 1)[north]
+          sync all
+          do concurrent (j = 1:ny_loc, i = 1:nx) local(jg, im, ip, s_val)
+            jg = j_off + j
+            if (mod(i + jg, 2) == col) then
+              im = i - 1; if (im < 1) im = nx
+              ip = i + 1; if (ip > nx) ip = 1
+              s_val = 0.25_real64 * (p(im, j) + p(ip, j) + p(i, j - 1) + p(i, j + 1) - h2 * div(i, j))
+              p(i, j) = p(i, j) + omega * (s_val - p(i, j))
+            end if
+          end do
+        end do
+      end do
+      sync all
+      p(:, 0) = p(:, ny_loc)[south]
+      p(:, ny_loc + 1) = p(:, 1)[north]
+      sync all
+      do concurrent (j = 1:ny_loc, i = 1:nx) local(ip)
+        ip = i + 1; if (ip > nx) ip = 1
+        u(i, j) = u(i, j) - sc * (p(ip, j) - p(i, j))
+        v(i, j) = v(i, j) - sc * (p(i, j + 1) - p(i, j))
+      end do
+      u(0, 1:ny_loc) = u(nx, 1:ny_loc)
+      sync all
+      q(:, 0) = q(:, ny_loc)[south]
+      q(:, ny_loc + 1) = q(:, 1)[north]
+      sync all
+      do concurrent (j = 1:ny_loc, i = 1:nx) local(im, ip)
+        im = i - 1; if (im < 1) im = nx
+        ip = i + 1; if (ip > nx) ip = 1
+        q_tmp(i, j) = q(i, j) + d_diff * (q(im, j) + q(ip, j) + q(i, j - 1) + q(i, j + 1) - 4.0_real64 * q(i, j))
+      end do
+      q(:, 1:ny_loc) = q_tmp(:, 1:ny_loc)
     end do
     sync all
 
@@ -235,7 +204,7 @@ contains
     if (me == 1) then
       allocate(us(0:nx, 0:ny + 1), vs(nx, 0:ny + 1), ps(nx, 0:ny + 1))
       allocate(divs(nx, ny), qs(nx, 0:ny + 1), qts(nx, ny))
-      call init_slab(us, vs, ps, qs, nx, ny, ny, 0)
+      call init_slab_arrays(us, vs, ps, qs, nx, ny, ny, 0)
       do s = 1, steps
         call serial_mac_step(us, vs, ps, divs, qs, qts, nx, ny, h, dt, d_diff, omega)
       end do
@@ -254,13 +223,14 @@ contains
     deallocate(u, v, p, div, q, q_tmp)
   end subroutine verify_vs_serial
 
-  subroutine bench_series(label, nx, ny, steps, ser_ms, par_ms, mcups_med, mcups_min, mcups_max)
+  subroutine bench_series(label, nx, ny, steps)
     character(len=*), intent(in) :: label
     integer, intent(in) :: nx, ny, steps
-    real(real64), intent(out) :: ser_ms, par_ms, mcups_med, mcups_min, mcups_max
-    integer :: ny_loc, j_off, south, north, r, s
+    integer :: ny_loc, j_off, south, north, r, s, i, j, k, col, im, ip, jg
     integer(int64) :: c0, c1, crate
-    real(real64) :: h, dt, d_diff, omega, cells, t_par(N_REPS), t_ser(N_REPS), speedup
+    real(real64) :: h, dt, d_diff, omega, inv_h, h2, sc, s_val
+    real(real64) :: cells, t_par(N_REPS), t_ser(N_REPS), ser_ms, par_ms
+    real(real64) :: mcups_med, mcups_min, mcups_max, speedup
     real(real64), allocatable :: u(:,:), div(:,:), q_tmp(:,:)
     real(real64), allocatable :: v(:,:)[:], p(:,:)[:], q(:,:)[:]
     real(real64), allocatable :: us(:,:), vs(:,:), ps(:,:), divs(:,:), qs(:,:), qts(:,:)
@@ -270,40 +240,76 @@ contains
     south = merge(nimg, me - 1, me == 1)
     north = merge(1, me + 1, me == nimg)
     h = 1.0_real64 / real(ny, real64)
-    dt = 0.01_real64; d_diff = 0.05_real64
+    inv_h = 1.0_real64 / h; h2 = h * h
+    dt = 0.01_real64; d_diff = 0.05_real64; sc = dt / h
     omega = 2.0_real64 / (1.0_real64 + sin(2.0_real64 * PI_DP / real(max(nx, ny), real64)))
 
     allocate(u(0:nx, 0:ny_loc + 1), div(nx, ny_loc), q_tmp(nx, ny_loc))
     allocate(v(nx, 0:ny_loc + 1)[*], p(nx, 0:ny_loc + 1)[*], q(nx, 0:ny_loc + 1)[*])
 
-    ! Warm-up
-    call init_slab(u, v, p, q, nx, ny_loc, ny, j_off)
-    call coarray_mac_step(u, v, p, div, q, q_tmp, nx, ny_loc, j_off, &
-         h, dt, d_diff, omega, south, north)
-
     call system_clock(count_rate=crate)
-    do r = 1, N_REPS
-      call init_slab(u, v, p, q, nx, ny_loc, ny, j_off)
+    do r = 0, N_REPS
+      call init_slab_arrays(u, v, p, q, nx, ny_loc, ny, j_off)
       sync all
       call system_clock(c0)
-      do s = 1, steps
-        call coarray_mac_step(u, v, p, div, q, q_tmp, nx, ny_loc, j_off, &
-             h, dt, d_diff, omega, south, north)
+      do s = 1, merge(1, steps, r == 0)
+        sync all
+        v(:, 0) = v(:, ny_loc)[south]
+        v(:, ny_loc + 1) = v(:, 1)[north]
+        sync all
+        do concurrent (j = 1:ny_loc, i = 1:nx)
+          div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_h / dt
+        end do
+        do k = 1, N_SOR
+          do col = 0, 1
+            sync all
+            p(:, 0) = p(:, ny_loc)[south]
+            p(:, ny_loc + 1) = p(:, 1)[north]
+            sync all
+            do concurrent (j = 1:ny_loc, i = 1:nx) local(jg, im, ip, s_val)
+              jg = j_off + j
+              if (mod(i + jg, 2) == col) then
+                im = i - 1; if (im < 1) im = nx
+                ip = i + 1; if (ip > nx) ip = 1
+                s_val = 0.25_real64 * (p(im, j) + p(ip, j) + p(i, j - 1) + p(i, j + 1) - h2 * div(i, j))
+                p(i, j) = p(i, j) + omega * (s_val - p(i, j))
+              end if
+            end do
+          end do
+        end do
+        sync all
+        p(:, 0) = p(:, ny_loc)[south]
+        p(:, ny_loc + 1) = p(:, 1)[north]
+        sync all
+        do concurrent (j = 1:ny_loc, i = 1:nx) local(ip)
+          ip = i + 1; if (ip > nx) ip = 1
+          u(i, j) = u(i, j) - sc * (p(ip, j) - p(i, j))
+          v(i, j) = v(i, j) - sc * (p(i, j + 1) - p(i, j))
+        end do
+        u(0, 1:ny_loc) = u(nx, 1:ny_loc)
+        sync all
+        q(:, 0) = q(:, ny_loc)[south]
+        q(:, ny_loc + 1) = q(:, 1)[north]
+        sync all
+        do concurrent (j = 1:ny_loc, i = 1:nx) local(im, ip)
+          im = i - 1; if (im < 1) im = nx
+          ip = i + 1; if (ip > nx) ip = 1
+          q_tmp(i, j) = q(i, j) + d_diff * (q(im, j) + q(ip, j) + q(i, j - 1) + q(i, j + 1) - 4.0_real64 * q(i, j))
+        end do
+        q(:, 1:ny_loc) = q_tmp(:, 1:ny_loc)
       end do
       sync all
       call system_clock(c1)
-      t_par(r) = max(1.0e-9_real64, real(c1 - c0, real64) / real(crate, real64))
+      if (r >= 1) t_par(r) = max(1.0e-9_real64, real(c1 - c0, real64) / real(crate, real64))
     end do
 
-    ! Single-image do_concurrent baseline on image 1 for direct absolute comparison.
-    ser_ms = 0.0_real64
     if (me == 1) then
       allocate(us(0:nx, 0:ny + 1), vs(nx, 0:ny + 1), ps(nx, 0:ny + 1))
       allocate(divs(nx, ny), qs(nx, 0:ny + 1), qts(nx, ny))
-      call init_slab(us, vs, ps, qs, nx, ny, ny, 0)
+      call init_slab_arrays(us, vs, ps, qs, nx, ny, ny, 0)
       call serial_mac_step(us, vs, ps, divs, qs, qts, nx, ny, h, dt, d_diff, omega)
       do r = 1, N_REPS
-        call init_slab(us, vs, ps, qs, nx, ny, ny, 0)
+        call init_slab_arrays(us, vs, ps, qs, nx, ny, ny, 0)
         call system_clock(c0)
         do s = 1, steps
           call serial_mac_step(us, vs, ps, divs, qs, qts, nx, ny, h, dt, d_diff, omega)
