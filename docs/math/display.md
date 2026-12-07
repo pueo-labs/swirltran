@@ -56,7 +56,9 @@ The inverse uses the published inverse matrices (in the check program) followed 
 
 **Tone map.** Optical-thickness shading $`x=1-e^{-k\rho}`$ (Beer-Lambert), $`k`$ chosen so that the display range covers the field range; monotone, so the LUT ordering is preserved.
 
-**Persistence.** $`P_{n+1}=\max(x_{n+1},\,\lambda P_n)`$ with $`\lambda=e^{-\Delta t_{\rm frame}/\tau_{\rm ph}}`$ gives an exponential afterglow with time constant $`\tau_{\rm ph}=-\Delta t_{\rm frame}/\ln\lambda`$ (**derived**). It changes which cells differ between frames; whether it reduces or increases bytes per frame is **to be measured**, not assumed (a decaying cell changes its quantized level each frame, which costs bytes).
+**Persistence.** $`P_{n+1}=\max(x_{n+1},\,\lambda P_n)`$ with $`\lambda=e^{-\Delta t_{\rm frame}/\tau_{\rm ph}}`$ gives a frame-rate-independent exponential afterglow with time constant $`\tau_{\rm ph}`$ (`--afterglow MS`, with `--decay` retained as a per-frame test knob). *Measured* on the 160x96 swirl demo (`hysteresis = 4, quant_step = 3`, 60 frames): `max(x, lambda * P)` is effectively inert on smooth content below `lambda ~ 0.99` per frame (at `lambda = 0.99`, bytes drop ~6.5 percent) and slightly increases bytes (+0.6 percent) on white noise because decaying cells cross quantization thresholds.
+
+**Hysteresis deadband.** The renderer snaps quantized levels to multiples of `quant_step` (`s = 3` in the CLI) and compares the snapped level against the held previous level `prev_q`: values with `|raw_q - prev_q| <= K` keep `prev_q`. Consequently, static quantization error is up to `K`, released jumps are roughly `K + s`, and any `0 < K < s` behaves identically to `K = 0` (pinned by unit test).
 
 **Oracles.**
 

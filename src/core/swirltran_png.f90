@@ -238,7 +238,7 @@ contains
     deallocate(img)
   end subroutine write_field_png
 
-  !> Render all 6 OKLab phosphor themes as luminous horizontal bars in one PNG.
+  !> Render all OKLab phosphor themes as luminous horizontal bars in one PNG.
   subroutine write_palette_sheet_png(path, st)
     character(len=*), intent(in) :: path
     type(status_t), intent(out) :: st

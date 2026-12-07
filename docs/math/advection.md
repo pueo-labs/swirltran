@@ -62,7 +62,7 @@ For $`m=0`$ this is $`\tfrac12Uh(1-\alpha)`$; for $`m\ge1`$ the second bound is 
 
 The first term is the exact translation, the second the damping (consistent with $`\nu_{\rm num}`$: $`e^{-\nu_{\rm num}\Delta t\,(\xi/h)^2}`$), the third a dispersion error, third order in the wavenumber. The $`2h`$ wave ($`\xi=\pi`$) is damped by $`\lvert1-2\alpha\rvert`$ per step, so $`\alpha=\tfrac12`$ kills it in one step. *Checked*: measured $`\lvert g\rvert`$ equals the formula to six digits at $`\alpha=0.25,0.50,0.80`$ ($`0.943486`$, $`0.923880`$, $`0.951984`$ for a wave with $`\xi=\pi/4`$ in the test).
 
-**What it means for the presets.** With $`\mathrm{Re}_{\rm eff}=UD/(\nu+\nu_{\rm num})`$ the scheme replaces the physical viscosity whenever $`\nu_{\rm num}\gtrsim\nu`$. The Kármán test in wave 7 is conditional on this ([obstacles](obstacles-and-vorticity.md)); the Rayleigh-Bénard onset is shifted by it ([convection](convection.md)). The wave 2 Taylor-Green table measures $`\nu_{\rm eff}=\nu_{\rm num}+\nu`$ directly by fitting the energy decay, once per advection scheme.
+**What it means for the presets.** With $`\mathrm{Re}_{\rm eff}=UD/(\nu+\nu_{\rm num})=UD/\nu_{\rm tot}`$ the scheme replaces the physical viscosity whenever $`\nu_{\rm num}\gtrsim\nu`$. The Kármán test in wave 7 is conditional on $`\nu_{\rm num}\le0.43\,\nu`$ ([obstacles](obstacles-and-vorticity.md)); the Rayleigh-Bénard onset is shifted by it ([convection](convection.md)). The wave 2 Taylor-Green table measures total effective viscosity $`\nu_{\rm tot}=\nu+\nu_{\rm num}`$ directly by fitting the energy decay and reports both $`\nu_{\rm tot}`$ and $`\nu_{\rm num}=\nu_{\rm tot}-\nu`$, once per advection scheme.
 
 ## 4. MacCormack correction (Selle et al.)
 

@@ -81,7 +81,7 @@ jobs:
           for path, exp_w, exp_h in [
               ('docs/media/swirltran-amber.png', 500, 308),
               ('docs/media/swirltran-green.png', 500, 308),
-              ('docs/media/swirltran-palettes.png', 540, 234),
+              ('docs/media/swirltran-palettes.png', 540, 270),
           ]:
               data = open(path, 'rb').read()
               assert data[:8] == b'\x89PNG\r\n\x1a\n', f'{path}: bad sig'

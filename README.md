@@ -10,7 +10,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 
 ![swirltran OKLab phosphor palettes](docs/media/swirltran-palettes.png)
 
-*Perceptual OKLab themes (top to bottom): `amber` (P3), `green` (P1), `p31`, `p39`, `thermal` (diverging), and `ice`.*
+*Perceptual OKLab themes (top to bottom): `amber` (P3), `green` (P1), `p31`, `p39`, `thermal` (sequential cool-to-warm), `ice`, and `anomaly` (symmetric diverging around neutral midpoint).*
 
 ```
 > be me
@@ -75,7 +75,7 @@ What that means in practice:
 
 ## Build and run
 
-You need a Fortran compiler (gfortran is the reference) and [fpm](https://fpm.fortran-lang.org/).
+You need a Fortran 2018 compiler (**gfortran 15 or newer** is required for Fortran 2018 `do concurrent ... local(...)` locality specifiers; GCC 16.2 is the CI reference) and [fpm](https://fpm.fortran-lang.org/).
 
 ```sh
 fpm build

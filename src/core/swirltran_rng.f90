@@ -64,13 +64,16 @@ contains
   end function fmix32
 
   !> Initialize xoshiro128** state from a 64-bit seed via Weyl + fmix32.
+  !> Folds the upper 32 bits when non-zero so 32-bit reference vectors remain exact.
   pure subroutine rng_seed(g, seed_val)
     type(rng_t), intent(out) :: g
     integer(i64), intent(in) :: seed_val
-    integer(i64) :: w
+    integer(i64) :: w, hi
     integer :: i
 
     w = iand(seed_val, M32)
+    hi = iand(shiftr(seed_val, 32), M32)
+    if (hi /= 0_i64) w = ieor(w, fmix32(iand(hi + WEYL_STEP, M32)))
     do i = 1, 4
       w = iand(w + WEYL_STEP, M32)
       g%s(i) = fmix32(w)
@@ -147,15 +150,19 @@ contains
   end subroutine rng_uniform64
 
   !> Order-independent stateless 32-bit counter hash for (seed, i, j, step).
+  !> Uses all 64 bits of seed_val (upper word folded when non-zero).
   pure elemental function counter_hash_u32(seed_val, i, j, step) result(h)
     integer(i64), intent(in) :: seed_val
     integer, intent(in) :: i, j, step
-    integer(i64) :: h
+    integer(i64) :: h, w, hi
 
-    h = fmix32(iand(seed_val, M32))
-    h = fmix32(ieor(h, iand(int(i, i64) * WEYL_STEP, M32)))
-    h = fmix32(ieor(h, iand(int(j, i64) * FMIX_C1, M32)))
-    h = fmix32(ieor(h, iand(int(step, i64) * FMIX_C2, M32)))
+    w = iand(seed_val, M32)
+    hi = iand(shiftr(seed_val, 32), M32)
+    if (hi /= 0_i64) w = ieor(w, fmix32(iand(hi + WEYL_STEP, M32)))
+    h = fmix32(w)
+    h = fmix32(ieor(h, mul32(iand(int(i, i64), M32), WEYL_STEP)))
+    h = fmix32(ieor(h, mul32(iand(int(j, i64), M32), FMIX_C1)))
+    h = fmix32(ieor(h, mul32(iand(int(step, i64), M32), FMIX_C2)))
   end function counter_hash_u32
 
   !> Order-independent uniform float in [0, 1) safe inside do concurrent.
@@ -170,19 +177,19 @@ contains
 
   !> Smooth animated swirling phosphor test field with fine grain for Wave 1
   !> visual and typical-content byte-budget testing (no physics yet).
-  !> Uses smooth domain warping with no polar singularity.
+  !> Damps the warped atan2 branch point cleanly via the warped radius w2.
   pure subroutine swirl_demo_field(field, nx, ny, step, seed_val)
     integer, intent(in) :: nx, ny, step
     real(sp), intent(out) :: field(nx, ny)
     integer(i64), intent(in) :: seed_val
     real(sp), parameter :: PI = 3.14159265_sp
-    real(sp) :: t, x, y, dx, dy, r2, wx, wy, ang, spiral, filaments
+    real(sp) :: t, x, y, dx, dy, r2, wx, wy, w2, ang, spiral, filaments
     real(sp) :: plume, env, grain, val
     integer :: i, j
 
     t = real(step, sp) * 0.035_sp
     do concurrent (j = 1:ny, i = 1:nx) &
-         local(x, y, dx, dy, r2, wx, wy, ang, spiral, filaments, plume, env, grain, val)
+         local(x, y, dx, dy, r2, wx, wy, w2, ang, spiral, filaments, plume, env, grain, val)
       x = (real(i, sp) - 0.5_sp) / real(nx, sp)
       y = (real(j, sp) - 0.5_sp) / real(ny, sp)
 
@@ -191,14 +198,15 @@ contains
       dy = (y - (0.52_sp - 0.06_sp * cos(0.42_sp * t)))
       r2 = dx * dx + dy * dy
 
-      ! Smooth domain-warped curl coordinates (completely singularity-free).
+      ! Smooth domain-warped curl coordinates.
       wx = dx + 0.22_sp * sin(2.6_sp * PI * y - 0.9_sp * t) * exp(-1.2_sp * r2)
       wy = dy + 0.22_sp * cos(2.2_sp * PI * x + 0.8_sp * t) * exp(-1.2_sp * r2)
+      w2 = wx * wx + wy * wy
 
-      ! Smooth swirl envelope vanishing cleanly at r=0 (eliminates atan2 pinch).
-      env = r2 / (r2 + 0.045_sp)
+      ! Envelope vanishes at the warped branch point (wx, wy) = (0, 0).
+      env = w2 / (w2 + 0.045_sp)
       ang = atan2(wy, wx)
-      spiral = 0.5_sp + 0.5_sp * sin(2.0_sp * ang + 7.5_sp * sqrt(r2 + 0.01_sp) - 1.5_sp * t)
+      spiral = 0.5_sp + 0.5_sp * sin(2.0_sp * ang + 7.5_sp * sqrt(w2 + 0.01_sp) - 1.5_sp * t)
       filaments = 0.5_sp + 0.5_sp * cos(3.2_sp * PI * wx - 2.4_sp * PI * wy + 1.1_sp * t)
 
       plume = exp(-2.4_sp * r2) * (0.48_sp + 0.34_sp * env * spiral + 0.18_sp * filaments)

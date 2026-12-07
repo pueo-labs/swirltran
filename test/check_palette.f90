@@ -8,16 +8,18 @@ program check_palette
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
-  use swirltran_palette, only: NUM_THEMES, LUT_SIZE, THEME_AMBER, &
-       palette_lut_t, palette_init, palette_theme_from_name, &
+  use swirltran_palette, only: NUM_THEMES, LUT_SIZE, THEME_AMBER, THEME_THERMAL, &
+       THEME_ANOMALY, palette_lut_t, palette_init, palette_theme_from_name, &
        cbrt_dp, srgb_to_linear, linear_to_srgb, linear_to_oklab, &
-       oklab_to_linear, rgb_to_256_xterm, tonemap_optical, apply_persistence
+       oklab_to_linear, rgb_to_256_xterm, xterm_256_rgb, tonemap_optical, apply_persistence
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
   integer :: failures, i, k, tid, parsed_id, distinct_256, b_back
   real(dp) :: x, err_dp, err_sp, c_in(3), lab(3), c_back(3), lab_prev(3)
   real(dp) :: dl, da, db, step_dist, chroma, hue_deg, dhue, max_jnd
+  real(dp) :: l256, l256_prev
+  integer :: xrgb(3)
   real(sp) :: c_sp(3), back_sp(3)
   type(rng_t) :: g
   type(palette_lut_t) :: lut
@@ -89,7 +91,9 @@ program check_palette
       if (k > 0) then
         lab_prev = lut%oklab(:, k - 1)
         lab = lut%oklab(:, k)
-        call expect(lab(1) > lab_prev(1), 'OKLab lightness strictly increasing')
+        if (.not. lut%is_diverging) then
+          call expect(lab(1) > lab_prev(1), 'OKLab lightness strictly increasing')
+        end if
         dl = lab(1) - lab_prev(1)
         da = lab(2) - lab_prev(2)
         db = lab(3) - lab_prev(3)
@@ -98,7 +102,7 @@ program check_palette
         call expect(step_dist <= 0.02_dp, 'adjacent OKLab step <= 0.02 JND')
       end if
 
-      if (.not. lut%is_diverging) then
+      if (lut%is_single_hue) then
         chroma = hypot(lut%oklab(2, k), lut%oklab(3, k))
         if (chroma > 0.02_dp) then
           hue_deg = atan2(lut%oklab(3, k), lut%oklab(2, k)) * 180.0_dp / PI_DP
@@ -111,21 +115,46 @@ program check_palette
     end do
 
     distinct_256 = count(seen)
-    call expect(lut%idx256(0) /= lut%idx256(LUT_SIZE - 1), '256 endpoint contrast')
-    call expect(distinct_256 >= 6, '256 fallback has >= 6 distinct levels')
+    if (.not. lut%is_diverging) then
+      call expect(lut%idx256(0) /= lut%idx256(LUT_SIZE - 1), '256 endpoint contrast')
+      ! Check mapped 256-color OKLab lightness is non-decreasing (within small rounding slack).
+      l256_prev = -1.0_dp
+      do k = 0, LUT_SIZE - 1
+        xrgb = xterm_256_rgb(lut%idx256(k))
+        c_in = [srgb_to_linear(real(xrgb(1), dp) / 255.0_dp), &
+                srgb_to_linear(real(xrgb(2), dp) / 255.0_dp), &
+                srgb_to_linear(real(xrgb(3), dp) / 255.0_dp)]
+        lab = linear_to_oklab(c_in)
+        l256 = lab(1)
+        if (k > 0) call expect(l256 >= l256_prev - 0.03_dp, '256 fallback lightness monotone')
+        l256_prev = l256
+      end do
+    else
+      ! Diverging anomaly theme: neutral midpoint near t=0.5 and symmetric L wings (#23).
+      call expect(hypot(lut%oklab(2, 127), lut%oklab(3, 127)) < 0.01_dp, &
+           'diverging anomaly midpoint neutral chroma')
+      call expect(abs(lut%oklab(1, 0) - lut%oklab(1, 255)) < 1.0e-6_dp, &
+           'diverging anomaly endpoints have symmetric lightness')
+      call expect(lut%idx256(0) /= lut%idx256(127) .and. lut%idx256(255) /= lut%idx256(127), &
+           'diverging anomaly 256 midpoint contrasts both wings')
+    end if
+    call expect(distinct_256 >= 16, '256 fallback has >= 16 distinct levels (cube + grey ramp)')
   end do
 
   ! 5. Theme name parser and error handling.
   call palette_theme_from_name('AMBER', parsed_id, st)
   call expect(status_is_ok(st) .and. parsed_id == THEME_AMBER, 'parse AMBER')
+  call palette_theme_from_name('thermal', parsed_id, st)
+  call expect(status_is_ok(st) .and. parsed_id == THEME_THERMAL, 'parse thermal')
+  call palette_theme_from_name('anomaly', parsed_id, st)
+  call expect(status_is_ok(st) .and. parsed_id == THEME_ANOMALY, 'parse anomaly')
   call palette_theme_from_name('nonexistent', parsed_id, st)
   call expect(.not. status_is_ok(st), 'reject invalid theme name')
 
-  ! 6. Corrected xterm 256-color thresholds.
+  ! 6. Corrected xterm 256-color mapping including grey ramp 232..255 (#23).
   call expect(rgb_to_256_xterm([0, 0, 0]) == 16, 'xterm [0,0,0] == 16')
-  call expect(rgb_to_256_xterm([40, 40, 40]) == 16, 'xterm [40,40,40] == 16')
-  call expect(rgb_to_256_xterm([47, 47, 47]) == 16, 'xterm [47,47,47] == 16')
-  call expect(rgb_to_256_xterm([48, 48, 48]) == 59, 'xterm [48,48,48] == 59')
+  call expect(rgb_to_256_xterm([38, 38, 38]) == 235, 'xterm [38,38,38] uses grey ramp 235')
+  call expect(rgb_to_256_xterm([128, 128, 128]) == 244, 'xterm [128,128,128] uses grey ramp 244')
   call expect(rgb_to_256_xterm([255, 255, 255]) == 231, 'xterm [255,255,255] == 231')
 
   ! 7. Tone map and persistence.
