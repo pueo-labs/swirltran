@@ -191,6 +191,7 @@ jobs:
           mkdir -p /tmp/opt_audit
           gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_kinds.f90 -o /tmp/opt_audit/kinds.o
           gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_status.f90 -o /tmp/opt_audit/status.o
+          gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_rng.f90 -o /tmp/opt_audit/rng.o
           gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_reduce.f90 -o /tmp/opt_audit/reduce.o
           gfortran -std=f2018 -O3 -fopt-info-vec-optimized -fopt-info-loop-optimized \
             -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_bench.f90 \
