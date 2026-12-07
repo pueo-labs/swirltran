@@ -5,8 +5,9 @@
 !> liquid-water potential temperature theta_l to round-off, moist Boussinesq
 !> buoyancy b = g * (theta_v' / theta_0 - q_c - q_r), surface evaporation,
 !> optional Kessler warm rain, and a diurnal heating/cooling cycle on a
-!> staggered 2D MAC grid. See docs/math/moisture.md.
+!> staggered 2D MAC grid. See docs/math/weather-and-lbm.md.
 module swirltran_moist
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
@@ -35,6 +36,7 @@ module swirltran_moist
   real(dp), parameter :: P0_REF    = 1.0e5_dp
   real(dp), parameter :: G_ACCEL   = 9.81_dp
   real(dp), parameter :: KAPPA_DRY = RD_DRY / CP_DRY
+  real(sp), parameter :: RV_OVER_RD_M1 = real(RV_VAP / RD_DRY - 1.0_dp, sp)
   real(dp), parameter :: PI_DP     = 3.14159265358979323846_dp
 
   type :: moist_diag_t
@@ -156,8 +158,13 @@ contains
     integer :: j
 
     st = status_ok()
-    if (domain_h_m <= 100.0_sp .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'moist_init: domain_h_m > 100 and dt > 0 required')
+    if (nx < 4 .or. ny < 4) then
+      st = status_fail(STAT_INVALID_ARG, 'moist_init: nx and ny must be >= 4')
+      return
+    end if
+    if (.not. ieee_is_finite(domain_h_m) .or. .not. ieee_is_finite(dt) .or. &
+        domain_h_m <= 100.0_sp .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'moist_init: finite domain_h_m > 100 and dt > 0 required')
       return
     end if
     h_m = domain_h_m / real(ny, sp)
@@ -325,13 +332,13 @@ contains
     end if
 
     ! 3. Moist Boussinesq buoyancy force on vertical faces v(i, j):
-    !    b = g * ((theta_v - theta_v_bg) / theta0 - q_c - q_r).
+    !    b = g * ((theta_v - theta_bg) / theta0 - q_c - q_r), using exact R_v/R_d - 1.
     do concurrent (j = 1:ny - 1, i = 1:nx) local(b_lo, b_hi)
       b_lo = real(G_ACCEL, sp) * ( &
-           (sim%theta(i, j) * (1.0_sp + 0.61_sp * sim%qv(i, j)) - sim%theta_bg(j)) / sim%theta0 &
+           (sim%theta(i, j) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j)) - sim%theta_bg(j)) / sim%theta0 &
            - sim%qc(i, j) - sim%qr(i, j))
       b_hi = real(G_ACCEL, sp) * ( &
-           (sim%theta(i, j + 1) * (1.0_sp + 0.61_sp * sim%qv(i, j + 1)) - sim%theta_bg(j + 1)) / sim%theta0 &
+           (sim%theta(i, j + 1) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j + 1)) - sim%theta_bg(j + 1)) / sim%theta0 &
            - sim%qc(i, j + 1) - sim%qr(i, j + 1))
       sim%grid%v(i, j) = sim%grid%v(i, j) + 0.5_sp * dt * (b_lo + b_hi)
     end do
@@ -360,11 +367,20 @@ contains
          BC_WALL, sim%adv_scheme, sim%tmp, sim%grid%s_hat, sim%grid%s_back, &
          sim%grid%s_lo, sim%grid%s_hi)
     sim%qc = max(0.0_sp, sim%tmp)
+    if (sim%warm_rain_on) then
+      call advect_scalar(sim%qr, sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny, h, dt, &
+           BC_WALL, sim%adv_scheme, sim%tmp, sim%grid%s_hat, sim%grid%s_back, &
+           sim%grid%s_lo, sim%grid%s_hi)
+      sim%qr = max(0.0_sp, sim%tmp)
+    end if
 
     if (sim%kappa > 0.0_sp) then
       call diffuse_scalar_ftcs(sim%theta, sim%grid%mask, nx, ny, h, dt, sim%kappa, BC_WALL, sim%tmp)
       call diffuse_scalar_ftcs(sim%qv, sim%grid%mask, nx, ny, h, dt, sim%kappa, BC_WALL, sim%tmp)
       call diffuse_scalar_ftcs(sim%qc, sim%grid%mask, nx, ny, h, dt, sim%kappa, BC_WALL, sim%tmp)
+      if (sim%warm_rain_on) then
+        call diffuse_scalar_ftcs(sim%qr, sim%grid%mask, nx, ny, h, dt, sim%kappa, BC_WALL, sim%tmp)
+      end if
     end if
 
     ! 6. 4-step Newton saturation adjustment (latent heat release + cloud formation).
@@ -373,11 +389,12 @@ contains
            sim%p_ref(j), sim%exner(j))
     end do
 
-    ! 7. Optional Kessler warm rain autoconversion + downward sedimentation.
+    ! 7. Optional Kessler warm rain exact exponential autoconversion + sedimentation.
     if (sim%warm_rain_on) then
       do concurrent (j = 1:ny, i = 1:nx) local(auto_r)
         if (sim%qc(i, j) > sim%rain_thresh) then
-          auto_r = min(sim%qc(i, j), dt * (sim%qc(i, j) - sim%rain_thresh) / sim%rain_tau)
+          auto_r = (sim%qc(i, j) - sim%rain_thresh) * &
+               (1.0_sp - exp(-dt / max(sim%rain_tau, 1.0e-3_sp)))
           sim%qc(i, j) = sim%qc(i, j) - auto_r
           sim%qr(i, j) = sim%qr(i, j) + auto_r
         end if
@@ -442,6 +459,9 @@ contains
     h = bit_checksum_sp(sim%theta)
     h = bit_checksum_sp(sim%qv, h)
     h = bit_checksum_sp(sim%qc, h)
+    h = bit_checksum_sp(sim%qr, h)
+    h = bit_checksum_sp(sim%grid%u, h)
+    h = bit_checksum_sp(sim%grid%v, h)
   end function moist_checksum
 
 end module swirltran_moist

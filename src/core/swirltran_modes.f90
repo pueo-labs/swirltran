@@ -163,6 +163,10 @@ contains
     integer :: breath_n, active_n, fade_n, rem
     real(sp) :: u
 
+    if (frame_in_act <= 0) then
+      gain = 0.0_sp
+      return
+    end if
     if (act_frames <= 6) then
       gain = 1.0_sp
       return

@@ -12,6 +12,7 @@
 !> Supports both closed-wall (BC_WALL, DCT-II) and doubly periodic (BC_PERIODIC,
 !> orthonormal real DFT) rectangular domains. See docs/math/pressure.md.
 module swirltran_pressure
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_sp
@@ -98,6 +99,10 @@ contains
     st = status_ok()
     if (nx < 4 .or. ny < 4 .or. nx > MAX_GRID_DIM .or. ny > MAX_GRID_DIM) then
       st = status_fail(STAT_INVALID_ARG, 'pressure_init: nx, ny out of range')
+      return
+    end if
+    if (.not. ieee_is_finite(h) .or. h <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'pressure_init: cell width h must be finite and > 0')
       return
     end if
     if (method /= PRES_EXACT_DCT .and. method /= PRES_EXACT_LOOP .and. &

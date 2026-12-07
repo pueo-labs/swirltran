@@ -252,6 +252,7 @@ contains
     real(dp) :: x_n, z_n, t_lin, t_val, dtdz, a, ux0, uy0, aspect_w, rho0, k2_lat, w_amp
     real(dp) :: feq(0:8), geq(0:4)
 
+    if (.not. sim%thermal_on .or. pr <= 0.0_dp) return
     m = 1
     if (present(mode_m)) m = max(1, mode_m)
     nx = sim%nx; ny = sim%ny
@@ -259,7 +260,8 @@ contains
     a = real(m, dp) * PI_DP / aspect_w
 
     sim%kappa = sim%nu / pr
-    sim%tau_t = 3.0_dp * sim%kappa + 0.5_dp
+    sim%tau_t = max(0.505_dp, 3.0_dp * sim%kappa + 0.5_dp)
+    sim%kappa = (sim%tau_t - 0.5_dp) / 3.0_dp
     sim%g_alpha = ra * sim%nu * sim%kappa / (real(ny, dp)**3)
     sim%fx_body = 0.0_dp
     sim%t_bot = 1.0_dp
@@ -306,11 +308,13 @@ contains
     real(dp) :: feq(0:8), geq(0:4)
     real(sp) :: r
 
+    if (.not. sim%thermal_on .or. pr <= 0.0_dp) return
     if (present(seed)) sim%seed = seed
     call rng_seed(sim%rng, sim%seed)
     nx = sim%nx; ny = sim%ny
     sim%kappa = sim%nu / pr
-    sim%tau_t = 3.0_dp * sim%kappa + 0.5_dp
+    sim%tau_t = max(0.515_dp, 3.0_dp * sim%kappa + 0.5_dp)
+    sim%kappa = (sim%tau_t - 0.5_dp) / 3.0_dp
     sim%g_alpha = ra * sim%nu * sim%kappa / (real(ny, dp)**3)
     sim%fx_body = 0.0_dp
     sim%t_bot = 1.0_dp
@@ -416,29 +420,48 @@ contains
         if (sim%thermal_on) then
           gl(0) = sim%g(i, j, 0)
           if (bc == LBM_BC_PERIODIC) then
-            gl(1) = sim%g(modulo(i - 2, nx) + 1, j, 1)
-            gl(3) = sim%g(modulo(i,     nx) + 1, j, 3)
-            gl(2) = sim%g(i, modulo(j - 2, ny) + 1, 2)
-            gl(4) = sim%g(i, modulo(j,     ny) + 1, 4)
+            ix = modulo(i - 2, nx) + 1
+            gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
+            ix = modulo(i, nx) + 1
+            gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
+            jy = modulo(j - 2, ny) + 1
+            gl(2) = merge(sim%g(i, jy, 2), sim%g(i, j, 4), sim%mask(i, jy) == 1)
+            jy = modulo(j, ny) + 1
+            gl(4) = merge(sim%g(i, jy, 4), sim%g(i, j, 2), sim%mask(i, jy) == 1)
           else
-            ! Adiabatic west/east bounce-back; Dirichlet bottom/top anti-bounce-back.
-            if (i == 1) then
-              gl(1) = sim%g(1, j, 3)
+            ! Periodic x for channel, adiabatic bounce-back for cavity walls; adiabatic obstacles.
+            if (bc == LBM_BC_CHANNEL) then
+              ix = modulo(i - 2, nx) + 1
+              gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
+              ix = modulo(i, nx) + 1
+              gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
             else
-              gl(1) = sim%g(i - 1, j, 1)
-            end if
-            if (i == nx) then
-              gl(3) = sim%g(nx, j, 1)
-            else
-              gl(3) = sim%g(i + 1, j, 3)
+              if (i == 1) then
+                gl(1) = sim%g(1, j, 3)
+              else if (sim%mask(i - 1, j) == 0) then
+                gl(1) = sim%g(i, j, 3)
+              else
+                gl(1) = sim%g(i - 1, j, 1)
+              end if
+              if (i == nx) then
+                gl(3) = sim%g(nx, j, 1)
+              else if (sim%mask(i + 1, j) == 0) then
+                gl(3) = sim%g(i, j, 1)
+              else
+                gl(3) = sim%g(i + 1, j, 3)
+              end if
             end if
             if (j == 1) then
               gl(2) = (sim%t_bot / 3.0_dp) - sim%g(i, 1, 4)
+            else if (sim%mask(i, j - 1) == 0) then
+              gl(2) = sim%g(i, j, 4)
             else
               gl(2) = sim%g(i, j - 1, 2)
             end if
             if (j == ny) then
               gl(4) = (sim%t_top / 3.0_dp) - sim%g(i, ny, 2)
+            else if (sim%mask(i, j + 1) == 0) then
+              gl(4) = sim%g(i, j, 2)
             else
               gl(4) = sim%g(i, j + 1, 4)
             end if
@@ -491,7 +514,13 @@ contains
     real(dp), intent(out), optional :: t_out(sim%nx, sim%ny)
     ux_out = sim%ux
     uy_out = sim%uy
-    if (present(t_out) .and. sim%thermal_on) t_out = sim%temp
+    if (present(t_out)) then
+      if (sim%thermal_on) then
+        t_out = sim%temp
+      else
+        t_out = sim%t_ref
+      end if
+    end if
   end subroutine lbm_macro_fields
 
   !> Build top-down [0, 1] display field (temperature when thermal_on, else speed).

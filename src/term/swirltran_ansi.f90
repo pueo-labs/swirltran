@@ -4,6 +4,7 @@
 !> perceptual phosphor math and xterm 256-color mapping to swirltran_palette.
 !> See docs/architecture.md and docs/math/display.md.
 module swirltran_ansi
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp
   use swirltran_palette, only: THEME_GREEN, THEME_AMBER, LUT_SIZE, &
        palette_lut_t, palette_init, rgb_to_256_xterm
@@ -65,7 +66,7 @@ contains
     mode = MODE_PLAIN
 
     call get_environment_variable('NO_COLOR', val, length=n, status=stat)
-    if (stat == 0 .and. n > 0) return
+    if ((stat == 0 .or. stat == -1) .and. n > 0) return
 
     call get_environment_variable('TERM', val, length=n, status=stat)
     if (stat == 0 .and. n > 0) then
@@ -139,8 +140,9 @@ contains
     select case (mode)
     case (MODE_TRUE)
       write(buf, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,i0)') &
-           '38;2;', fg_rgb(1), ';', fg_rgb(2), ';', fg_rgb(3), &
-           ';48;2;', bg_rgb(1), ';', bg_rgb(2), ';', bg_rgb(3)
+           '38;2;', max(0, min(255, fg_rgb(1))), ';', max(0, min(255, fg_rgb(2))), ';', &
+           max(0, min(255, fg_rgb(3))), ';48;2;', max(0, min(255, bg_rgb(1))), ';', &
+           max(0, min(255, bg_rgb(2))), ';', max(0, min(255, bg_rgb(3)))
       s = ESC // '[' // trim(buf) // 'm'
     case (MODE_256)
       write(buf, '(a,i0,a,i0)') &
@@ -162,13 +164,18 @@ contains
     end if
   end function reset_seq
 
-  !> One character of a 10-step ASCII density ramp for level in [0, 1].
+  !> One character of a 10-step ASCII density ramp for level in [0, 1] (NaN-safe).
   pure function density_char(level) result(ch)
     real(sp), intent(in) :: level
     character(len=1) :: ch
     integer :: i
 
+    if (.not. ieee_is_finite(level)) then
+      ch = DENSITY_RAMP(1:1)
+      return
+    end if
     i = 1 + int(max(0.0_sp, min(1.0_sp, level)) * real(len(DENSITY_RAMP) - 1, sp) + 0.5_sp)
+    i = max(1, min(len(DENSITY_RAMP), i))
     ch = DENSITY_RAMP(i:i)
   end function density_char
 

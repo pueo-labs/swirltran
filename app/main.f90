@@ -5,6 +5,7 @@
 program swirltran_main
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, &
        compiler_version, compiler_options
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
@@ -46,9 +47,11 @@ program swirltran_main
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
-       scene_format_hud, scene_format_plain_line, scene_cell_status_name
+       scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
+       scene_sanitize_ascii
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
+  use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
@@ -65,6 +68,8 @@ program swirltran_main
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg
   character(len=256) :: screenshot_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
+  character(len=256) :: sha256_path
+  character(len=64) :: sha_digest
   logical :: show_help, show_version, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
@@ -96,6 +101,7 @@ program swirltran_main
   replay_dir = ''
   record_input_path = ''
   replay_input_path = ''
+  sha256_path = ''
   show_help = .false.
   show_version = .false.
   show_palette = .false.
@@ -195,6 +201,16 @@ program swirltran_main
 
   if (show_version) then
     call print_version()
+    stop
+  end if
+
+  if (len_trim(sha256_path) > 0) then
+    call sha256_file(trim(sha256_path), sha_digest, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a)') sha_digest, '  ', trim(sha256_path)
     stop
   end if
 
@@ -351,7 +367,8 @@ contains
 
   subroutine parse_cli(parsed_ok)
     logical, intent(out) :: parsed_ok
-    integer :: argc, i, ios, x_pos, w_val, h_val
+    integer :: argc, i, x_pos, w_val, h_val
+    logical :: ok_num
     character(len=128) :: arg, val
 
     parsed_ok = .true.
@@ -408,13 +425,13 @@ contains
           write(error_unit, '(a)') '--query format must be ix,iy (e.g. 92,52)'
           parsed_ok = .false.; return
         end if
-        read(val(1:x_pos - 1), *, iostat=ios) query_ix
-        if (ios /= 0 .or. query_ix < 1) then
+        call parse_cli_int(val(1:x_pos - 1), query_ix, ok_num)
+        if (.not. ok_num .or. query_ix < 1) then
           write(error_unit, '(a)') '--query ix must be a positive integer'
           parsed_ok = .false.; return
         end if
-        read(val(x_pos + 1:), *, iostat=ios) query_iy
-        if (ios /= 0 .or. query_iy < 1) then
+        call parse_cli_int(val(x_pos + 1:), query_iy, ok_num)
+        if (.not. ok_num .or. query_iy < 1) then
           write(error_unit, '(a)') '--query iy must be a positive integer'
           parsed_ok = .false.; return
         end if
@@ -431,14 +448,14 @@ contains
           write(error_unit, '(a)') '--query-latlon format must be lat,lon (e.g. 47.6062,-122.3321)'
           parsed_ok = .false.; return
         end if
-        read(val(1:x_pos - 1), *, iostat=ios) query_lat
-        if (ios /= 0 .or. query_lat < -90.0_dp .or. query_lat > 90.0_dp) then
-          write(error_unit, '(a)') '--query-latlon lat must be in [-90, 90]'
+        call parse_cli_dp(val(1:x_pos - 1), query_lat, ok_num)
+        if (.not. ok_num .or. query_lat < -90.0_dp .or. query_lat > 90.0_dp) then
+          write(error_unit, '(a)') '--query-latlon lat must be finite and in [-90, 90]'
           parsed_ok = .false.; return
         end if
-        read(val(x_pos + 1:), *, iostat=ios) query_lon
-        if (ios /= 0 .or. query_lon < -180.0_dp .or. query_lon > 180.0_dp) then
-          write(error_unit, '(a)') '--query-latlon lon must be in [-180, 180]'
+        call parse_cli_dp(val(x_pos + 1:), query_lon, ok_num)
+        if (.not. ok_num .or. query_lon < -180.0_dp .or. query_lon > 180.0_dp) then
+          write(error_unit, '(a)') '--query-latlon lon must be finite and in [-180, 180]'
           parsed_ok = .false.; return
         end if
         has_query_ll = .true.
@@ -449,8 +466,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) replay_field
-        if (ios /= 0 .or. replay_field < 1 .or. replay_field > 8) then
+        call parse_cli_int(val, replay_field, ok_num)
+        if (.not. ok_num .or. replay_field < 1 .or. replay_field > 8) then
           write(error_unit, '(a)') '--field must be in 1..8'
           parsed_ok = .false.; return
         end if
@@ -461,8 +478,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) query_frame
-        if (ios /= 0 .or. query_frame < 1 .or. query_frame > 1000) then
+        call parse_cli_int(val, query_frame, ok_num)
+        if (.not. ok_num .or. query_frame < 1 .or. query_frame > 1000) then
           write(error_unit, '(a)') '--frame must be in 1..1000'
           parsed_ok = .false.; return
         end if
@@ -498,8 +515,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) act_seconds
-        if (ios /= 0 .or. act_seconds < 2 .or. act_seconds > 300) then
+        call parse_cli_int(val, act_seconds, ok_num)
+        if (.not. ok_num .or. act_seconds < 2 .or. act_seconds > 300) then
           write(error_unit, '(a)') '--act-sec must be in 2..300'
           parsed_ok = .false.; return
         end if
@@ -519,8 +536,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) bench_steps
-        if (ios /= 0 .or. bench_steps < 1 .or. bench_steps > 100000) then
+        call parse_cli_int(val, bench_steps, ok_num)
+        if (.not. ok_num .or. bench_steps < 1 .or. bench_steps > 100000) then
           write(error_unit, '(a)') '--steps must be in 1..100000'
           parsed_ok = .false.; return
         end if
@@ -531,8 +548,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) bench_reps
-        if (ios /= 0 .or. bench_reps < 5 .or. bench_reps > 100) then
+        call parse_cli_int(val, bench_reps, ok_num)
+        if (.not. ok_num .or. bench_reps < 5 .or. bench_reps > 100) then
           write(error_unit, '(a)') '--reps must be in 5..100'
           parsed_ok = .false.; return
         end if
@@ -583,6 +600,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, out_dir)
+      case ('--sha256')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--sha256 requires a local file path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, sha256_path)
       case ('--screenshot')
         i = i + 1
         if (i > argc) then
@@ -604,9 +628,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) re_val
-        if (ios /= 0 .or. re_val <= 0.1_dp .or. re_val > 1.0e5_dp) then
-          write(error_unit, '(a)') '--re must be in (0.1, 1e5]'
+        call parse_cli_dp(val, re_val, ok_num)
+        if (.not. ok_num .or. re_val <= 0.1_dp .or. re_val > 1.0e5_dp) then
+          write(error_unit, '(a)') '--re must be finite and in (0.1, 1e5]'
           parsed_ok = .false.; return
         end if
       case ('--beta')
@@ -616,9 +640,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) beta_val
-        if (ios /= 0 .or. abs(beta_val) > 1.0e4_dp) then
-          write(error_unit, '(a)') '--beta must be in [-1e4, 1e4]'
+        call parse_cli_dp(val, beta_val, ok_num)
+        if (.not. ok_num .or. abs(beta_val) > 1.0e4_dp) then
+          write(error_unit, '(a)') '--beta must be finite and in [-1e4, 1e4]'
           parsed_ok = .false.; return
         end if
       case ('--ra')
@@ -628,9 +652,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) ra_val
-        if (ios /= 0 .or. ra_val <= 0.0_dp .or. ra_val > 1.0e9_dp) then
-          write(error_unit, '(a)') '--ra must be in (0, 1e9]'
+        call parse_cli_dp(val, ra_val, ok_num)
+        if (.not. ok_num .or. ra_val <= 0.0_dp .or. ra_val > 1.0e9_dp) then
+          write(error_unit, '(a)') '--ra must be finite and in (0, 1e9]'
           parsed_ok = .false.; return
         end if
       case ('--pr')
@@ -640,9 +664,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) pr_val
-        if (ios /= 0 .or. pr_val <= 0.0_dp .or. pr_val > 1.0e4_dp) then
-          write(error_unit, '(a)') '--pr must be in (0, 1e4]'
+        call parse_cli_dp(val, pr_val, ok_num)
+        if (.not. ok_num .or. pr_val <= 0.0_dp .or. pr_val > 1.0e4_dp) then
+          write(error_unit, '(a)') '--pr must be finite and in (0, 1e4]'
           parsed_ok = .false.; return
         end if
       case ('--demo')
@@ -673,8 +697,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) fps
-        if (ios /= 0 .or. fps < 1 .or. fps > 240) then
+        call parse_cli_int(val, fps, ok_num)
+        if (.not. ok_num .or. fps < 1 .or. fps > 240) then
           write(error_unit, '(a)') '--fps must be in 1..240'
           parsed_ok = .false.; return
         end if
@@ -685,8 +709,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) seconds
-        if (ios /= 0 .or. seconds < 1 .or. seconds > 86400) then
+        call parse_cli_int(val, seconds, ok_num)
+        if (.not. ok_num .or. seconds < 1 .or. seconds > 86400) then
           write(error_unit, '(a)') '--seconds must be in 1..86400'
           parsed_ok = .false.; return
         end if
@@ -698,8 +722,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) max_frames
-        if (ios /= 0 .or. max_frames < 1 .or. max_frames > 10000000) then
+        call parse_cli_int(val, max_frames, ok_num)
+        if (.not. ok_num .or. max_frames < 1 .or. max_frames > 10000000) then
           write(error_unit, '(a)') '--frames must be in 1..10000000'
           parsed_ok = .false.; return
         end if
@@ -710,8 +734,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) hysteresis
-        if (ios /= 0 .or. hysteresis < 0 .or. hysteresis > 64) then
+        call parse_cli_int(val, hysteresis, ok_num)
+        if (.not. ok_num .or. hysteresis < 0 .or. hysteresis > 64) then
           write(error_unit, '(a)') '--hysteresis must be in 0..64'
           parsed_ok = .false.; return
         end if
@@ -722,9 +746,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) decay_lambda
-        if (ios /= 0 .or. decay_lambda < 0.0_sp .or. decay_lambda > 0.99_sp) then
-          write(error_unit, '(a)') '--decay must be in [0, 0.99]'
+        call parse_cli_sp(val, decay_lambda, ok_num)
+        if (.not. ok_num .or. decay_lambda < 0.0_sp .or. decay_lambda > 0.99_sp) then
+          write(error_unit, '(a)') '--decay must be finite and in [0, 0.99]'
           parsed_ok = .false.; return
         end if
       case ('--afterglow')
@@ -734,9 +758,9 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        read(val, *, iostat=ios) afterglow_ms
-        if (ios /= 0 .or. afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
-          write(error_unit, '(a)') '--afterglow must be in [0, 60000] ms'
+        call parse_cli_sp(val, afterglow_ms, ok_num)
+        if (.not. ok_num .or. afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
+          write(error_unit, '(a)') '--afterglow must be finite and in [0, 60000] ms'
           parsed_ok = .false.; return
         end if
       case ('--size')
@@ -751,13 +775,13 @@ contains
           write(error_unit, '(a)') '--size format must be WxH (e.g. 160x96)'
           parsed_ok = .false.; return
         end if
-        read(val(1:x_pos - 1), *, iostat=ios) w_val
-        if (ios /= 0 .or. w_val < 4 .or. w_val > 2048) then
+        call parse_cli_int(val(1:x_pos - 1), w_val, ok_num)
+        if (.not. ok_num .or. w_val < 4 .or. w_val > 2048) then
           write(error_unit, '(a)') 'Width in --size must be in 4..2048'
           parsed_ok = .false.; return
         end if
-        read(val(x_pos + 1:), *, iostat=ios) h_val
-        if (ios /= 0 .or. h_val < 4 .or. h_val > 2048 .or. mod(h_val, 2) /= 0) then
+        call parse_cli_int(val(x_pos + 1:), h_val, ok_num)
+        if (.not. ok_num .or. h_val < 4 .or. h_val > 2048 .or. mod(h_val, 2) /= 0) then
           write(error_unit, '(a)') 'Height in --size must be even and in 4..2048'
           parsed_ok = .false.; return
         end if
@@ -802,8 +826,9 @@ contains
     write(output_unit, '(a)') '  --advection A           bilinear or maccormack (default maccormack)'
     write(output_unit, '(a)') '  --pressure P            dct, loop, sor, fft, or mg (default dct)'
     write(output_unit, '(a)') '  --headless              Zero ANSI escapes, print 1957-style run summary'
-    write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split)'
+    write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split|puget_sound_pscz|...)'
     write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene'
+    write(output_unit, '(a)') '  --sha256 FILE           Compute FIPS 180-4 SHA-256 in pure Fortran 2018'
     write(output_unit, '(a)') '  --mode swirl|white      Noise demo field: swirl (default) or white'
     write(output_unit, '(a)') '  --fps N                 Target frame rate (default 30)'
     write(output_unit, '(a)') '  --seconds S             Duration in seconds (default 60)'
@@ -825,7 +850,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.8.0 (Wave 9: art/scale/bench-all QoL, karman, cyclone, LBM, clouds, smoke)'
+    write(output_unit, '(a)') 'swirltran 0.8.0 (Wave 12: museum art, KATX replay, FIPS SHA-256, security & solver hardening)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1429,7 +1454,7 @@ contains
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     max_div = 0.0_dp
-    mid_x = max(3, min(w - 2, w / 2))
+    mid_x = max(1, min(w, w / 2))
     call system_clock(c_run0)
 
     do f = 1, nframes
@@ -1450,7 +1475,7 @@ contains
         else if (key_code == iachar('.')) then
           do_step = .true.
         else if (key_code == iachar('+')) then
-          sim%grid%dye(mid_x - 2:mid_x + 2, 2:min(h - 1, 6)) = 1.0_sp
+          sim%grid%dye(max(1, mid_x - 2):min(w, mid_x + 2), max(1, h - 5):max(1, h - 1)) = 1.0_sp
         else if (key_code == iachar('h')) then
           cur_hud = .not. cur_hud
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
@@ -1836,8 +1861,8 @@ contains
         write(error_unit, '(a)') trim(rst%message); error stop 2
       end if
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,a)') &
-           'query [', scene_kind_badge(sc%scene_kind), '] ', trim(sc%scene_id), &
-           ' frame=', qf, '/', sc%nt, ' valid_utc=', trim(cq%valid_utc)
+           'query [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
+           ' frame=', qf, '/', sc%nt, ' valid_utc=', scene_sanitize_ascii(cq%valid_utc)
       if (cq%has_latlon) then
         write(output_unit, '(a,i0,a,i0,a,f8.4,a,f9.4,a,a)') &
              '  cell=(', cq%ix, ',', cq%iy, ') center=(', cq%lat, 'N, ', cq%lon, &
@@ -1848,19 +1873,19 @@ contains
       end if
       do k = 1, cq%nfields
         if (cq%is_nodata(k)) then
-          write(output_unit, '(a,a,a,es11.4,a)') '  ', trim(sc%field_names(k)), &
+          write(output_unit, '(a,a,a,es11.4,a)') '  ', scene_sanitize_ascii(sc%field_names(k)), &
                ' = NO_COVERAGE (sentinel ', sc%nodata_value, ')'
         else
-          write(output_unit, '(a,a,a,f10.3,a,a)') '  ', trim(sc%field_names(k)), &
-               ' = ', cq%values(k), ' ', trim(sc%field_units(k))
+          write(output_unit, '(a,a,a,f10.3,a,a)') '  ', scene_sanitize_ascii(sc%field_names(k)), &
+               ' = ', cq%values(k), ' ', scene_sanitize_ascii(sc%field_units(k))
         end if
       end do
-      write(output_unit, '(a,a)') '  source: ', trim(sc%source_desc)
+      write(output_unit, '(a,a)') '  source: ', scene_sanitize_ascii(sc%source_desc)
       if (prov%loaded) then
-        write(output_unit, '(a,a,a,a)') '  product: ', trim(prov%product_id), &
-             '  object: ', trim(prov%archive_object)
-        write(output_unit, '(a,a,a,a)') '  archive_sha256: ', trim(prov%archive_sha256), &
-             '  pack_checksum=0x', trim(sc%payload_checksum)
+        write(output_unit, '(a,a,a,a)') '  product: ', scene_sanitize_ascii(prov%product_id), &
+             '  object: ', scene_sanitize_ascii(prov%archive_object)
+        write(output_unit, '(a,a,a,a)') '  archive_sha256: ', scene_sanitize_ascii(prov%archive_sha256), &
+             '  pack_checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
       end if
       call scene_destroy(sc)
       return
@@ -1890,11 +1915,14 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     call system_clock(c_run0)
 
     f = 1
+    k = 0
     do while (f <= sc%nt .and. (.not. quit_now))
+      k = k + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now)
       if (quit_now) exit
@@ -1911,8 +1939,11 @@ contains
           hud = scene_format_hud(sc, prov, f, fld, fstats)
           call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
           if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) then
+            quit_now = .true.; exit
+          end if
         end if
-        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        c_target = c_run0 + nint(real(k, dp) * target_dt_s * real(c_rate, dp), i64)
         do
           call system_clock(c_now)
           if (c_now >= c_target) exit
@@ -1942,12 +1973,12 @@ contains
     end if
     if (is_headless) then
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,a)') &
-           'replayed [', scene_kind_badge(sc%scene_kind), '] ', trim(sc%scene_id), &
-           ' ', w, 'x', h, ' frames=', sc%nt, ' checksum=0x', trim(sc%payload_checksum)
-      write(output_unit, '(a,a)') '  source: ', trim(sc%source_desc)
+           'replayed [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
+           ' ', w, 'x', h, ' frames=', sc%nt, ' checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
+      write(output_unit, '(a,a)') '  source: ', scene_sanitize_ascii(sc%source_desc)
       if (prov%loaded) then
-        write(output_unit, '(a,a,a,a)') '  product: ', trim(prov%product_id), &
-             '  archive_sha256: ', trim(prov%archive_sha256)
+        write(output_unit, '(a,a,a,a)') '  product: ', scene_sanitize_ascii(prov%product_id), &
+             '  archive_sha256: ', scene_sanitize_ascii(prov%archive_sha256)
       end if
     end if
     deallocate(disp, nd_mask)
@@ -2095,10 +2126,13 @@ contains
       end select
 
       if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
         quit_now = .true.
         exit
       end if
 
+      ! Rebase per-act pacing clock after warmup so frame pacing never fast-forwards.
+      call system_clock(c_target)
       next_act = .false.
       do f_act = 1, act_frames
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
@@ -2163,8 +2197,11 @@ contains
             hud = art_format_placard(act, trim(palette_theme_name(cur_tid)), caption_mode)
             call renderer_build_frame(r, disp, hud, rst)
             if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+            if (.not. status_is_ok(rst)) then
+              quit_now = .true.; exit
+            end if
           end if
-          c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+          c_target = c_target + nint(target_dt_s * real(max(1_i64, c_rate), dp), i64)
           do
             call system_clock(c_now)
             if (c_now >= c_target) exit
@@ -2454,7 +2491,8 @@ contains
     real(sp), allocatable :: field(:, :)
     real(dp), allocatable :: gen_ms(:), build_ms(:), write_ms(:), total_ms(:), fbytes(:)
     character(len=160) :: hud
-    integer :: nframes, f, i, j, plain_stride, steady_start, steady_n
+    integer, parameter :: MAX_STATS_CAP = 200000
+    integer :: nframes, stats_cap, stats_n, f, i, j, plain_stride, steady_start, steady_n
     integer(i64) :: c_rate, c_run0, c_run1, c0, c_gen, c1, c2, c_target
     real(dp) :: cpu0, cpu1, inv_rate_ms, target_dt_s, wall_s, cpu_pct
     real(dp) :: p50_g, p99_g, p50_b, p99_b, p50_w, p99_w, p50_t, p99_t
@@ -2466,9 +2504,12 @@ contains
     else
       nframes = target_fps * dur_sec
     end if
+    stats_cap = merge(min(nframes, MAX_STATS_CAP), 1, print_stats)
+    stats_n = 0
 
     allocate(field(w, h))
-    allocate(gen_ms(nframes), build_ms(nframes), write_ms(nframes), total_ms(nframes), fbytes(nframes))
+    allocate(gen_ms(stats_cap), build_ms(stats_cap), write_ms(stats_cap), &
+         total_ms(stats_cap), fbytes(stats_cap))
     field = 0.0_sp
 
     call renderer_init(r, w, h, color_mode, tid, rst, &
@@ -2479,6 +2520,7 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     inv_rate_ms = 1000.0_dp / real(c_rate, dp)
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
@@ -2508,7 +2550,7 @@ contains
           call plain_write_sentence(output_unit, f, field, w, h)
         end if
         call system_clock(c2)
-        fbytes(f) = 0.0_dp
+        if (print_stats .and. f <= stats_cap) fbytes(f) = 0.0_dp
       else
         hud = ''
         if (hud_on) then
@@ -2527,13 +2569,16 @@ contains
           write(error_unit, '(a)') trim(rst%message)
           error stop 1
         end if
-        fbytes(f) = real(renderer_frame_bytes(r), dp)
+        if (print_stats .and. f <= stats_cap) fbytes(f) = real(renderer_frame_bytes(r), dp)
       end if
 
-      gen_ms(f)   = real(c_gen - c0, dp) * inv_rate_ms
-      build_ms(f) = real(c1 - c_gen, dp) * inv_rate_ms
-      write_ms(f) = real(c2 - c1, dp) * inv_rate_ms
-      total_ms(f) = real(c2 - c0, dp) * inv_rate_ms
+      if (print_stats .and. f <= stats_cap) then
+        stats_n = f
+        gen_ms(f)   = real(c_gen - c0, dp) * inv_rate_ms
+        build_ms(f) = real(c1 - c_gen, dp) * inv_rate_ms
+        write_ms(f) = real(c2 - c1, dp) * inv_rate_ms
+        total_ms(f) = real(c2 - c0, dp) * inv_rate_ms
+      end if
 
       ! Frame pacing via system_clock (standard Fortran 2018 has no sleep).
       c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -2557,17 +2602,17 @@ contains
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
 
-    if (print_stats) then
+    if (print_stats .and. stats_n >= 1) then
       wall_s = max(1.0e-9_dp, real(c_run1 - c_run0, dp) / real(c_rate, dp))
       cpu_pct = 100.0_dp * max(0.0_dp, cpu1 - cpu0) / wall_s
-      steady_start = merge(2, 1, nframes >= 2)
-      steady_n = nframes - steady_start + 1
-      call percentiles(gen_ms, nframes, p50_g, p99_g)
-      call percentiles(build_ms, nframes, p50_b, p99_b)
-      call percentiles(write_ms, nframes, p50_w, p99_w)
-      call percentiles(total_ms, nframes, p50_t, p99_t)
-      mean_bytes = sum(fbytes(steady_start:nframes)) / real(steady_n, dp)
-      call percentiles(fbytes(steady_start:nframes), steady_n, p50_bytes, p99_bytes)
+      steady_start = merge(2, 1, stats_n >= 2)
+      steady_n = stats_n - steady_start + 1
+      call percentiles(gen_ms, stats_n, p50_g, p99_g)
+      call percentiles(build_ms, stats_n, p50_b, p99_b)
+      call percentiles(write_ms, stats_n, p50_w, p99_w)
+      call percentiles(total_ms, stats_n, p50_t, p99_t)
+      mean_bytes = sum(fbytes(steady_start:stats_n)) / real(steady_n, dp)
+      call percentiles(fbytes(steady_start:stats_n), steady_n, p50_bytes, p99_bytes)
       write(output_unit, '(a)') '--- swirltran Wave 1 noise demo stats ---'
       write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0)') &
            'mode=', trim(dmode), ' grid=', w, 'x', h, &
@@ -2595,6 +2640,89 @@ contains
 
     deallocate(field, gen_ms, build_ms, write_ms, total_ms, fbytes)
   end subroutine run_noise_demo
+
+  !> Strict signed ASCII integer parser (rejects '/', trailing chars, overflow).
+  pure subroutine parse_cli_int(s, val, ok)
+    character(len=*), intent(in) :: s
+    integer, intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: i, i1, i2, d, sgn
+    integer(i64) :: acc
+
+    val = 0; ok = .false.
+    i1 = 1
+    do while (i1 <= len(s) .and. s(i1:i1) == ' ')
+      i1 = i1 + 1
+    end do
+    i2 = len_trim(s)
+    if (i1 > i2) return
+    sgn = 1
+    if (s(i1:i1) == '-') then
+      sgn = -1; i1 = i1 + 1
+    else if (s(i1:i1) == '+') then
+      i1 = i1 + 1
+    end if
+    if (i1 > i2 .or. i2 - i1 + 1 > 9) return
+    acc = 0_i64
+    do i = i1, i2
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) return
+      acc = acc * 10_i64 + int(d, i64)
+    end do
+    val = int(int(sgn, i64) * acc)
+    ok = .true.
+  end subroutine parse_cli_int
+
+  !> Strict finite real64 parser (rejects '/', NaN, Inf, non-numeric tokens).
+  subroutine parse_cli_dp(s, val, ok)
+    character(len=*), intent(in) :: s
+    real(dp), intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: i, i1, i2, ios
+    character(len=1) :: ch
+    logical :: has_digit
+
+    val = 0.0_dp; ok = .false.
+    i1 = 1
+    do while (i1 <= len(s) .and. s(i1:i1) == ' ')
+      i1 = i1 + 1
+    end do
+    i2 = len_trim(s)
+    if (i1 > i2 .or. i2 - i1 + 1 > 40) return
+    has_digit = .false.
+    do i = i1, i2
+      ch = s(i:i)
+      if (ch >= '0' .and. ch <= '9') then
+        has_digit = .true.
+      else if (ch /= '+' .and. ch /= '-' .and. ch /= '.' .and. &
+               ch /= 'e' .and. ch /= 'E' .and. ch /= 'd' .and. ch /= 'D') then
+        return
+      end if
+    end do
+    if (.not. has_digit) return
+    read(s(i1:i2), *, iostat=ios) val
+    if (ios /= 0 .or. .not. ieee_is_finite(val)) then
+      val = 0.0_dp; return
+    end if
+    ok = .true.
+  end subroutine parse_cli_dp
+
+  !> Strict finite real32 parser (rejects '/', NaN, Inf, non-numeric tokens).
+  subroutine parse_cli_sp(s, val, ok)
+    character(len=*), intent(in) :: s
+    real(sp), intent(out) :: val
+    logical, intent(out) :: ok
+    real(dp) :: tmp
+
+    val = 0.0_sp
+    call parse_cli_dp(s, tmp, ok)
+    if (.not. ok) return
+    if (abs(tmp) > real(huge(1.0_sp), dp)) then
+      ok = .false.; return
+    end if
+    val = real(tmp, sp)
+    if (.not. ieee_is_finite(val)) ok = .false.
+  end subroutine parse_cli_sp
 
   !> Uniform live POSIX keyboard handler shared across interactive demos & presets.
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &

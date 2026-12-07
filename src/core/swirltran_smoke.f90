@@ -5,8 +5,9 @@
 !> red-black SOR pressure projection (swirltran_pressure), explicit FTCS
 !> diffusion, and optional vorticity confinement (swirltran_forcing).
 module swirltran_smoke
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_status, only: status_t, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
   use swirltran_reduce, only: pairwise_sum2d_sp, bit_checksum_sp
   use swirltran_grid, only: mac_grid_t, grid_init, grid_destroy, grid_zero, &
@@ -54,6 +55,11 @@ contains
     type(status_t), intent(out) :: st
     real(sp), intent(in), optional :: nu, kappa, vort_eps
     integer(i64), intent(in), optional :: seed
+
+    if (.not. ieee_is_finite(dt) .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'smoke_init: dt must be finite and > 0')
+      return
+    end if
 
     call grid_init(sim%grid, nx, ny, h, bc, st)
     if (.not. status_is_ok(st)) return

@@ -17,7 +17,7 @@ contains
     integer, intent(in) :: step, nx, ny
     real(sp), intent(in) :: field(nx, ny)
     character(len=*), intent(out) :: line
-    real(dp) :: mean_v, max_v, active_pct
+    real(dp) :: mean_v, max_v, active_pct, m_clamped, p_clamped
     integer :: i, j, active_cnt, ntot
 
     mean_v = 0.0_dp
@@ -37,19 +37,21 @@ contains
     else
       active_pct = 0.0_dp
     end if
+    m_clamped = max(-99.99_dp, min(999.99_dp, mean_v))
+    p_clamped = max(-99.99_dp, min(999.99_dp, max_v))
 
     line = ''
     if (max_v < 0.20_dp) then
-      write(line, '(a,i0,a,f4.2,a,f4.2,a)') &
-           'Step ', step, ': field calm, mean ', mean_v, ', peak ', max_v, '.'
+      write(line, '(a,i0,a,f6.2,a,f6.2,a)') &
+           'Step ', step, ': field calm, mean ', m_clamped, ', peak ', p_clamped, '.'
     else if (max_v < 0.70_dp) then
-      write(line, '(a,i0,a,i0,a,f4.2,a,f4.2,a)') &
+      write(line, '(a,i0,a,i0,a,f6.2,a,f6.2,a)') &
            'Step ', step, ': moderate activity across ', nint(active_pct), &
-           '% of grid, mean ', mean_v, ', peak ', max_v, '.'
+           '% of grid, mean ', m_clamped, ', peak ', p_clamped, '.'
     else
-      write(line, '(a,i0,a,f4.2,a,i0,a,f4.2,a)') &
-           'Step ', step, ': strong plume peak ', max_v, ', active across ', &
-           nint(active_pct), '% of grid, mean ', mean_v, '.'
+      write(line, '(a,i0,a,f6.2,a,i0,a,f6.2,a)') &
+           'Step ', step, ': strong plume peak ', p_clamped, ', active across ', &
+           nint(active_pct), '% of grid, mean ', m_clamped, '.'
     end if
   end subroutine plain_field_sentence
 

@@ -13,6 +13,7 @@
 !> (issue #26). Also supports --preset thermal with a stably stratified upper
 !> inversion layer. See docs/math/convection.md.
 module swirltran_convect
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
@@ -124,8 +125,13 @@ contains
     real(sp) :: h
 
     st = status_ok()
-    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be > 0')
+    if (nx < 4 .or. ny < 4) then
+      st = status_fail(STAT_INVALID_ARG, 'convect_init: nx and ny must be >= 4')
+      return
+    end if
+    if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. .not. ieee_is_finite(dt) .or. &
+        ra <= 0.0_dp .or. pr <= 0.0_dp .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be finite and > 0')
       return
     end if
     h = 1.0_sp / real(ny, sp)
@@ -453,8 +459,13 @@ contains
 
         dux = (real(sim%grid%u(i, j), dp) - real(sim%grid%u(i - 1, j), dp)) / h
         dvz = (real(sim%grid%v(i, j), dp) - real(sim%grid%v(i, j - 1), dp)) / h
-        duz = 0.5_dp * (real(sim%grid%u(i, min(ny, j + 1)), dp) - real(sim%grid%u(i, max(1, j - 1)), dp)) / (2.0_dp * h)
-        dvx = 0.5_dp * (real(sim%grid%v(min(nx, i + 1), j), dp) - real(sim%grid%v(max(1, i - 1), j), dp)) / (2.0_dp * h)
+        ! Proper cell-centred velocity (average of opposite MAC faces) for shear derivatives.
+        duz = 0.5_dp * ((real(sim%grid%u(i, min(ny, j + 1)), dp) + real(sim%grid%u(i - 1, min(ny, j + 1)), dp)) - &
+                        (real(sim%grid%u(i, max(1, j - 1)), dp)  + real(sim%grid%u(i - 1, max(1, j - 1)), dp))) / &
+              (real(max(1, min(ny, j + 1) - max(1, j - 1)), dp) * h)
+        dvx = 0.5_dp * ((real(sim%grid%v(min(nx, i + 1), j), dp) + real(sim%grid%v(min(nx, i + 1), j - 1), dp)) - &
+                        (real(sim%grid%v(max(1, i - 1), j), dp) + real(sim%grid%v(max(1, i - 1), j - 1), dp))) / &
+              (real(max(1, min(nx, i + 1) - max(1, i - 1)), dp) * h)
         gu2(i, j) = dux * dux + dvz * dvz + duz * duz + dvx * dvx
       end do
     end do

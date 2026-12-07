@@ -15,7 +15,7 @@ module swirltran_png
 
   public :: MAX_PNG_DIM
   public :: crc32_bytes, adler32_bytes
-  public :: write_rgb_png, write_field_png, write_palette_sheet_png
+  public :: write_rgb_png, write_field_png, write_palette_sheet_png, is_safe_png_path
 
   integer, parameter :: MAX_PNG_DIM = 4096
   integer(i64), parameter :: M32 = 4294967295_i64       ! 0xffffffff
@@ -63,6 +63,25 @@ contains
     adler = ior(shiftl(s2, 16), s1)
   end function adler32_bytes
 
+  !> Reject empty, overly long, control-char, backslash, or ".." PNG paths.
+  pure function is_safe_png_path(path) result(ok)
+    character(len=*), intent(in) :: path
+    logical :: ok
+    integer :: n, i, ic
+
+    n = len_trim(path)
+    ok = (n > 0 .and. n <= 240 .and. index(path(1:n), '..') == 0 .and. &
+          index(path(1:n), '\') == 0)
+    if (.not. ok) return
+    do i = 1, n
+      ic = iachar(path(i:i))
+      if (ic < 32 .or. ic == 127) then
+        ok = .false.
+        return
+      end if
+    end do
+  end function is_safe_png_path
+
   !> Write an 8-bit RGB truecolor PNG from rgb(3, width, height) in 0..255.
   !> Row y=1 is the top row of the image.
   subroutine write_rgb_png(path, rgb, width, height, st)
@@ -70,15 +89,15 @@ contains
     integer, intent(in) :: width, height
     integer, intent(in) :: rgb(3, width, height)
     type(status_t), intent(out) :: st
-    integer :: u, ios, y, x, nblocks, b, b_start, b_len, raw_len, z_len, pos
+    integer :: u, ios, cios, y, x, nblocks, b, b_start, b_len, raw_len, z_len, pos
     integer(i64) :: raw_len64, z_len64, adler
     character(len=1), allocatable :: raw(:), zbuf(:)
     character(len=1) :: sig(8), ihdr(13), empty_buf(1)
     integer :: nlen_val, bfinal
 
     st = status_ok()
-    if (len_trim(path) == 0) then
-      st = status_fail(STAT_INVALID_ARG, 'write_rgb_png: empty output path')
+    if (.not. is_safe_png_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'write_rgb_png: unsafe or empty output path')
       return
     end if
     if (width < 1 .or. height < 1 .or. width > MAX_PNG_DIM .or. height > MAX_PNG_DIM) then
@@ -160,9 +179,9 @@ contains
     empty_buf(1) = achar(0)
     if (ios == 0) call write_chunk(u, 'IEND', empty_buf, 0, ios)
 
-    close(u, iostat=ios)
+    close(u, iostat=cios)
     deallocate(raw, zbuf)
-    if (ios /= 0) then
+    if (ios /= 0 .or. cios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'write_rgb_png: I/O error writing ' // trim(path))
     end if
   end subroutine write_rgb_png
@@ -181,14 +200,19 @@ contains
     real(sp) :: scan_gain
 
     st = status_ok()
+    if (nx < 1 .or. ny < 1 .or. nx > MAX_PNG_DIM .or. ny > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'write_field_png: invalid nx or ny')
+      return
+    end if
     sc = max(1, min(8, scale))
     pad = 10
-    img_w = nx * sc + 2 * pad
-    img_h = ny * sc + 2 * pad
-    if (img_w > MAX_PNG_DIM .or. img_h > MAX_PNG_DIM) then
+    if (int(nx, i64) * int(sc, i64) + 2_i64 * int(pad, i64) > int(MAX_PNG_DIM, i64) .or. &
+        int(ny, i64) * int(sc, i64) + 2_i64 * int(pad, i64) > int(MAX_PNG_DIM, i64)) then
       st = status_fail(STAT_INVALID_ARG, 'write_field_png: scaled image exceeds MAX_PNG_DIM')
       return
     end if
+    img_w = nx * sc + 2 * pad
+    img_h = ny * sc + 2 * pad
 
     call palette_init(lut, theme_id, st)
     if (.not. status_is_ok(st)) return

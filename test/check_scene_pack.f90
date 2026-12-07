@@ -66,6 +66,43 @@ program check_scene_pack
        'read back ridge_split showcase pack')
   call scene_destroy(sc_r)
 
+  ! 2b. Verify remaining docs/scene-pack.md truth and fault-injection cases.
+  call generate_scene_pack('uniform_shift', DIR_TMP, 16, 16, 3, ck, st, seed=7)
+  call expect(status_is_ok(st), 'generate uniform_shift truth pack')
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(status_is_ok(st) .and. trim(sc_r%scene_kind) == 'truth' .and. sc_r%seed == 7, &
+       'read back uniform_shift truth pack with custom seed')
+  call scene_destroy(sc_r)
+
+  call generate_scene_pack('divfree_plus_grad', DIR_TMP, 16, 16, 2, ck, st)
+  call expect(status_is_ok(st), 'generate divfree_plus_grad truth pack')
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(status_is_ok(st) .and. trim(sc_r%scene_kind) == 'truth', &
+       'read back divfree_plus_grad truth pack')
+  call scene_destroy(sc_r)
+
+  call generate_scene_pack('solid_rotation', DIR_TMP, 16, 16, 4, ck, st)
+  call expect(status_is_ok(st), 'generate solid_rotation truth pack')
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(status_is_ok(st) .and. trim(sc_r%scene_kind) == 'truth', &
+       'read back solid_rotation truth pack')
+  call scene_destroy(sc_r)
+
+  call generate_scene_pack('dry_conduction', DIR_TMP, 16, 16, 2, ck, st)
+  call expect(status_is_ok(st), 'generate dry_conduction truth pack')
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(status_is_ok(st) .and. trim(sc_r%scene_kind) == 'truth', &
+       'read back dry_conduction truth pack')
+  call scene_destroy(sc_r)
+
+  call generate_scene_pack('corrupt_missing', DIR_TMP, 16, 16, 3, ck, st)
+  call expect(status_is_ok(st), 'generate corrupt_missing fixture')
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(status_is_ok(st) .and. any(sc_r%data(:, :, 1, 1) == sc_r%nodata_value) .and. &
+       all(sc_r%data(:, :, 1, 3) == sc_r%nodata_value), &
+       'corrupt_missing contains NoData sector + all-NoData gap frame')
+  call scene_destroy(sc_r)
+
   ! 3. Security & negative fault-injection tests.
   call expect(.not. is_safe_scene_dir('../escape'), 'reject .. path traversal')
   call expect(.not. is_safe_scene_dir(''), 'reject empty scene dir')

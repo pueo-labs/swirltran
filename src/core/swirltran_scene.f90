@@ -149,7 +149,7 @@ contains
     character(len=*), intent(in) :: dir_path
     type(status_t), intent(out) :: st
     character(len=256) :: nml_path, bin_path
-    integer :: u, ios, i, j, f, t
+    integer :: u, ios, cios, i, j, f, t
     integer(i32) :: hdr(8)
 
     st = status_ok()
@@ -248,8 +248,8 @@ contains
     write(u, iostat=ios) SCENE_MAGIC
     if (ios == 0) write(u, iostat=ios) hdr
     if (ios == 0) write(u, iostat=ios) sc%data
-    close(u, iostat=ios)
-    if (ios /= 0) then
+    close(u, iostat=cios)
+    if (ios /= 0 .or. cios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'scene_write: error writing fields.bin')
     end if
   end subroutine scene_write
@@ -263,7 +263,7 @@ contains
     character(len=8) :: magic, got_ck
     integer(i32) :: hdr(8)
     integer(i64) :: fsize, expected_size
-    integer :: u, ios, i, j, f, t
+    integer :: u, ios, cios, i, j, f, t
 
     integer :: format_version, seed, nx, ny, nt, nfields
     character(len=16) :: scene_kind, payload_checksum
@@ -395,9 +395,10 @@ contains
       return
     end if
     if (hdr(3) /= int(nx, i32) .or. hdr(4) /= int(ny, i32) .or. &
-        hdr(5) /= int(nt, i32) .or. hdr(6) /= int(nfields, i32) .or. hdr(7) /= 4_i32) then
+        hdr(5) /= int(nt, i32) .or. hdr(6) /= int(nfields, i32) .or. &
+        hdr(7) /= 4_i32 .or. hdr(8) /= 0_i32) then
       close(u); call scene_destroy(sc)
-      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: binary header dims disagree with manifest')
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: binary header dims or reserved field invalid')
       return
     end if
 

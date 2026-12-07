@@ -7,6 +7,7 @@
 !> flicker hysteresis, optional phosphor persistence, and DEC mode 2026
 !> synchronized output. See docs/math/display.md section 3.
 module swirltran_render
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
@@ -108,7 +109,11 @@ contains
     r%quant_step = 1
     if (present(quant_step)) r%quant_step = max(1, min(16, quant_step))
     r%decay_lambda = 0.0_sp
-    if (present(decay_lambda)) r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
+    if (present(decay_lambda)) then
+      if (ieee_is_finite(decay_lambda)) then
+        r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
+      end if
+    end if
 
     call ansi_lut_init(r%alut, r%plut, r%mode)
 
@@ -558,7 +563,7 @@ contains
     do i = 1, len(s)
       ic = iachar(s(i:i))
       if (ic >= iachar('0') .and. ic <= iachar('9')) then
-        acc = acc * 10 + (ic - iachar('0'))
+        if (acc < 10000000) acc = acc * 10 + (ic - iachar('0'))
         in_num = .true.
       else if (s(i:i) == ';') then
         if (count < 16) then

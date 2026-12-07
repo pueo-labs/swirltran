@@ -1,7 +1,11 @@
 !> Pure-Fortran offline synthetic scene-pack generator (docs/scene-pack.md).
 !>
 !> Builds versioned v1 truth sets (analytical, independent of solver under
-!> test) and stylized showcase sets using 100% standard Fortran 2018.
+!> test) and stylized showcase / fault-injection sets using 100% standard
+!> Fortran 2018:
+!>   Truth sets:       uniform_shift, divfree_plus_grad, taylor_green,
+!>                     solid_rotation, dry_conduction
+!>   Showcase / fault: ridge_split, corrupt_missing, puget_sound_pscz
 module swirltran_scene_gen
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_fail, status_is_ok, &
@@ -10,39 +14,136 @@ module swirltran_scene_gen
   implicit none
   private
 
-  public :: generate_scene_pack, build_taylor_green_pack, build_ridge_split_pack, &
-       build_puget_sound_pscz_pack
+  public :: generate_scene_pack
+  public :: build_uniform_shift_pack, build_divfree_plus_grad_pack
+  public :: build_taylor_green_pack, build_solid_rotation_pack
+  public :: build_dry_conduction_pack, build_ridge_split_pack
+  public :: build_corrupt_missing_pack, build_puget_sound_pscz_pack
 
 contains
 
   !> Generate and write a named synthetic scene pack to out_dir.
-  subroutine generate_scene_pack(case_name, out_dir, nx, ny, nt, checksum_out, st)
+  subroutine generate_scene_pack(case_name, out_dir, nx, ny, nt, checksum_out, st, seed)
     character(len=*), intent(in) :: case_name, out_dir
     integer, intent(in) :: nx, ny, nt
     character(len=8), intent(out) :: checksum_out
     type(status_t), intent(out) :: st
+    integer, intent(in), optional :: seed
     type(scene_pack_t) :: sc
 
     checksum_out = '00000000'
     select case (trim(case_name))
+    case ('uniform_shift')
+      call build_uniform_shift_pack(sc, nx, ny, nt, st)
+    case ('divfree_plus_grad')
+      call build_divfree_plus_grad_pack(sc, nx, ny, nt, st)
     case ('taylor_green')
       call build_taylor_green_pack(sc, nx, ny, nt, st)
+    case ('solid_rotation')
+      call build_solid_rotation_pack(sc, nx, ny, nt, st)
+    case ('dry_conduction')
+      call build_dry_conduction_pack(sc, nx, ny, nt, st)
     case ('ridge_split')
       call build_ridge_split_pack(sc, nx, ny, nt, st)
+    case ('corrupt_missing')
+      call build_corrupt_missing_pack(sc, nx, ny, nt, st)
     case ('puget_sound_pscz')
       call build_puget_sound_pscz_pack(sc, nx, ny, nt, st)
     case default
       st = status_fail(STAT_INVALID_ARG, &
            'Unknown scene case: ' // trim(case_name) // &
-           ' (valid: taylor_green, ridge_split, puget_sound_pscz)')
+           ' (valid: uniform_shift, divfree_plus_grad, taylor_green, solid_rotation,' // &
+           ' dry_conduction, ridge_split, corrupt_missing, puget_sound_pscz)')
       return
     end select
     if (.not. status_is_ok(st)) return
+    if (present(seed)) sc%seed = seed
 
     call scene_write(sc, out_dir, st)
     if (status_is_ok(st)) checksum_out = sc%payload_checksum(1:8)
     call scene_destroy(sc)
   end subroutine generate_scene_pack
+
+  subroutine build_uniform_shift_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    real(dp) :: x, y, xc, dx, dy, t_val, u0
+    integer :: ix, iy, it
+
+    call scene_init(pack, w, h, nsteps, 3, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'truth'
+    pack%scene_id = 'uniform_shift'
+    pack%title = 'Analytical constant-velocity scalar translation truth set'
+    pack%source_desc = 'Closed-form periodic advection solution (independent of solver)'
+    pack%field_names(1) = 'phi'; pack%field_units(1) = '1'
+    pack%field_names(2) = 'u';   pack%field_units(2) = 'm/s'
+    pack%field_names(3) = 'v';   pack%field_units(3) = 'm/s'
+    pack%dx_m = 1.0_dp / real(w, dp)
+    pack%dy_m = 1.0_dp / real(h, dp)
+    pack%dt_s = 0.05_dp
+    u0 = 0.5_dp
+
+    do it = 1, nsteps
+      t_val = real(it - 1, dp) * pack%dt_s
+      xc = modulo(0.25_dp + u0 * t_val, 1.0_dp)
+      do iy = 1, h
+        y = (real(iy, dp) - 0.5_dp) / real(h, dp)
+        dy = y - 0.5_dp
+        do ix = 1, w
+          x = (real(ix, dp) - 0.5_dp) / real(w, dp)
+          dx = x - xc
+          if (dx >  0.5_dp) dx = dx - 1.0_dp
+          if (dx < -0.5_dp) dx = dx + 1.0_dp
+          pack%data(ix, iy, 1, it) = real(exp(-(dx * dx + dy * dy) / (0.10_dp**2)), sp)
+          pack%data(ix, iy, 2, it) = real(u0, sp)
+          pack%data(ix, iy, 3, it) = 0.0_sp
+        end do
+      end do
+    end do
+  end subroutine build_uniform_shift_pack
+
+  subroutine build_divfree_plus_grad_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
+    real(dp) :: x, y, us, vs, phi_val, gx, gy
+    integer :: ix, iy, it
+
+    call scene_init(pack, w, h, nsteps, 3, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'truth'
+    pack%scene_id = 'divfree_plus_grad'
+    pack%title = 'Manufactured solenoidal velocity plus scalar potential gradient'
+    pack%source_desc = 'Closed-form Helmholtz decomposition oracle (independent of solver)'
+    pack%field_names(1) = 'u';   pack%field_units(1) = 'm/s'
+    pack%field_names(2) = 'v';   pack%field_units(2) = 'm/s'
+    pack%field_names(3) = 'phi'; pack%field_units(3) = 'm2/s'
+    pack%dx_m = 1.0_dp / real(w, dp)
+    pack%dy_m = 1.0_dp / real(h, dp)
+    pack%dt_s = 0.05_dp
+
+    do it = 1, nsteps
+      do iy = 1, h
+        y = (real(iy, dp) - 0.5_dp) / real(h, dp)
+        do ix = 1, w
+          x = (real(ix, dp) - 0.5_dp) / real(w, dp)
+          us =  sin(PI_DP * x) * cos(PI_DP * y)
+          vs = -cos(PI_DP * x) * sin(PI_DP * y)
+          phi_val = 0.25_dp * cos(2.0_dp * PI_DP * x) * cos(PI_DP * y)
+          gx = -0.5_dp * PI_DP * sin(2.0_dp * PI_DP * x) * cos(PI_DP * y)
+          gy = -0.25_dp * PI_DP * cos(2.0_dp * PI_DP * x) * sin(PI_DP * y)
+          pack%data(ix, iy, 1, it) = real(us + gx, sp)
+          pack%data(ix, iy, 2, it) = real(vs + gy, sp)
+          pack%data(ix, iy, 3, it) = real(phi_val, sp)
+        end do
+      end do
+    end do
+  end subroutine build_divfree_plus_grad_pack
 
   subroutine build_taylor_green_pack(pack, w, h, nsteps, cst)
     type(scene_pack_t), intent(out) :: pack
@@ -82,6 +183,79 @@ contains
     end do
   end subroutine build_taylor_green_pack
 
+  subroutine build_solid_rotation_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    real(dp), parameter :: TWO_PI = 6.28318530717958647692_dp
+    real(dp) :: x, y, ang, xc, yc, dx, dy
+    integer :: ix, iy, it
+
+    call scene_init(pack, w, h, nsteps, 3, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'truth'
+    pack%scene_id = 'solid_rotation'
+    pack%title = 'Analytical rigid-body rotation of Gaussian scalar blob'
+    pack%source_desc = 'Closed-form Zalesak/solid-body rotation oracle (independent of solver)'
+    pack%field_names(1) = 'phi'; pack%field_units(1) = '1'
+    pack%field_names(2) = 'u';   pack%field_units(2) = 'm/s'
+    pack%field_names(3) = 'v';   pack%field_units(3) = 'm/s'
+    pack%dx_m = 1.0_dp / real(w, dp)
+    pack%dy_m = 1.0_dp / real(h, dp)
+    pack%dt_s = 0.05_dp
+
+    do it = 1, nsteps
+      ang = TWO_PI * real(it - 1, dp) / real(max(1, nsteps), dp)
+      xc = 0.5_dp + 0.22_dp * cos(ang)
+      yc = 0.5_dp + 0.22_dp * sin(ang)
+      do iy = 1, h
+        y = (real(iy, dp) - 0.5_dp) / real(h, dp)
+        dy = y - yc
+        do ix = 1, w
+          x = (real(ix, dp) - 0.5_dp) / real(w, dp)
+          dx = x - xc
+          pack%data(ix, iy, 1, it) = real(exp(-(dx * dx + dy * dy) / (0.09_dp**2)), sp)
+          pack%data(ix, iy, 2, it) = real(-TWO_PI * (y - 0.5_dp), sp)
+          pack%data(ix, iy, 3, it) = real( TWO_PI * (x - 0.5_dp), sp)
+        end do
+      end do
+    end do
+  end subroutine build_solid_rotation_pack
+
+  subroutine build_dry_conduction_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    real(dp) :: z
+    integer :: ix, iy, it
+
+    call scene_init(pack, w, h, nsteps, 3, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'truth'
+    pack%scene_id = 'dry_conduction'
+    pack%title = 'Analytical quiescent linear conduction profile T = 1 - z'
+    pack%source_desc = 'Closed-form Rayleigh-Benard conduction steady state (Nu = 1)'
+    pack%field_names(1) = 'temp'; pack%field_units(1) = '1'
+    pack%field_names(2) = 'u';    pack%field_units(2) = 'm/s'
+    pack%field_names(3) = 'v';    pack%field_units(3) = 'm/s'
+    pack%dx_m = 1.0_dp / real(w, dp)
+    pack%dy_m = 1.0_dp / real(h, dp)
+    pack%dt_s = 0.05_dp
+
+    do it = 1, nsteps
+      do iy = 1, h
+        z = (real(iy, dp) - 0.5_dp) / real(h, dp)
+        do ix = 1, w
+          pack%data(ix, iy, 1, it) = real(1.0_dp - z, sp)
+          pack%data(ix, iy, 2, it) = 0.0_sp
+          pack%data(ix, iy, 3, it) = 0.0_sp
+        end do
+      end do
+    end do
+  end subroutine build_dry_conduction_pack
+
   subroutine build_ridge_split_pack(pack, w, h, nsteps, cst)
     type(scene_pack_t), intent(out) :: pack
     integer, intent(in) :: w, h, nsteps
@@ -117,6 +291,54 @@ contains
       end do
     end do
   end subroutine build_ridge_split_pack
+
+  !> Controlled synthetic NoData / missing-frame fault-injection fixture (docs/scene-pack.md).
+  !> Valid SWRLPK01 pack containing echoes, genuine clear-air no-echo, NoData sector, and
+  !> an all-NoData gap frame (final frame when nt >= 2) to exercise honest gap rendering.
+  subroutine build_corrupt_missing_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    integer :: ix, iy, it
+    real(sp) :: x, y, r2
+
+    call scene_init(pack, w, h, nsteps, 2, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'showcase'
+    pack%scene_id = 'corrupt_missing_fixture'
+    pack%title = 'Synthetic NoData and missing-frame fault-injection fixture'
+    pack%source_desc = 'Synthetic schematic; no archived data (controlled NoData/gap test)'
+    pack%nodata_value = -9999.0_sp
+    pack%field_names(1) = 'reflectivity_dbz'; pack%field_units(1) = 'dBZ'
+    pack%field_names(2) = 'terrain_m';        pack%field_units(2) = 'm'
+
+    do it = 1, nsteps
+      if (nsteps >= 2 .and. it == nsteps) then
+        pack%data(:, :, 1, it) = pack%nodata_value
+        pack%data(:, :, 2, it) = 0.0_sp
+      else
+        do iy = 1, h
+          y = (real(iy, sp) - 0.5_sp) / real(h, sp)
+          do ix = 1, w
+            x = (real(ix, sp) - 0.5_sp) / real(w, sp)
+            pack%data(ix, iy, 2, it) = 1200.0_sp * exp(-((x - 0.30_sp) / 0.15_sp)**2)
+            if (x > 0.78_sp .and. y > 0.65_sp) then
+              ! Controlled NoData sector (no radar coverage).
+              pack%data(ix, iy, 1, it) = pack%nodata_value
+            else
+              r2 = ((x - 0.45_sp) / 0.14_sp)**2 + ((y - 0.50_sp) / 0.14_sp)**2
+              if (r2 < 1.2_sp) then
+                pack%data(ix, iy, 1, it) = 42.0_sp * exp(-r2)
+              else
+                pack%data(ix, iy, 1, it) = -32.0_sp
+              end if
+            end if
+          end do
+        end do
+      end if
+    end do
+  end subroutine build_corrupt_missing_pack
 
   !> Build synthetic Puget Sound Convergence Zone schematic showcase pack.
   !> Explicitly labeled synthetic schematic (no archived data); real archived

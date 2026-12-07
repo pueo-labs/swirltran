@@ -22,6 +22,7 @@ module swirltran_scene_display
   public :: scene_resolve_scale, scene_is_nodata, scene_frame_is_unavailable
   public :: scene_map_frame, scene_query_cell, scene_latlon_to_ij
   public :: scene_format_hud, scene_format_plain_line, scene_cell_status_name
+  public :: scene_sanitize_ascii, is_valid_sha256_hex
 
   integer, parameter :: PROV_FORMAT_VERSION = 1
   integer, parameter :: PROV_MAX_FRAMES     = 256
@@ -108,6 +109,40 @@ contains
       end if
     end do
   end function to_lower_ascii
+
+  !> Replace non-printable / control / ESC / C1 bytes with '?' to prevent terminal injection.
+  pure function scene_sanitize_ascii(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=len_trim(s)) :: out
+    integer :: i, n, ic
+
+    n = len_trim(s)
+    do i = 1, n
+      ic = iachar(s(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        out(i:i) = s(i:i)
+      else
+        out(i:i) = '?'
+      end if
+    end do
+  end function scene_sanitize_ascii
+
+  !> Verify a 64-character lowercase/uppercase hexadecimal SHA-256 digest string.
+  pure logical function is_valid_sha256_hex(s)
+    character(len=*), intent(in) :: s
+    integer :: i, n, ic
+
+    n = len_trim(s)
+    is_valid_sha256_hex = .false.
+    if (n /= 64) return
+    do i = 1, 64
+      ic = iachar(s(i:i))
+      if (.not. ((ic >= iachar('0') .and. ic <= iachar('9')) .or. &
+                 (ic >= iachar('a') .and. ic <= iachar('f')) .or. &
+                 (ic >= iachar('A') .and. ic <= iachar('F')))) return
+    end do
+    is_valid_sha256_hex = .true.
+  end function is_valid_sha256_hex
 
   !> Escape single quotes and strip control chars for safe Fortran namelist output.
   pure function nml_quote_str(s) result(out)
@@ -220,7 +255,11 @@ contains
       end if
     end if
     if (prov%has_bbox) then
-      if (prov%lon_max <= prov%lon_min .or. prov%lat_max <= prov%lat_min) then
+      if (.not. ieee_is_finite(prov%lon_min) .or. .not. ieee_is_finite(prov%lon_max) .or. &
+          .not. ieee_is_finite(prov%lat_min) .or. .not. ieee_is_finite(prov%lat_max) .or. &
+          prov%lon_max <= prov%lon_min .or. prov%lat_max <= prov%lat_min .or. &
+          prov%lon_min < -180.0_dp .or. prov%lon_max > 180.0_dp .or. &
+          prov%lat_min < -90.0_dp .or. prov%lat_max > 90.0_dp) then
         st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: invalid lon/lat bbox')
         return
       end if
@@ -356,7 +395,9 @@ contains
     if (has_bbox) then
       if (.not. ieee_is_finite(lon_min) .or. .not. ieee_is_finite(lon_max) .or. &
           .not. ieee_is_finite(lat_min) .or. .not. ieee_is_finite(lat_max) .or. &
-          lon_max <= lon_min .or. lat_max <= lat_min) then
+          lon_max <= lon_min .or. lat_max <= lat_min .or. &
+          lon_min < -180.0_dp .or. lon_max > 180.0_dp .or. &
+          lat_min < -90.0_dp .or. lat_max > 90.0_dp) then
         st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: invalid lon/lat bbox')
         return
       end if
@@ -367,9 +408,9 @@ contains
     end if
     if (scene_kind_requires_provenance(sc%scene_kind)) then
       if (len_trim(product_id) == 0 .or. len_trim(archive_object) == 0 .or. &
-          len_trim(archive_sha256) == 0 .or. n_times < sc%nt) then
+          (.not. is_valid_sha256_hex(archive_sha256)) .or. n_times < sc%nt) then
         st = status_fail(STAT_FORMAT_ERROR, &
-             'scene_read_provenance: archive/model pack missing product_id, object, sha256, or frame_times')
+             'scene_read_provenance: archive/model pack missing product_id, object, 64-hex sha256, or frame_times')
         return
       end if
     end if
@@ -586,6 +627,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'scene_latlon_to_ij: pack has no provenance lon/lat bbox')
       return
     end if
+    if (.not. ieee_is_finite(lat) .or. .not. ieee_is_finite(lon)) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_latlon_to_ij: non-finite lat/lon coordinates')
+      return
+    end if
     if (lon < prov%lon_min .or. lon > prov%lon_max .or. &
         lat < prov%lat_min .or. lat > prov%lat_max) then
       st = status_fail(STAT_INVALID_ARG, 'scene_latlon_to_ij: coordinates outside pack bounding box')
@@ -672,27 +717,32 @@ contains
 
     scl = scene_resolve_scale(sc, prov, field_idx)
     if (prov%loaded .and. len_trim(prov%product_id) > 0) then
-      src_tag = trim(prov%product_id)
+      src_tag = scene_sanitize_ascii(prov%product_id)
     else
-      src_tag = trim(sc%scene_id)
+      src_tag = scene_sanitize_ascii(sc%scene_id)
     end if
-    write(smin, '(f8.1)') scl%vmin
-    write(smax, '(f8.1)') scl%vmax
-    scale_str = trim(adjustl(smin)) // '..' // trim(adjustl(smax)) // ' ' // trim(scl%units)
+    write(smin, '(es10.2)') scl%vmin
+    write(smax, '(es10.2)') scl%vmax
+    if (abs(scl%vmin) < 1000.0_sp .and. abs(scl%vmax) < 1000.0_sp) then
+      write(smin, '(f8.1)') scl%vmin
+      write(smax, '(f8.1)') scl%vmax
+    end if
+    scale_str = trim(adjustl(smin)) // '..' // trim(adjustl(smax)) // ' ' // &
+         scene_sanitize_ascii(scl%units)
     if (stats%is_gap) then
-      write(line, '(a,a,a,a,a,a,a,i0,a,i0,a)') &
+      write(line, '(a,a,a,a,a,a,a,i0,a,i0)') &
            ' [', scene_kind_badge(sc%scene_kind), '] ', trim(src_tag), &
-           ' UTC=', trim(stats%valid_utc), ' [DATA GAP] /=NO-COV ', &
-           frame_idx, '/', sc%nt, ''
+           ' UTC=', scene_sanitize_ascii(stats%valid_utc), ' [DATA GAP] /=NO-COV ', &
+           frame_idx, '/', sc%nt
     else
       write(line, '(a,a,a,a,a,a,a,a,a,i0,a,i0)') &
            ' [', scene_kind_badge(sc%scene_kind), '] ', trim(src_tag), &
-           ' UTC=', trim(stats%valid_utc), ' scale=', trim(adjustl(scale_str)), &
+           ' UTC=', scene_sanitize_ascii(stats%valid_utc), ' scale=', trim(adjustl(scale_str)), &
            ' /=NO-COV ', frame_idx, '/', sc%nt
     end if
   end function scene_format_hud
 
-  !> Build equivalent plain/headless diagnostic readout line.
+  !> Build equivalent sanitized plain/headless diagnostic readout line (zero ESC bytes).
   pure function scene_format_plain_line(sc, prov, frame_idx, field_idx, stats) result(line)
     type(scene_pack_t), intent(in) :: sc
     type(scene_prov_t), intent(in) :: prov
@@ -701,25 +751,37 @@ contains
     character(len=320) :: line
     type(scene_scale_t) :: scl
     character(len=64) :: src_tag
+    character(len=16) :: smin, smax, vmin_s, vmax_s
 
     scl = scene_resolve_scale(sc, prov, field_idx)
     if (prov%loaded .and. len_trim(prov%product_id) > 0) then
-      src_tag = trim(prov%product_id)
+      src_tag = scene_sanitize_ascii(prov%product_id)
     else
-      src_tag = trim(sc%scene_id)
+      src_tag = scene_sanitize_ascii(sc%scene_id)
     end if
     if (stats%is_gap) then
       write(line, '(a,a,a,i0,a,i0,a,a,a,a,a,i0,a)') &
            '[', scene_kind_badge(sc%scene_kind), '] frame=', frame_idx, '/', sc%nt, &
-           ' source=', trim(src_tag), ' valid_utc=', trim(stats%valid_utc), &
+           ' source=', trim(src_tag), ' valid_utc=', scene_sanitize_ascii(stats%valid_utc), &
            ' DATA_GAP no_coverage=', stats%n_nodata, ' (legend: / = no coverage)'
     else
-      write(line, '(a,a,a,i0,a,i0,a,a,a,a,a,f6.1,a,f6.1,a,a,a,i0,a,i0,a,i0,a,f6.1,a,f6.1)') &
+      if (abs(scl%vmin) < 1000.0_sp .and. abs(scl%vmax) < 1000.0_sp) then
+        write(smin, '(f8.1)') scl%vmin; write(smax, '(f8.1)') scl%vmax
+      else
+        write(smin, '(es10.2)') scl%vmin; write(smax, '(es10.2)') scl%vmax
+      end if
+      if (abs(stats%valid_min) < 10000.0_sp .and. abs(stats%valid_max) < 10000.0_sp) then
+        write(vmin_s, '(f9.2)') stats%valid_min; write(vmax_s, '(f9.2)') stats%valid_max
+      else
+        write(vmin_s, '(es11.3)') stats%valid_min; write(vmax_s, '(es11.3)') stats%valid_max
+      end if
+      write(line, '(a,a,a,i0,a,i0,a,a,a,a,a,a,a,a,a,a,a,i0,a,i0,a,i0,a,a,a,a)') &
            '[', scene_kind_badge(sc%scene_kind), '] frame=', frame_idx, '/', sc%nt, &
-           ' source=', trim(src_tag), ' valid_utc=', trim(stats%valid_utc), &
-           ' scale=', scl%vmin, '..', scl%vmax, ' ', trim(scl%units), &
+           ' source=', trim(src_tag), ' valid_utc=', scene_sanitize_ascii(stats%valid_utc), &
+           ' scale=', trim(adjustl(smin)), '..', trim(adjustl(smax)), ' ', &
+           scene_sanitize_ascii(scl%units), &
            ' echo=', stats%n_echo, ' no_echo=', stats%n_no_echo, &
-           ' no_cov=', stats%n_nodata, ' valid_range=', stats%valid_min, '..', stats%valid_max
+           ' no_cov=', stats%n_nodata, ' valid_range=', trim(adjustl(vmin_s)), '..', trim(adjustl(vmax_s))
     end if
   end function scene_format_plain_line
 

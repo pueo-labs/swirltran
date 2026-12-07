@@ -65,6 +65,7 @@ jobs:
         run: |
           fpm run
           fpm run -- --version
+          fpm run -- --sha256 fpm.toml
           fpm run -- --palette-test
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60

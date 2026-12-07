@@ -25,6 +25,7 @@ program check_convection
   call test_conduction_equilibrium()
   call test_discrete_onset_oracle()
   call test_shraiman_siggia_budgets()
+  call test_shear_dissipation_oracle()
   call test_thermal_preset_determinism()
 
   if (failures > 0) then
@@ -175,6 +176,32 @@ contains
          'Nusselt budget spread shrinks under grid refinement')
     call expect(d_fine%div_sf <= 1.0e-5_dp, 'nonlinear convection div_sf <= 1e-5')
   end subroutine test_shraiman_siggia_budgets
+
+  !> Wave 12 exact analytical shear viscous dissipation oracle:
+  !> linear Couette profile u(z) = z, v = 0 -> du/dz = 1 -> eps_u = nu * 1.0.
+  subroutine test_shear_dissipation_oracle()
+    type(convect_sim_t) :: sim
+    type(convect_diag_t) :: d
+    type(status_t) :: st
+    integer :: i, j, nx, ny
+    real(sp) :: z_c, expected_eps
+
+    nx = 16; ny = 16
+    call convect_init(sim, nx, ny, 4000.0_dp, 0.7_dp, 0.01_sp, ADV_MACCORMACK, st)
+    call expect(status_is_ok(st), 'init shear dissipation oracle')
+    sim%grid%v = 0.0_sp
+    do j = 1, ny
+      z_c = (real(j, sp) - 0.5_sp) / real(ny, sp)
+      do i = 0, nx
+        sim%grid%u(i, j) = z_c
+      end do
+    end do
+    d = convect_diagnostics(sim)
+    expected_eps = sim%nu
+    call expect(abs(d%eps_u - real(expected_eps, dp)) / max(1.0e-12_dp, real(expected_eps, dp)) < 1.0e-5_dp, &
+         'linear shear u=z matches exact viscous dissipation eps_u = nu (regression for 4x bug)')
+    call convect_destroy(sim)
+  end subroutine test_shear_dissipation_oracle
 
   subroutine test_thermal_preset_determinism()
     type(convect_sim_t) :: s1, s2
