@@ -854,14 +854,23 @@ contains
     integer, intent(in) :: n
     type(bench_row_t), intent(in) :: rows(n)
     type(status_t), intent(out) :: st
-    integer :: u, ios, k
+    integer :: u, ios, cios, k, plen, ci, ic
     character(len=8) :: ck_hex
 
     st = status_ok()
-    if (len_trim(path) == 0 .or. index(path, '..') > 0) then
+    plen = len_trim(path)
+    if (plen == 0 .or. plen > 240 .or. index(path(1:plen), '..') > 0 .or. &
+        index(path(1:plen), '\') > 0) then
       st = status_fail(STAT_INVALID_ARG, 'write_bench_jsonl: invalid output path')
       return
     end if
+    do ci = 1, plen
+      ic = iachar(path(ci:ci))
+      if (ic < 32 .or. ic == 127) then
+        st = status_fail(STAT_INVALID_ARG, 'write_bench_jsonl: control char in output path')
+        return
+      end if
+    end do
     open(newunit=u, file=trim(path), status='replace', action='write', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'write_bench_jsonl: cannot open ' // trim(path))
@@ -869,8 +878,8 @@ contains
     end if
     do k = 1, n
       write(ck_hex, '(z8.8)') rows(k)%checksum
-      write(u, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,f10.3,a,f10.3,a,f10.3,' // &
-           'a,f10.3,a,f10.3,a,f10.3,a,f8.4,a,es11.3,a,es11.3,a,a,a,a,a,a,a,a,a)', iostat=ios) &
+      write(u, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,es14.6,a,es14.6,a,es14.6,' // &
+           'a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es11.3,a,es11.3,a,a,a,a,a,a,a,a,a)', iostat=ios) &
            '{"variant":"', trim(rows(k)%variant), &
            '","solver":"', trim(rows(k)%solver), &
            '","prec_bits":', rows(k)%prec_bits, &
@@ -892,8 +901,8 @@ contains
            '","options":"', json_escape(compiler_options()), '"}'
       if (ios /= 0) exit
     end do
-    close(u, iostat=ios)
-    if (ios /= 0) st = status_fail(STAT_IO_ERROR, 'write_bench_jsonl: write error')
+    close(u, iostat=cios)
+    if (ios /= 0 .or. cios /= 0) st = status_fail(STAT_IO_ERROR, 'write_bench_jsonl: write error')
   end subroutine write_bench_jsonl
 
   pure function json_escape(s) result(out)

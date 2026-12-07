@@ -8,6 +8,7 @@
 !>
 !> Exact adjoint pair: <G p, w>_f = -<p, D w>_c. See docs/math/operators.md.
 module swirltran_grid
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp
@@ -63,6 +64,10 @@ contains
     st = status_ok()
     if (nx < 4 .or. ny < 4 .or. nx > MAX_GRID_DIM .or. ny > MAX_GRID_DIM) then
       st = status_fail(STAT_INVALID_ARG, 'grid_init: nx, ny must be in 4..2048')
+      return
+    end if
+    if (.not. ieee_is_finite(h)) then
+      st = status_fail(STAT_INVALID_ARG, 'grid_init: cell width h must be finite')
       return
     end if
     if (h <= 0.0_sp) then

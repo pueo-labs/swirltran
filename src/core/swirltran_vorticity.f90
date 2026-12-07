@@ -345,15 +345,20 @@ contains
     type(vort_sim_t), intent(inout) :: sim
     real(dp), intent(in) :: amp, r0
     integer :: i, j
-    real(dp) :: xc, yc, dx, dy, r2, zmean
+    real(dp) :: xc, yc, dx, dy, r2, r_eff, zmean
 
+    r_eff = max(sim%h, abs(r0))
     xc = 0.5_dp * sim%lx
     yc = 0.5_dp * sim%ly
     do j = 1, sim%ny
       dy = (real(j - 1, dp) * sim%h) - yc
+      if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+      if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
       do i = 1, sim%nx
         dx = (real(i - 1, dp) * sim%h) - xc
-        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
+        if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
+        r2 = (dx * dx + dy * dy) / (r_eff * r_eff)
         sim%zeta(i, j) = amp * exp(-r2)
       end do
     end do
@@ -404,29 +409,32 @@ contains
     enst = 0.5_dp * pairwise_sum2d_dp(sim%zeta * sim%zeta) * h2
   end subroutine vort_invariants
 
-  !> Compute positive-vorticity weighted centroid (xc, yc) for beta-drift tracking.
+  !> Compute positive-vorticity circular-mean centroid (xc, yc) in O(nx*ny).
   pure subroutine vort_centroid(sim, xc, yc)
     type(vort_sim_t), intent(in) :: sim
     real(dp), intent(out) :: xc, yc
     integer :: i, j
-    real(dp) :: w, sw, sx, sy, x, y
+    real(dp) :: z_thresh, w, sw, cx, sx, cy, sy, tx, ty
 
-    sw = 0.0_dp; sx = 0.0_dp; sy = 0.0_dp
+    z_thresh = 0.2_dp * maxval(sim%zeta)
+    sw = 0.0_dp; cx = 0.0_dp; sx = 0.0_dp; cy = 0.0_dp; sy = 0.0_dp
     do j = 1, sim%ny
-      y = real(j - 1, dp) * sim%h
+      ty = 2.0_dp * PI_DP * real(j - 1, dp) / real(sim%ny, dp)
       do i = 1, sim%nx
-        x = real(i - 1, dp) * sim%h
-        if (sim%zeta(i, j) > 0.2_dp * maxval(sim%zeta)) then
+        if (sim%zeta(i, j) > z_thresh) then
+          tx = 2.0_dp * PI_DP * real(i - 1, dp) / real(sim%nx, dp)
           w = sim%zeta(i, j)**2
           sw = sw + w
-          sx = sx + w * x
-          sy = sy + w * y
+          cx = cx + w * cos(tx)
+          sx = sx + w * sin(tx)
+          cy = cy + w * cos(ty)
+          sy = sy + w * sin(ty)
         end if
       end do
     end do
     if (sw > 0.0_dp) then
-      xc = sx / sw
-      yc = sy / sw
+      xc = modulo(atan2(sx, cx), 2.0_dp * PI_DP) * sim%lx / (2.0_dp * PI_DP)
+      yc = modulo(atan2(sy, cy), 2.0_dp * PI_DP) * sim%ly / (2.0_dp * PI_DP)
     else
       xc = 0.5_dp * sim%lx
       yc = 0.5_dp * sim%ly

@@ -98,12 +98,13 @@ contains
     logical, intent(out) :: violated
     integer :: fu, lios, lineno
     character(len=512) :: line
-    logical :: is_extras, is_core, is_src_non_tty
+    logical :: is_extras, is_core, is_term, is_src_non_tty
 
     violated = .false.
     is_extras = (index(path, 'src/extras/swirltran_extras') > 0) .or. &
                 (index(path, 'src\extras\swirltran_extras') > 0)
     is_core = (index(path, 'src/core/') > 0) .or. (index(path, 'src\core\') > 0)
+    is_term = (index(path, 'src/term/') > 0) .or. (index(path, 'src\term\') > 0)
     is_src_non_tty = ((index(path, 'src/') == 1) .or. (index(path, 'src\') == 1)) .and. &
                      (index(path, 'swirltran_tty') == 0)
 
@@ -125,6 +126,12 @@ contains
       if (is_core) then
         if (core_seam_violates(line)) then
           write(*, '(a,a,a,i0,a,a)') 'CORE SEAM VIOLATION in ', path, ':', lineno, ' -> ', trim(line)
+          violated = .true.
+        end if
+      end if
+      if (is_term) then
+        if (term_stop_violates(line)) then
+          write(*, '(a,a,a,i0,a,a)') 'TERM STOP VIOLATION in ', path, ':', lineno, ' -> ', trim(line)
           violated = .true.
         end if
       end if
@@ -178,10 +185,26 @@ contains
         index(c, 'swirltran_plain') > 0 .or. index(c, 'swirltran_tty') > 0 .or. &
         index(c, 'swirltran_extras') > 0) bad = .true.
     if (index(c, 'execute_command_line') > 0) bad = .true.
+    if (index(c, 'get_environment_variable') > 0) bad = .true.
+    if (index(c, 'achar(27)') > 0) bad = .true.
     if (index(c, 'error stop') > 0) bad = .true.
     if (len_trim(trimmed) == 4 .and. trimmed(1:4) == 'stop') bad = .true.
     if (len_trim(trimmed) >= 5 .and. trimmed(1:5) == 'stop ') bad = .true.
   end function core_seam_violates
+
+  !> Library modules in src/term/ must return status_t rather than calling stop.
+  pure function term_stop_violates(line) result(bad)
+    character(len=*), intent(in) :: line
+    logical :: bad
+    character(len=len(line)) :: c, trimmed
+
+    c = code_only_lower(line)
+    trimmed = adjustl(c)
+    bad = .false.
+    if (index(c, 'error stop') > 0) bad = .true.
+    if (len_trim(trimmed) == 4 .and. trimmed(1:4) == 'stop') bad = .true.
+    if (len_trim(trimmed) >= 5 .and. trimmed(1:5) == 'stop ') bad = .true.
+  end function term_stop_violates
 
   !> Only src/term/swirltran_tty.f90 inside src/ may call execute_command_line.
   pure function non_tty_exec_violates(line) result(bad)
@@ -219,7 +242,7 @@ contains
     f1 = 'iso_c' // '_binding'
     f2 = 'bind' // '(c'
     f3 = '!$' // 'omp'
-    f4 = 'omp' // '_lib'
+    f4 = 'omp' // '_'
     f5 = '-f' // 'openmp'
     f6 = '-fexternal' // '-blas'
     f7 = 'cutensor' // 'ex'

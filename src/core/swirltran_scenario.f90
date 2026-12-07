@@ -6,6 +6,7 @@
 !> - Recorded input logs use plain-text `SWIRLTRAN_INPUT_V1` header followed by
 !>   `frame key_code` records so interactive sessions reproduce bit-for-bit.
 module swirltran_scenario
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
@@ -136,7 +137,14 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: fps/frames out of range')
       return
     end if
-    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. abs(beta) > 1.0e4_dp) then
+    if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. &
+        .not. ieee_is_finite(re) .or. .not. ieee_is_finite(beta) .or. &
+        .not. ieee_is_finite(afterglow_ms)) then
+      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: non-finite physics parameter')
+      return
+    end if
+    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. &
+        abs(beta) > 1.0e4_dp .or. afterglow_ms < 0.0_sp) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range')
       return
     end if
@@ -205,9 +213,10 @@ contains
     character(len=*), intent(in) :: path
     type(input_log_t), intent(out) :: log
     type(status_t), intent(out) :: st
-    integer :: u, ios, fr, kc
+    integer, parameter :: MAX_LOG_LINES = 100000
+    integer :: u, ios, fr, kc, nlines
     character(len=128) :: line
-    logical :: ok, saw_hdr
+    logical :: ok, saw_hdr, ok_pair
 
     st = status_ok()
     call input_log_clear(log)
@@ -222,9 +231,16 @@ contains
     end if
 
     saw_hdr = .false.
+    nlines = 0
     do
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) exit
+      nlines = nlines + 1
+      if (nlines > MAX_LOG_LINES) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'input_log_read: file exceeds maximum line cap')
+        return
+      end if
       line = adjustl(line)
       if (len_trim(line) == 0) cycle
       if (line(1:1) == '#' .or. line(1:1) == '!') cycle
@@ -237,8 +253,8 @@ contains
         saw_hdr = .true.
         cycle
       end if
-      read(line, *, iostat=ios) fr, kc
-      if (ios /= 0) then
+      call parse_two_nonneg_ints(trim(line), fr, kc, ok_pair)
+      if (.not. ok_pair) then
         close(u)
         st = status_fail(STAT_FORMAT_ERROR, 'input_log_read: malformed event line')
         return
@@ -256,6 +272,52 @@ contains
     end if
     log%cursor = 1
   end subroutine input_log_read
+
+  !> Strict parser for two whitespace-separated non-negative integers (rejects '/').
+  pure subroutine parse_two_nonneg_ints(s, a, b, ok)
+    character(len=*), intent(in) :: s
+    integer, intent(out) :: a, b
+    logical, intent(out) :: ok
+    integer :: i, n, d, nd1, nd2
+
+    a = 0; b = 0; ok = .false.
+    n = len_trim(s)
+    i = 1
+    do
+      if (i > n) exit
+      if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) exit
+      i = i + 1
+    end do
+    nd1 = 0
+    do
+      if (i > n) exit
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) exit
+      nd1 = nd1 + 1
+      if (nd1 > 9) return
+      a = a * 10 + d
+      i = i + 1
+    end do
+    if (nd1 == 0 .or. i > n) return
+    if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) return
+    do
+      if (i > n) exit
+      if (s(i:i) /= ' ' .and. iachar(s(i:i)) /= 9) exit
+      i = i + 1
+    end do
+    nd2 = 0
+    do
+      if (i > n) exit
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) exit
+      nd2 = nd2 + 1
+      if (nd2 > 9) return
+      b = b * 10 + d
+      i = i + 1
+    end do
+    if (nd2 == 0 .or. i <= n) return
+    ok = .true.
+  end subroutine parse_two_nonneg_ints
 
   !> Pop the next recorded event scheduled at or before `frame`.
   pure subroutine input_log_poll_frame(log, frame, key_code, found)

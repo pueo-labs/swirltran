@@ -70,6 +70,7 @@ contains
     n = len_trim(s)
     ok = .false.
     if (n < 5 .or. n > 500) return
+    if (s(1:1) == '-') return
     if (index(s(1:n), ':') == 0) return
 
     do i = 1, n
@@ -84,26 +85,51 @@ contains
     ok = .true.
   end function is_valid_stty_g
 
+  !> Strict positive ASCII integer parser (rejects list-directed '/' bypass).
+  pure subroutine parse_pos_int(s, val, ok)
+    character(len=*), intent(in) :: s
+    integer, intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: i, i1, i2, d
+
+    val = 0; ok = .false.
+    i1 = 1
+    do
+      if (i1 > len(s)) exit
+      if (s(i1:i1) /= ' ') exit
+      i1 = i1 + 1
+    end do
+    i2 = len_trim(s)
+    if (i1 > i2 .or. i2 - i1 + 1 > 9) return
+    do i = i1, i2
+      d = iachar(s(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) return
+      val = val * 10 + d
+    end do
+    ok = (val > 0)
+  end subroutine parse_pos_int
+
   !> Read terminal columns and lines from COLUMNS / LINES environment variables.
   subroutine tty_query_env_size(cols, rows, found)
     integer, intent(out) :: cols, rows
     logical, intent(out) :: found
     character(len=32) :: sval
-    integer :: n, stat, ios, c, r
+    integer :: n, stat, c, r
+    logical :: ok_c, ok_r
 
     cols = 0
     rows = 0
     found = .false.
 
     call get_environment_variable('COLUMNS', sval, length=n, status=stat)
-    if (stat /= 0 .or. n <= 0) return
-    read(sval(1:min(n, len(sval))), *, iostat=ios) c
-    if (ios /= 0 .or. c <= 0 .or. c > 2048) return
+    if (stat /= 0 .or. n <= 0 .or. n > len(sval)) return
+    call parse_pos_int(sval(1:n), c, ok_c)
+    if (.not. ok_c .or. c > 2048) return
 
     call get_environment_variable('LINES', sval, length=n, status=stat)
-    if (stat /= 0 .or. n <= 0) return
-    read(sval(1:min(n, len(sval))), *, iostat=ios) r
-    if (ios /= 0 .or. r <= 0 .or. r > 2048) return
+    if (stat /= 0 .or. n <= 0 .or. n > len(sval)) return
+    call parse_pos_int(sval(1:n), r, ok_r)
+    if (.not. ok_r .or. r > 2048) return
 
     cols = c
     rows = r
@@ -134,11 +160,13 @@ contains
   subroutine tty_enter_raw(tty, st)
     type(tty_state_t), intent(inout) :: tty
     type(status_t), intent(out) :: st
-    character(len=256) :: tmpdir, save_path, cmd
+    character(len=256) :: tmpdir, save_path
+    character(len=512) :: cmd
     character(len=32) :: rand_tag
     integer :: n, env_st, ex_st, cmd_st, u, ios
     integer(i64) :: clk, r1, r2
     type(rng_t) :: g
+    logical :: fexist
 
     st = status_ok()
     call get_environment_variable('TMPDIR', tmpdir, length=n, status=env_st)
@@ -160,6 +188,11 @@ contains
          trim(save_path) // "' 2>/dev/null"
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) then
+      inquire(file=trim(save_path), exist=fexist)
+      if (fexist) then
+        open(newunit=u, file=trim(save_path), status='old', iostat=ios)
+        if (ios == 0) close(u, status='delete', iostat=ios)
+      end if
       st = status_fail(STAT_IO_ERROR, 'No POSIX tty available for stty -g')
       return
     end if
