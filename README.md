@@ -11,6 +11,14 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 
 **Status: early idea.** Today the repo builds, tests, and prints a phosphor-colored test pattern. There is no solver yet. [ROADMAP.md](ROADMAP.md) says what comes next and how we will know each step is done.
 
+## Why Fortran
+
+In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. Most listeners did not believe it. The compiler took more than two years to finish, and its authors were astonished at what it did to their loops.
+
+That is the spirit this project borrows. The solver should read like the equations it solves, one short named routine per step. The compiler gets to be clever so the source does not have to be. A run should end the way a good run did in 1957, with a plain printed result you can check. The whole program should stay small, standard and free of dependencies, so that it still builds in twenty years.
+
+The history, with sources and its limits, is in [docs/heritage.md](docs/heritage.md).
+
 ## Pitch
 
 Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (whole-array statements, `do concurrent`, coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU?
@@ -69,6 +77,7 @@ Interactive features need a POSIX terminal. For colors, use a terminal that sets
 
 - [ROADMAP.md](ROADMAP.md): waves of work, each with an exit criterion.
 - [docs/research.md](docs/research.md): prior art, solver choice, toolchain notes, citations.
+- [docs/heritage.md](docs/heritage.md): the Fortran history this project borrows from, with sources, and what each part means for the code.
 
 ## License
 

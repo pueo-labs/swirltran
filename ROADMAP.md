@@ -35,8 +35,9 @@ Issue: #7.
 - 2D incompressible smoke on a staggered (MAC) grid: semi-Lagrangian advection with a midpoint backtrace, a limited MacCormack correction, and an exact pressure projection. Vorticity confinement as a switchable extra for smoke.
 - Fixed-time-step main loop with double buffering, rendered through the wave 1 renderer.
 - Headless tests: divergence after projection, Taylor-Green decay (which measures the numerical diffusion of each advection scheme), solid-body rotation of a scalar blob, and run-to-run determinism.
+- A plain-text run summary at the end of every headless run: scenario, grid, steps, compiler version and rounding-relevant flags, divergence, mass drift, checksum, timing and a pass or fail line (format sketched in [docs/heritage.md](docs/heritage.md)).
 
-**Exit:** a seeded run is reproducible bit for bit on one compiler and flags; divergence after projection is below a stated tolerance (*target* 1e-5 in single precision); the Taylor-Green table is published for each advection scheme; dye mass is conserved within a stated tolerance in a closed box; the smoke runs at 30 frames per second on a 160x96 grid on a recent laptop CPU.
+**Exit:** a seeded run is reproducible bit for bit on one compiler and flags, with the flags that affect rounding recorded in the run summary; divergence after projection is below a stated tolerance (*target* 1e-5 in single precision); the Taylor-Green table is published for each advection scheme; dye mass is conserved within a stated tolerance in a closed box; the smoke runs at 30 frames per second on a 160x96 grid on a recent laptop CPU.
 
 ## Wave 3: benchmark harness
 
@@ -48,6 +49,7 @@ Issue: #8.
 - Warm-up runs, repeated timed runs, median and a percentile interval, `system_clock` with 64-bit counts.
 - Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count) and a final-state checksum compared against a reference run. A mismatch invalidates the timing.
 - Raw results written as JSON lines.
+- A rule for hand-tuned variants: one with manual blocking or unrolling is kept only if it beats the plain whole-array version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported.
 - A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options. A compile-only flag used solely to parallelize `do concurrent`, with no OpenMP in the source, is allowed under the language rule (for example flang's `-fopenmp` together with `-fdo-concurrent-to-openmp`). Those rows belong in the published tables. The default build does not use the flag.
 
 **Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row.
@@ -77,7 +79,7 @@ Issue: #8.
 
 - Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave.
 - Interactive controls: pause, step, change theme, add heat or smoke. Input path as decided in wave 1.
-- Scenario files read with standard namelist input, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
+- Scenario files read with standard namelist input, plain text with comment lines and a format version so old files keep working or fail clearly, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
 - Distribution decision (packaging, registry listing), a recorded demo, and the benchmark table in the README.
 
 **Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; the README shows a demo and the benchmark table.
