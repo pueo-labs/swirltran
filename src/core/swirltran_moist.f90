@@ -100,19 +100,22 @@ contains
     qs = EPS_MOIST * es / max(100.0_dp, p_pa - es)
   end function qsat_dp
 
-  !> 4-step branch-free Newton saturation adjustment in real64.
+  !> 4-step branch-free exact Newton saturation adjustment in real64.
   !> Conserves q_t = q_v + q_c and theta_l = theta - (L_v / (c_p * Pi)) * q_c.
   pure subroutine saturation_adjust_dp(tk, p_pa, qv, qc, th)
     real(dp), intent(inout) :: tk, qv, qc, th
     real(dp), intent(in) :: p_pa
-    real(dp) :: pi_ex, qs, dqs, dl, tc
+    real(dp) :: pi_ex, es, qs, dqs, dl, tc
     integer :: k
 
     pi_ex = (p_pa / P0_REF)**KAPPA_DRY
     do k = 1, 4
       tc = max(-80.0_dp, min(80.0_dp, tk - 273.15_dp))
-      qs = qsat_dp(tk, p_pa)
-      dqs = qs * 17.67_dp * 243.5_dp / ((tc + 243.5_dp)**2)
+      es = bolton_esat_dp(tk)
+      qs = EPS_MOIST * es / max(100.0_dp, p_pa - es)
+      ! Exact d(r_s)/dT = r_s * (p / (p - e_s)) * (17.67 * 243.5 / (Tc + 243.5)^2).
+      dqs = qs * (p_pa / max(100.0_dp, p_pa - es)) * &
+            17.67_dp * 243.5_dp / ((tc + 243.5_dp)**2)
       dl = (qv - qs) / (1.0_dp + (LV_COND / CP_DRY) * dqs)
       dl = max(dl, -qc)
       qv = qv - dl
@@ -292,11 +295,13 @@ contains
         end do
       end do
       if (sim%diurnal_on .and. phase_gain < 0.0_sp) then
-        ! Mild upper-level dry entrainment / radiative relaxation during evening dissipation.
+        ! Evening dry-air entrainment and subsidence mixing dissolves clouds once
+        ! daytime solar heating ends.
         do concurrent (j = 1:ny, i = 1:nx)
-          sim%theta(i, j) = sim%theta(i, j) + dt * 0.0025_sp * phase_gain * &
+          sim%theta(i, j) = sim%theta(i, j) + dt * 0.004_sp * phase_gain * &
                (sim%theta(i, j) - sim%theta_bg(j))
-          sim%qv(i, j) = max(0.0_sp, sim%qv(i, j) * (1.0_sp + dt * 0.0008_sp * phase_gain))
+          sim%qv(i, j) = max(0.0_sp, sim%qv(i, j) * (1.0_sp + dt * 0.0055_sp * phase_gain))
+          sim%qc(i, j) = max(0.0_sp, sim%qc(i, j) * (1.0_sp + dt * 0.0065_sp * phase_gain))
         end do
       end if
     end if
