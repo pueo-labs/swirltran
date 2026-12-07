@@ -55,7 +55,7 @@ jobs:
           fpm build --profile strict
           fpm test --profile strict
 
-      - name: fpm test (debug traps: bounds, overflow, FPE, sNaN)
+      - name: "fpm test (debug traps - bounds, overflow, FPE, sNaN)"
         run: fpm test --profile debug
 
       - name: fpm build (opt-in extras feature check)
