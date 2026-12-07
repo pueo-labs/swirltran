@@ -70,6 +70,13 @@ jobs:
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
           fpm run --profile release -- --demo clouds --headless --size 160x96 --frames 60
           fpm run --profile release -- --demo lbm --headless --size 160x96 --frames 40
+          fpm run --profile release -- --preset karman --headless --size 96x48 --frames 40
+          fpm run --profile release -- --preset cyclone --headless --size 96x64 --frames 40
+          fpm run --profile release -- --scenario scenarios/karman.nml --headless --size 64x32 --frames 15
+          mkdir -p /tmp/pscz_pack
+          fpm run --profile release -- --gen-scene puget_sound_pscz --out /tmp/pscz_pack --size 80x48 --frames 8
+          fpm run --profile release -- --replay /tmp/pscz_pack --headless
+          rm -rf /tmp/pscz_pack
           NO_COLOR=1 fpm run -- --demo noise --fps 60 --frames 5 --plain --stats
           COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
           tail -n 12 /tmp/noise_out.txt
@@ -86,6 +93,8 @@ jobs:
               ('docs/media/swirltran-green.png', 500, 308),
               ('docs/media/swirltran-thermal.png', 500, 308),
               ('docs/media/swirltran-clouds.png', 500, 308),
+              ('docs/media/swirltran-karman.png', 500, 260),
+              ('docs/media/swirltran-cyclone.png', 500, 308),
               ('docs/media/swirltran-palettes.png', 540, 270),
           ]:
               data = open(path, 'rb').read()

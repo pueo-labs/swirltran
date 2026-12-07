@@ -10,7 +10,8 @@ module swirltran_scene_gen
   implicit none
   private
 
-  public :: generate_scene_pack, build_taylor_green_pack, build_ridge_split_pack
+  public :: generate_scene_pack, build_taylor_green_pack, build_ridge_split_pack, &
+       build_puget_sound_pscz_pack
 
 contains
 
@@ -28,9 +29,12 @@ contains
       call build_taylor_green_pack(sc, nx, ny, nt, st)
     case ('ridge_split')
       call build_ridge_split_pack(sc, nx, ny, nt, st)
+    case ('puget_sound_pscz')
+      call build_puget_sound_pscz_pack(sc, nx, ny, nt, st)
     case default
       st = status_fail(STAT_INVALID_ARG, &
-           'Unknown scene case: ' // trim(case_name) // ' (valid: taylor_green, ridge_split)')
+           'Unknown scene case: ' // trim(case_name) // &
+           ' (valid: taylor_green, ridge_split, puget_sound_pscz)')
       return
     end select
     if (.not. status_is_ok(st)) return
@@ -113,5 +117,59 @@ contains
       end do
     end do
   end subroutine build_ridge_split_pack
+
+  !> Build offline Puget Sound Convergence Zone (Seattle / I-90) showcase pack.
+  !> Strictly labeled scene_kind='archive_demo' (schematic offline replay; real
+  !> historical HRRR/MRMS conversion recipe documented in docs/puget-sound-recipe.md).
+  subroutine build_puget_sound_pscz_pack(pack, w, h, nsteps, cst)
+    type(scene_pack_t), intent(out) :: pack
+    integer, intent(in) :: w, h, nsteps
+    type(status_t), intent(out) :: cst
+    real(sp) :: x, y, t_val, oly, casc, y_band, u_w, v_w, conv, band
+    integer :: ix, iy, it
+
+    call scene_init(pack, w, h, nsteps, 4, cst)
+    if (.not. status_is_ok(cst)) return
+
+    pack%scene_kind = 'archive_demo'
+    pack%scene_id = 'puget_sound_pscz_20250420'
+    pack%title = 'Puget Sound Convergence Zone offline replay (Seattle / I-90 corridor)'
+    pack%source_desc = 'Offline PSCZ showcase pack (not live weather; see docs/puget-sound-recipe.md)'
+    pack%crs_desc = 'WGS84-box:46.8N-48.3N,124.2W-121.4W'
+    pack%dx_m = 1500.0_dp
+    pack%dy_m = 1500.0_dp
+    pack%dt_s = 300.0_dp
+    pack%field_names(1) = 'band';    pack%field_units(1) = '1'
+    pack%field_names(2) = 'u';       pack%field_units(2) = 'm/s'
+    pack%field_names(3) = 'v';       pack%field_units(3) = 'm/s'
+    pack%field_names(4) = 'terrain'; pack%field_units(4) = 'm'
+
+    do it = 1, nsteps
+      t_val = real(it - 1, sp) / real(max(1, nsteps - 1), sp)
+      ! Convergence band drifts slowly southward across Snohomish -> Seattle / I-90.
+      y_band = 0.56_sp - 0.14_sp * t_val
+      do iy = 1, h
+        y = (real(iy, sp) - 0.5_sp) / real(h, sp)
+        do ix = 1, w
+          x = (real(ix, sp) - 0.5_sp) / real(w, sp)
+          oly = 2200.0_sp * exp(-((x - 0.25_sp) / 0.12_sp)**2 - ((y - 0.54_sp) / 0.19_sp)**2)
+          casc = 2400.0_sp * exp(-((x - 0.87_sp) / 0.11_sp)**2)
+          pack%data(ix, iy, 4, it) = oly + casc
+
+          ! Onshore westerly splits around Olympics: N branch (Strait of Juan de Fuca)
+          ! curves south; S branch (Chehalis Gap) curves north, converging over Puget Sound.
+          u_w = 10.5_sp * (1.0_sp - 0.65_sp * exp(-((x - 0.25_sp) / 0.14_sp)**2 - ((y - 0.54_sp) / 0.20_sp)**2))
+          v_w = -6.0_sp * tanh((y - y_band) / 0.08_sp) * exp(-((x - 0.56_sp) / 0.22_sp)**2)
+          pack%data(ix, iy, 2, it) = u_w
+          pack%data(ix, iy, 3, it) = v_w
+
+          conv = exp(-((y - (y_band + 0.03_sp * sin(9.0_sp * x + 4.0_sp * t_val))) / 0.055_sp)**2) * &
+                 exp(-((x - 0.58_sp) / 0.18_sp)**2)
+          band = min(1.0_sp, 0.92_sp * conv + 0.20_sp * min(1.0_sp, (oly + casc) / 2400.0_sp))
+          pack%data(ix, iy, 1, it) = band
+        end do
+      end do
+    end do
+  end subroutine build_puget_sound_pscz_pack
 
 end module swirltran_scene_gen

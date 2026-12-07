@@ -1,0 +1,14 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 7 barotropic beta-plane vorticity with Arakawa Jacobian and RK4.
+&swirltran_scenario
+  format_version = 1
+  mode           = 'cyclone'
+  theme          = 'anomaly'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 300
+  beta           = 2.2d0
+  hysteresis     = 4
+  seed           = 42
+/
