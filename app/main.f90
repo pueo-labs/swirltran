@@ -1,51 +1,531 @@
-!> swirltran test pattern: proves the build and shows the phosphor ramps.
+!> swirltran CLI: phosphor test pattern, palette inspection, and Wave 1 noise demo.
+!>
+!> Pure standard Fortran 2018. Owns terminal lifecycle and guarantees clean
+!> cursor, colour, and alternate-screen restoration on normal and error exits.
 program swirltran_main
-  use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_ansi
+  use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, &
+       compiler_version, compiler_options
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_rng, only: counter_noise_f32, swirl_demo_field
+  use swirltran_palette, only: THEME_AMBER, NUM_THEMES, LUT_SIZE, &
+       palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name
+  use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
+       detect_color_mode, bg_seq, reset_seq, density_char, &
+       verify_half_block_bytes
+  use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
+       renderer_build_frame, renderer_write_frame, renderer_frame_bytes
+  use swirltran_plain, only: plain_write_sentence
+  use swirltran_tty, only: tty_state_t, tty_query_env_size, &
+       tty_enter_display, tty_restore
+  use swirltran_extras, only: extras_enabled
   implicit none
 
-  integer, parameter :: cells = 40
-  integer :: mode
+  character(len=32) :: demo_name, demo_mode, theme_arg
+  logical :: show_help, show_version, show_palette, want_stats, force_plain
+  logical :: use_sync, show_hud, no_alt, ok
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis
+  real(sp) :: decay_lambda
+  integer :: theme_id, mode, env_cols, env_rows
+  logical :: env_found
+  type(status_t) :: st
+
+  demo_name = ''
+  demo_mode = 'swirl'
+  theme_arg = 'amber'
+  show_help = .false.
+  show_version = .false.
+  show_palette = .false.
+  want_stats = .false.
+  force_plain = .false.
+  use_sync = .true.
+  show_hud = .false.
+  no_alt = .false.
+  fps = 30
+  seconds = 60
+  max_frames = -1
+  nx = 160
+  ny = 96
+  hysteresis = 2
+  decay_lambda = 0.0_sp
+
+  call parse_cli(ok)
+  if (.not. ok) error stop 2
+
+  if (show_help) then
+    call print_help()
+    stop
+  end if
+
+  if (show_version) then
+    call print_version()
+    stop
+  end if
 
   mode = detect_color_mode()
+  if (force_plain) mode = MODE_PLAIN
 
-  write(output_unit, '(a)') ''
-  write(output_unit, '(a)') '  swirltran 0.0.1  -  early idea, test pattern only'
-  write(output_unit, '(a)') '  > be me'
-  write(output_unit, '(a)') '  > simulating weather since 1957'
-  write(output_unit, '(a)') ''
-  call ramp_row('green', PHOSPHOR_GREEN)
-  call ramp_row('amber', PHOSPHOR_AMBER)
-  write(output_unit, '(a)') ''
-  select case (mode)
-  case (MODE_TRUE)
-    write(output_unit, '(a)') '  color: 24-bit'
-  case (MODE_256)
-    write(output_unit, '(a)') '  color: 256'
-  case default
-    write(output_unit, '(a)') '  color: off (plain density ramp; set COLORTERM=truecolor to light it up)'
-  end select
-  write(output_unit, '(a)') ''
+  call palette_theme_from_name(theme_arg, theme_id, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message)
+    error stop 2
+  end if
+
+  if (show_palette) then
+    call run_palette_showcase(mode)
+    stop
+  end if
+
+  if (len_trim(demo_name) == 0) then
+    call run_default_pattern(mode)
+    stop
+  end if
+
+  if (trim(demo_name) /= 'noise') then
+    write(error_unit, '(a,a)') 'Unknown --demo target: ', trim(demo_name)
+    error stop 2
+  end if
+
+  ! Use environment size only when explicitly requested via --size auto (future);
+  ! keep 160x96 deterministic default unless overridden by --size WxH.
+  call tty_query_env_size(env_cols, env_rows, env_found)
+  if (env_found .and. nx == 0 .and. ny == 0) then
+    nx = max(16, env_cols)
+    ny = max(16, 2 * max(8, env_rows - 1))
+  end if
+
+  call run_noise_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+       trim(demo_mode), use_sync, show_hud, no_alt, want_stats, &
+       hysteresis, decay_lambda)
 
 contains
 
-  subroutine ramp_row(label, phosphor)
-    character(len=*), intent(in) :: label
-    integer, intent(in) :: phosphor
-    character(len=:), allocatable :: line
-    integer :: i
-    real :: level
+  subroutine parse_cli(parsed_ok)
+    logical, intent(out) :: parsed_ok
+    integer :: argc, i, ios, x_pos, w_val, h_val
+    character(len=128) :: arg, val
 
-    line = '  ' // label // '  '
+    parsed_ok = .true.
+    argc = command_argument_count()
+    i = 1
+    do while (i <= argc)
+      call get_command_argument(i, arg)
+      select case (trim(arg))
+      case ('-h', '--help')
+        show_help = .true.
+      case ('-v', '--version')
+        show_version = .true.
+      case ('--palette-test')
+        show_palette = .true.
+      case ('--stats')
+        want_stats = .true.
+      case ('--plain')
+        force_plain = .true.
+      case ('--no-sync')
+        use_sync = .false.
+      case ('--sync')
+        use_sync = .true.
+      case ('--hud')
+        show_hud = .true.
+      case ('--no-alt')
+        no_alt = .true.
+      case ('--demo')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--demo requires a value (noise)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, demo_name)
+      case ('--mode')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--mode requires a value (swirl|white)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, demo_mode)
+      case ('--theme')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--theme requires a value'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, theme_arg)
+      case ('--fps')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--fps requires an integer'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) fps
+        if (ios /= 0 .or. fps < 1 .or. fps > 240) then
+          write(error_unit, '(a)') '--fps must be in 1..240'
+          parsed_ok = .false.; return
+        end if
+      case ('--seconds')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--seconds requires a positive integer'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) seconds
+        if (ios /= 0 .or. seconds < 1) then
+          write(error_unit, '(a)') '--seconds must be >= 1'
+          parsed_ok = .false.; return
+        end if
+      case ('--frames')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--frames requires a positive integer'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) max_frames
+        if (ios /= 0 .or. max_frames < 1) then
+          write(error_unit, '(a)') '--frames must be >= 1'
+          parsed_ok = .false.; return
+        end if
+      case ('--hysteresis')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--hysteresis requires an integer >= 0'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) hysteresis
+        if (ios /= 0 .or. hysteresis < 0 .or. hysteresis > 64) then
+          write(error_unit, '(a)') '--hysteresis must be in 0..64'
+          parsed_ok = .false.; return
+        end if
+      case ('--decay')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--decay requires a real in [0, 0.99]'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        read(val, *, iostat=ios) decay_lambda
+        if (ios /= 0 .or. decay_lambda < 0.0_sp .or. decay_lambda > 0.99_sp) then
+          write(error_unit, '(a)') '--decay must be in [0, 0.99]'
+          parsed_ok = .false.; return
+        end if
+      case ('--size')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--size requires WxH (even H)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, 'x')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--size format must be WxH (e.g. 160x96)'
+          parsed_ok = .false.; return
+        end if
+        read(val(1:x_pos - 1), *, iostat=ios) w_val
+        if (ios /= 0 .or. w_val < 4) then
+          write(error_unit, '(a)') 'Invalid width in --size'
+          parsed_ok = .false.; return
+        end if
+        read(val(x_pos + 1:), *, iostat=ios) h_val
+        if (ios /= 0 .or. h_val < 4 .or. mod(h_val, 2) /= 0) then
+          write(error_unit, '(a)') 'Height in --size must be even and >= 4'
+          parsed_ok = .false.; return
+        end if
+        nx = w_val
+        ny = h_val
+      case default
+        write(error_unit, '(a,a)') 'Unknown argument: ', trim(arg)
+        parsed_ok = .false.; return
+      end select
+      i = i + 1
+    end do
+  end subroutine parse_cli
+
+  subroutine print_help()
+    write(output_unit, '(a)') 'swirltran 0.1.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') ''
+    write(output_unit, '(a)') 'Usage: fpm run -- [options]'
+    write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
+    write(output_unit, '(a)') '  --demo noise            Run Wave 1 finite render demo'
+    write(output_unit, '(a)') '  --mode swirl|white      Animated swirl field (default) or white noise'
+    write(output_unit, '(a)') '  --fps N                 Target frame rate (default 30)'
+    write(output_unit, '(a)') '  --seconds S             Duration in seconds (default 60)'
+    write(output_unit, '(a)') '  --frames N              Exact frame count (overrides --seconds)'
+    write(output_unit, '(a)') '  --size WxH              Pixel dimensions, even H (default 160x96)'
+    write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice'
+    write(output_unit, '(a)') '  --hysteresis K          LUT flicker threshold 0..64 (default 2)'
+    write(output_unit, '(a)') '  --decay L               Phosphor persistence 0..0.99 (default 0.0)'
+    write(output_unit, '(a)') '  --hud                   Show restrained single-line instrument strip'
+    write(output_unit, '(a)') '  --plain                 Screen-reader-friendly append-only text mode'
+    write(output_unit, '(a)') '  --no-sync               Disable DEC 2026 synchronized output'
+    write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
+    write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
+    write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
+    write(output_unit, '(a)') '  --version               Print build and compiler metadata'
+  end subroutine print_help
+
+  subroutine print_version()
+    write(output_unit, '(a)') 'swirltran 0.1.0 (Wave 1: terminal, OKLab palette, frame buffer)'
+    write(output_unit, '(a,a)') 'compiler: ', compiler_version()
+    write(output_unit, '(a,a)') 'options:  ', compiler_options()
+    write(output_unit, '(a,l1)') 'utf8-half-block-ok: ', verify_half_block_bytes()
+    write(output_unit, '(a,l1)') 'extras-enabled:     ', extras_enabled()
+  end subroutine print_version
+
+  subroutine run_default_pattern(color_mode)
+    integer, intent(in) :: color_mode
+    write(output_unit, '(a)') ''
+    write(output_unit, '(a)') '  swirltran 0.1.0 - Wave 1 (OKLab phosphor palette & half-block renderer)'
+    write(output_unit, '(a)') '  > be me'
+    write(output_unit, '(a)') '  > simulating weather since 1957'
+    write(output_unit, '(a)') ''
+    call print_theme_bar(THEME_AMBER, color_mode, 48, .false.)
+    call print_theme_bar(2, color_mode, 48, .false.)
+    call print_theme_bar(3, color_mode, 48, .false.)
+    call print_theme_bar(5, color_mode, 48, .false.)
+    write(output_unit, '(a)') ''
+    select case (color_mode)
+    case (MODE_TRUE)
+      write(output_unit, '(a)') '  color: 24-bit OKLab truecolor'
+    case (MODE_256)
+      write(output_unit, '(a)') '  color: xterm 256-color (non-uniform cube levels)'
+    case default
+      write(output_unit, '(a)') '  color: off (plain mode; set COLORTERM=truecolor to light it up)'
+    end select
+    write(output_unit, '(a)') '  try:   fpm run -- --demo noise --fps 30 --seconds 5 --stats --hud'
+    write(output_unit, '(a)') ''
+  end subroutine run_default_pattern
+
+  subroutine run_palette_showcase(color_mode)
+    integer, intent(in) :: color_mode
+    integer :: tid
+    write(output_unit, '(a)') ''
+    write(output_unit, '(a)') '  swirltran OKLab palette inspection (L_min -> L_max, peak chroma C_max)'
+    write(output_unit, '(a)') ''
+    do tid = 1, NUM_THEMES
+      call print_theme_bar(tid, color_mode, 48, .true.)
+    end do
+    write(output_unit, '(a)') ''
+  end subroutine run_palette_showcase
+
+  subroutine print_theme_bar(tid, color_mode, cells, with_metrics)
+    integer, intent(in) :: tid, color_mode, cells
+    logical, intent(in) :: with_metrics
+    type(palette_lut_t) :: lut
+    type(status_t) :: lst
+    character(len=:), allocatable :: line
+    character(len=64) :: metrics
+    real(dp) :: c_max, c_val
+    integer :: i, k
+    real(sp) :: lvl
+
+    call palette_init(lut, tid, lst)
+    if (.not. status_is_ok(lst)) return
+
+    line = '  ' // lut%name(1:8) // ' '
     do i = 1, cells
-      level = real(i - 1) / real(cells - 1)
-      if (mode == MODE_PLAIN) then
-        line = line // density_char(level)
+      lvl = real(i - 1, sp) / real(cells - 1, sp)
+      k = max(0, min(LUT_SIZE - 1, nint(lvl * real(LUT_SIZE - 1, sp))))
+      if (color_mode == MODE_PLAIN) then
+        line = line // density_char(lvl)
       else
-        line = line // bg_seq(mode, phosphor_rgb(phosphor, level)) // ' ' // reset_seq(mode)
+        line = line // bg_seq(color_mode, lut%rgb(:, k)) // ' ' // reset_seq(color_mode)
       end if
     end do
+
+    if (with_metrics) then
+      c_max = 0.0_dp
+      do k = 0, LUT_SIZE - 1
+        c_val = hypot(lut%oklab(2, k), lut%oklab(3, k))
+        if (c_val > c_max) c_max = c_val
+      end do
+      write(metrics, '(a,f4.2,a,f4.2,a,f5.3)') &
+           '  L:', lut%oklab(1, 0), '->', lut%oklab(1, LUT_SIZE - 1), ' Cmax:', c_max
+      line = line // trim(metrics)
+    end if
     write(output_unit, '(a)') line
-  end subroutine ramp_row
+  end subroutine print_theme_bar
+
+  subroutine run_noise_demo(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, dmode, sync_on, hud_on, skip_alt, print_stats, hyst, decay)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    character(len=*), intent(in) :: dmode
+    logical, intent(in) :: sync_on, hud_on, skip_alt, print_stats
+    real(sp), intent(in) :: decay
+
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst
+    real(sp), allocatable :: field(:, :)
+    real(dp), allocatable :: build_ms(:), write_ms(:), total_ms(:), fbytes(:)
+    character(len=160) :: hud
+    integer :: nframes, f, i, j, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1, c0, c1, c2, c_target
+    real(dp) :: cpu0, cpu1, inv_rate_ms, target_dt_s, wall_s, cpu_pct
+    real(dp) :: p50_b, p99_b, p50_w, p99_w, p50_t, p99_t
+    real(dp) :: mean_bytes, p50_bytes, p99_bytes
+    integer(i64), parameter :: DEMO_SEED = 42_i64
+
+    if (nframes_opt > 0) then
+      nframes = nframes_opt
+    else
+      nframes = target_fps * dur_sec
+    end if
+
+    allocate(field(w, h))
+    allocate(build_ms(nframes), write_ms(nframes), total_ms(nframes), fbytes(nframes))
+    field = 0.0_sp
+
+    call renderer_init(r, w, h, color_mode, tid, rst, &
+         use_sync=sync_on, hysteresis=hyst, decay_lambda=decay)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message)
+      error stop 1
+    end if
+
+    call system_clock(count_rate=c_rate)
+    inv_rate_ms = 1000.0_dp / real(c_rate, dp)
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+
+    if (color_mode /= MODE_PLAIN) then
+      call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+    end if
+
+    call cpu_time(cpu0)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call system_clock(c0)
+
+      if (dmode == 'white') then
+        do concurrent (j = 1:h, i = 1:w)
+          field(i, j) = counter_noise_f32(DEMO_SEED, i, j, f)
+        end do
+      else
+        call swirl_demo_field(field, w, h, f, DEMO_SEED)
+      end if
+
+      if (color_mode == MODE_PLAIN) then
+        call system_clock(c1)
+        if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+          call plain_write_sentence(output_unit, f, field, w, h)
+        end if
+        call system_clock(c2)
+        fbytes(f) = 0.0_dp
+      else
+        hud = ''
+        if (hud_on) then
+          write(hud, '(a,a,a,i0,a,i0,a,i0,a,f6.1,a)') &
+               ' swirltran  theme=', trim(palette_theme_name(tid)), &
+               '  grid=', w, 'x', h, '  step=', f, &
+               '  last=', real(renderer_frame_bytes(r), dp) / 1000.0_dp, ' KB'
+        end if
+        call renderer_build_frame(r, field, hud)
+        call system_clock(c1)
+        call renderer_write_frame(r, output_unit, rst)
+        call system_clock(c2)
+        if (.not. status_is_ok(rst)) then
+          call tty_restore(tty, output_unit)
+          call renderer_destroy(r)
+          write(error_unit, '(a)') trim(rst%message)
+          error stop 1
+        end if
+        fbytes(f) = real(renderer_frame_bytes(r), dp)
+      end if
+
+      build_ms(f) = real(c1 - c0, dp) * inv_rate_ms
+      write_ms(f) = real(c2 - c1, dp) * inv_rate_ms
+      total_ms(f) = real(c2 - c0, dp) * inv_rate_ms
+
+      ! Frame pacing via system_clock (standard Fortran 2018 has no sleep).
+      c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+      do
+        call system_clock(c2)
+        if (c2 >= c_target) exit
+      end do
+    end do
+
+    call system_clock(c_run1)
+    call cpu_time(cpu1)
+    call tty_restore(tty, output_unit)
+    call renderer_destroy(r)
+
+    if (print_stats) then
+      wall_s = max(1.0e-9_dp, real(c_run1 - c_run0, dp) / real(c_rate, dp))
+      cpu_pct = 100.0_dp * max(0.0_dp, cpu1 - cpu0) / wall_s
+      call percentiles(build_ms, nframes, p50_b, p99_b)
+      call percentiles(write_ms, nframes, p50_w, p99_w)
+      call percentiles(total_ms, nframes, p50_t, p99_t)
+      mean_bytes = sum(fbytes) / real(nframes, dp)
+      call percentiles(fbytes, nframes, p50_bytes, p99_bytes)
+      write(output_unit, '(a)') '--- swirltran Wave 1 noise demo stats ---'
+      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0)') &
+           'mode=', trim(dmode), ' grid=', w, 'x', h, &
+           ' frames=', nframes, ' target_fps=', target_fps
+      write(output_unit, '(a,a,a,i0,a,f4.2,a,l1)') &
+           'theme=', trim(palette_theme_name(tid)), ' hysteresis=', hyst, &
+           ' decay=', decay, ' sync=', sync_on
+      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+           'frame_build_ms:  p50=', p50_b, '  p99=', p99_b, ' ms'
+      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+           'frame_write_ms:  p50=', p50_w, '  p99=', p99_w, ' ms'
+      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+           'frame_total_ms:  p50=', p50_t, '  p99=', p99_t, ' ms'
+      write(output_unit, '(a,f8.1,a,f8.1,a,f8.1,a)') &
+           'bytes_per_frame: mean=', mean_bytes, '  p50=', p50_bytes, &
+           '  p99=', p99_bytes, ' B'
+      write(output_unit, '(a,f7.3,a,f6.1,a)') &
+           'wall_seconds:    ', wall_s, ' s   pacing_cpu=', cpu_pct, '%'
+      write(output_unit, '(a,a)') 'compiler: ', compiler_version()
+    end if
+
+    deallocate(field, build_ms, write_ms, total_ms, fbytes)
+  end subroutine run_noise_demo
+
+  subroutine percentiles(arr, n, p50, p99)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: arr(n)
+    real(dp), intent(out) :: p50, p99
+    real(dp), allocatable :: tmp(:)
+    integer :: i50, i99
+
+    allocate(tmp(n))
+    tmp = arr
+    call quicksort_dp(tmp, 1, n)
+    i50 = max(1, min(n, (n + 1) / 2))
+    i99 = max(1, min(n, ceiling(0.99_dp * real(n, dp))))
+    p50 = tmp(i50)
+    p99 = tmp(i99)
+    deallocate(tmp)
+  end subroutine percentiles
+
+  recursive subroutine quicksort_dp(a, lo, hi)
+    real(dp), intent(inout) :: a(:)
+    integer, intent(in) :: lo, hi
+    integer :: i, j
+    real(dp) :: pivot, tmp
+
+    if (lo >= hi) return
+    pivot = a((lo + hi) / 2)
+    i = lo
+    j = hi
+    do
+      do while (a(i) < pivot)
+        i = i + 1
+      end do
+      do while (a(j) > pivot)
+        j = j - 1
+      end do
+      if (i <= j) then
+        tmp = a(i); a(i) = a(j); a(j) = tmp
+        i = i + 1; j = j - 1
+      end if
+      if (i > j) exit
+    end do
+    if (lo < j) call quicksort_dp(a, lo, j)
+    if (i < hi) call quicksort_dp(a, i, hi)
+  end subroutine quicksort_dp
 
 end program swirltran_main

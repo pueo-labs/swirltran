@@ -1,0 +1,504 @@
+!> Preallocated half-block frame-buffer renderer (Kernel K3, issue #5).
+!>
+!> Packs an (nx, ny) scalar field into (nx, ny/2) Unicode upper half-block
+!> cells (U+2580, foreground = top pixel, background = bottom pixel), using a
+!> single preallocated worst-case output buffer, precomputed 256-level SGR
+!> lookup tables, run-length colour elision, frame diffing with cursor jumps,
+!> flicker hysteresis, optional phosphor persistence, and DEC mode 2026
+!> synchronized output. See docs/math/display.md section 3.
+module swirltran_render
+  use swirltran_kinds, only: sp
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
+       STAT_INVALID_ARG, STAT_IO_ERROR
+  use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
+       apply_persistence
+  use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
+       ansi_lut_t, ansi_lut_init, verify_half_block_bytes, sync_start, &
+       sync_end, reset_seq
+  implicit none
+  private
+
+  public :: renderer_t, canvas_t
+  public :: renderer_init, renderer_destroy, renderer_set_theme
+  public :: renderer_invalidate, renderer_build_frame, renderer_write_frame
+  public :: renderer_frame_bytes, renderer_frame_slice
+  public :: canvas_init, canvas_destroy, canvas_apply_frame
+
+  character(len=1), parameter :: ESC = achar(27)
+  integer, parameter :: MAX_CELL_BYTES = 39  ! 36 SGR + 3 UTF-8 U+2580
+
+  type :: renderer_t
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: nrows = 0
+    integer :: mode = MODE_PLAIN
+    logical :: use_sync = .true.
+    integer :: hysteresis = 0
+    real(sp) :: decay_lambda = 0.0_sp
+    logical :: has_prev = .false.
+    logical :: half_block_ok = .false.
+    type(palette_lut_t) :: plut
+    type(ansi_lut_t) :: alut
+    integer, allocatable :: prev_q(:, :)
+    integer, allocatable :: curr_q(:, :)
+    real(sp), allocatable :: persist(:, :)
+    character(len=:), allocatable :: buf
+    integer :: buf_cap = 0
+    integer :: buf_len = 0
+    integer :: last_changed_cells = 0
+    integer :: last_sgr_emitted = 0
+  end type renderer_t
+
+  !> Virtual reference canvas for proving diffed frames match full repaints.
+  type :: canvas_t
+    integer :: nx = 0
+    integer :: nrows = 0
+    integer, allocatable :: fg(:, :, :)  ! (3, nx, nrows)
+    integer, allocatable :: bg(:, :, :)  ! (3, nx, nrows)
+    character(len=1), allocatable :: ch(:, :)
+  end type canvas_t
+
+contains
+
+  !> Allocate frame buffer and state arrays once for an (nx, ny) pixel field.
+  subroutine renderer_init(r, nx, ny, mode, theme_id, st, use_sync, hysteresis, decay_lambda)
+    type(renderer_t), intent(out) :: r
+    integer, intent(in) :: nx, ny, mode, theme_id
+    type(status_t), intent(out) :: st
+    logical, intent(in), optional :: use_sync
+    integer, intent(in), optional :: hysteresis
+    real(sp), intent(in), optional :: decay_lambda
+    integer :: cap
+
+    st = status_ok()
+    if (nx < 1 .or. ny < 2 .or. mod(ny, 2) /= 0) then
+      st = status_fail(STAT_INVALID_ARG, &
+           'renderer_init requires nx >= 1 and even ny >= 2')
+      return
+    end if
+
+    call palette_init(r%plut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+
+    r%nx = nx
+    r%ny = ny
+    r%nrows = ny / 2
+    r%half_block_ok = verify_half_block_bytes()
+    if (mode /= MODE_PLAIN .and. .not. r%half_block_ok) then
+      r%mode = MODE_PLAIN
+    else
+      r%mode = mode
+    end if
+
+    r%use_sync = .true.
+    if (present(use_sync)) r%use_sync = use_sync
+    r%hysteresis = 0
+    if (present(hysteresis)) r%hysteresis = max(0, hysteresis)
+    r%decay_lambda = 0.0_sp
+    if (present(decay_lambda)) r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
+
+    call ansi_lut_init(r%alut, r%plut, r%mode)
+
+    allocate(r%prev_q(nx, ny), r%curr_q(nx, ny), r%persist(nx, ny))
+    r%prev_q = -1
+    r%curr_q = 0
+    r%persist = 0.0_sp
+    r%has_prev = .false.
+
+    ! Worst-case capacity: sync + every cell with cursor move + 39 bytes + HUD + reset.
+    cap = 64 + r%nrows * (16 + nx * (MAX_CELL_BYTES + 12)) + nx + 256
+    allocate(character(len=cap) :: r%buf)
+    r%buf_cap = cap
+    r%buf_len = 0
+    r%last_changed_cells = 0
+    r%last_sgr_emitted = 0
+  end subroutine renderer_init
+
+  !> Release preallocated renderer buffers.
+  subroutine renderer_destroy(r)
+    type(renderer_t), intent(inout) :: r
+    if (allocated(r%prev_q)) deallocate(r%prev_q)
+    if (allocated(r%curr_q)) deallocate(r%curr_q)
+    if (allocated(r%persist)) deallocate(r%persist)
+    if (allocated(r%buf)) deallocate(r%buf)
+    r%nx = 0; r%ny = 0; r%nrows = 0
+    r%buf_cap = 0; r%buf_len = 0
+    r%has_prev = .false.
+  end subroutine renderer_destroy
+
+  !> Switch palette theme and invalidate previous frame so next draw repaints.
+  pure subroutine renderer_set_theme(r, theme_id, st)
+    type(renderer_t), intent(inout) :: r
+    integer, intent(in) :: theme_id
+    type(status_t), intent(out) :: st
+
+    call palette_init(r%plut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+    call ansi_lut_init(r%alut, r%plut, r%mode)
+    call renderer_invalidate(r)
+  end subroutine renderer_set_theme
+
+  !> Mark previous frame invalid so the next frame performs a full repaint.
+  pure subroutine renderer_invalidate(r)
+    type(renderer_t), intent(inout) :: r
+    r%has_prev = .false.
+    if (allocated(r%prev_q)) r%prev_q = -1
+  end subroutine renderer_invalidate
+
+  !> Assemble the next frame into the preallocated buffer (zero heap allocations).
+  pure subroutine renderer_build_frame(r, field, hud_line)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: field(r%nx, r%ny)
+    character(len=*), intent(in), optional :: hud_line
+    integer :: i, j, row, col, jt, jb, raw_q, fg, bg
+    integer :: cur_row, cur_col, cur_fg, cur_bg, pos, hlen
+    integer :: changed, sgr_cnt
+    logical :: cell_changed, emitted_color, use_hud
+    real(sp) :: val
+
+    ! Step 1: optional persistence + quantize + flicker hysteresis.
+    do j = 1, r%ny
+      do i = 1, r%nx
+        if (r%decay_lambda > 0.0_sp) then
+          val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
+          r%persist(i, j) = val
+        else
+          val = field(i, j)
+        end if
+        raw_q = quantize_level(val)
+        if (r%has_prev .and. r%hysteresis > 0) then
+          if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
+            r%curr_q(i, j) = r%prev_q(i, j)
+          else
+            r%curr_q(i, j) = raw_q
+          end if
+        else
+          r%curr_q(i, j) = raw_q
+        end if
+      end do
+    end do
+
+    pos = 0
+    changed = 0
+    sgr_cnt = 0
+    emitted_color = .false.
+    cur_row = -1
+    cur_col = -1
+    cur_fg = -1
+    cur_bg = -1
+
+    if (r%use_sync .and. r%mode /= MODE_PLAIN) then
+      call append_str(r%buf, pos, sync_start())
+    end if
+
+    ! Step 2: diff against previous frame and pack half-block rows.
+    do row = 1, r%nrows
+      jt = 2 * row - 1
+      jb = 2 * row
+      do col = 1, r%nx
+        fg = r%curr_q(col, jt)
+        bg = r%curr_q(col, jb)
+        cell_changed = (.not. r%has_prev) .or. &
+             (fg /= r%prev_q(col, jt)) .or. (bg /= r%prev_q(col, jb))
+        if (.not. cell_changed) cycle
+
+        changed = changed + 1
+        if (cur_row /= row .or. cur_col /= col) then
+          call append_cursor_move(r%buf, pos, row, col)
+          cur_row = row
+          cur_col = col
+        end if
+
+        if (r%mode == MODE_PLAIN) then
+          call append_char(r%buf, pos, r%alut%plain_ch((fg + bg) / 2))
+        else
+          if (fg /= cur_fg .and. bg /= cur_bg) then
+            call append_str(r%buf, pos, ESC // '[')
+            call append_str(r%buf, pos, r%alut%fg_params(fg)(1:r%alut%fg_plen(fg)))
+            call append_char(r%buf, pos, ';')
+            call append_str(r%buf, pos, r%alut%bg_params(bg)(1:r%alut%bg_plen(bg)))
+            call append_char(r%buf, pos, 'm')
+            cur_fg = fg
+            cur_bg = bg
+            sgr_cnt = sgr_cnt + 1
+            emitted_color = .true.
+          else if (fg /= cur_fg) then
+            call append_str(r%buf, pos, r%alut%fg_full(fg)(1:r%alut%fg_flen(fg)))
+            cur_fg = fg
+            sgr_cnt = sgr_cnt + 1
+            emitted_color = .true.
+          else if (bg /= cur_bg) then
+            call append_str(r%buf, pos, r%alut%bg_full(bg)(1:r%alut%bg_flen(bg)))
+            cur_bg = bg
+            sgr_cnt = sgr_cnt + 1
+            emitted_color = .true.
+          end if
+          call append_str(r%buf, pos, HALF_BLOCK)
+        end if
+
+        cur_col = cur_col + 1
+      end do
+    end do
+
+    ! Step 3: optional restrained bottom instrument telemetry strip.
+    if (present(hud_line)) then
+      hlen = len_trim(hud_line)
+      use_hud = (hlen > 0)
+      if (use_hud) then
+        if (emitted_color) then
+          call append_str(r%buf, pos, reset_seq(r%mode))
+          emitted_color = .false.
+        end if
+        call append_cursor_move(r%buf, pos, r%nrows + 1, 1)
+        call append_str(r%buf, pos, hud_line(1:min(hlen, r%nx)))
+        if (r%mode /= MODE_PLAIN) call append_str(r%buf, pos, ESC // '[K')
+      end if
+    end if
+
+    if (emitted_color) then
+      call append_str(r%buf, pos, reset_seq(r%mode))
+    end if
+
+    if (r%use_sync .and. r%mode /= MODE_PLAIN) then
+      call append_str(r%buf, pos, sync_end())
+    end if
+
+    r%buf_len = pos
+    r%last_changed_cells = changed
+    r%last_sgr_emitted = sgr_cnt
+    r%prev_q = r%curr_q
+    r%has_prev = .true.
+  end subroutine renderer_build_frame
+
+  !> Write the assembled frame to unit in one un-split write + flush.
+  subroutine renderer_write_frame(r, unit_no, st)
+    type(renderer_t), intent(in) :: r
+    integer, intent(in) :: unit_no
+    type(status_t), intent(out) :: st
+    integer :: ios
+
+    st = status_ok()
+    if (r%buf_len <= 0) return
+    write(unit_no, '(a)', advance='no', iostat=ios) r%buf(1:r%buf_len)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'Failed writing frame buffer to output unit')
+      return
+    end if
+    flush(unit_no, iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'Failed flushing output unit after frame write')
+    end if
+  end subroutine renderer_write_frame
+
+  pure function renderer_frame_bytes(r) result(nbytes)
+    type(renderer_t), intent(in) :: r
+    integer :: nbytes
+    nbytes = r%buf_len
+  end function renderer_frame_bytes
+
+  pure function renderer_frame_slice(r) result(s)
+    type(renderer_t), intent(in) :: r
+    character(len=:), allocatable :: s
+    if (r%buf_len > 0) then
+      s = r%buf(1:r%buf_len)
+    else
+      s = ''
+    end if
+  end function renderer_frame_slice
+
+  !> Initialize virtual RGB reference canvas for diff verification tests.
+  subroutine canvas_init(c, nx, nrows)
+    type(canvas_t), intent(out) :: c
+    integer, intent(in) :: nx, nrows
+    c%nx = nx
+    c%nrows = nrows
+    allocate(c%fg(3, nx, nrows), c%bg(3, nx, nrows), c%ch(nx, nrows))
+    c%fg = -1
+    c%bg = -1
+    c%ch = ' '
+  end subroutine canvas_init
+
+  subroutine canvas_destroy(c)
+    type(canvas_t), intent(inout) :: c
+    if (allocated(c%fg)) deallocate(c%fg)
+    if (allocated(c%bg)) deallocate(c%bg)
+    if (allocated(c%ch)) deallocate(c%ch)
+    c%nx = 0; c%nrows = 0
+  end subroutine canvas_destroy
+
+  !> Apply an emitted truecolor/plain ANSI byte stream onto a virtual canvas.
+  pure subroutine canvas_apply_frame(c, bytes)
+    type(canvas_t), intent(inout) :: c
+    character(len=*), intent(in) :: bytes
+    integer :: p, n, q, row, col, cur_fg(3), cur_bg(3)
+    integer :: params(16), nparams, idx
+    character(len=1) :: final_ch
+
+    n = len(bytes)
+    p = 1
+    row = 1
+    col = 1
+    cur_fg = [0, 0, 0]
+    cur_bg = [0, 0, 0]
+
+    do while (p <= n)
+      if (bytes(p:p) == ESC .and. p + 1 <= n) then
+        if (bytes(p + 1:p + 1) == '[') then
+          q = p + 2
+          do while (q <= n)
+            if (iachar(bytes(q:q)) >= 64 .and. iachar(bytes(q:q)) <= 126) exit
+            q = q + 1
+          end do
+          if (q > n) exit
+          final_ch = bytes(q:q)
+          if (final_ch == 'H') then
+            call parse_csi_ints(bytes(p + 2:q - 1), params, nparams)
+            if (nparams == 0) then
+              row = 1; col = 1
+            else if (nparams >= 2) then
+              row = params(1); col = params(2)
+            end if
+          else if (final_ch == 'm') then
+            call parse_csi_ints(bytes(p + 2:q - 1), params, nparams)
+            idx = 1
+            do while (idx <= nparams)
+              if (params(idx) == 0) then
+                cur_fg = [0, 0, 0]; cur_bg = [0, 0, 0]
+                idx = idx + 1
+              else if (params(idx) == 38 .and. idx + 4 <= nparams) then
+                if (params(idx + 1) == 2) then
+                  cur_fg = [params(idx + 2), params(idx + 3), params(idx + 4)]
+                  idx = idx + 5
+                else
+                  idx = idx + 1
+                end if
+              else if (params(idx) == 48 .and. idx + 4 <= nparams) then
+                if (params(idx + 1) == 2) then
+                  cur_bg = [params(idx + 2), params(idx + 3), params(idx + 4)]
+                  idx = idx + 5
+                else
+                  idx = idx + 1
+                end if
+              else
+                idx = idx + 1
+              end if
+            end do
+          end if
+          p = q + 1
+          cycle
+        end if
+      end if
+
+      ! Check for 3-byte UTF-8 half block U+2580.
+      if (p + 2 <= n) then
+        if (bytes(p:p + 2) == HALF_BLOCK) then
+          if (row >= 1 .and. row <= c%nrows .and. col >= 1 .and. col <= c%nx) then
+            c%fg(:, col, row) = cur_fg
+            c%bg(:, col, row) = cur_bg
+            c%ch(col, row) = '#'
+          end if
+          col = col + 1
+          p = p + 3
+          cycle
+        end if
+      end if
+
+      ! Plain single-byte printable character.
+      if (row >= 1 .and. row <= c%nrows .and. col >= 1 .and. col <= c%nx) then
+        c%ch(col, row) = bytes(p:p)
+      end if
+      col = col + 1
+      p = p + 1
+    end do
+  end subroutine canvas_apply_frame
+
+  pure subroutine parse_csi_ints(s, vals, count)
+    character(len=*), intent(in) :: s
+    integer, intent(out) :: vals(16), count
+    integer :: i, acc, ic
+    logical :: in_num
+
+    vals = 0
+    count = 0
+    acc = 0
+    in_num = .false.
+    do i = 1, len(s)
+      ic = iachar(s(i:i))
+      if (ic >= iachar('0') .and. ic <= iachar('9')) then
+        acc = acc * 10 + (ic - iachar('0'))
+        in_num = .true.
+      else if (s(i:i) == ';') then
+        if (count < 16) then
+          count = count + 1
+          vals(count) = acc
+        end if
+        acc = 0
+        in_num = .false.
+      end if
+    end do
+    if (in_num .and. count < 16) then
+      count = count + 1
+      vals(count) = acc
+    end if
+  end subroutine parse_csi_ints
+
+  pure subroutine append_str(buf, pos, str)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    character(len=*), intent(in) :: str
+    integer :: n
+
+    n = len(str)
+    if (n <= 0 .or. pos + n > len(buf)) return
+    buf(pos + 1:pos + n) = str
+    pos = pos + n
+  end subroutine append_str
+
+  pure subroutine append_char(buf, pos, ch)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    character(len=1), intent(in) :: ch
+
+    if (pos + 1 > len(buf)) return
+    pos = pos + 1
+    buf(pos:pos) = ch
+  end subroutine append_char
+
+  pure subroutine append_uint(buf, pos, val)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    integer, intent(in) :: val
+    character(len=12) :: digits
+    integer :: v, n, k
+
+    v = max(0, val)
+    if (v == 0) then
+      call append_char(buf, pos, '0')
+      return
+    end if
+    n = 0
+    do while (v > 0)
+      n = n + 1
+      digits(n:n) = achar(iachar('0') + mod(v, 10))
+      v = v / 10
+    end do
+    do k = n, 1, -1
+      call append_char(buf, pos, digits(k:k))
+    end do
+  end subroutine append_uint
+
+  pure subroutine append_cursor_move(buf, pos, row, col)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    integer, intent(in) :: row, col
+
+    call append_str(buf, pos, ESC // '[')
+    if (row /= 1 .or. col /= 1) then
+      call append_uint(buf, pos, row)
+      call append_char(buf, pos, ';')
+      call append_uint(buf, pos, col)
+    end if
+    call append_char(buf, pos, 'H')
+  end subroutine append_cursor_move
+
+end module swirltran_render

@@ -44,11 +44,30 @@ jobs:
           gfortran --version | head -n 1
           fpm --version | head -n 2
 
-      - name: fpm build
+      - name: fpm build (default)
         run: fpm build
 
-      - name: fpm test
+      - name: fpm test (default)
         run: fpm test
 
-      - name: fpm run
-        run: fpm run
+      - name: fpm build and test (strict Fortran 2018)
+        run: |
+          fpm build --profile strict
+          fpm test --profile strict
+
+      - name: fpm build (opt-in extras feature check)
+        run: fpm build --profile extras
+
+      - name: fpm run (default, palette, noise demo, plain mode)
+        run: |
+          fpm run
+          fpm run -- --version
+          fpm run -- --palette-test
+          NO_COLOR=1 fpm run -- --demo noise --fps 60 --frames 5 --plain --stats
+          COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 30 --no-alt --stats > /tmp/noise_out.txt
+          tail -n 10 /tmp/noise_out.txt
+
+      - name: Verify keyboard experiment compiles under strict Fortran 2018
+        run: |
+          gfortran -std=f2018 -pedantic -Wall -Wextra experiments/keyboard/test_keyboard.f90 -o /tmp/test_keyboard
+          rm -f /tmp/test_keyboard /tmp/noise_out.txt
