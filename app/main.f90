@@ -9,8 +9,8 @@ program swirltran_main
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_THERMAL, &
-       THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, palette_init, &
-       palette_theme_from_name, palette_theme_name, tonemap_optical
+       THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
+       palette_init, palette_theme_from_name, palette_theme_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -23,6 +23,9 @@ program swirltran_main
   use swirltran_convect, only: convect_sim_t, convect_diag_t, convect_init, &
        convect_destroy, convect_init_thermal_preset, convect_step, &
        convect_diagnostics, convect_temperature_field, convect_checksum
+  use swirltran_moist, only: moist_sim_t, moist_diag_t, moist_init, &
+       moist_destroy, moist_init_clouds, moist_step, moist_diagnostics, &
+       moist_display_field, moist_checksum
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
@@ -199,6 +202,11 @@ program swirltran_main
     call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
          want_stats, hysteresis, decay_lambda, trim(screenshot_path))
+    stop
+  else if (trim(demo_name) == 'clouds') then
+    call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+         use_sync, show_hud, no_alt, headless, want_stats, hysteresis, &
+         decay_lambda, trim(screenshot_path))
     stop
   else if (trim(demo_name) /= 'noise') then
     write(error_unit, '(a,a)') 'Unknown --demo target: ', trim(demo_name)
@@ -481,11 +489,11 @@ contains
   end subroutine parse_cli
 
   subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.4.0 - terminal fluid/weather simulation in 100% Fortran 2018'
+    write(output_unit, '(a)') 'swirltran 0.5.0 - terminal fluid/weather simulation in 100% Fortran 2018'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --demo smoke|noise      Run Wave 2 MAC smoke solver or Wave 1 noise demo'
+    write(output_unit, '(a)') '  --demo smoke|clouds|noise  Run MAC smoke, moist cumulus clouds, or noise demo'
     write(output_unit, '(a)') '  --preset thermal        Run Wave 4 Boussinesq Rayleigh-Benard thermal plumes'
     write(output_unit, '(a)') '  --ra R                  Rayleigh number for --preset thermal (default 1.2e5)'
     write(output_unit, '(a)') '  --pr P                  Prandtl number for --preset thermal (default 0.7)'
@@ -520,7 +528,7 @@ contains
   end subroutine print_help
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.4.0 (Wave 4: Boussinesq convection, benchmarks, MAC smoke, OKLab renderer)'
+    write(output_unit, '(a)') 'swirltran 0.5.0 (Wave 5: moist clouds, Boussinesq convection, benchmarks, MAC smoke)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -655,10 +663,168 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 5 moist cumulus cloud towers (--demo clouds, ice theme).
+    call capture_clouds_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
-    write(output_unit, '(a)') 'captured MAC smoke + thermal convection docs/media/swirltran-{amber,green,thermal,palettes}.png'
+    write(output_unit, '(a)') 'captured docs/media/swirltran-{amber,green,thermal,clouds,palettes}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_clouds_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(moist_sim_t) :: msim
+    real(sp), allocatable :: cdisp(:, :)
+    integer :: step
+
+    call moist_init(msim, 160, 96, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, cst, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call moist_init_clouds(msim, 42_i64, warm_rain=.true., diurnal=.true.)
+    msim%diurnal_period_s = 600.0_dp
+    do step = 1, 90
+      call moist_step(msim)
+    end do
+    allocate(cdisp(160, 96))
+    call moist_display_field(msim, cdisp)
+    call write_field_png('docs/media/swirltran-clouds.png', cdisp, 160, 96, &
+         THEME_ICE, 3, cst)
+    deallocate(cdisp)
+    call moist_destroy(msim)
+  end subroutine capture_clouds_readme
+
+  !> Run Wave 5 moist cumulus cloud simulation (--demo clouds).
+  subroutine run_clouds_demo(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       hyst, decay, cap_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path
+
+    type(moist_sim_t) :: sim
+    type(moist_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(status_t) :: rst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, max_div
+
+    if (nframes_opt > 0) then
+      nframes = nframes_opt
+    else
+      nframes = target_fps * dur_sec
+    end if
+
+    call moist_init(sim, w, h, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, rst, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message)
+      error stop 1
+    end if
+    call moist_init_clouds(sim, 42_i64, warm_rain=.true., diurnal=.true.)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call moist_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    max_div = 0.0_dp
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call moist_step(sim)
+      if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+      call moist_display_field(sim, disp)
+
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (hud_on) then
+            dg = moist_diagnostics(sim)
+            write(hud, '(a,i0,a,f5.1,a,f5.2,a,i0)') &
+                 ' clouds t=', nint(sim%sim_time), 's  cloud=', &
+                 100.0_dp * dg%cloud_frac, '%  qc_max=', 1000.0_dp * dg%max_qc, &
+                 ' g/kg  step=', f
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) then
+            call tty_restore(tty, output_unit)
+            call renderer_destroy(r)
+            call moist_destroy(sim)
+            write(error_unit, '(a)') trim(rst%message)
+            error stop 1
+          end if
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        call moist_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      dg = moist_diagnostics(sim)
+      srec%scenario = 'moist_clouds'
+      srec%advection = 'maccormack'
+      srec%pressure = 'exact_dct'
+      srec%nx = w; srec%ny = h; srec%steps = nframes
+      srec%max_div_sf = max_div
+      srec%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h, BC_WALL)
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = moist_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= 1.0e-5_dp)
+      call write_run_summary(output_unit, srec)
+      write(output_unit, '(a,f6.2,a,f5.2,a,es10.3)') &
+           'cloud_frac=', 100.0_dp * dg%cloud_frac, '%  max_qc=', &
+           1000.0_dp * dg%max_qc, ' g/kg  total_water=', dg%total_water
+    end if
+
+    deallocate(disp)
+    call moist_destroy(sim)
+  end subroutine run_clouds_demo
 
   subroutine capture_thermal_readme(cst)
     type(status_t), intent(out) :: cst
