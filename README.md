@@ -13,19 +13,34 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 
 ## Pitch
 
-Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is modern Fortran (2018 and 2023 features, `do concurrent`, maybe coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU?
+Fortran was built to turn formulas into fast array math, and weather and fluid codes are still written in it. This project asks a plain question: how good is standard Fortran 2018 (whole-array statements, `do concurrent`, coarrays) at a small, honest fluid simulation that you can watch, and how fast does it go on an ordinary CPU?
 
 Two jobs, one program:
 
-1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT look. Warm green or amber, never neon.
-2. **A CPU benchmark.** The same solver written three ways (whole-array statements, `do concurrent`, coarrays), timed on the same grid, with the numbers published.
+1. **A thing to look at.** Smoke, heat and swirls rendered with ANSI escape codes in a muted CRT look. Warm green or amber by default, with other retro phosphor themes as fun options, never neon.
+2. **A CPU benchmark.** The same solver written three ways (whole-array statements, `do concurrent`, coarrays), timed on the same grid, swept across grid sizes, with the numbers published.
+
+## The language rule
+
+> Standard Fortran 2018 only. No C, no OpenMP, no libraries. Optional extras live in one module, off by default.
+
+What that means in practice:
+
+- **Default build:** zero C calls (no `iso_c_binding`), no OpenMP directives or `-fopenmp`, no dependencies. `fpm build` is all it takes.
+- **Parallelism:** standard `do concurrent` and coarrays only. If a compiler runs `do concurrent` on its own threading runtime, that is the compiler's business and is fine.
+- **Terminal:** the keyboard goes into raw mode by running the system `stty` utility through the standard `execute_command_line`. Screen size comes from the terminal's escape-code reply or from environment variables. Frames are paced from `system_clock`.
+- **One known gap:** standard Fortran does not guarantee a non-blocking keyboard read. Whether `stty min 0 time 0` makes a plain read return immediately is being tested on each compiler (see [ROADMAP.md](ROADMAP.md), wave 1). Live input moves to the optional module only if that test fails.
+- **Optional extras:** a single module, behind a build flag, off by default, is the only place that may touch the C library. Nothing in the default program depends on it.
+- **Fortran 2023 features are not used.** The `reduce` locality specifier of `do concurrent` and conditional expressions are examples. The code is checked against `-std=f2018` (see [docs/research.md](docs/research.md)).
 
 ## Goals
 
-- 100% Fortran. No C, Rust or Python in the build or the program. No libraries beyond the Fortran standard library that ships with the compiler.
+- 100% standard Fortran 2018 (see [the language rule](#the-language-rule)). No C, Rust or Python in the build or the program, no OpenMP, and no libraries beyond what the compiler itself ships.
 - `fpm build`, `fpm test` and `fpm run` are the whole workflow.
 - Fast: frame time and cells per second are tracked, not guessed.
 - Truecolor when the terminal has it, 256 colors when it does not, plain characters when colors are off. `NO_COLOR` is honored.
+- Muted phosphor palettes built for even brightness steps, with green and amber as the defaults and other themes as options.
+- Fast frames: the terminal is the bottleneck as often as the solver, so bytes per frame are budgeted and measured too.
 - Privacy first. No network access, no telemetry, nothing written outside what the user asks for.
 - Readable numerics. Each solver step is a short, named routine with a source cited in the code.
 
@@ -36,6 +51,7 @@ Two jobs, one program:
 - No third-party dependencies, including other Fortran packages, unless a later decision says otherwise.
 - No telemetry, accounts, or network features.
 - Not tied to one compiler. gfortran is the first target; others are tracked in [docs/research.md](docs/research.md).
+- No raw C-library access in the default build. Interactive input on a native Windows console is not a target of the interactive wave, because it relies on a POSIX terminal and `stty`; Linux, macOS and WSL are the platforms.
 
 ## Build and run
 
@@ -47,7 +63,7 @@ fpm test
 fpm run
 ```
 
-For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.
+Interactive features need a POSIX terminal. For colors, use a terminal that sets `COLORTERM=truecolor`, or one whose `TERM` ends in `256color`. Set `NO_COLOR=1` to turn colors off.
 
 ## Docs
 

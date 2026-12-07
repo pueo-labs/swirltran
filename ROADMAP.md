@@ -1,58 +1,92 @@
 # Roadmap
 
-Status: early idea. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent.
+Status: early idea. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
-## Wave 0: skeleton (done when this commit lands)
+Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md).
 
-- fpm project builds with gfortran, no dependencies.
+## Wave 0: skeleton (done)
+
+- fpm project builds, no dependencies.
 - ANSI module with the phosphor palette (green and amber), truecolor and 256-color output, plain fallback, `NO_COLOR` honored.
 - A test pattern program and unit checks run by `fpm test`.
-- CI runs `fpm build` and `fpm test`.
+- CI runs `fpm build`, `fpm test` and `fpm run`.
 
 **Exit:** `fpm build && fpm test && fpm run` succeeds on a clean checkout and in CI.
 
-## Wave 1: first smoke
+## Wave 1: terminal and renderer (before any physics)
 
-- 2D incompressible smoke solver using the stable-fluids method (semi-Lagrangian advection, pressure projection), on a fixed grid, serial, whole-array style where it is natural.
-- Fixed-time-step main loop, double buffering, frame render to the terminal (one frame per cursor-home, no scrolling).
-- Terminal size read without non-Fortran help (fixed default plus a command-line size option).
-- Clean exit path: cursor restored and colors reset on quit or error.
+The terminal is a throughput limit as often as the solver is, so it is built and measured first. Issues: #4 (keyboard test), #5 (renderer), #6 (language-rule enforcement), #9 (palette).
 
-**Exit:** a seeded run is reproducible bit for bit on the same compiler and flags, total mass of the dye field is conserved within a stated tolerance in a closed box, and the smoke visibly swirls at 30 frames per second on a 160x96 grid on a recent laptop CPU.
+- A frame buffer assembled in one character variable and written once per frame.
+- Palette quantized to a fixed number of levels, with each level's escape sequence precomputed. Run-length color elision, frame diffing, and a hysteresis rule that removes flicker.
+- Synchronized output (DEC private mode 2026) where the terminal supports it, harmless where it does not.
+- Alternate screen and hidden cursor, with the terminal restored on normal exit and on `error stop` paths.
+- Terminal size from the terminal's escape-code reply or from environment variables, with a fixed default.
+- Frame pacing from `system_clock`, with CPU use measured.
+- **Keyboard test** (#4): run the raw-mode and non-blocking-read experiment on each available compiler (gfortran, ifx, flang, and LFortran if feasible) and record the results. If a standard route works, live input stays in the default program. If it fails on a target compiler, live input moves to the optional extras module.
+- A headless `--demo noise --fps 30 --stats` mode.
 
-## Wave 2: benchmark harness
+**Exit:** a 60-second run of the noise demo prints frame-time p50 and p99 and bytes per frame (mean and p99). *Targets:* p99 under 33 ms and under 40 KB per frame typical. The keyboard-test results table is committed, and the README's language rule is updated to match what the tests showed.
 
-- A `bench` program that runs N steps with no rendering and prints cells per second and time per solver stage.
-- The same solver in three variants: whole-array statements, `do concurrent`, and explicit loops as the baseline.
-- Compiler flag matrix documented (including `-ftree-parallelize-loops` for gfortran).
-- Results table committed with the compiler version, flags and CPU description.
+## Wave 2: smoke
 
-**Exit:** one command reproduces the table; the table shows which variant wins and by how much, with variance across at least five runs.
+Issue: #7.
 
-## Wave 3: weather
+- 2D incompressible smoke on a staggered (MAC) grid: semi-Lagrangian advection with a midpoint backtrace, a limited MacCormack correction, and an exact pressure projection. Vorticity confinement as a switchable extra for smoke.
+- Fixed-time-step main loop with double buffering, rendered through the wave 1 renderer.
+- Headless tests: divergence after projection, Taylor-Green decay (which measures the numerical diffusion of each advection scheme), solid-body rotation of a scalar blob, and run-to-run determinism.
 
-- Add a temperature field and buoyancy (Boussinesq style): a warm floor and a cool ceiling give convection cells and plumes.
-- Moisture and a simple condensation rule so clouds can form and fade.
-- Palette modes that map temperature and cloud density onto the phosphor ramps.
+**Exit:** a seeded run is reproducible bit for bit on one compiler and flags; divergence after projection is below a stated tolerance (*target* 1e-5 in single precision); the Taylor-Green table is published for each advection scheme; dye mass is conserved within a stated tolerance in a closed box; the smoke runs at 30 frames per second on a 160x96 grid on a recent laptop CPU.
 
-**Exit:** a documented scenario produces recognisable rolling convection cells, and a test checks that heat input raises the mean temperature as expected.
+## Wave 3: benchmark harness
 
-## Wave 4: second solver
+Issue: #8.
 
-- Add a lattice Boltzmann (D2Q9) solver behind the same render and benchmark interface, and optionally a shallow-water solver.
-- Compare solvers on speed and look, using the same harness.
+- A headless `--bench` mode with no rendering.
+- Variants of the same solver: whole-array statements and `do concurrent`, plus explicit loops as the baseline.
+- A grid-size sweep large enough to leave the cache-resident regime, reporting nanoseconds per cell update.
+- Warm-up runs, repeated timed runs, median and a percentile interval, `system_clock` with 64-bit counts.
+- Automatic environment capture (`compiler_version()`, `compiler_options()`, CPU description, core count) and a final-state checksum compared against a reference run. A mismatch invalidates the timing.
+- Raw results written as JSON lines.
+- A compiler and flag matrix documented, including the compilers' own `do concurrent` parallelization options.
 
-**Exit:** the benchmark table covers every solver and variant; the research notes record which one is the default and why.
+**Exit:** one command reproduces the results table; the table shows which variant wins and by how much at each grid size, with variance across at least five runs; the committed data includes the compiler version and flags for every row.
 
-## Wave 5: parallel and polish
+## Wave 4: dry convection
 
-- Coarray version across images, with a halo exchange, if the compiler support is solid enough at that point.
-- Interactive controls (keyboard only): pause, step, change palette, add heat or smoke.
-- Scenario presets, a recorded demo, and a decision on distribution (packaging, registry listing).
+- A temperature field with Boussinesq buoyancy, Rayleigh and Prandtl numbers exposed as the user-facing knobs, periodic sides, a warm ground and a stably stratified layer above the convecting layer.
+- Diagnostics in a status line and the benchmark output: Nusselt number, Reynolds number, kinetic energy.
 
-**Exit:** the coarray variant matches the serial result within tolerance and scales on at least two images; the README shows a demo and the benchmark table.
+**Exit:** the onset test passes (perturbations decay below the critical Rayleigh number and grow above it, for the chosen boundary conditions), and Nusselt versus Rayleigh number agrees with a cited published 2D dataset within a stated tolerance. A test checks that heat input raises the mean temperature as expected.
+
+## Wave 5: moisture and clouds
+
+- Potential temperature, vapor and cloud water, saturation adjustment, surface evaporation, optional warm rain, and a slow diurnal cycle.
+- Palette modes that map temperature and condensate onto the phosphor ramps (for example one phosphor per field).
+
+**Exit:** a lifted saturated parcel follows the moist adiabat in a test; total water budget drift is measured and reported per hour of simulated time; a documented scenario forms and dissipates clouds within a ten-minute run.
+
+## Wave 6: second solver
+
+- A lattice Boltzmann (D2Q9) solver, with a temperature distribution for convection, behind the same render and benchmark interface.
+- Throughput in million lattice updates per second, across the same variants and grid sizes.
+
+**Exit:** the benchmark table covers both solvers and every variant; the two solvers agree on convection onset within a stated tolerance; the research notes record which solver is the default and why.
+
+## Wave 7: coarrays, interaction, scenarios
+
+- Coarray variant with a halo exchange, if compiler support is solid enough by then. The early coarray toolchain check is issue #10 and happens well before this wave.
+- Interactive controls: pause, step, change theme, add heat or smoke. Input path as decided in wave 1.
+- Scenario files read with standard namelist input, and a recorded input replay file so an interactive session can be reproduced and benchmarked.
+- Distribution decision (packaging, registry listing), a recorded demo, and the benchmark table in the README.
+
+**Exit:** the coarray variant matches the serial result within tolerance and runs on at least two images; a replayed input file reproduces a session exactly; the README shows a demo and the benchmark table.
 
 ## Open questions
 
-- Minimum compiler: the code should stay inside the Fortran 2018 subset gfortran supports well. Fortran 2023 features are used only when more than one compiler accepts them.
-- Terminal size without C: standard Fortran has no ioctl. Options are an environment variable, a command-line option, or an ANSI cursor-position query read back from stdin. Wave 1 decides.
+- **Optional extras module:** how the build flag is expressed in fpm (a preprocessor macro or a manifest feature) has not been tested. It must leave the default build free of any C-library reference.
+- **Frame pacing without a sleep:** standard Fortran has no sleep, so pacing from `system_clock` means waiting in a loop. Wave 1 measures the CPU cost and decides whether a smarter loop is needed.
+- **Interrupt handling:** standard Fortran has no signal handling. With raw mode on, Ctrl-C arrives as a byte the program can handle; outside raw mode it cannot restore the terminal. Wave 1 decides what the non-interactive modes do.
+- **Compiler flag for flang's `do concurrent` mapping:** it requires `-fopenmp` as a compile flag, with no OpenMP in the source. Whether that counts under the language rule is to be confirmed before it appears in a published table.
+- **Native Windows console:** out of scope for interactive features. Whether the non-interactive parts should still build there is open.
+- **Single or double precision:** single precision looks right for the display; the benchmark should report both.
