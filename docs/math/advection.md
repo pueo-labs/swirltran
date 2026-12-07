@@ -85,14 +85,14 @@ the leading error cancels and the scheme has local error $`O(h^3)`$, global orde
 ## 5. Conservation
 
 - **Uniform velocity**: exactly conservative. The weights of a source cell over all targets are $`(1-\alpha)`$ and $`\alpha`$, summing to one. *Checked*: a unit sample displaced $`(0.7071,0.7071)`$ cells gives target weights $`0.0858,\,0.2071,\,0.2071,\,0.5000`$ with total $`1.000000000`$ (periodic gather).
-- **Non-uniform, divergence-free velocity**: *not* conservative; the error is $`O(h^2)`$ and does not telescope. *Checked*, solid-body rotation of a Gaussian ($`\sigma=0.08`$, one turn, about 1.25 cells per step): relative mass change
+- **Non-uniform, divergence-free velocity**: *not* conservative: the weights of one target cell do not sum to one, and the error does not telescope. *Checked*, solid-body rotation of a Gaussian ($`\sigma=0.08`$, one turn, about 1.25 cells per step): relative mass change
 
 | $`n`$ | 32 | 64 | 128 | 256 |
 |---|---|---|---|---|
 | bilinear | $`2.3\times10^{-2}`$ | $`7.5\times10^{-3}`$ | $`2.9\times10^{-3}`$ | $`1.5\times10^{-3}`$ |
 | MacCormack + clamp | $`7.0\times10^{-2}`$ | $`2.9\times10^{-3}`$ | $`7.6\times10^{-5}`$ | $`3.0\times10^{-4}`$ |
 
-  The MacCormack row is not monotone: the clamp is a nonlinear, non-conservative operation.
+  The bilinear row falls by a factor $`3.1,\,2.6,\,1.9`$ per doubling, a decreasing rate: no asymptotic order is claimed from these four points. The MacCormack row is not monotone: the clamp is a nonlinear, non-conservative operation.
 - **Conservative option for tracers (wave 5 water).** Flux form $`q^{n+1}_{i,j}=q^n_{i,j}-\Delta t\,(F_{i,j}-F_{i-1,j}+G_{i,j}-G_{i,j-1})/h`$ with upwind face values telescopes: $`\sum q`$ changes only by boundary flux, to round-off. With a divergence-free velocity first-order upwind keeps $`q\ge0`$ and satisfies the maximum principle iff $`\Delta t\,(\lvert u\rvert_{\max}+\lvert v\rvert_{\max})/h\le1`$ (**derived**: each update is a convex combination under that condition). It is much more diffusive than bilinear semi-Lagrangian at the same CFL (first order, $`\nu_{\rm num}=\tfrac12Uh(1-\mathrm{CFL})`$), so it is a switch, not the default.
 
 ## 6. Observed order: solid-body rotation of a Gaussian
