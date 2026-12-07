@@ -143,7 +143,7 @@ jobs:
           q_tac = open('/tmp/q_tac.txt').read()
           q_cone = open('/tmp/q_cone.txt').read()
           ansi = open('/tmp/seattle_ansi.txt', 'rb').read().decode('latin1')
-          assert 'OBSERVED ARCHIVE' in hl and '2025-04-21T05:25:29Z' in hl and '0xCDD46DC5' in hl
+          assert 'OBSERVED ARCHIVE' in hl and '2025-04-21T05:25:29Z' in hl and '0x81D02F90' in hl
           assert 'OBSERVED ARCHIVE' in pl and '\x1b' not in pl
           assert 'VALID_ECHO' in q_sea and '24.500 dBZ' in q_sea
           assert 'VALID_NO_ECHO' in q_tac and '-32.000 dBZ' in q_tac

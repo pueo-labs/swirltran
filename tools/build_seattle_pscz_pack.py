@@ -216,14 +216,14 @@ def sample_terrain(tile_imgs, lat: float, lon: float) -> float:
 
 
 def fnv_bit_checksum_sp(slabs_col_major) -> str:
-    """Exact match to swirltran_reduce::bit_checksum_sp (32-bit FNV-1a on IEEE float32)."""
+    """Exact match to swirltran_reduce::bit_checksum_sp (byte-wise 32-bit FNV-1a on IEEE float32)."""
     h = 2166136261
     mask = 0xFFFFFFFF
     for slab in slabs_col_major:
         for v in slab:
             fv = 0.0 if v == 0.0 else float(v)
-            u32, = struct.unpack("<I", struct.pack("<f", fv))
-            h = ((h ^ u32) * 16777619) & mask
+            for b in struct.pack("<f", fv):
+                h = ((h ^ b) * 16777619) & mask
     return f"{h:08X}"
 
 

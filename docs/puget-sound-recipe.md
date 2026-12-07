@@ -86,7 +86,7 @@ fpm run --profile release -- --replay data/seattle_katx_20250421 --query-latlon 
 fpm run --profile release -- --replay data/seattle_katx_20250421 --query-latlon 48.1946,-122.4957
 ```
 
-Expected pack verification summary (`payload_checksum = 0xCDD46DC5`, `echo = 5240`, `valid_no_echo = 10114`, `no_coverage = 6`):
+Expected pack verification summary (`payload_checksum = 0x81D02F90`, `echo = 5240`, `valid_no_echo = 10114`, `no_coverage = 6`):
 
 | Landmark | Lat, Lon | Grid Cell | Raw Source dBZ | Pack Grid dBZ | Coverage Status | Terrain Elev (Grid) |
 |---|---|---|---:|---:|---|---:|
