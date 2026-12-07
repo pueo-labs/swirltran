@@ -21,7 +21,7 @@ module swirltran_render
   public :: MAX_RENDER_W, MAX_RENDER_H
   public :: renderer_t, canvas_t
   public :: renderer_init, renderer_destroy, renderer_set_theme
-  public :: renderer_invalidate, renderer_build_frame, renderer_write_frame
+  public :: renderer_invalidate, renderer_clear_persist, renderer_build_frame, renderer_write_frame
   public :: renderer_frame_bytes, renderer_frame_slice
   public :: canvas_init, canvas_destroy, canvas_apply_frame
 
@@ -160,6 +160,13 @@ contains
     r%has_prev = .false.
     if (allocated(r%prev_q)) r%prev_q = -1
   end subroutine renderer_invalidate
+
+  !> Reset phosphor afterglow buffer and invalidate diff state between exhibit acts.
+  pure subroutine renderer_clear_persist(r)
+    type(renderer_t), intent(inout) :: r
+    if (allocated(r%persist)) r%persist = 0.0_sp
+    call renderer_invalidate(r)
+  end subroutine renderer_clear_persist
 
   !> Assemble the next frame into the preallocated buffer (zero heap allocations).
   !> In MODE_PLAIN emits pure ASCII rows separated by newlines with zero ESC bytes (#27).

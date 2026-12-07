@@ -1,16 +1,21 @@
-!> Wave 9 verification tests for --scale presets and --art exhibit playlist.
+!> Wave 9/11 verification tests for --scale presets and museum --art playlist.
 program check_modes
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp
+  use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_modes, only: ART_NUM_ACTS, art_act_t, &
-       scale_resolve_dims, art_get_act, art_fade_envelope
+  use swirltran_palette, only: THEME_P39
+  use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_LBM, &
+       ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
+       art_act_seed, art_format_placard
   implicit none
 
   integer :: failures, nx, ny, k
   type(status_t) :: st
-  type(art_act_t) :: act
-  real(sp) :: g_start, g_mid, g_end
+  type(art_act_t) :: act, act6
+  real(sp) :: g1, g2, g_mid, g_breath
+  integer(i64) :: s1, s2
+  character(len=180) :: p_off, p_plac, p_ctrl
 
   failures = 0
 
@@ -41,20 +46,42 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Art mode playlist metadata & wraparound.
+  ! 5. Museum 6-act playlist metadata, unique solvers (incl. P39 LBM), and wraparound.
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
-    call expect(len_trim(act%label) > 0 .and. act%theme_id >= 1 .and. act%warmup_steps >= 10, &
-         'art act has valid label, theme, and warmup')
+    call expect(len_trim(act%label) > 0 .and. len_trim(act%equation) > 0 .and. &
+         act%theme_id >= 1 .and. act%warmup_steps >= 10, &
+         'art act has valid label, equation, theme, and warmup')
   end do
+  act6 = art_get_act(6)
+  call expect(act6%solver_kind == ART_ACT_LBM .and. act6%theme_id == THEME_P39, &
+       'act VI showcases LBM D2Q9+D2Q5 in P39 long-persistence radar green')
 
-  ! 6. Smooth phosphor fade envelope in [0, 1].
-  g_start = art_fade_envelope(1, 60)
-  g_mid   = art_fade_envelope(30, 60)
-  g_end   = art_fade_envelope(60, 60)
-  call expect(g_start > 0.0_sp .and. g_start < 1.0_sp, 'art fade-in starts smoothly')
+  ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
+  s1 = art_act_seed(1)
+  s2 = art_act_seed(1 + ART_NUM_ACTS)
+  call expect(s1 /= s2 .and. s1 == art_act_seed(1), &
+       'per-cycle seeds are deterministic and advance between gallery cycles')
+
+  ! 7. Smoothstep S-curve CRT fade envelope with dark phosphor breath at end of act.
+  g1       = art_fade_envelope(2, 120)
+  g2       = art_fade_envelope(6, 120)
+  g_mid    = art_fade_envelope(60, 120)
+  g_breath = art_fade_envelope(119, 120)
+  call expect(g1 > 0.0_sp .and. g2 > g1 .and. g2 < 1.0_sp, &
+       'smoothstep fade-in rises monotonically')
   call expect(g_mid == 1.0_sp, 'art mid-act is full brightness')
-  call expect(g_end == 0.0_sp, 'art fade-out returns cleanly to black')
+  call expect(g_breath == 0.0_sp, 'tail dark phosphor breath holds pure black before theme switch')
+
+  ! 8. Restrained 3-way museum placard formatter (off / placard / controls).
+  p_off  = art_format_placard(act6, 'p39', ART_CAPTION_OFF)
+  p_plac = art_format_placard(act6, 'p39', ART_CAPTION_PLACARD)
+  p_ctrl = art_format_placard(act6, 'p39', ART_CAPTION_CONTROLS)
+  call expect(len_trim(p_off) == 0, 'ART_CAPTION_OFF emits pure full-bleed (empty strip)')
+  call expect(index(p_plac, 'Lattice Boltzmann') > 0 .and. index(p_plac, 'Omega_i') > 0 .and. &
+       index(p_plac, 'q:quit') == 0, 'ART_CAPTION_PLACARD shows equation without keybinding clutter')
+  call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'h:placard') > 0, &
+       'ART_CAPTION_CONTROLS shows live key legend')
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_modes: all passed'
