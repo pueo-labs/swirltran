@@ -315,7 +315,7 @@ contains
       end do
     end do
 
-    dg%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, nx, ny, sim%grid%h)
+    dg%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, nx, ny, sim%grid%h, sim%grid%bc)
     dg%ke_vert = pairwise_sum2d_dp(v_sq) * (h * h)
     dg%mass_mean = pairwise_sum2d_dp(c_dp) / real(nx * ny, dp)
     dg%div_sf = sim%last_div_sf
