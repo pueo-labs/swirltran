@@ -14,21 +14,38 @@ module swirltran_plain
 contains
 
   !> Build one append-only diagnostic sentence from fixed rule-based templates.
-  pure subroutine plain_field_sentence(step, field, nx, ny, line, label)
+  pure subroutine plain_field_sentence(step, field, nx, ny, line, label, diverging)
     integer, intent(in) :: step, nx, ny
     real(sp), intent(in) :: field(nx, ny)
     character(len=*), intent(out) :: line
     character(len=*), intent(in), optional :: label
+    logical, intent(in), optional :: diverging
     character(len=160) :: buf
     character(len=32) :: tag
-    real(dp) :: mean_v, max_v, active_pct, m_clamped, p_clamped, vf
-    integer :: i, j, ios
+    real(dp) :: mean_v, max_v, active_pct, m_clamped, p_clamped, vf, exc
+    integer :: i, j, ios, k, ic
     integer(i64) :: active_cnt, ntot
+    logical :: is_div
 
     tag = 'field'
     if (present(label)) then
-      if (len_trim(label) > 0) tag = adjustl(label)
+      if (len_trim(label) > 0) then
+        tag = ''
+        do k = 1, min(len_trim(label), len(tag))
+          ic = iachar(label(k:k))
+          if (ic >= 32 .and. ic <= 126) then
+            tag(k:k) = label(k:k)
+          else
+            tag(k:k) = ' '
+          end if
+        end do
+        tag = adjustl(tag)
+        if (len_trim(tag) == 0) tag = 'field'
+      end if
     end if
+    is_div = .false.
+    if (present(diverging)) is_div = diverging
+
     mean_v = 0.0_dp
     max_v = 0.0_dp
     active_cnt = 0_i64
@@ -38,9 +55,16 @@ contains
         if (ieee_is_finite(field(i, j))) then
           vf = real(field(i, j), dp)
           ntot = ntot + 1_i64
-          mean_v = mean_v + vf
-          if (vf > max_v) max_v = vf
-          if (vf > 0.25_dp) active_cnt = active_cnt + 1_i64
+          if (is_div) then
+            exc = abs(2.0_dp * vf - 1.0_dp)
+            mean_v = mean_v + exc
+            if (exc > max_v) max_v = exc
+            if (exc > 0.25_dp) active_cnt = active_cnt + 1_i64
+          else
+            mean_v = mean_v + vf
+            if (vf > max_v) max_v = vf
+            if (vf > 0.25_dp) active_cnt = active_cnt + 1_i64
+          end if
         end if
       end do
     end do
@@ -70,14 +94,15 @@ contains
   end subroutine plain_field_sentence
 
   !> Write one append-only plain sentence to unit_no.
-  subroutine plain_write_sentence(unit_no, step, field, nx, ny, label)
+  subroutine plain_write_sentence(unit_no, step, field, nx, ny, label, diverging)
     integer, intent(in) :: unit_no, step, nx, ny
     real(sp), intent(in) :: field(nx, ny)
     character(len=*), intent(in), optional :: label
+    logical, intent(in), optional :: diverging
     character(len=160) :: line
     integer :: ios
 
-    call plain_field_sentence(step, field, nx, ny, line, label)
+    call plain_field_sentence(step, field, nx, ny, line, label, diverging)
     write(unit_no, '(a)', iostat=ios) trim(line)
     if (ios == 0) flush(unit_no, iostat=ios)
   end subroutine plain_write_sentence

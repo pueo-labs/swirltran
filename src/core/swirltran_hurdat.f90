@@ -13,6 +13,7 @@
 !>   - hurdat_export_scene_pack: synthesizes a moving 2D Holland vortex (wind_kt +
 !>     mslp_hpa) directly into a versioned SWRLPK01 scene pack + provenance.nml.
 module swirltran_hurdat
+  use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
@@ -36,6 +37,7 @@ module swirltran_hurdat
 
   integer, parameter :: HURDAT_MAX_STORMS = 4096
   integer, parameter :: HURDAT_MAX_POINTS = 512
+  integer, parameter :: HURDAT_MAX_LINES  = 2000000
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
   real(dp), parameter :: DEG2RAD = PI_DP / 180.0_dp
   real(dp), parameter :: EARTH_RADIUS_KM = 6371.0088_dp
@@ -415,8 +417,8 @@ contains
     type(hurdat_archive_t), intent(out) :: arch
     type(status_t), intent(out) :: st
 
-    integer :: u, ios, n_count, i, k, nf, npts, cap
-    character(len=512) :: line
+    integer :: u, ios, n_count, i, k, nf, npts, cap, n_lines
+    character(len=513) :: line
     character(len=32) :: flds(24)
     logical :: ok, ok_lat, ok_lon
     type(hurdat_storm_t), allocatable :: tmp(:)
@@ -437,15 +439,28 @@ contains
     cap = 16
     allocate(arch%storms(cap))
     n_count = 0
+    n_lines = 0
 
     do
-      read(u, '(a)', iostat=ios) line
-      if (ios < 0) exit
-      if (ios > 0) then
+      if (n_lines >= HURDAT_MAX_LINES) then
+        close(u); call hurdat_destroy(arch)
+        st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: file exceeds maximum line cap')
+        return
+      end if
+      line = ''
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == 0) then
+        close(u); call hurdat_destroy(arch)
+        st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: overlong line exceeds 512 chars')
+        return
+      else if (ios == iostat_end .and. len_trim(line) == 0) then
+        exit
+      else if (ios /= iostat_eor .and. ios /= iostat_end) then
         close(u); call hurdat_destroy(arch)
         st = status_fail(STAT_IO_ERROR, 'hurdat_read_file: read error on header line')
         return
       end if
+      n_lines = n_lines + 1
       call strip_cr(line)
       if (len_trim(line) == 0) cycle
 
@@ -486,12 +501,27 @@ contains
       allocate(arch%storms(n_count)%pts(npts))
 
       do i = 1, npts
-        read(u, '(a)', iostat=ios) line
-        if (ios /= 0) then
+        if (n_lines >= HURDAT_MAX_LINES) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: file exceeds maximum line cap')
+          return
+        end if
+        line = ''
+        read(u, '(a)', advance='no', iostat=ios) line
+        if (ios == 0) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: overlong data row exceeds 512 chars')
+          return
+        else if (ios == iostat_end .and. len_trim(line) == 0) then
           close(u); call hurdat_destroy(arch)
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: unexpected EOF inside storm track')
           return
+        else if (ios /= iostat_eor .and. ios /= iostat_end) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_IO_ERROR, 'hurdat_read_file: read error on data row')
+          return
         end if
+        n_lines = n_lines + 1
         call strip_cr(line)
         call split_csv_line(line, 24, flds, nf)
         if (nf < 20) then

@@ -110,8 +110,12 @@ program check_modes
   call expect(index(p_plac, 'Lattice Boltzmann') > 0 .and. index(p_plac, 'Omega_i') > 0 .and. &
        index(p_plac, 'q:quit') == 0, 'ART_CAPTION_PLACARD shows equation without keybinding clutter')
   call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'o:drifters') > 0 .and. &
-       index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h/?:help') > 0, &
-       'ART_CAPTION_CONTROLS shows live key legend including drifters & PNG snapshot')
+       index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h/?:help') > 0 .and. &
+       index(p_ctrl, 'd:optics') > 0, &
+       'ART_CAPTION_CONTROLS shows live key legend including optics, drifters & PNG snapshot')
+  p_ctrl = art_format_placard(act12, 'p39', ART_CAPTION_OFF, display_name='crt', toast='optics: crt')
+  call expect(index(p_ctrl, 'p39/crt') > 0 .and. index(p_ctrl, 'optics: crt') > 0, &
+       'art_format_placard renders transient toast badge cleanly even in full-bleed mode')
 
   ! 9. Physics-adaptive act durations, C1-smooth early fade, and quiescence detector.
   f_rt  = art_act_frames(act4, 14, 30)

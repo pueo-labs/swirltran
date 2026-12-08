@@ -8,8 +8,8 @@ program check_renderer
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
-  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, LUT_SIZE, &
-       palette_lut_t, palette_init
+  use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_ANOMALY, &
+       LUT_SIZE, palette_lut_t, palette_init
   use swirltran_ansi, only: MODE_PLAIN, MODE_TRUE, MODE_256, HALF_BLOCK, ansi_lut_t, &
        ansi_lut_init, fg_seq, bg_seq, sync_start, sync_end, reset_seq
   use swirltran_render, only: renderer_t, canvas_t, renderer_init, &
@@ -198,6 +198,21 @@ program check_renderer
   call expect(r_tiny%overflowed .and. (.not. status_is_ok(st)), &
        'tiny buffer triggers explicit overflow status')
   call expect(.not. r_tiny%has_prev, 'overflow does not corrupt diff state')
+  call renderer_destroy(r_tiny)
+
+  ! 10. Switching to/from diverging THEME_ANOMALY resets persistence cleanly (no flash)
+  !     and invalid theme_id leaves renderer state intact.
+  call renderer_init(r_tiny, 8, 8, MODE_TRUE, THEME_AMBER, st, use_sync=.false., decay_lambda=0.85_sp)
+  call renderer_build_frame(r_tiny, reshape([(0.0_sp, i = 1, 64)], [8, 8]), st=st)
+  call renderer_set_theme(r_tiny, THEME_ANOMALY, st)
+  call expect(status_is_ok(st) .and. all(abs(r_tiny%persist - 0.5_sp) < 1.0e-6_sp), &
+       'switching sequential -> diverging resets persist to neutral 0.5')
+  call renderer_set_theme(r_tiny, THEME_AMBER, st)
+  call expect(status_is_ok(st) .and. all(abs(r_tiny%persist) < 1.0e-6_sp), &
+       'switching diverging -> sequential resets persist to black 0.0')
+  call renderer_set_theme(r_tiny, 999, st)
+  call expect((.not. status_is_ok(st)) .and. r_tiny%plut%theme_id == THEME_AMBER, &
+       'invalid theme_id fails without corrupting renderer palette')
   call renderer_destroy(r_tiny)
 
   if (failures > 0) then

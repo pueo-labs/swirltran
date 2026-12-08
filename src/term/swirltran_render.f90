@@ -173,16 +173,24 @@ contains
     r%had_hud = .false.
   end subroutine renderer_destroy
 
-  !> Switch palette theme and invalidate previous frame so next draw repaints.
+  !> Switch palette theme safely; resets persistence across sequential/diverging switch.
   pure subroutine renderer_set_theme(r, theme_id, st)
     type(renderer_t), intent(inout) :: r
     integer, intent(in) :: theme_id
     type(status_t), intent(out) :: st
+    type(palette_lut_t) :: new_plut
+    logical :: was_diverging
 
-    call palette_init(r%plut, theme_id, st)
+    call palette_init(new_plut, theme_id, st)
     if (.not. status_is_ok(st)) return
+    was_diverging = r%plut%is_diverging
+    r%plut = new_plut
     call ansi_lut_init(r%alut, r%plut, r%mode)
-    call renderer_invalidate(r)
+    if (was_diverging .neqv. r%plut%is_diverging) then
+      call renderer_clear_persist(r)
+    else
+      call renderer_invalidate(r)
+    end if
   end subroutine renderer_set_theme
 
   !> Update phosphor afterglow decay factor in [0, 0.99] dynamically (e.g. per CRT tube).
@@ -272,7 +280,7 @@ contains
           if (has_mask) is_nd = mask_nodata(i, j)
           if (is_nd) then
             r%curr_q(i, j) = Q_NODATA
-            r%persist(i, j) = 0.0_sp
+            r%persist(i, j) = merge(0.5_sp, 0.0_sp, r%plut%is_diverging)
             cycle
           end if
           if (r%decay_lambda > 0.0_sp) then

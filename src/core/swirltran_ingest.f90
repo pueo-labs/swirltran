@@ -37,6 +37,8 @@ module swirltran_ingest
     real(dp) :: yll = 0.0_dp
     real(dp) :: cellsize = 1.0_dp
     logical :: is_center = .false.
+    logical :: x_is_center = .false.
+    logical :: y_is_center = .false.
     real(sp) :: nodata = -9999.0_sp
     real(sp), allocatable :: vals(:, :)   ! (ncols, nrows), j=1 south .. j=nrows north
   end type asc_grid_t
@@ -218,14 +220,25 @@ contains
     have_pending = .false.
     grid%nodata = -9999.0_sp
     grid%is_center = .false.
+    grid%x_is_center = .false.
+    grid%y_is_center = .false.
 
     hdr_lines = 0
     lines_read = 0
     do while (hdr_lines < 6 .and. lines_read < MAX_HDR_SCAN)
-      read(u, '(a)', iostat=ios) line
-      if (ios /= 0) then
+      line = ''
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == 0) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: overlong line exceeds 16384 chars')
+        return
+      else if (ios == iostat_end .and. len_trim(line) == 0) then
         close(u)
         st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: unexpected EOF in header')
+        return
+      else if (ios /= iostat_eor .and. ios /= iostat_end) then
+        close(u)
+        st = status_fail(STAT_IO_ERROR, 'asc_read_grid: I/O error reading header')
         return
       end if
       lines_read = lines_read + 1
@@ -267,7 +280,7 @@ contains
           if (.not. ok_num) then
             close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad xll'); return
           end if
-          if (trim(key) == 'xllcenter') grid%is_center = .true.
+          if (trim(key) == 'xllcenter') grid%x_is_center = .true.
           has_x = .true.; hdr_lines = hdr_lines + 1
         case ('yllcorner', 'yllcenter')
           if (has_y) then
@@ -277,7 +290,8 @@ contains
           if (.not. ok_num) then
             close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad yll'); return
           end if
-          if (trim(key) == 'yllcenter') grid%is_center = .true.
+          if (trim(key) == 'yllcenter') grid%y_is_center = .true.
+          grid%is_center = (grid%x_is_center .or. grid%y_is_center)
           has_y = .true.; hdr_lines = hdr_lines + 1
         case ('cellsize')
           if (has_cs) then
@@ -326,9 +340,9 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: ncols/nrows out of 2..1024')
       return
     end if
-    if (grid%cellsize <= 0.0_dp) then
+    if (grid%cellsize <= 0.0_dp .or. grid%cellsize > 1.0e12_dp) then
       close(u)
-      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: cellsize must be > 0')
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: cellsize must be in (0, 1e12]')
       return
     end if
 
@@ -453,18 +467,21 @@ contains
     prov%scale_min = vmin
     prov%scale_max = vmax
     prov%scale_units = trim(field_units)
-    half_cs = merge(0.5_dp * ag%cellsize, 0.0_dp, ag%is_center)
-    c_lon_min = ag%xll - half_cs
-    c_lon_max = c_lon_min + real(ag%ncols, dp) * ag%cellsize
-    c_lat_min = ag%yll - half_cs
-    c_lat_max = c_lat_min + real(ag%nrows, dp) * ag%cellsize
-    if (ag%cellsize <= 10.0_dp .and. c_lon_min >= -180.0_dp .and. c_lon_max <= 180.0_dp .and. &
-        c_lat_min >= -90.0_dp .and. c_lat_max <= 90.0_dp) then
-      prov%has_bbox = .true.
-      prov%lon_min = c_lon_min
-      prov%lon_max = c_lon_max
-      prov%lat_min = c_lat_min
-      prov%lat_max = c_lat_max
+    if (ag%cellsize <= 10.0_dp .and. abs(ag%xll) <= 185.0_dp .and. abs(ag%yll) <= 95.0_dp) then
+      half_cs = merge(0.5_dp * ag%cellsize, 0.0_dp, ag%x_is_center)
+      c_lon_min = ag%xll - half_cs
+      c_lon_max = c_lon_min + real(ag%ncols, dp) * ag%cellsize
+      half_cs = merge(0.5_dp * ag%cellsize, 0.0_dp, ag%y_is_center)
+      c_lat_min = ag%yll - half_cs
+      c_lat_max = c_lat_min + real(ag%nrows, dp) * ag%cellsize
+      if (c_lon_min >= -180.0_dp .and. c_lon_max <= 180.0_dp .and. &
+          c_lat_min >= -90.0_dp .and. c_lat_max <= 90.0_dp) then
+        prov%has_bbox = .true.
+        prov%lon_min = c_lon_min
+        prov%lon_max = c_lon_max
+        prov%lat_min = c_lat_min
+        prov%lat_max = c_lat_max
+      end if
     end if
     prov%n_times = 1
     prov%valid_utc(1) = 'LOCAL-ASC-IMPORT'

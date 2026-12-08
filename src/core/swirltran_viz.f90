@@ -16,7 +16,8 @@ module swirltran_viz
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
-  use swirltran_palette, only: THEME_AMBER, THEME_ANOMALY, palette_theme_from_name
+  use swirltran_palette, only: THEME_AMBER, THEME_ANOMALY, DISPLAY_OLED, &
+       palette_theme_from_name, display_profile_from_name
   use swirltran_png, only: apng_writer_t, write_field_png, apng_begin, &
        apng_add_field_frame, apng_finish
   implicit none
@@ -31,6 +32,7 @@ module swirltran_viz
     integer :: nx = 0
     integer :: ny = 0
     integer :: theme_id = THEME_AMBER
+    integer :: display_profile = DISPLAY_OLED
     logical :: has_range = .false.
     real(dp) :: vmin = 0.0_dp
     real(dp) :: vmax = 1.0_dp
@@ -94,7 +96,7 @@ contains
         end do
       end do
       if (has_any) then
-        if (hi <= lo + 1.0e-30_dp) then
+        if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
           norm = real(neutral, sp)
           return
         end if
@@ -113,7 +115,7 @@ contains
       norm = real(neutral, sp)
       return
     end if
-    if (hi <= lo + 1.0e-30_dp) then
+    if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
       norm = real(neutral, sp)
       return
     end if
@@ -170,7 +172,7 @@ contains
         end do
       end do
       if (has_any) then
-        if (hi <= lo + 1.0e-30_dp) then
+        if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
           norm = real(neutral, sp)
           return
         end if
@@ -189,7 +191,7 @@ contains
       norm = real(neutral, sp)
       return
     end if
-    if (hi <= lo + 1.0e-30_dp) then
+    if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
       norm = real(neutral, sp)
       return
     end if
@@ -211,25 +213,41 @@ contains
   end subroutine swirl_normalize_dp
 
   !> 1-line OKLab PNG export directly from a 2D real32 Fortran array.
-  subroutine swirl_save_png_sp(path, field, st, theme, scale, vmin, vmax, flip_y)
+  subroutine swirl_save_png_sp(path, field, st, theme, scale, vmin, vmax, flip_y, display)
     character(len=*), intent(in) :: path
     real(sp), intent(in) :: field(:, :)
     type(status_t), intent(out) :: st
-    character(len=*), intent(in), optional :: theme
+    character(len=*), intent(in), optional :: theme, display
     integer, intent(in), optional :: scale
     real(sp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
     real(sp), allocatable :: norm(:, :)
-    integer :: nx, ny, tid, sc
+    integer :: nx, ny, tid, sc, dprof
     logical :: do_flip
 
     nx = size(field, 1); ny = size(field, 2)
     if (nx < 1 .or. ny < 1) then
       st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: empty 2D array'); return
     end if
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmin and vmax must be passed together'); return
+    end if
+    if (present(vmin) .and. present(vmax)) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmin/vmax must be finite'); return
+      end if
+      if (vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmax must exceed vmin'); return
+      end if
+    end if
     tid = THEME_AMBER
     if (present(theme)) then
       call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
       if (.not. status_is_ok(st)) return
     end if
     sc = 3
@@ -244,30 +262,46 @@ contains
     else
       call swirl_normalize_sp(field, norm, signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
     end if
-    call write_field_png(trim(path), norm, nx, ny, tid, sc, st)
+    call write_field_png(trim(path), norm, nx, ny, tid, sc, st, display_profile=dprof)
     deallocate(norm)
   end subroutine swirl_save_png_sp
 
   !> 1-line OKLab PNG export directly from a 2D real64 Fortran array.
-  subroutine swirl_save_png_dp(path, field, st, theme, scale, vmin, vmax, flip_y)
+  subroutine swirl_save_png_dp(path, field, st, theme, scale, vmin, vmax, flip_y, display)
     character(len=*), intent(in) :: path
     real(dp), intent(in) :: field(:, :)
     type(status_t), intent(out) :: st
-    character(len=*), intent(in), optional :: theme
+    character(len=*), intent(in), optional :: theme, display
     integer, intent(in), optional :: scale
     real(dp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
     real(sp), allocatable :: norm(:, :)
-    integer :: nx, ny, tid, sc
+    integer :: nx, ny, tid, sc, dprof
     logical :: do_flip
 
     nx = size(field, 1); ny = size(field, 2)
     if (nx < 1 .or. ny < 1) then
       st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: empty 2D array'); return
     end if
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmin and vmax must be passed together'); return
+    end if
+    if (present(vmin) .and. present(vmax)) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmin/vmax must be finite'); return
+      end if
+      if (vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: vmax must exceed vmin'); return
+      end if
+    end if
     tid = THEME_AMBER
     if (present(theme)) then
       call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
       if (.not. status_is_ok(st)) return
     end if
     sc = 3
@@ -282,22 +316,22 @@ contains
     else
       call swirl_normalize_dp(field, norm, signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
     end if
-    call write_field_png(trim(path), norm, nx, ny, tid, sc, st)
+    call write_field_png(trim(path), norm, nx, ny, tid, sc, st, display_profile=dprof)
     deallocate(norm)
   end subroutine swirl_save_png_dp
 
   !> Open a streaming zero-dependency Animated PNG (APNG) recorder for a Fortran time loop.
-  subroutine swirl_movie_open(mov, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y)
+  subroutine swirl_movie_open(mov, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y, display)
     type(swirl_movie_t), intent(inout) :: mov
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
-    character(len=*), intent(in), optional :: theme
+    character(len=*), intent(in), optional :: theme, display
     integer, intent(in), optional :: scale, fps
     real(dp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
     type(status_t) :: close_st
-    integer :: tid, sc, rate
+    integer :: tid, sc, rate, dprof
 
     if (mov%active) call swirl_movie_close(mov, close_st)
     mov%active = .false.
@@ -313,12 +347,18 @@ contains
       call palette_theme_from_name(theme, tid, st)
       if (.not. status_is_ok(st)) return
     end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
+      if (.not. status_is_ok(st)) return
+    end if
     sc = 2
     if (present(scale)) sc = max(1, min(4, scale))
     rate = 12
     if (present(fps)) rate = max(1, min(60, fps))
 
     mov%theme_id = tid
+    mov%display_profile = dprof
     mov%has_range = (present(vmin) .and. present(vmax))
     if (mov%has_range) then
       if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
@@ -359,7 +399,8 @@ contains
       call swirl_normalize_sp(field, mov%scratch, signed_mode=(mov%theme_id == THEME_ANOMALY), &
            flip_y=mov%flip_y)
     end if
-    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st)
+    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st, &
+         display_profile=mov%display_profile)
   end subroutine swirl_movie_frame_sp
 
   !> Append one 2D real64 frame to an open APNG movie.
@@ -381,7 +422,8 @@ contains
       call swirl_normalize_dp(field, mov%scratch, signed_mode=(mov%theme_id == THEME_ANOMALY), &
            flip_y=mov%flip_y)
     end if
-    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st)
+    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st, &
+         display_profile=mov%display_profile)
   end subroutine swirl_movie_frame_dp
 
   !> Finalize and patch acTL frame count on an open APNG movie.

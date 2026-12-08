@@ -25,24 +25,19 @@ jobs:
           fpm-version: latest
           github-token: ${{ github.token }}
 
-      - name: Build, test, and package Linux x86_64
+      - name: Build, test, and package static Linux x86_64
         run: |
-          TAG="${GITHUB_REF_NAME:-dev}"
-          fpm build --profile release
-          fpm test --profile release
-          mkdir -p dist/swirltran-${TAG}-linux-x86_64
-          fpm install --profile release --prefix dist/swirltran-${TAG}-linux-x86_64
-          cp LICENSE README.md CHANGELOG.md dist/swirltran-${TAG}-linux-x86_64/
-          cp -r scenarios dist/swirltran-${TAG}-linux-x86_64/
-          tar -C dist -czf swirltran-${TAG}-linux-x86_64.tar.gz swirltran-${TAG}-linux-x86_64
-          sha256sum swirltran-${TAG}-linux-x86_64.tar.gz > swirltran-${TAG}-linux-x86_64.sha256
-          sha256sum -c swirltran-${TAG}-linux-x86_64.sha256
-          mkdir -p smoke_unpack
-          tar -xzf swirltran-${TAG}-linux-x86_64.tar.gz -C smoke_unpack
-          "smoke_unpack/swirltran-${TAG}-linux-x86_64/bin/swirltran" --version
-          "smoke_unpack/swirltran-${TAG}-linux-x86_64/bin/swirltran" \
-            --scenario "smoke_unpack/swirltran-${TAG}-linux-x86_64/scenarios/jupiter.nml" \
-            --headless --size 64x32 --frames 5
+          TAG="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | tr '/' '-')"
+          fpm build --profile release --link-flag "-static"
+          fpm test --profile release --link-flag "-static"
+          mkdir -p "dist/swirltran-${TAG}-linux-x86_64"
+          fpm install --profile release --link-flag "-static" --prefix "dist/swirltran-${TAG}-linux-x86_64"
+          file "dist/swirltran-${TAG}-linux-x86_64/bin/swirltran" || true
+          cp LICENSE README.md CHANGELOG.md "dist/swirltran-${TAG}-linux-x86_64/"
+          cp -r scenarios "dist/swirltran-${TAG}-linux-x86_64/"
+          tar -C dist -czf "swirltran-${TAG}-linux-x86_64.tar.gz" "swirltran-${TAG}-linux-x86_64"
+          sha256sum "swirltran-${TAG}-linux-x86_64.tar.gz" > "swirltran-${TAG}-linux-x86_64.sha256"
+          sha256sum -c "swirltran-${TAG}-linux-x86_64.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -68,24 +63,65 @@ jobs:
           "${GFORTRAN_BIN}" --version
           fpm --version
 
-      - name: Build, test, and package macOS arm64
+      - name: Build, test, bundle runtime dylibs, and package macOS arm64
         run: |
-          TAG="${GITHUB_REF_NAME:-dev}"
+          TAG="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | tr '/' '-')"
+          STAGE="dist/swirltran-${TAG}-macos-arm64"
           fpm build --compiler "${FC}" --profile release
           fpm test --compiler "${FC}" --profile release
-          mkdir -p dist/swirltran-${TAG}-macos-arm64
-          fpm install --compiler "${FC}" --profile release --prefix dist/swirltran-${TAG}-macos-arm64
-          cp LICENSE README.md CHANGELOG.md dist/swirltran-${TAG}-macos-arm64/
-          cp -r scenarios dist/swirltran-${TAG}-macos-arm64/
-          tar -C dist -czf swirltran-${TAG}-macos-arm64.tar.gz swirltran-${TAG}-macos-arm64
-          shasum -a 256 swirltran-${TAG}-macos-arm64.tar.gz > swirltran-${TAG}-macos-arm64.sha256
-          shasum -a 256 -c swirltran-${TAG}-macos-arm64.sha256
-          mkdir -p smoke_unpack
-          tar -xzf swirltran-${TAG}-macos-arm64.tar.gz -C smoke_unpack
-          "smoke_unpack/swirltran-${TAG}-macos-arm64/bin/swirltran" --version
-          "smoke_unpack/swirltran-${TAG}-macos-arm64/bin/swirltran" \
-            --scenario "smoke_unpack/swirltran-${TAG}-macos-arm64/scenarios/jupiter.nml" \
-            --headless --size 64x32 --frames 5
+          mkdir -p "${STAGE}/lib"
+          fpm install --compiler "${FC}" --profile release --prefix "${STAGE}"
+          BIN="${STAGE}/bin/swirltran"
+          GCC_LIB_ROOT="$(brew --prefix gcc)/lib"
+          # Bundle Homebrew Fortran/GCC runtime dylibs (including @rpath transitive deps like libgcc_s.1.1.dylib).
+          (otool -L "${BIN}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local|^@rpath/' || true) | while read -r dylib; do
+            base="$(basename "${dylib}")"
+            src="${dylib}"
+            if [ "${src#@rpath/}" != "${src}" ]; then
+              src="$(find "${GCC_LIB_ROOT}" \( -type f -o -type l \) -name "${base}" | head -n 1)"
+            fi
+            [ -n "${src}" ] && [ -e "${src}" ] || { echo "ERROR: cannot locate ${dylib}"; exit 1; }
+            cp -L "${src}" "${STAGE}/lib/${base}"
+            chmod 755 "${STAGE}/lib/${base}"
+            install_name_tool -id "@loader_path/${base}" "${STAGE}/lib/${base}"
+            install_name_tool -change "${dylib}" "@executable_path/../lib/${base}" "${BIN}"
+          done
+          # Resolve transitive Homebrew and @rpath dylib dependencies among bundled libraries.
+          for pass in 1 2 3; do
+            for libf in "${STAGE}"/lib/*.dylib; do
+              [ -f "${libf}" ] || continue
+              (otool -L "${libf}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local|^@rpath/' || true) | while read -r dep; do
+                depbase="$(basename "${dep}")"
+                if [ ! -f "${STAGE}/lib/${depbase}" ]; then
+                  src="${dep}"
+                  if [ "${src#@rpath/}" != "${src}" ]; then
+                    src="$(find "${GCC_LIB_ROOT}" \( -type f -o -type l \) -name "${depbase}" | head -n 1)"
+                  fi
+                  [ -n "${src}" ] && [ -e "${src}" ] || { echo "ERROR: cannot locate ${dep}"; exit 1; }
+                  cp -L "${src}" "${STAGE}/lib/${depbase}"
+                  chmod 755 "${STAGE}/lib/${depbase}"
+                  install_name_tool -id "@loader_path/${depbase}" "${STAGE}/lib/${depbase}"
+                fi
+                install_name_tool -change "${dep}" "@loader_path/${depbase}" "${libf}"
+              done
+            done
+          done
+          for libf in "${STAGE}"/lib/*.dylib; do
+            [ -f "${libf}" ] || continue
+            codesign --force --sign - "${libf}"
+          done
+          codesign --force --sign - "${BIN}"
+          otool -L "${BIN}"
+          for libf in "${STAGE}"/lib/*.dylib; do
+            [ -f "${libf}" ] || continue
+            echo "=== ${libf} ==="
+            otool -L "${libf}"
+          done
+          cp LICENSE README.md CHANGELOG.md "${STAGE}/"
+          cp -r scenarios "${STAGE}/"
+          tar -C dist -czf "swirltran-${TAG}-macos-arm64.tar.gz" "swirltran-${TAG}-macos-arm64"
+          shasum -a 256 "swirltran-${TAG}-macos-arm64.tar.gz" > "swirltran-${TAG}-macos-arm64.sha256"
+          shasum -a 256 -c "swirltran-${TAG}-macos-arm64.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -113,9 +149,10 @@ jobs:
           fpm-version: latest
           github-token: ${{ github.token }}
 
-      - name: Build, test, and package Windows x86_64
+      - name: Build, test, and package static Windows x86_64
         run: |
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'dev' }
+          $tag = $tag -replace '/', '-'
           $stage = "dist/swirltran-$tag-windows-x86_64"
           fpm build --profile release --link-flag "-static"
           fpm test --profile release --link-flag "-static"
@@ -131,16 +168,6 @@ jobs:
             "$hash  $zip`n",
             (New-Object System.Text.ASCIIEncoding)
           )
-          Expand-Archive -Path $zip -DestinationPath smoke_unpack -Force
-          $savedPath = $env:PATH
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64' }) -join ';'
-          & "smoke_unpack/swirltran-$tag-windows-x86_64/bin/swirltran.exe" --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "smoke_unpack/swirltran-$tag-windows-x86_64/bin/swirltran.exe" `
-            --scenario "smoke_unpack/swirltran-$tag-windows-x86_64/scenarios/jupiter.nml" `
-            --headless --size 64x32 --frames 5
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:PATH = $savedPath
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -149,9 +176,122 @@ jobs:
             swirltran-*-windows-x86_64.zip
             swirltran-*-windows-x86_64.sha256
 
+  verify-checksums:
+    name: Verify combined SHA256SUMS.txt and tamper rejection
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+
+      - name: Stage 3 archives, verify SHA256SUMS.txt, and reject tampered archive
+        run: |
+          mkdir -p release_assets
+          cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
+          cp artifacts/release-macos-arm64/*.tar.gz release_assets/
+          cp artifacts/release-windows-x86_64/*.zip release_assets/
+          cat artifacts/release-linux-x86_64/*.sha256 \
+              artifacts/release-macos-arm64/*.sha256 \
+              artifacts/release-windows-x86_64/*.sha256 \
+            | tr -d '\r' > release_assets/SHA256SUMS.txt
+          cat release_assets/SHA256SUMS.txt
+          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 3
+          (cd release_assets && sha256sum -c SHA256SUMS.txt)
+          # Negative check: prove 1-byte corruption is rejected.
+          cp -r release_assets tamper_check
+          printf 'X' >> tamper_check/swirltran-*-linux-x86_64.tar.gz
+          if (cd tamper_check && sha256sum -c SHA256SUMS.txt); then
+            echo "ERROR: tampered archive unexpectedly passed sha256sum -c"
+            exit 1
+          fi
+          echo "Tampered archive properly rejected."
+
+  verify-clean-linux:
+    name: Clean-host portability check (Linux x86_64, no compiler)
+    needs: [build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-x86_64
+          path: staged
+
+      - name: Unpack and run offline with zero repo checkout and zero Fortran toolchain
+        run: |
+          cd staged
+          sha256sum -c swirltran-*-linux-x86_64.sha256
+          mkdir -p unpack
+          tar -xzf swirltran-*-linux-x86_64.tar.gz -C unpack
+          BUNDLE="$(echo unpack/swirltran-*-linux-x86_64)"
+          uname -a
+          ldd "${BUNDLE}/bin/swirltran" || true
+          "${BUNDLE}/bin/swirltran" --version
+          "${BUNDLE}/bin/swirltran" --scenario "${BUNDLE}/scenarios/jupiter.nml" \
+            --display crt --headless --size 64x32 --frames 5
+
+  verify-clean-macos:
+    name: Clean-host portability check (macOS arm64, no Homebrew GCC)
+    needs: [build-macos]
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos-arm64
+          path: staged
+
+      - name: Unpack and run offline with zero repo checkout and zero Homebrew GCC
+        run: |
+          cd staged
+          shasum -a 256 -c swirltran-*-macos-arm64.sha256
+          mkdir -p unpack
+          tar -xzf swirltran-*-macos-arm64.tar.gz -C unpack
+          BUNDLE="$(echo unpack/swirltran-*-macos-arm64)"
+          uname -a
+          if otool -L "${BUNDLE}/bin/swirltran" | grep -E '/opt/homebrew|/usr/local'; then
+            echo "ERROR: non-relocated Homebrew/local dylib reference found"
+            exit 1
+          fi
+          "${BUNDLE}/bin/swirltran" --version
+          "${BUNDLE}/bin/swirltran" --scenario "${BUNDLE}/scenarios/jupiter.nml" \
+            --display crt --headless --size 64x32 --frames 5
+
+  verify-clean-windows:
+    name: Clean-host portability check (Windows x86_64, no MSYS2 PATH)
+    needs: [build-windows]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-x86_64
+          path: staged
+
+      - name: Unpack and run offline with zero repo checkout and MSYS2 stripped from PATH
+        run: |
+          Set-Location staged
+          $zip = (Get-ChildItem -Filter 'swirltran-*-windows-x86_64.zip' | Select-Object -First 1).Name
+          $shaLine = (Get-Content (Get-ChildItem -Filter 'swirltran-*-windows-x86_64.sha256' | Select-Object -First 1).Name).Trim()
+          $actual = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ("$actual  $zip" -ne $shaLine) {
+            throw "SHA-256 mismatch: expected '$shaLine', got '$actual  $zip'"
+          }
+          Expand-Archive -Path $zip -DestinationPath unpack -Force
+          $bundle = (Get-ChildItem unpack -Directory | Select-Object -First 1).FullName
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64|mingw' }) -join ';'
+          Set-Location $bundle
+          & ".\bin\swirltran.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ".\bin\swirltran.exe" --scenario "scenarios/jupiter.nml" `
+            --display crt --headless --size 64x32 --frames 5
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux, build-macos, build-windows]
+    needs: [verify-checksums, verify-clean-linux, verify-clean-macos, verify-clean-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -174,6 +314,7 @@ jobs:
               artifacts/release-macos-arm64/*.sha256 \
               artifacts/release-windows-x86_64/*.sha256 \
             | tr -d '\r' > release_assets/SHA256SUMS.txt
+          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 3
           (cd release_assets && sha256sum -c SHA256SUMS.txt)
           gh release create "${GITHUB_REF_NAME}" release_assets/* \
             --repo "${GITHUB_REPOSITORY}" \

@@ -16,7 +16,8 @@ module swirltran_live
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
-  use swirltran_palette, only: THEME_AMBER, THEME_ANOMALY, palette_theme_from_name
+  use swirltran_palette, only: THEME_AMBER, THEME_ANOMALY, DISPLAY_OLED, &
+       palette_theme_from_name, display_profile_from_name
   use swirltran_viz, only: swirl_normalize
   use swirltran_ansi, only: MODE_PLAIN, detect_color_mode
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
@@ -56,16 +57,18 @@ contains
   !> Open a live terminal display session (auto-detecting truecolor/256/plain).
   !> Requires even ny >= 2 for UTF-8 half-block packing.
   subroutine swirl_live_open(view, nx, ny, st, theme, force_plain, use_alt, &
-       use_sync, out_unit, vmin, vmax, flip_y)
+       use_sync, out_unit, vmin, vmax, flip_y, display, afterglow_ms)
     type(swirl_live_t), intent(inout) :: view
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
-    character(len=*), intent(in), optional :: theme
+    character(len=*), intent(in), optional :: theme, display
     logical, intent(in), optional :: force_plain, use_alt, use_sync
     integer, intent(in), optional :: out_unit
     real(dp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
-    integer :: tid, cmode, uout
+    real(sp), intent(in), optional :: afterglow_ms
+    integer :: tid, cmode, uout, dprof
+    real(sp) :: decay_lam
     logical :: alt_on, sync_on
 
     if (view%active) call swirl_live_close(view)
@@ -80,6 +83,21 @@ contains
     if (present(theme)) then
       call palette_theme_from_name(theme, tid, st)
       if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    decay_lam = 0.0_sp
+    if (present(afterglow_ms)) then
+      if (.not. ieee_is_finite(afterglow_ms)) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: afterglow_ms must be finite'); return
+      end if
+      if (afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: afterglow_ms out of [0, 60000]'); return
+      end if
+      if (afterglow_ms > 0.0_sp) decay_lam = min(0.99_sp, exp(-1000.0_sp / (30.0_sp * afterglow_ms)))
     end if
     cmode = detect_color_mode()
     if (present(force_plain)) then
@@ -112,7 +130,8 @@ contains
     if (present(flip_y)) view%flip_y = flip_y
 
     call renderer_init(view%r, nx, ny, cmode, tid, st, &
-         use_sync=sync_on, hysteresis=4, decay_lambda=0.0_sp, quant_step=3)
+         use_sync=sync_on, hysteresis=4, decay_lambda=decay_lam, quant_step=3, &
+         display_profile=dprof)
     if (.not. status_is_ok(st)) return
     view%color_mode = view%r%mode
     allocate(view%scratch(nx, ny))
@@ -147,7 +166,13 @@ contains
     end if
     view%frame_idx = view%frame_idx + 1
     if (view%color_mode == MODE_PLAIN) then
-      call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, view%nx, view%ny)
+      if (present(hud)) then
+        call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
+             view%nx, view%ny, label=trim(hud), diverging=(view%theme_id == THEME_ANOMALY))
+      else
+        call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
+             view%nx, view%ny, diverging=(view%theme_id == THEME_ANOMALY))
+      end if
       st = status_ok()
     else
       hud_line = ''
@@ -180,7 +205,13 @@ contains
     end if
     view%frame_idx = view%frame_idx + 1
     if (view%color_mode == MODE_PLAIN) then
-      call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, view%nx, view%ny)
+      if (present(hud)) then
+        call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
+             view%nx, view%ny, label=trim(hud), diverging=(view%theme_id == THEME_ANOMALY))
+      else
+        call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
+             view%nx, view%ny, diverging=(view%theme_id == THEME_ANOMALY))
+      end if
       st = status_ok()
     else
       hud_line = ''

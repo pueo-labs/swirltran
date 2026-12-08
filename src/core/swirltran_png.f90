@@ -9,7 +9,8 @@ module swirltran_png
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
-       NUM_THEMES, LUT_SIZE
+       NUM_THEMES, LUT_SIZE, DISPLAY_OLED, DISPLAY_CRT, NUM_DISPLAY_PROFILES, &
+       display_apply_optics
   implicit none
   private
 
@@ -203,18 +204,16 @@ contains
     end if
   end subroutine write_rgb_png
 
-  !> Render a normalized (nx, ny) scalar field with OKLab palette, crisp pixel
-  !> scaling, subtle CRT phosphor scanline modulation, and dark faceplate bezel.
-  subroutine write_field_png(path, field, nx, ny, theme_id, scale, st)
+  !> Render a normalized (nx, ny) scalar field with OKLab palette, optional
+  !> display optics profile (OLED/CRT/Vector/LCD), crisp pixel scaling, and dark bezel.
+  subroutine write_field_png(path, field, nx, ny, theme_id, scale, st, display_profile)
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, theme_id, scale
     real(sp), intent(in) :: field(nx, ny)
     type(status_t), intent(out) :: st
-    type(palette_lut_t) :: lut
+    integer, intent(in), optional :: display_profile
     integer, allocatable :: img(:, :, :)
-    integer :: pad, sc, img_w, img_h, i, j, sx, sy, px, py, k
-    integer :: bg_col(3), frame_col(3), c(3)
-    real(sp) :: scan_gain
+    integer :: pad, sc, img_w, img_h, dprof
 
     st = status_ok()
     if (nx < 1 .or. ny < 1 .or. nx > MAX_PNG_DIM .or. ny > MAX_PNG_DIM) then
@@ -228,54 +227,17 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'write_field_png: scaled image exceeds MAX_PNG_DIM')
       return
     end if
+    dprof = DISPLAY_OLED
+    if (present(display_profile)) then
+      if (display_profile >= 1 .and. display_profile <= NUM_DISPLAY_PROFILES) then
+        dprof = display_profile
+      end if
+    end if
     img_w = nx * sc + 2 * pad
     img_h = ny * sc + 2 * pad
-
-    call palette_init(lut, theme_id, st)
-    if (.not. status_is_ok(st)) return
-
     allocate(img(3, img_w, img_h))
-    ! Deep tinted CRT bezel background + subtle luminous hairline border.
-    bg_col = max(0, lut%rgb(:, 0) / 2)
-    frame_col = lut%rgb(:, 56)
-
-    do py = 1, img_h
-      do px = 1, img_w
-        img(:, px, py) = bg_col
-      end do
-    end do
-
-    ! Draw 1-pixel phosphor bezel border around the active screen area.
-    do px = pad, img_w - pad + 1
-      img(:, px, pad) = frame_col
-      img(:, px, img_h - pad + 1) = frame_col
-    end do
-    do py = pad, img_h - pad + 1
-      img(:, pad, py) = frame_col
-      img(:, img_w - pad + 1, py) = frame_col
-    end do
-
-    ! Map field pixels through OKLab LUT with gentle CRT scanline shading.
-    do j = 1, ny
-      do i = 1, nx
-        k = quantize_level(field(i, j))
-        c = lut%rgb(:, k)
-        do sy = 1, sc
-          if (sc >= 3 .and. sy == sc) then
-            scan_gain = 0.91_sp
-          else
-            scan_gain = 1.0_sp
-          end if
-          py = pad + (j - 1) * sc + sy
-          do sx = 1, sc
-            px = pad + (i - 1) * sc + sx
-            img(:, px, py) = max(0, min(255, nint(real(c, sp) * scan_gain)))
-          end do
-        end do
-      end do
-    end do
-
-    call write_rgb_png(path, img, img_w, img_h, st)
+    call render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st, display_profile=dprof)
+    if (status_is_ok(st)) call write_rgb_png(path, img, img_w, img_h, st)
     deallocate(img)
   end subroutine write_field_png
 
@@ -326,14 +288,16 @@ contains
     deallocate(img)
   end subroutine write_palette_sheet_png
 
-  !> Build RGB CRT frame image for a scalar field (shared by PNG and APNG writers).
-  subroutine render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st)
+  !> Build RGB frame image for a scalar field (shared by PNG and APNG writers).
+  subroutine render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st, display_profile)
     integer, intent(in) :: nx, ny, theme_id, sc, pad
     real(sp), intent(in) :: field(nx, ny)
     integer, intent(out) :: img(3, nx * sc + 2 * pad, ny * sc + 2 * pad)
     type(status_t), intent(out) :: st
+    integer, intent(in), optional :: display_profile
     type(palette_lut_t) :: lut
-    integer :: img_w, img_h, i, j, sx, sy, px, py, k
+    real(sp), allocatable :: opt_f(:, :), opt_t(:, :)
+    integer :: img_w, img_h, i, j, sx, sy, px, py, k, dprof
     integer :: bg_col(3), frame_col(3), c(3)
     real(sp) :: scan_gain
 
@@ -341,6 +305,17 @@ contains
     img_h = ny * sc + 2 * pad
     call palette_init(lut, theme_id, st)
     if (.not. status_is_ok(st)) return
+
+    dprof = DISPLAY_OLED
+    if (present(display_profile)) then
+      if (display_profile >= 1 .and. display_profile <= NUM_DISPLAY_PROFILES) then
+        dprof = display_profile
+      end if
+    end if
+    if (dprof /= DISPLAY_OLED) then
+      allocate(opt_f(nx, ny), opt_t(nx, ny))
+      call display_apply_optics(dprof, lut%is_diverging, nx, ny, field, opt_f, opt_t)
+    end if
 
     bg_col = max(0, lut%rgb(:, 0) / 2)
     frame_col = lut%rgb(:, 56)
@@ -359,10 +334,18 @@ contains
     end do
     do j = 1, ny
       do i = 1, nx
-        k = quantize_level(field(i, j))
+        if (dprof /= DISPLAY_OLED) then
+          k = quantize_level(opt_f(i, j))
+        else
+          k = quantize_level(field(i, j))
+        end if
         c = lut%rgb(:, k)
         do sy = 1, sc
-          scan_gain = merge(0.91_sp, 1.0_sp, sc >= 3 .and. sy == sc)
+          if (dprof == DISPLAY_CRT .and. sc >= 3 .and. sy == sc) then
+            scan_gain = 0.94_sp
+          else
+            scan_gain = 1.0_sp
+          end if
           py = pad + (j - 1) * sc + sy
           do sx = 1, sc
             px = pad + (i - 1) * sc + sx
@@ -371,6 +354,8 @@ contains
         end do
       end do
     end do
+    if (allocated(opt_f)) deallocate(opt_f)
+    if (allocated(opt_t)) deallocate(opt_t)
   end subroutine render_field_rgb
 
   !> Encode an RGB image into RFC 1950 zlib + RFC 1951 stored deflate stream.
@@ -504,25 +489,29 @@ contains
   end subroutine apng_begin
 
   !> Append one rendered scalar field frame to an open APNG stream.
-  subroutine apng_add_field_frame(aw, field, theme_id, st)
+  subroutine apng_add_field_frame(aw, field, theme_id, st, display_profile)
     type(apng_writer_t), intent(inout) :: aw
     real(sp), intent(in) :: field(aw%nx, aw%ny)
     integer, intent(in) :: theme_id
     type(status_t), intent(out) :: st
+    integer, intent(in), optional :: display_profile
     integer, parameter :: PAD = 8
     integer, allocatable :: img(:, :, :)
     character(len=1), allocatable :: zbuf(:), fdat(:)
     character(len=1) :: fctl(26)
-    integer :: z_len, ios
+    integer :: z_len, ios, dprof
 
     st = status_ok()
     if (.not. aw%active) then
       st = status_fail(STAT_INVALID_ARG, 'apng_add_field_frame: writer not active')
       return
     end if
+    dprof = DISPLAY_OLED
+    if (present(display_profile)) dprof = display_profile
 
     allocate(img(3, aw%img_w, aw%img_h))
-    call render_field_rgb(field, aw%nx, aw%ny, theme_id, aw%scale, PAD, img, st)
+    call render_field_rgb(field, aw%nx, aw%ny, theme_id, aw%scale, PAD, img, st, &
+         display_profile=dprof)
     if (.not. status_is_ok(st)) then
       deallocate(img)
       return

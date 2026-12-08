@@ -1,11 +1,15 @@
+! swirltran scenario: Jupiter Rhines banded zonal jets & Great Red Spot
 &swirltran_scenario
   format_version = 1
-  mode = 'jupiter'
-  theme = 'amber'
-  nx = 160
-  ny = 96
-  fps = 30
-  frames = 180
-  beta = 28.0
-  afterglow_ms = 240.0
+  mode           = 'jupiter'
+  theme          = 'amber'
+  display        = 'oled'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 180
+  hysteresis     = 4
+  seed           = 42
+  beta           = 28.0
+  afterglow_ms   = 240.0
 /

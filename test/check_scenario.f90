@@ -2,7 +2,7 @@
 !> offline scene-pack round-trip verification (ROADMAP Wave 7, issue #12).
 program check_scenario
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
@@ -45,6 +45,21 @@ contains
     call expect(status_is_ok(st) .and. trim(cfg%mode) == 'karman', 'read scenarios/karman.nml')
     call scenario_read_nml('scenarios/cyclone.nml', cfg, st)
     call expect(status_is_ok(st) .and. trim(cfg%mode) == 'cyclone', 'read scenarios/cyclone.nml')
+    call scenario_read_nml('scenarios/kh.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'kh', 'read scenarios/kh.nml')
+    call scenario_read_nml('scenarios/rt.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'rt' .and. &
+         abs(cfg%atwood - 0.25_dp) < 1.0e-12_dp, 'read scenarios/rt.nml')
+    call scenario_read_nml('scenarios/fujiwhara.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'fujiwhara', 'read scenarios/fujiwhara.nml')
+    call scenario_read_nml('scenarios/gyre.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'gyre', 'read scenarios/gyre.nml')
+    call scenario_read_nml('scenarios/jupiter.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'jupiter', 'read scenarios/jupiter.nml')
+    call scenario_read_nml('scenarios/shallow_water.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'shallow-water', 'read scenarios/shallow_water.nml')
+    call scenario_read_nml('scenarios/tsunami.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'tsunami', 'read scenarios/tsunami.nml')
   end subroutine test_shipped_namelists
 
   subroutine test_namelist_rejections()

@@ -24,8 +24,9 @@ module swirltran_scenario
 
   type :: scenario_cfg_t
     integer :: format_version = SCENARIO_FORMAT_VERSION
-    character(len=32) :: mode = 'smoke'     ! smoke, clouds, lbm, thermal, karman, cyclone, noise
+    character(len=32) :: mode = 'smoke'
     character(len=32) :: theme = 'amber'
+    character(len=32) :: display = 'oled'
     character(len=32) :: advection = 'maccormack'
     character(len=32) :: pressure = 'dct'
     integer :: nx = 160
@@ -39,6 +40,7 @@ module swirltran_scenario
     real(dp) :: re = 100.0_dp
     real(dp) :: beta = 2.0_dp
     real(dp) :: ri = 0.04_dp
+    real(dp) :: atwood = 0.25_dp
     real(sp) :: afterglow_ms = 0.0_sp
   end type scenario_cfg_t
 
@@ -96,11 +98,13 @@ contains
     cfg%format_version = SCENARIO_FORMAT_VERSION
     cfg%mode = 'smoke'
     cfg%theme = 'amber'
+    cfg%display = 'oled'
     cfg%advection = 'maccormack'
     cfg%pressure = 'dct'
     cfg%nx = 160; cfg%ny = 96; cfg%fps = 30; cfg%frames = 120
     cfg%hysteresis = 4; cfg%seed = 42
-    cfg%ra = 1.2e5_dp; cfg%pr = 0.7_dp; cfg%re = 100.0_dp; cfg%beta = 2.0_dp; cfg%ri = 0.04_dp
+    cfg%ra = 1.2e5_dp; cfg%pr = 0.7_dp; cfg%re = 100.0_dp; cfg%beta = 2.0_dp
+    cfg%ri = 0.04_dp; cfg%atwood = 0.25_dp
     cfg%afterglow_ms = 0.0_sp
   end subroutine scenario_defaults
 
@@ -111,12 +115,12 @@ contains
     type(status_t), intent(out) :: st
     integer :: u, ios
     integer :: format_version, nx, ny, fps, frames, hysteresis, seed
-    character(len=32) :: mode, theme, advection, pressure
-    real(dp) :: ra, pr, re, beta, ri
+    character(len=32) :: mode, theme, display, advection, pressure
+    real(dp) :: ra, pr, re, beta, ri, atwood
     real(sp) :: afterglow_ms
 
-    namelist /swirltran_scenario/ format_version, mode, theme, advection, pressure, &
-         nx, ny, fps, frames, hysteresis, seed, ra, pr, re, beta, ri, afterglow_ms
+    namelist /swirltran_scenario/ format_version, mode, theme, display, advection, pressure, &
+         nx, ny, fps, frames, hysteresis, seed, ra, pr, re, beta, ri, atwood, afterglow_ms
 
     st = status_ok()
     call scenario_defaults(cfg)
@@ -126,11 +130,12 @@ contains
     end if
 
     format_version = -1
-    mode = cfg%mode; theme = cfg%theme
+    mode = cfg%mode; theme = cfg%theme; display = cfg%display
     advection = cfg%advection; pressure = cfg%pressure
     nx = cfg%nx; ny = cfg%ny; fps = cfg%fps; frames = cfg%frames
     hysteresis = cfg%hysteresis; seed = cfg%seed
-    ra = cfg%ra; pr = cfg%pr; re = cfg%re; beta = cfg%beta; ri = cfg%ri
+    ra = cfg%ra; pr = cfg%pr; re = cfg%re; beta = cfg%beta
+    ri = cfg%ri; atwood = cfg%atwood
     afterglow_ms = cfg%afterglow_ms
 
     open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
@@ -159,7 +164,8 @@ contains
     end if
     if (.not. ieee_is_finite(ra) .or. .not. ieee_is_finite(pr) .or. &
         .not. ieee_is_finite(re) .or. .not. ieee_is_finite(beta) .or. &
-        .not. ieee_is_finite(ri) .or. .not. ieee_is_finite(afterglow_ms)) then
+        .not. ieee_is_finite(ri) .or. .not. ieee_is_finite(atwood) .or. &
+        .not. ieee_is_finite(afterglow_ms)) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: non-finite physics parameter')
       return
     end if
@@ -167,6 +173,7 @@ contains
         pr < 1.0e-3_dp .or. pr > 1.0e4_dp .or. &
         re <= 0.1_dp .or. re > 1.0e5_dp .or. &
         abs(beta) > 1.0e4_dp .or. ri < 0.0_dp .or. ri > 10.0_dp .or. &
+        atwood <= 0.0_dp .or. atwood > 1.0_dp .or. &
         afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range')
       return
@@ -175,12 +182,14 @@ contains
     cfg%format_version = format_version
     cfg%mode = sanitize_nml_token(mode)
     cfg%theme = sanitize_nml_token(theme)
+    cfg%display = sanitize_nml_token(display)
     cfg%advection = sanitize_nml_token(advection)
     cfg%pressure = sanitize_nml_token(pressure)
     cfg%nx = nx; cfg%ny = ny; cfg%fps = fps; cfg%frames = frames
     cfg%hysteresis = max(0, min(64, hysteresis))
     cfg%seed = seed
-    cfg%ra = ra; cfg%pr = pr; cfg%re = re; cfg%beta = beta; cfg%ri = ri
+    cfg%ra = ra; cfg%pr = pr; cfg%re = re; cfg%beta = beta
+    cfg%ri = ri; cfg%atwood = atwood
     cfg%afterglow_ms = max(0.0_sp, min(60000.0_sp, afterglow_ms))
   end subroutine scenario_read_nml
 
