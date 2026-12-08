@@ -219,7 +219,7 @@ contains
   pure subroutine rt_step(sim)
     type(rt_sim_t), intent(inout) :: sim
     integer :: i, j, nx, ny
-    real(sp) :: dt, h, grav_c, c_face
+    real(sp) :: dt, h, grav_c, c_face, c_bar
 
     nx = sim%grid%nx; ny = sim%grid%ny
     dt = sim%dt; h = sim%grid%h
@@ -240,11 +240,16 @@ contains
     end if
 
     ! 3. Boussinesq Atwood gravity forcing on interior vertical MAC faces v(1:nx, 1:ny-1)
-    !    sitting between cell j (below) and cell j+1 (above): dv/dt = -2 * At * g * (c - 1/2).
+    !    between cell j and j+1: subtract horizontal mean c_bar(j) (pure hydrostatic gradient,
+    !    mathematically identical after Helmholtz-Hodge projection) to eliminate real32
+    !    hydrostatic cancellation and achieve div_sf ~ 1e-7 even for tiny linear modes.
     grav_c = 2.0_sp * sim%atwood * sim%grav * dt
-    do concurrent (j = 1:ny - 1, i = 1:nx) local(c_face)
-      c_face = 0.5_sp * (sim%grid%dye(i, j) + sim%grid%dye(i, j + 1))
-      sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - 0.5_sp)
+    do j = 1, ny - 1
+      c_bar = 0.5_sp * (sum(sim%grid%dye(1:nx, j)) + sum(sim%grid%dye(1:nx, j + 1))) / real(nx, sp)
+      do concurrent (i = 1:nx) local(c_face)
+        c_face = 0.5_sp * (sim%grid%dye(i, j) + sim%grid%dye(i, j + 1))
+        sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - c_bar)
+      end do
     end do
 
     ! 4. Exact DCT-II divergence-free projection.
