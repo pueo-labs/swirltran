@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 19, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 20, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -39,6 +39,8 @@ src/
     swirltran_scene_display.f90  ! Fixed physical scales, provenance.nml, no-cov, cell query
     swirltran_scene_gen.f90      ! Offline pure-Fortran synthetic scene-pack generators (8 cases)
     swirltran_ingest.f90         ! Pure-Fortran ESRI .asc ingest, terrain mapping, radar analytics
+    swirltran_hurdat.f90         ! Pure-Fortran NOAA HURDAT2 cyclone analytics & Holland 1980 vortex
+    swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, NO_COLOR/COLORTERM/TERM detection
@@ -50,9 +52,9 @@ src/
 app/
   main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, bench
   scene_gen.f90                  ! Standalone offline pure-Fortran scene-pack generator
-scenarios/                       ! Versioned .nml presets + cascade_ridge.asc / cascadia_trench.asc
+scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2 & NDBC samples
 test/
-  check_*.f90                    ! 26 pure-Fortran unit, oracle, convergence & hygiene suites
+  check_*.f90                    ! 28 pure-Fortran unit, oracle, convergence & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

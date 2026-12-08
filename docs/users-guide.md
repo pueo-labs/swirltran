@@ -23,6 +23,7 @@ dependencies, zero network access, and zero telemetry.
 | `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
 | `--art` | Endless 10-act museum CRT phosphor exhibition | Cycles all 10 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `0`-`9` act keys, `m` views, `o` drifters, `v` pulse, `s` PNG snap, and `h` placard |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
+| `--hurdat2` / `--buoy` | Pure-Fortran NOAA HURDAT2 & NDBC ocean buoy lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG) and NDBC ocean buoy telemetry (deep-water wave power kW/m, steepness, Beaufort) |
 | `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
 | `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
@@ -30,7 +31,7 @@ dependencies, zero network access, and zero telemetry.
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 26 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
+All 28 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -53,6 +54,8 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_swe` | Poincare dispersion, Sadourny mass/energy conservation, Rossby adjustment, lake-at-rest & Green's Law shoaling | Discrete dispersion `5.94e-10`, mass `1.28e-16`, energy `1.19e-11`, lake-at-rest `0.00`, shelf shoaling `1.434x` (`4^(1/4)=1.414`) |
 | `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100` & `Re = 400`, 17-pt profiles) | `Re=100`: `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`; `Re=400`: `u_L2 = 7.11e-3`, `v_L2 = 9.55e-3`, `div_sf = 6.61e-8` |
 | `check_ingest` | Pure-Fortran ESRI `.asc` round-trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
+| `check_hurdat` | Holland (1980) cyclostrophic exact peak, Haversine arc, verbatim NOAA Andrew/Katrina/Patricia + `SWRLPK01` export | Exact Holland peak `< 1e-11`, Patricia `185 kt / 872 hPa / +105 kt` RI, Katrina `150 kt / 902 hPa / +50 kt` RI, SHA-256 pack verified |
+| `check_buoy` | Exact deep-water wave power `(rho*g^2/64pi)*Hs^2*Te`, `L0`, verbatim NOAA NDBC `46041` telemetry | Exact wave-power formula `< 1e-12`, 48 real NDBC observations with `MM` gaps parsed cleanly |
 | `check_png` | RFC CRC-32/Adler-32, static PNG & 4-frame APNG stream round-trip | All CRC-32 vectors, `acTL`/`fcTL`/`fdAT` sequence & dimensions verified in pure Fortran |
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
