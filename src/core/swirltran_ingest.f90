@@ -388,7 +388,7 @@ contains
 
     do j = 1, sc%ny
       do i = 1, sc%nx
-        if (scene_is_nodata(sc, sc%data(i, j, fld, f))) then
+        if (scene_is_nodata(sc%data(i, j, fld, f), sc%nodata_value)) then
           stats%n_nodata = stats%n_nodata + 1
           cycle
         end if
@@ -417,7 +417,7 @@ contains
           end if
 
           if (terr_fld > 0) then
-            if (.not. scene_is_nodata(sc, sc%data(i, j, terr_fld, f))) then
+            if (.not. scene_is_nodata(sc%data(i, j, terr_fld, f), sc%nodata_value)) then
               elev = real(sc%data(i, j, terr_fld, f), dp)
               if (elev >= 250.0_dp) then
                 stats%n_mountain_echo = stats%n_mountain_echo + 1
