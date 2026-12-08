@@ -68,8 +68,6 @@ jobs:
           fpm run -- --list
           fpm run -- --sha256 fpm.toml
           fpm run -- --palette-test
-          fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
-          rm -f /tmp/smoke_anim.png
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
           fpm run --profile release -- --demo clouds --headless --size 160x96 --frames 60
@@ -79,12 +77,17 @@ jobs:
           fpm run --profile release -- --preset kh --headless --size 96x48 --frames 40
           fpm run --profile release -- --preset fujiwhara --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset shallow-water --headless --size 96x64 --frames 40
+          fpm run --profile release -- --preset tsunami --headless --size 96x64 --frames 40
           fpm run --profile release -- --art --headless --scale small --frames 36
           fpm run --profile release -- --bench --scale small --steps 5 --reps 5
           fpm run --profile release -- --scenario scenarios/karman.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/kh.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/fujiwhara.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/shallow_water.nml --headless --size 64x32 --frames 15
+          fpm run --profile release -- --scenario scenarios/tsunami.nml --headless --size 64x32 --frames 15
+          fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
+          fpm run --profile release -- --verify-png /tmp/smoke_anim.png
+          rm -f /tmp/smoke_anim.png
           mkdir -p /tmp/pscz_pack
           fpm run --profile release -- --gen-scene puget_sound_pscz --out /tmp/pscz_pack --size 80x48 --frames 8
           fpm run --profile release -- --replay /tmp/pscz_pack --headless
@@ -94,56 +97,24 @@ jobs:
           COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
           tail -n 12 /tmp/noise_out.txt
 
-      - name: Capture and validate pure-Fortran PNG screenshots
+      - name: Capture and validate pure-Fortran PNG screenshots (100% Fortran CRC-32 verifier)
         run: |
           mkdir -p docs/media
           fpm run --profile release -- --capture-readme
-          if command -v python3 >/dev/null 2>&1; then
-            python3 - <<'PY'
-          import struct, zlib
-          for path, exp_w, exp_h in [
-              ('docs/media/swirltran-amber.png', 500, 308),
-              ('docs/media/swirltran-green.png', 500, 308),
-              ('docs/media/swirltran-thermal.png', 500, 308),
-              ('docs/media/swirltran-clouds.png', 500, 308),
-              ('docs/media/swirltran-karman.png', 500, 260),
-              ('docs/media/swirltran-cyclone.png', 500, 308),
-              ('docs/media/swirltran-kh.png', 500, 308),
-              ('docs/media/swirltran-fujiwhara.png', 500, 308),
-              ('docs/media/swirltran-swe.png', 500, 308),
-              ('docs/media/swirltran-palettes.png', 540, 270),
-          ]:
-              data = open(path, 'rb').read()
-              assert data[:8] == b'\x89PNG\r\n\x1a\n', f'{path}: bad sig'
-              pos = 8
-              idat = bytearray()
-              w = h = 0
-              while pos < len(data):
-                  length, = struct.unpack('>I', data[pos:pos+4])
-                  ctype = data[pos+4:pos+8]
-                  payload = data[pos+8:pos+8+length]
-                  crc_got, = struct.unpack('>I', data[pos+8+length:pos+12+length])
-                  crc_exp = zlib.crc32(ctype + payload) & 0xffffffff
-                  assert crc_got == crc_exp, f'{path}: bad CRC on {ctype}'
-                  if ctype == b'IHDR':
-                      w, h, depth, ctype_png, comp, flt, inter = struct.unpack('>IIBBBBB', payload)
-                      assert (w, h, depth, ctype_png) == (exp_w, exp_h, 8, 2), f'{path}: bad IHDR'
-                  elif ctype == b'IDAT':
-                      idat.extend(payload)
-                  elif ctype == b'IEND':
-                      break
-                  pos += 12 + length
-              raw = zlib.decompress(bytes(idat))
-              assert len(raw) == exp_h * (1 + 3 * exp_w), f'{path}: bad raw len'
-              print(f'VERIFIED PNG: {path} ({w}x{h}, {len(data)} bytes, CRC+zlib valid)')
-          PY
-          fi
+          for png in docs/media/swirltran-amber.png docs/media/swirltran-green.png \
+                     docs/media/swirltran-thermal.png docs/media/swirltran-clouds.png \
+                     docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
+                     docs/media/swirltran-kh.png docs/media/swirltran-fujiwhara.png \
+                     docs/media/swirltran-swe.png docs/media/swirltran-palettes.png; do
+            fpm run --profile release -- --verify-png "$png"
+          done
 
       - name: Verify optional Seattle KATX archive recipe and ordinary replay (Issue #36, outside fpm test)
         run: |
           if command -v python3 >/dev/null 2>&1; then
             python3 tools/build_seattle_pscz_pack.py --out /tmp/seattle_obs --cache /tmp/seattle_cache
             fpm run --profile release -- --replay /tmp/seattle_obs --headless | tee /tmp/seattle_headless.txt
+            fpm run --profile release -- --analyze-pack /tmp/seattle_obs | tee /tmp/seattle_analysis.txt
             fpm run --profile release -- --replay /tmp/seattle_obs --plain | tee /tmp/seattle_plain.txt
             fpm run --profile release -- --replay /tmp/seattle_obs --query-latlon 47.6062,-122.3321 | tee /tmp/q_sea.txt
             fpm run --profile release -- --replay /tmp/seattle_obs --query-latlon 47.2529,-122.4443 | tee /tmp/q_tac.txt

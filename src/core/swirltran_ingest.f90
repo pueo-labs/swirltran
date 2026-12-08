@@ -1,0 +1,539 @@
+!> Wave 16 pure-Fortran real-data ingest (ESRI ASCII Grid .asc) and
+!> quantitative radar/storm meteorological analytics for SWRLPK01 scene packs.
+!>
+!> 100% standard Fortran 2018, terminal-free, zero external libraries, zero network.
+!>   - asc_read_grid: parses standard GIS/USGS/NOAA/ETOPO ESRI ASCII Grids (.asc)
+!>     with exact NODATA preservation and geographic bounding-box extraction.
+!>   - asc_import_to_scene_pack: compiles a local .asc grid directly into a
+!>     versioned SWRLPK01 scene pack + provenance.nml sidecar for --replay/--query.
+!>   - marshall_palmer_mmhr / analyze_scene_pack / write_radar_analysis:
+!>     computes Marshall-Palmer rain rate (Z = 200 R^1.6), valid echo coverage,
+!>     95th-percentile reflectivity, storm-core centroid (lat, lon), and
+!>     lowland-vs-mountain orographic reflectivity split on archived packs.
+module swirltran_ingest
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use swirltran_kinds, only: sp, dp
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
+       STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
+  use swirltran_scenario, only: is_safe_file_path
+  use swirltran_scene, only: scene_pack_t, SCENE_MAX_DIM, scene_init, &
+       scene_destroy, scene_write, is_safe_scene_dir
+  use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
+       scene_write_provenance, scene_is_nodata, scene_kind_badge, &
+       scene_sanitize_ascii
+  implicit none
+  private
+
+  public :: asc_grid_t, radar_stats_t
+  public :: asc_read_grid, asc_destroy, asc_import_to_scene_pack
+  public :: marshall_palmer_mmhr, analyze_scene_pack, write_radar_analysis
+
+  type :: asc_grid_t
+    integer :: ncols = 0
+    integer :: nrows = 0
+    real(dp) :: xll = 0.0_dp
+    real(dp) :: yll = 0.0_dp
+    real(dp) :: cellsize = 1.0_dp
+    logical :: is_center = .false.
+    real(sp) :: nodata = -9999.0_sp
+    real(sp), allocatable :: vals(:, :)   ! (ncols, nrows), j=1 south .. j=nrows north
+  end type asc_grid_t
+
+  type :: radar_stats_t
+    integer :: frame_idx = 1
+    integer :: field_idx = 1
+    integer :: n_total = 0
+    integer :: n_valid = 0
+    integer :: n_nodata = 0
+    integer :: n_echo = 0
+    real(dp) :: echo_frac = 0.0_dp
+    real(dp) :: nodata_frac = 0.0_dp
+    real(dp) :: min_valid = 0.0_dp
+    real(dp) :: max_valid = 0.0_dp
+    real(dp) :: mean_echo = 0.0_dp
+    real(dp) :: p95_valid = 0.0_dp
+    real(dp) :: mean_rain_mmhr = 0.0_dp
+    real(dp) :: max_rain_mmhr = 0.0_dp
+    real(dp) :: centroid_ix = 0.0_dp
+    real(dp) :: centroid_iy = 0.0_dp
+    logical :: has_latlon = .false.
+    real(dp) :: centroid_lat = 0.0_dp
+    real(dp) :: centroid_lon = 0.0_dp
+    logical :: has_orography = .false.
+    integer :: n_lowland_echo = 0
+    integer :: n_mountain_echo = 0
+    real(dp) :: mean_lowland_dbz = 0.0_dp
+    real(dp) :: mean_mountain_dbz = 0.0_dp
+  end type radar_stats_t
+
+contains
+
+  !> Standard Marshall-Palmer (1948) Z-R relation: Z = 200 * R^1.6 -> R (mm/hr).
+  pure function marshall_palmer_mmhr(dbz) result(r_mmhr)
+    real(dp), intent(in) :: dbz
+    real(dp) :: r_mmhr, z_lin
+
+    if (.not. ieee_is_finite(dbz)) then
+      r_mmhr = 0.0_dp
+      return
+    end if
+    if (dbz <= -10.0_dp) then
+      r_mmhr = 0.0_dp
+      return
+    end if
+    z_lin = 10.0_dp**(min(80.0_dp, dbz) / 10.0_dp)
+    r_mmhr = (z_lin / 200.0_dp)**(1.0_dp / 1.6_dp)
+  end function marshall_palmer_mmhr
+
+  pure subroutine to_lower_ascii(s)
+    character(len=*), intent(inout) :: s
+    integer :: i, ic
+    do i = 1, len(s)
+      ic = iachar(s(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) s(i:i) = achar(ic + 32)
+    end do
+  end subroutine to_lower_ascii
+
+  !> Read a standard ESRI ASCII Grid (.asc) file into asc_grid_t (south-to-north).
+  subroutine asc_read_grid(path, grid, st)
+    character(len=*), intent(in) :: path
+    type(asc_grid_t), intent(out) :: grid
+    type(status_t), intent(out) :: st
+    integer :: u, ios, i, j, j_south, hdr_lines
+    character(len=256) :: line
+    character(len=32) :: key
+    character(len=64) :: val_s
+    real(dp) :: vdp
+    real(sp), allocatable :: row_buf(:)
+    logical :: has_nc, has_nr, has_x, has_y, has_cs
+
+    st = status_ok()
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: unsafe file path')
+      return
+    end if
+
+    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'asc_read_grid: cannot open ' // trim(path))
+      return
+    end if
+
+    has_nc = .false.; has_nr = .false.; has_x = .false.
+    has_y = .false.; has_cs = .false.
+    grid%nodata = -9999.0_sp
+    grid%is_center = .false.
+
+    hdr_lines = 0
+    do while (hdr_lines < 6)
+      read(u, '(a)', iostat=ios) line
+      if (ios /= 0) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: unexpected EOF in header')
+        return
+      end if
+      if (len_trim(line) == 0) cycle
+      read(line, *, iostat=ios) key, val_s
+      if (ios /= 0) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: malformed header line')
+        return
+      end if
+      call to_lower_ascii(key)
+      select case (trim(key))
+      case ('ncols')
+        read(val_s, *, iostat=ios) grid%ncols
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad ncols'); return
+        end if
+        has_nc = .true.; hdr_lines = hdr_lines + 1
+      case ('nrows')
+        read(val_s, *, iostat=ios) grid%nrows
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nrows'); return
+        end if
+        has_nr = .true.; hdr_lines = hdr_lines + 1
+      case ('xllcorner', 'xllcenter')
+        read(val_s, *, iostat=ios) grid%xll
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad xll'); return
+        end if
+        if (trim(key) == 'xllcenter') grid%is_center = .true.
+        has_x = .true.; hdr_lines = hdr_lines + 1
+      case ('yllcorner', 'yllcenter')
+        read(val_s, *, iostat=ios) grid%yll
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad yll'); return
+        end if
+        if (trim(key) == 'yllcenter') grid%is_center = .true.
+        has_y = .true.; hdr_lines = hdr_lines + 1
+      case ('cellsize')
+        read(val_s, *, iostat=ios) grid%cellsize
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad cellsize'); return
+        end if
+        has_cs = .true.; hdr_lines = hdr_lines + 1
+      case ('nodata_value')
+        read(val_s, *, iostat=ios) vdp
+        if (ios /= 0) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nodata_value'); return
+        end if
+        if (.not. ieee_is_finite(vdp)) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: non-finite nodata_value'); return
+        end if
+        grid%nodata = real(vdp, sp)
+        hdr_lines = hdr_lines + 1
+      case default
+        ! Optional nodata_value omitted -> step back one record for data rows.
+        if (has_nc .and. has_nr .and. has_x .and. has_y .and. has_cs) then
+          backspace(u, iostat=ios)
+          exit
+        end if
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: unknown header key ' // trim(key))
+        return
+      end select
+    end do
+
+    if (.not. (has_nc .and. has_nr .and. has_x .and. has_y .and. has_cs)) then
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: incomplete ESRI ASCII header')
+      return
+    end if
+    if (grid%ncols < 2 .or. grid%nrows < 2 .or. &
+        grid%ncols > SCENE_MAX_DIM .or. grid%nrows > SCENE_MAX_DIM) then
+      close(u)
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: ncols/nrows out of 2..1024')
+      return
+    end if
+    if (.not. ieee_is_finite(grid%xll) .or. .not. ieee_is_finite(grid%yll) .or. &
+        .not. ieee_is_finite(grid%cellsize)) then
+      close(u)
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: non-finite header coordinate')
+      return
+    end if
+    if (grid%cellsize <= 0.0_dp) then
+      close(u)
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: cellsize must be > 0')
+      return
+    end if
+
+    allocate(grid%vals(grid%ncols, grid%nrows), row_buf(grid%ncols))
+    do j = 1, grid%nrows
+      read(u, *, iostat=ios) row_buf
+      if (ios /= 0) then
+        close(u); deallocate(row_buf); deallocate(grid%vals)
+        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: truncated or non-numeric raster row')
+        return
+      end if
+      j_south = grid%nrows - j + 1
+      do i = 1, grid%ncols
+        if (.not. ieee_is_finite(row_buf(i))) then
+          close(u); deallocate(row_buf); deallocate(grid%vals)
+          st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: non-finite raster value')
+          return
+        end if
+        grid%vals(i, j_south) = row_buf(i)
+      end do
+    end do
+
+    deallocate(row_buf)
+    close(u)
+  end subroutine asc_read_grid
+
+  subroutine asc_destroy(grid)
+    type(asc_grid_t), intent(inout) :: grid
+    if (allocated(grid%vals)) deallocate(grid%vals)
+    grid%ncols = 0; grid%nrows = 0
+  end subroutine asc_destroy
+
+  !> Compile a local ESRI ASCII Grid (.asc) directly into a SWRLPK01 scene pack
+  !> plus provenance.nml sidecar (100% pure Fortran, zero external tools).
+  subroutine asc_import_to_scene_pack(asc_path, out_dir, field_name, field_units, &
+       pack_checksum, st)
+    character(len=*), intent(in) :: asc_path, out_dir, field_name, field_units
+    character(len=8), intent(out) :: pack_checksum
+    type(status_t), intent(out) :: st
+    type(asc_grid_t) :: ag
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    real(sp) :: vmin, vmax
+    real(dp) :: half_cs
+    integer :: i, j, n_valid
+    logical :: first_v
+
+    pack_checksum = '00000000'
+    if (.not. is_safe_scene_dir(out_dir)) then
+      st = status_fail(STAT_INVALID_ARG, 'asc_import_to_scene_pack: unsafe output directory')
+      return
+    end if
+    call asc_read_grid(asc_path, ag, st)
+    if (.not. status_is_ok(st)) return
+
+    call scene_init(sc, ag%ncols, ag%nrows, 1, 1, st)
+    if (.not. status_is_ok(st)) then
+      call asc_destroy(ag); return
+    end if
+
+    sc%scene_kind = 'model'
+    sc%scene_id = 'esri_asc_import'
+    sc%title = 'ESRI ASCII Grid import: ' // scene_sanitize_ascii(asc_path)
+    sc%source_desc = 'Local ESRI ASCII Grid (.asc) imported directly by swirltran (pure Fortran 2018)'
+    sc%dx_m = ag%cellsize
+    sc%dy_m = ag%cellsize
+    sc%nodata_value = ag%nodata
+    sc%field_names(1) = trim(field_name)
+    sc%field_units(1) = trim(field_units)
+    sc%data(:, :, 1, 1) = ag%vals
+
+    vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.; n_valid = 0
+    do j = 1, ag%nrows
+      do i = 1, ag%ncols
+        if (abs(ag%vals(i, j) - ag%nodata) > 1.0e-3_sp) then
+          n_valid = n_valid + 1
+          if (first_v) then
+            vmin = ag%vals(i, j); vmax = ag%vals(i, j); first_v = .false.
+          else
+            if (ag%vals(i, j) < vmin) vmin = ag%vals(i, j)
+            if (ag%vals(i, j) > vmax) vmax = ag%vals(i, j)
+          end if
+        end if
+      end do
+    end do
+    if (n_valid == 0 .or. vmax <= vmin) then
+      vmin = 0.0_sp; vmax = 1.0_sp
+    end if
+
+    call scene_write(sc, trim(out_dir), st)
+    if (.not. status_is_ok(st)) then
+      call scene_destroy(sc); call asc_destroy(ag); return
+    end if
+    pack_checksum = sc%payload_checksum
+
+    call scene_prov_init_default(prov)
+    prov%product_id = 'ESRI_ASCII_GRID_LOCAL'
+    prov%archive_object = scene_sanitize_ascii(asc_path)
+    prov%archive_sha256 = repeat('0', 64)
+    prov%redistribution = 'Local user-supplied ESRI ASCII Grid'
+    prov%has_explicit_scale = .true.
+    prov%scale_min = vmin
+    prov%scale_max = vmax
+    prov%scale_units = trim(field_units)
+    half_cs = merge(0.5_dp * ag%cellsize, 0.0_dp, ag%is_center)
+    if (ag%xll >= -180.0_dp .and. ag%xll <= 180.0_dp .and. &
+        ag%yll >= -90.0_dp  .and. ag%yll <= 90.0_dp  .and. &
+        ag%cellsize <= 10.0_dp) then
+      prov%has_bbox = .true.
+      prov%lon_min = ag%xll - half_cs
+      prov%lon_max = prov%lon_min + real(ag%ncols, dp) * ag%cellsize
+      prov%lat_min = ag%yll - half_cs
+      prov%lat_max = prov%lat_min + real(ag%nrows, dp) * ag%cellsize
+    end if
+    prov%n_times = 1
+    prov%valid_utc(1) = 'LOCAL-ASC-IMPORT'
+    call scene_write_provenance(prov, trim(out_dir), st)
+
+    call scene_destroy(sc)
+    call asc_destroy(ag)
+  end subroutine asc_import_to_scene_pack
+
+  !> Quantitative pure-Fortran meteorological & orographic analysis on an offline scene pack.
+  subroutine analyze_scene_pack(sc, prov, frame_idx, field_idx, stats)
+    type(scene_pack_t), intent(in) :: sc
+    type(scene_prov_t), intent(in) :: prov
+    integer, intent(in) :: frame_idx, field_idx
+    type(radar_stats_t), intent(out) :: stats
+    integer :: i, j, f, fld, terr_fld, n_v, idx95
+    real(dp) :: val, echo_thr, sum_echo, w, sw, wx, wy, r_mm, sum_r, max_r
+    real(dp) :: elev, sum_low, sum_mtn
+    real(dp), allocatable :: valid_vals(:)
+    character(len=32) :: fn_l
+    logical :: is_dbz
+
+    f = max(1, min(sc%nt, frame_idx))
+    fld = max(1, min(sc%nfields, field_idx))
+    stats%frame_idx = f
+    stats%field_idx = fld
+    stats%n_total = sc%nx * sc%ny
+
+    fn_l = trim(sc%field_units(fld))
+    call to_lower_ascii(fn_l)
+    is_dbz = (index(fn_l, 'dbz') > 0)
+    if (prov%loaded .and. prov%no_echo_threshold > -1.0e20_sp) then
+      echo_thr = real(prov%no_echo_threshold, dp)
+    else if (is_dbz) then
+      echo_thr = -10.0_dp
+    else
+      echo_thr = -1.0e20_dp
+    end if
+
+    ! Locate optional terrain / elevation companion field for orographic split.
+    terr_fld = 0
+    do i = 1, sc%nfields
+      if (i == fld) cycle
+      fn_l = trim(sc%field_names(i))
+      call to_lower_ascii(fn_l)
+      if (index(fn_l, 'terrain') > 0 .or. index(fn_l, 'elev') > 0 .or. &
+          index(fn_l, 'dem') > 0) then
+        terr_fld = i
+        exit
+      end if
+    end do
+
+    allocate(valid_vals(stats%n_total))
+    n_v = 0
+    sum_echo = 0.0_dp; sw = 0.0_dp; wx = 0.0_dp; wy = 0.0_dp
+    sum_r = 0.0_dp; max_r = 0.0_dp
+    sum_low = 0.0_dp; sum_mtn = 0.0_dp
+
+    do j = 1, sc%ny
+      do i = 1, sc%nx
+        if (scene_is_nodata(sc%data(i, j, fld, f), sc%nodata_value)) then
+          stats%n_nodata = stats%n_nodata + 1
+          cycle
+        end if
+        val = real(sc%data(i, j, fld, f), dp)
+        n_v = n_v + 1
+        valid_vals(n_v) = val
+        if (n_v == 1) then
+          stats%min_valid = val; stats%max_valid = val
+        else
+          if (val < stats%min_valid) stats%min_valid = val
+          if (val > stats%max_valid) stats%max_valid = val
+        end if
+
+        if (val > echo_thr) then
+          stats%n_echo = stats%n_echo + 1
+          sum_echo = sum_echo + val
+          w = max(1.0e-3_dp, val - echo_thr)
+          sw = sw + w
+          wx = wx + w * real(i, dp)
+          wy = wy + w * real(j, dp)
+
+          if (is_dbz) then
+            r_mm = marshall_palmer_mmhr(val)
+            sum_r = sum_r + r_mm
+            if (r_mm > max_r) max_r = r_mm
+          end if
+
+          if (terr_fld > 0) then
+            if (.not. scene_is_nodata(sc%data(i, j, terr_fld, f), sc%nodata_value)) then
+              elev = real(sc%data(i, j, terr_fld, f), dp)
+              if (elev >= 250.0_dp) then
+                stats%n_mountain_echo = stats%n_mountain_echo + 1
+                sum_mtn = sum_mtn + val
+              else
+                stats%n_lowland_echo = stats%n_lowland_echo + 1
+                sum_low = sum_low + val
+              end if
+            end if
+          end if
+        end if
+      end do
+    end do
+
+    stats%n_valid = n_v
+    if (stats%n_total > 0) then
+      stats%nodata_frac = real(stats%n_nodata, dp) / real(stats%n_total, dp)
+    end if
+    if (n_v > 0) then
+      stats%echo_frac = real(stats%n_echo, dp) / real(n_v, dp)
+      call sort_dp(valid_vals, 1, n_v)
+      idx95 = max(1, min(n_v, ceiling(0.95_dp * real(n_v, dp))))
+      stats%p95_valid = valid_vals(idx95)
+    end if
+    if (stats%n_echo > 0) then
+      stats%mean_echo = sum_echo / real(stats%n_echo, dp)
+      stats%mean_rain_mmhr = sum_r / real(stats%n_echo, dp)
+      stats%max_rain_mmhr = max_r
+    end if
+    if (sw > 0.0_dp) then
+      stats%centroid_ix = wx / sw
+      stats%centroid_iy = wy / sw
+      if (prov%loaded .and. prov%has_bbox) then
+        stats%has_latlon = .true.
+        stats%centroid_lon = prov%lon_min + ((stats%centroid_ix - 0.5_dp) / real(sc%nx, dp)) * &
+             (prov%lon_max - prov%lon_min)
+        stats%centroid_lat = prov%lat_min + ((stats%centroid_iy - 0.5_dp) / real(sc%ny, dp)) * &
+             (prov%lat_max - prov%lat_min)
+      end if
+    end if
+    if (terr_fld > 0 .and. (stats%n_lowland_echo > 0 .or. stats%n_mountain_echo > 0)) then
+      stats%has_orography = .true.
+      if (stats%n_lowland_echo > 0) stats%mean_lowland_dbz = sum_low / real(stats%n_lowland_echo, dp)
+      if (stats%n_mountain_echo > 0) stats%mean_mountain_dbz = sum_mtn / real(stats%n_mountain_echo, dp)
+    end if
+    deallocate(valid_vals)
+  end subroutine analyze_scene_pack
+
+  !> Emit a 1957-style 80-column quantitative meteorological report for an offline pack.
+  subroutine write_radar_analysis(unit_no, sc, prov, s)
+    integer, intent(in) :: unit_no
+    type(scene_pack_t), intent(in) :: sc
+    type(scene_prov_t), intent(in) :: prov
+    type(radar_stats_t), intent(in) :: s
+
+    write(unit_no, '(a)') '========================================================================'
+    write(unit_no, '(a)') 'SWIRLTRAN QUANTITATIVE SCENE-PACK ANALYSIS (100% Fortran 2018)'
+    write(unit_no, '(a)') '------------------------------------------------------------------------'
+    write(unit_no, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0)') &
+         'pack: [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
+         '  grid=', sc%nx, 'x', sc%ny, '  frame=', s%frame_idx, '/', sc%nt
+    write(unit_no, '(a,a,a,a,a,a)') &
+         'field: ', scene_sanitize_ascii(sc%field_names(s%field_idx)), &
+         ' (', scene_sanitize_ascii(sc%field_units(s%field_idx)), &
+         ')  checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
+    if (prov%loaded .and. s%frame_idx <= prov%n_times) then
+      write(unit_no, '(a,a,a,a)') 'valid_utc: ', scene_sanitize_ascii(prov%valid_utc(s%frame_idx)), &
+           '  product: ', scene_sanitize_ascii(prov%product_id)
+    end if
+    write(unit_no, '(a,i0,a,i0,a,f5.1,a,i0,a,f5.1,a)') &
+         'cells: valid=', s%n_valid, '  echo=', s%n_echo, ' (', 100.0_dp * s%echo_frac, &
+         '%)  no_cov=', s%n_nodata, ' (', 100.0_dp * s%nodata_frac, '%)'
+    write(unit_no, '(a,f8.2,a,f8.2,a,f8.2,a,f8.2)') &
+         'range: min=', s%min_valid, '  p95=', s%p95_valid, &
+         '  max=', s%max_valid, '  mean_echo=', s%mean_echo
+    if (s%max_rain_mmhr > 0.0_dp) then
+      write(unit_no, '(a,f7.3,a,f7.2,a)') &
+           'Marshall-Palmer (Z=200 R^1.6): mean_echo=', s%mean_rain_mmhr, &
+           ' mm/hr   peak=', s%max_rain_mmhr, ' mm/hr'
+    end if
+    if (s%has_latlon) then
+      write(unit_no, '(a,f7.2,a,f7.2,a,f8.4,a,f9.4,a)') &
+           'echo centroid: cell=(', s%centroid_ix, ',', s%centroid_iy, &
+           ')  pos=(', s%centroid_lat, 'N, ', s%centroid_lon, 'E)'
+    else if (s%n_echo > 0) then
+      write(unit_no, '(a,f7.2,a,f7.2,a)') &
+           'echo centroid: cell=(', s%centroid_ix, ',', s%centroid_iy, ')'
+    end if
+    if (s%has_orography) then
+      write(unit_no, '(a,f6.2,a,i0,a,f6.2,a,i0,a)') &
+           'orography split: lowland(<250m)=', s%mean_lowland_dbz, ' (n=', s%n_lowland_echo, &
+           ')  mountain(>=250m)=', s%mean_mountain_dbz, ' (n=', s%n_mountain_echo, ')'
+    end if
+    write(unit_no, '(a)') '========================================================================'
+  end subroutine write_radar_analysis
+
+  recursive subroutine sort_dp(a, lo, hi)
+    real(dp), intent(inout) :: a(:)
+    integer, intent(in) :: lo, hi
+    integer :: i, j
+    real(dp) :: piv, tmp
+
+    if (lo >= hi) return
+    piv = a((lo + hi) / 2)
+    i = lo; j = hi
+    do
+      do while (a(i) < piv); i = i + 1; end do
+      do while (a(j) > piv); j = j - 1; end do
+      if (i <= j) then
+        tmp = a(i); a(i) = a(j); a(j) = tmp
+        i = i + 1; j = j - 1
+      end if
+      if (i > j) exit
+    end do
+    if (lo < j) call sort_dp(a, lo, j)
+    if (i < hi) call sort_dp(a, i, hi)
+  end subroutine sort_dp
+
+end module swirltran_ingest

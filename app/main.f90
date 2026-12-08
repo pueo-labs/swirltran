@@ -13,7 +13,7 @@ program swirltran_main
        THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
        palette_init, palette_theme_from_name, palette_theme_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
-       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
@@ -41,8 +41,8 @@ program swirltran_main
        kh_init_shear, kh_step, kh_inject_pulse, kh_stir, kh_diagnostics, &
        kh_display_field, kh_checksum
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
-       swe_step, swe_init_preset, swe_inject_drop, swe_stir, swe_diagnostics, &
-       swe_display_field, swe_checksum
+       swe_step, swe_init_preset, swe_init_tsunami_preset, swe_inject_drop, &
+       swe_stir, swe_diagnostics, swe_display_field, swe_checksum
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
@@ -59,6 +59,8 @@ program swirltran_main
        scene_sanitize_ascii
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
+  use swirltran_ingest, only: radar_stats_t, asc_import_to_scene_pack, &
+       analyze_scene_pack, write_radar_analysis
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
@@ -77,7 +79,7 @@ program swirltran_main
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
-  character(len=256) :: sha256_path
+  character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
   character(len=64) :: sha_digest
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
@@ -112,6 +114,9 @@ program swirltran_main
   record_input_path = ''
   replay_input_path = ''
   sha256_path = ''
+  import_asc_path = ''
+  analyze_dir = ''
+  verify_png_path = ''
   show_help = .false.
   show_version = .false.
   show_list = .false.
@@ -175,7 +180,7 @@ program swirltran_main
     ra_val = scfg%ra; pr_val = scfg%pr; re_val = scfg%re; beta_val = scfg%beta; ri_val = scfg%ri
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'shallow-water', 'swe')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'shallow-water', 'swe', 'tsunami')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -228,6 +233,28 @@ program swirltran_main
       error stop 1
     end if
     write(output_unit, '(a,a,a)') sha_digest, '  ', trim(sha256_path)
+    stop
+  end if
+
+  if (len_trim(verify_png_path) > 0) then
+    call run_verify_png_cli(trim(verify_png_path))
+    stop
+  end if
+
+  if (len_trim(import_asc_path) > 0) then
+    call asc_import_to_scene_pack(trim(import_asc_path), trim(out_dir), &
+         'grid_value', '1', gen_ck, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a)') 'imported ESRI .asc ', trim(import_asc_path), &
+         ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
+    stop
+  end if
+
+  if (len_trim(analyze_dir) > 0) then
+    call run_analyze_pack_cli(trim(analyze_dir), query_frame, replay_field)
     stop
   end if
 
@@ -325,7 +352,12 @@ program swirltran_main
     else if (trim(preset_name) == 'shallow-water' .or. trim(preset_name) == 'swe') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
-           interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), .false.)
+      stop
+    else if (trim(preset_name) == 'tsunami') then
+      call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), .true.)
       stop
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', trim(preset_name)
@@ -641,6 +673,27 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, sha256_path)
+      case ('--verify-png')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--verify-png requires a local PNG/APNG path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, verify_png_path)
+      case ('--import-asc')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--import-asc requires a local ESRI ASCII Grid (.asc) path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, import_asc_path)
+      case ('--analyze-pack')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--analyze-pack requires an offline scene-pack directory'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, analyze_dir)
       case ('--screenshot')
         i = i + 1
         if (i > argc) then
@@ -658,7 +711,7 @@ contains
       case ('--preset')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara|shallow-water'
+          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara|shallow-water|tsunami'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -859,9 +912,11 @@ contains
     write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
-    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|shallow-water  Run named physics preset'
+    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|shallow-water|tsunami  Physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
+    write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
+    write(output_unit, '(a)') '  --import-asc FILE.asc   Compile local ESRI ASCII Grid (.asc) into SWRLPK01 pack (--out DIR)'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
     write(output_unit, '(a)') '  --query-latlon LAT,LON  Query raw field values & coverage at (LAT,LON) during --replay'
     write(output_unit, '(a)') '  --field F / --frame K   Select field index (default 1) or query frame (default 1)'
@@ -883,6 +938,7 @@ contains
     write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split|puget_sound_pscz|...)'
     write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene'
     write(output_unit, '(a)') '  --sha256 FILE           Compute FIPS 180-4 SHA-256 in pure Fortran 2018'
+    write(output_unit, '(a)') '  --verify-png FILE.png   Verify PNG/APNG signature, chunk CRCs, and sequence in pure Fortran'
     write(output_unit, '(a)') '  --mode swirl|white      Noise demo field: swirl (default) or white'
     write(output_unit, '(a)') '  --fps N                 Target frame rate (default 30)'
     write(output_unit, '(a)') '  --seconds S             Duration in seconds (default 60)'
@@ -909,18 +965,21 @@ contains
     write(output_unit, '(a)') 'swirltran 0.9.0 catalog (100% standard Fortran 2018)'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
-    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | shallow-water'
+    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | shallow-water | tsunami'
     write(output_unit, '(a)') &
          '  Museum (--art):    9-act CRT gallery (1-9 act, n next, m view, t theme, v pulse, s snap, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
     write(output_unit, '(a)') '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,shallow_water}.nml'
     write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
+    write(output_unit, '(a)') &
+         '  Data (pure F18):   --import-asc FILE.asc --out DIR | --analyze-pack DIR | --verify-png FILE'
     write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --sha256 FILE'
   end subroutine print_catalog
 
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 15: SGR 1006 mouse stirring, live field views, pure-Fortran APNG)'
+    write(output_unit, '(a)') &
+         'swirltran 0.9.0 (Wave 16: pure-Fortran .asc ingest, radar analytics, tsunami shoaling, Re=400 Ghia)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -2243,12 +2302,12 @@ contains
     call vort_destroy(sim)
   end subroutine run_fujiwhara_preset
 
-  !> Run Wave 14 rotating shallow-water equations preset (--preset shallow-water).
+  !> Run Wave 14/16 rotating shallow-water or variable-bathymetry tsunami preset.
   subroutine run_swe_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
-       live_keys, hyst, decay, cap_path)
+       live_keys, hyst, decay, cap_path, is_tsunami)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
-    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, is_tsunami
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path
 
@@ -2271,11 +2330,19 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
-    call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, 0.008_dp, rst)
+    if (is_tsunami) then
+      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 0.8_dp, 3.0e-4_dp, 0.008_dp, rst)
+    else
+      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, 0.008_dp, rst)
+    end if
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call swe_init_preset(sim)
+    if (is_tsunami) then
+      call swe_init_tsunami_preset(sim)
+    else
+      call swe_init_preset(sim)
+    end if
     allocate(disp(w, h))
 
     if (.not. is_headless) then
@@ -2344,7 +2411,7 @@ contains
     end if
     if (is_headless .or. print_stats) then
       dg = swe_diagnostics(sim)
-      srec%scenario = 'preset_shallow_water'
+      srec%scenario = merge('preset_tsunami      ', 'preset_shallow_water', is_tsunami)
       srec%advection = 'sadourny_cgrid'
       srec%pressure = 'rk4_explicit'
       srec%nx = w; srec%ny = h; srec%steps = steps_done
@@ -2360,6 +2427,42 @@ contains
     deallocate(disp)
     call swe_destroy(sim)
   end subroutine run_swe_preset
+
+  subroutine run_verify_png_cli(png_path)
+    character(len=*), intent(in) :: png_path
+    integer :: vw, vh, vframes
+    type(status_t) :: vst
+
+    call verify_png_file(trim(png_path), vw, vh, vframes, vst)
+    if (.not. status_is_ok(vst)) then
+      write(error_unit, '(a)') trim(vst%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a,i0,a,i0,a,i0,a)') &
+         'VERIFIED PNG (Fortran 2018): ', trim(png_path), ' (', vw, 'x', vh, &
+         ', frames=', vframes, ', all CRC-32 valid)'
+  end subroutine run_verify_png_cli
+
+  subroutine run_analyze_pack_cli(dir_path, q_frame, field_idx)
+    character(len=*), intent(in) :: dir_path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(radar_stats_t) :: rs
+    type(status_t) :: ast
+
+    call scene_read(sc, trim(dir_path), ast)
+    if (.not. status_is_ok(ast)) then
+      write(error_unit, '(a)') trim(ast%message); error stop 1
+    end if
+    call scene_read_provenance(sc, trim(dir_path), prov, ast)
+    if (.not. status_is_ok(ast)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(ast%message); error stop 1
+    end if
+    call analyze_scene_pack(sc, prov, q_frame, field_idx, rs)
+    call write_radar_analysis(output_unit, sc, prov, rs)
+    call scene_destroy(sc)
+  end subroutine run_analyze_pack_cli
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).

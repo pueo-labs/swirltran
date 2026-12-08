@@ -1,0 +1,190 @@
+!> Wave 16 verification suite for pure-Fortran ESRI ASCII Grid (.asc) ingest
+!> and quantitative Marshall-Palmer radar + orography scene-pack analytics.
+program check_ingest
+  use, intrinsic :: iso_fortran_env, only: output_unit
+  use swirltran_kinds, only: sp, dp
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, scene_read
+  use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
+       scene_read_provenance
+  use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
+       asc_destroy, asc_import_to_scene_pack, marshall_palmer_mmhr, &
+       analyze_scene_pack, write_radar_analysis
+  implicit none
+
+  integer :: failures
+
+  failures = 0
+  call test_marshall_palmer_oracle()
+  call test_esri_asc_import_and_roundtrip()
+  call test_radar_and_orography_analytics()
+
+  if (failures == 0) then
+    write(output_unit, '(a)') 'check_ingest: all passed'
+  else
+    write(output_unit, '(a,i0,a)') 'check_ingest: ', failures, ' failed'
+    error stop 1
+  end if
+
+contains
+
+  subroutine test_marshall_palmer_oracle()
+    real(dp) :: r0, r20, r40, r_ref40
+
+    ! Exact Z = 200 * R^1.6 checks:
+    !   dBZ = -32 (clear air) -> 0.0 mm/hr
+    !   dBZ = 23.0103 (Z = 200) -> R = 1.000 mm/hr
+    !   dBZ = 40.0 (Z = 10000) -> R = 50^(1/1.6) = 11.5316 mm/hr
+    r0  = marshall_palmer_mmhr(-32.0_dp)
+    r20 = marshall_palmer_mmhr(10.0_dp * log10(200.0_dp))
+    r40 = marshall_palmer_mmhr(40.0_dp)
+    r_ref40 = (10000.0_dp / 200.0_dp)**(1.0_dp / 1.6_dp)
+
+    call expect(r0 == 0.0_dp, 'Marshall-Palmer clear air (-32 dBZ) == 0 mm/hr')
+    call expect(abs(r20 - 1.0_dp) <= 1.0e-12_dp, 'Marshall-Palmer Z=200 == 1.0 mm/hr')
+    call expect(abs(r40 - r_ref40) <= 1.0e-10_dp, 'Marshall-Palmer 40 dBZ matches exact Z-R')
+  end subroutine test_marshall_palmer_oracle
+
+  subroutine test_esri_asc_import_and_roundtrip()
+    character(len=*), parameter :: ASC_FILE = 'build_test_dem.asc'
+    character(len=*), parameter :: OUT_DIR  = 'build_test_asc_pack'
+    type(asc_grid_t) :: ag
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    character(len=8) :: ck
+    integer :: u, ios
+
+    open(newunit=u, file=ASC_FILE, status='replace', action='write', iostat=ios)
+    write(u, '(a)') 'ncols         4'
+    write(u, '(a)') 'nrows         3'
+    write(u, '(a)') 'xllcorner     -123.0'
+    write(u, '(a)') 'yllcorner     47.0'
+    write(u, '(a)') 'cellsize      0.25'
+    write(u, '(a)') 'NODATA_value  -9999'
+    ! North row (j=3): peak 1200m + one NODATA cell
+    write(u, '(a)') '100.0 1200.0 800.0 -9999'
+    ! Middle row (j=2)
+    write(u, '(a)') '50.0  400.0  300.0 20.0'
+    ! South row (j=1)
+    write(u, '(a)') '0.0   10.0   15.0  5.0'
+    close(u)
+
+    call asc_read_grid(ASC_FILE, ag, st)
+    call expect(status_is_ok(st) .and. ag%ncols == 4 .and. ag%nrows == 3, &
+         'asc_read_grid parses 4x3 ESRI ASCII Grid header')
+    call expect(abs(ag%vals(2, 3) - 1200.0_sp) < 1.0e-4_sp .and. &
+                abs(ag%vals(1, 1) - 0.0_sp) < 1.0e-4_sp .and. &
+                abs(ag%vals(4, 3) - (-9999.0_sp)) < 1.0e-3_sp, &
+         'asc_read_grid flips north-to-south rows and preserves NODATA')
+    call asc_destroy(ag)
+
+    call make_tmp_dir(OUT_DIR)
+    call asc_import_to_scene_pack(ASC_FILE, OUT_DIR, 'terrain_m', 'm', ck, st)
+    call expect(status_is_ok(st) .and. ck /= '00000000', &
+         'asc_import_to_scene_pack compiles .asc into SWRLPK01 + provenance.nml')
+
+    call scene_read(sc, OUT_DIR, st)
+    call expect(status_is_ok(st) .and. sc%nx == 4 .and. sc%ny == 3, &
+         'scene_read loads imported .asc scene pack cleanly')
+    call scene_read_provenance(sc, OUT_DIR, prov, st)
+    call expect(status_is_ok(st) .and. prov%loaded .and. prov%has_bbox .and. &
+         abs(prov%lon_min - (-123.0_dp)) < 1.0e-6_dp .and. &
+         abs(prov%lat_max - 47.75_dp) < 1.0e-6_dp, &
+         'imported provenance.nml preserves exact geographic bounding box')
+
+    call scene_destroy(sc)
+    call remove_tmp_dir(OUT_DIR)
+    open(newunit=u, file=ASC_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete', iostat=ios)
+  end subroutine test_esri_asc_import_and_roundtrip
+
+  subroutine test_radar_and_orography_analytics()
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(radar_stats_t) :: rs
+    type(status_t) :: st
+
+    call scene_init(sc, 8, 6, 1, 2, st)
+    sc%scene_kind = 'archive'
+    sc%scene_id = 'synthetic_radar_analytics_oracle'
+    sc%field_names(1) = 'reflectivity_dbz'; sc%field_units(1) = 'dBZ'
+    sc%field_names(2) = 'terrain_m';        sc%field_units(2) = 'm'
+    sc%nodata_value = -9999.0_sp
+    sc%data(:, :, 1, 1) = -32.0_sp   ! clear air
+    sc%data(:, :, 2, 1) = 50.0_sp    ! lowland 50m
+
+    ! 2 lowland echo cells at 20 dBZ, 2 mountain (600m) echo cells at 40 dBZ, 2 NO_COVERAGE cells.
+    sc%data(2, 2, 1, 1) = 20.0_sp
+    sc%data(3, 2, 1, 1) = 20.0_sp
+    sc%data(6, 5, 1, 1) = 40.0_sp; sc%data(6, 5, 2, 1) = 600.0_sp
+    sc%data(7, 5, 1, 1) = 40.0_sp; sc%data(7, 5, 2, 1) = 600.0_sp
+    sc%data(1, 6, 1, 1) = -9999.0_sp
+    sc%data(8, 6, 1, 1) = -9999.0_sp
+
+    call scene_prov_init_default(prov)
+    prov%loaded = .true.
+    prov%no_echo_threshold = -10.0_sp
+    prov%has_bbox = .true.
+    prov%lon_min = -124.0_dp; prov%lon_max = -122.0_dp
+    prov%lat_min = 47.0_dp;   prov%lat_max = 48.0_dp
+    prov%n_times = 1
+    prov%valid_utc(1) = '2025-04-21T05:25:29Z'
+
+    call analyze_scene_pack(sc, prov, 1, 1, rs)
+    call write_radar_analysis(output_unit, sc, prov, rs)
+
+    call expect(rs%n_valid == 46 .and. rs%n_nodata == 2 .and. rs%n_echo == 4, &
+         'radar analytics counts valid, no-coverage, and echo cells exactly')
+    call expect(abs(rs%mean_echo - 30.0_dp) < 1.0e-9_dp .and. abs(rs%max_valid - 40.0_dp) < 1.0e-9_dp, &
+         'radar analytics mean echo (30 dBZ) and peak (40 dBZ) exact')
+    call expect(rs%has_orography .and. rs%n_lowland_echo == 2 .and. rs%n_mountain_echo == 2 .and. &
+         abs(rs%mean_lowland_dbz - 20.0_dp) < 1.0e-9_dp .and. &
+         abs(rs%mean_mountain_dbz - 40.0_dp) < 1.0e-9_dp, &
+         'orography split distinguishes lowland (20 dBZ) vs mountain (40 dBZ) echoes')
+    call expect(rs%has_latlon .and. rs%centroid_lon > -123.0_dp .and. rs%centroid_lat > 47.5_dp, &
+         'reflectivity-weighted centroid shifts toward stronger 40 dBZ NE core')
+    call expect(rs%max_rain_mmhr > 11.0_dp .and. rs%mean_rain_mmhr > 5.0_dp, &
+         'Marshall-Palmer rain rate matches 40 dBZ core')
+
+    call scene_destroy(sc)
+  end subroutine test_radar_and_orography_analytics
+
+  subroutine make_tmp_dir(d)
+    character(len=*), intent(in) :: d
+    character(len=32) :: os_val
+    integer :: os_len, ex_st, cmd_st
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
+      call execute_command_line('if not exist ' // trim(d) // ' mkdir ' // trim(d), &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('mkdir -p ' // trim(d), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
+  end subroutine make_tmp_dir
+
+  subroutine remove_tmp_dir(d)
+    character(len=*), intent(in) :: d
+    character(len=32) :: os_val
+    integer :: os_len, ex_st, cmd_st
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
+      call execute_command_line('if exist ' // trim(d) // ' rmdir /s /q ' // trim(d), &
+           wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    else
+      call execute_command_line('rm -rf ' // trim(d), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    end if
+  end subroutine remove_tmp_dir
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_ingest

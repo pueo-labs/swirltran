@@ -1,0 +1,14 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 16 variable-bathymetry tsunami shoaling & seamount refraction (Sadourny C-grid).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'tsunami'
+  theme          = 'p39'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 360
+  hysteresis     = 4
+  afterglow_ms   = 260.0
+  seed           = 42
+/

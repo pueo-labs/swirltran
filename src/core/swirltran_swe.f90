@@ -21,6 +21,7 @@ module swirltran_swe
   public :: swe_sim_t, swe_diag_t
   public :: swe_init, swe_destroy, swe_step
   public :: swe_init_poincare_wave, swe_init_geostrophic_bump, swe_init_preset
+  public :: swe_init_tsunami_preset, swe_init_shoaling_test
   public :: swe_inject_drop, swe_stir, swe_diagnostics, swe_display_field, swe_checksum
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -48,6 +49,7 @@ module swirltran_swe
     real(dp) :: dt = 0.008_dp
     real(dp) :: sim_time = 0.0_dp
     real(dp), allocatable :: h(:, :)
+    real(dp), allocatable :: b(:, :)   ! seafloor bathymetry elevation (0 = flat bottom)
     real(dp), allocatable :: u(:, :)
     real(dp), allocatable :: v(:, :)
     ! Preallocated RK4 and flux workspaces (zero per-step heap allocation).
@@ -97,7 +99,7 @@ contains
     sim%step_count = 0
     sim%sim_time = 0.0_dp
 
-    allocate(sim%h(nx, ny), sim%u(nx, ny), sim%v(nx, ny))
+    allocate(sim%h(nx, ny), sim%b(nx, ny), sim%u(nx, ny), sim%v(nx, ny))
     allocate(sim%kh1(nx, ny), sim%kh2(nx, ny), sim%kh3(nx, ny), sim%kh4(nx, ny))
     allocate(sim%ku1(nx, ny), sim%ku2(nx, ny), sim%ku3(nx, ny), sim%ku4(nx, ny))
     allocate(sim%kv1(nx, ny), sim%kv2(nx, ny), sim%kv3(nx, ny), sim%kv4(nx, ny))
@@ -105,6 +107,7 @@ contains
     allocate(sim%fx(nx, ny), sim%fy(nx, ny), sim%bern(nx, ny), sim%pv(nx, ny))
 
     sim%h = h0
+    sim%b = 0.0_dp
     sim%u = 0.0_dp
     sim%v = 0.0_dp
   end subroutine swe_init
@@ -112,6 +115,7 @@ contains
   subroutine swe_destroy(sim)
     type(swe_sim_t), intent(inout) :: sim
     if (allocated(sim%h)) deallocate(sim%h)
+    if (allocated(sim%b)) deallocate(sim%b)
     if (allocated(sim%u)) deallocate(sim%u)
     if (allocated(sim%v)) deallocate(sim%v)
     if (allocated(sim%kh1)) deallocate(sim%kh1)
@@ -135,11 +139,11 @@ contains
     if (allocated(sim%pv)) deallocate(sim%pv)
   end subroutine swe_destroy
 
-  !> Sadourny (1975) energy-conserving Arakawa C-grid shallow-water RHS.
-  pure subroutine swe_rhs(h, u, v, nx, ny, dx, g, f_cor, nu, &
+  !> Sadourny (1975) energy-conserving & lake-at-rest well-balanced C-grid SWE RHS.
+  pure subroutine swe_rhs(h, b, u, v, nx, ny, dx, g, f_cor, nu, &
        fx, fy, bern, pv, dh, du, dv)
     integer, intent(in) :: nx, ny
-    real(dp), intent(in) :: h(nx, ny), u(nx, ny), v(nx, ny), dx, g, f_cor, nu
+    real(dp), intent(in) :: h(nx, ny), b(nx, ny), u(nx, ny), v(nx, ny), dx, g, f_cor, nu
     real(dp), intent(out) :: fx(nx, ny), fy(nx, ny), bern(nx, ny), pv(nx, ny)
     real(dp), intent(out) :: dh(nx, ny), du(nx, ny), dv(nx, ny)
     integer :: i, j, im, ip, jm, jp
@@ -148,7 +152,7 @@ contains
     inv_dx = 1.0_dp / dx
     inv_dx2 = inv_dx * inv_dx
 
-    ! 1. Mass fluxes F_x, F_y, Bernoulli head B, and corner potential vorticity q.
+    ! 1. Mass fluxes F_x, F_y, Bernoulli head B = g*(h+b) + KE, and corner PV q.
     do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, h_cor, zeta)
       im = merge(nx, i - 1, i == 1)
       ip = merge(1,  i + 1, i == nx)
@@ -157,7 +161,7 @@ contains
 
       fx(i, j) = 0.5_dp * (h(i, j) + h(ip, j)) * u(i, j)
       fy(i, j) = 0.5_dp * (h(i, j) + h(i, jp)) * v(i, j)
-      bern(i, j) = g * h(i, j) + 0.25_dp * (u(i, j)**2 + u(im, j)**2 + &
+      bern(i, j) = g * (h(i, j) + b(i, j)) + 0.25_dp * (u(i, j)**2 + u(im, j)**2 + &
                    v(i, j)**2 + v(i, jm)**2)
 
       h_cor = max(1.0e-6_dp, 0.25_dp * (h(i, j) + h(ip, j) + h(i, jp) + h(ip, jp)))
@@ -197,25 +201,25 @@ contains
     real(dp) :: dt
 
     dt = sim%dt
-    call swe_rhs(sim%h, sim%u, sim%v, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
+    call swe_rhs(sim%h, sim%b, sim%u, sim%v, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh1, sim%ku1, sim%kv1)
 
     sim%ht = sim%h + 0.5_dp * dt * sim%kh1
     sim%ut = sim%u + 0.5_dp * dt * sim%ku1
     sim%vt = sim%v + 0.5_dp * dt * sim%kv1
-    call swe_rhs(sim%ht, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
+    call swe_rhs(sim%ht, sim%b, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh2, sim%ku2, sim%kv2)
 
     sim%ht = sim%h + 0.5_dp * dt * sim%kh2
     sim%ut = sim%u + 0.5_dp * dt * sim%ku2
     sim%vt = sim%v + 0.5_dp * dt * sim%kv2
-    call swe_rhs(sim%ht, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
+    call swe_rhs(sim%ht, sim%b, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh3, sim%ku3, sim%kv3)
 
     sim%ht = sim%h + dt * sim%kh3
     sim%ut = sim%u + dt * sim%ku3
     sim%vt = sim%v + dt * sim%kv3
-    call swe_rhs(sim%ht, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
+    call swe_rhs(sim%ht, sim%b, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh4, sim%ku4, sim%kv4)
 
     sim%h = sim%h + (dt / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4)
@@ -304,9 +308,75 @@ contains
     end do
     sim%u = 0.0_dp
     sim%v = 0.0_dp
+    sim%b = 0.0_dp
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine swe_init_preset
+
+  !> Initialize a variable-bathymetry tsunami shoaling & seamount-refraction showcase
+  !> (--preset tsunami): seismic uplift racing across submerged volcanic seamounts.
+  subroutine swe_init_tsunami_preset(sim)
+    type(swe_sim_t), intent(inout) :: sim
+    integer :: i, j
+    real(dp) :: x, y, dx, dy, r1, r2, r3, rs, c_deep, eta0
+
+    do j = 1, sim%ny
+      y = (real(j, dp) - 0.5_dp) * sim%dx
+      do i = 1, sim%nx
+        x = (real(i, dp) - 0.5_dp) * sim%dx
+        ! Two submerged volcanic seamounts + eastern shoaling shelf.
+        dx = x - 0.48_dp * sim%lx; dy = y - 0.36_dp * sim%ly
+        r1 = (dx * dx + dy * dy) / ((0.11_dp * sim%ly)**2)
+        dx = x - 0.56_dp * sim%lx; dy = y - 0.68_dp * sim%ly
+        r2 = (dx * dx + dy * dy) / ((0.095_dp * sim%ly)**2)
+        r3 = 0.5_dp * (1.0_dp + tanh((x - 0.74_dp * sim%lx) / (0.08_dp * sim%lx))) * &
+             0.5_dp * (1.0_dp - tanh((x - 0.94_dp * sim%lx) / (0.04_dp * sim%lx)))
+        sim%b(i, j) = min(0.75_dp * sim%h0, &
+             0.68_dp * sim%h0 * exp(-r1) + 0.62_dp * sim%h0 * exp(-r2) + 0.55_dp * sim%h0 * r3)
+
+        ! Elongated seismic seafloor uplift dipole on the western deep-ocean trench.
+        dx = (x - 0.18_dp * sim%lx) / (0.055_dp * sim%lx)
+        dy = (y - 0.50_dp * sim%ly) / (0.28_dp * sim%ly)
+        rs = dx * dx + dy * dy
+        eta0 = 0.22_dp * exp(-rs)
+        sim%h(i, j) = (sim%h0 - sim%b(i, j)) + eta0
+        c_deep = sqrt(sim%g * sim%h0)
+        sim%u(i, j) = (c_deep / sim%h0) * eta0
+      end do
+    end do
+    sim%v = 0.0_dp
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine swe_init_tsunami_preset
+
+  !> Initialize a 1D-symmetric deep-to-shallow continental shelf shoaling test
+  !> (Green's Law: eta ~ H^(-1/4)) or lake-at-rest test (amp = 0).
+  subroutine swe_init_shoaling_test(sim, amp)
+    type(swe_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: amp
+    integer :: i, j
+    real(dp) :: x, xu, shelf, eta_h, eta_u, c_deep, x0, w0
+
+    x0 = 0.22_dp * sim%lx
+    w0 = 0.055_dp * sim%lx
+    c_deep = sqrt(sim%g * sim%h0)
+    do j = 1, sim%ny
+      do i = 1, sim%nx
+        x = (real(i, dp) - 0.5_dp) * sim%dx
+        xu = real(i, dp) * sim%dx
+        shelf = 0.5_dp * (1.0_dp + tanh((x - 0.50_dp * sim%lx) / (0.06_dp * sim%lx))) * &
+                0.5_dp * (1.0_dp - tanh((x - 0.90_dp * sim%lx) / (0.04_dp * sim%lx)))
+        sim%b(i, j) = 0.75_dp * sim%h0 * shelf   ! H drops from H0 to 0.25*H0 (4:1 ratio)
+        eta_h = amp * exp(-((x - x0) / w0)**2)
+        eta_u = amp * exp(-((xu - x0) / w0)**2)
+        sim%h(i, j) = (sim%h0 - sim%b(i, j)) + eta_h
+        sim%u(i, j) = (c_deep / sim%h0) * eta_u
+        sim%v(i, j) = 0.0_dp
+      end do
+    end do
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine swe_init_shoaling_test
 
   !> Drop a live Gaussian splash dome into the shallow ocean (interactive 'v' key).
   subroutine swe_inject_drop(sim)
@@ -382,14 +452,14 @@ contains
         hu = 0.5_dp * (sim%h(i, j) + sim%h(ip, j))
         hv = 0.5_dp * (sim%h(i, j) + sim%h(i, jp))
         ke_arr(i, j) = 0.5_dp * (hu * sim%u(i, j)**2 + hv * sim%v(i, j)**2)
-        pe_arr(i, j) = 0.5_dp * sim%g * sim%h(i, j)**2
+        pe_arr(i, j) = 0.5_dp * sim%g * (sim%h(i, j) + sim%b(i, j))**2
       end do
     end do
     d%mass = pairwise_sum2d_dp(sim%h) * dx2
     d%ke = pairwise_sum2d_dp(ke_arr) * dx2
     d%pe = pairwise_sum2d_dp(pe_arr) * dx2
     d%energy = d%ke + d%pe
-    d%max_eta = maxval(abs(sim%h - sim%h0))
+    d%max_eta = maxval(abs((sim%h + sim%b) - sim%h0))
     d%geo_imbalance = 0.0_dp
     deallocate(ke_arr, pe_arr)
   end function swe_diagnostics
@@ -399,22 +469,20 @@ contains
     type(swe_sim_t), intent(in) :: sim
     real(sp), intent(out) :: out_field(sim%nx, sim%ny)
     logical, intent(in), optional :: signed_mode
-    integer :: i, j, im, ip, jm, jp, ny, j_disp
+    integer :: i, j, im, jm, ny, j_disp
     real(dp) :: eta, scale_eta, speed, v, crest
     logical :: is_signed
 
     is_signed = .false.
     if (present(signed_mode)) is_signed = signed_mode
     ny = sim%ny
-    scale_eta = max(0.05_dp, 0.55_dp * maxval(abs(sim%h - sim%h0)))
+    scale_eta = max(0.05_dp, 0.55_dp * maxval(abs((sim%h + sim%b) - sim%h0)))
     do j = 1, ny
       j_disp = ny - j + 1
       jm = merge(ny, j - 1, j == 1)
-      jp = merge(1,  j + 1, j == ny)
       do i = 1, sim%nx
         im = merge(sim%nx, i - 1, i == 1)
-        ip = merge(1,      i + 1, i == sim%nx)
-        eta = (sim%h(i, j) - sim%h0) / scale_eta
+        eta = ((sim%h(i, j) + sim%b(i, j)) - sim%h0) / scale_eta
         if (is_signed) then
           v = 0.5_dp + 0.5_dp * tanh(eta)
         else
@@ -422,8 +490,7 @@ contains
                                  sim%v(i, j)**2 + sim%v(i, jm)**2))
           crest = 1.0_dp - exp(-1.6_dp * abs(eta))
           v = 0.65_dp * crest + 0.35_dp * (1.0_dp - exp(-1.4_dp * speed)) + &
-              0.08_dp * max(0.0_dp, (sim%h(ip, j) + sim%h(im, j) + &
-              sim%h(i, jp) + sim%h(i, jm) - 4.0_dp * sim%h(i, j)) / (-scale_eta))
+              0.14_dp * max(0.0_dp, sim%b(i, j) / max(1.0e-6_dp, sim%h0))
         end if
         out_field(i, j_disp) = real(max(0.0_dp, min(1.0_dp, v)), sp)
       end do
