@@ -24,7 +24,7 @@ module swirltran_smoke
   public :: smoke_sim_t
   public :: SMOKE_VIEW_DYE, SMOKE_VIEW_VORT, SMOKE_VIEW_SPEED, SMOKE_VIEW_PRES
   public :: smoke_init, smoke_destroy, smoke_init_plume, smoke_step
-  public :: smoke_stir, smoke_display_field, smoke_view_name
+  public :: smoke_stir, smoke_set_obstacles, smoke_display_field, smoke_view_name
   public :: smoke_checksum, smoke_dye_mass_dp, smoke_project
 
   integer, parameter :: SMOKE_VIEW_DYE   = 1
@@ -279,6 +279,30 @@ contains
       end do
     end do
   end subroutine smoke_stir
+
+  !> Apply an external solid terrain obstacle mask (0 = solid, 1 = fluid) to the
+  !> staggered MAC smoke grid, zeroing blocked cells/faces and projecting.
+  pure subroutine smoke_set_obstacles(sim, mask_in)
+    type(smoke_sim_t), intent(inout) :: sim
+    integer, intent(in) :: mask_in(sim%grid%nx, sim%grid%ny)
+    integer :: i, j
+
+    do j = 1, sim%grid%ny
+      do i = 1, sim%grid%nx
+        if (mask_in(i, j) == 0) then
+          sim%grid%mask(i, j) = 0
+          sim%grid%dye(i, j) = 0.0_sp
+          sim%grid%u(i - 1, j) = 0.0_sp
+          sim%grid%u(i, j) = 0.0_sp
+          sim%grid%v(i, j - 1) = 0.0_sp
+          sim%grid%v(i, j) = 0.0_sp
+        else
+          sim%grid%mask(i, j) = 1
+        end if
+      end do
+    end do
+    call smoke_project(sim)
+  end subroutine smoke_set_obstacles
 
   !> Human-readable observable name for HUD display.
   pure function smoke_view_name(view_mode) result(name)

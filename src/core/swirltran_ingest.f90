@@ -26,6 +26,7 @@ module swirltran_ingest
 
   public :: asc_grid_t, radar_stats_t
   public :: asc_read_grid, asc_destroy, asc_import_to_scene_pack
+  public :: asc_resample_bilinear, asc_to_bathymetry, asc_to_obstacle_mask
   public :: marshall_palmer_mmhr, analyze_scene_pack, write_radar_analysis
 
   type :: asc_grid_t
@@ -535,5 +536,145 @@ contains
     if (lo < j) call sort_dp(a, lo, j)
     if (i < hi) call sort_dp(a, i, hi)
   end subroutine sort_dp
+
+  !> Bilinearly resample an ESRI ASCII Grid onto target grid (nx, ny) in dp,
+  !> preserving south-to-north row ordering (j=1 south .. j=ny north) and
+  !> substituting valid neighbors for any NODATA corners.
+  pure subroutine asc_resample_bilinear(ag, nx, ny, out_vals, valid_min, valid_max)
+    type(asc_grid_t), intent(in) :: ag
+    integer, intent(in) :: nx, ny
+    real(dp), intent(out) :: out_vals(nx, ny)
+    real(dp), intent(out) :: valid_min, valid_max
+    integer :: i, j, i0, i1, j0, j1, nval
+    real(dp) :: u, v, fx, fy, v00, v10, v01, v11, wsum, acc, w00, w10, w01, w11
+    real(dp) :: vmin, vmax
+    logical :: first_v, ok00, ok10, ok01, ok11
+
+    vmin = 0.0_dp; vmax = 1.0_dp; first_v = .true.; nval = 0
+    do j = 1, ag%nrows
+      do i = 1, ag%ncols
+        if (.not. scene_is_nodata(ag%vals(i, j), ag%nodata)) then
+          nval = nval + 1
+          if (first_v) then
+            vmin = real(ag%vals(i, j), dp); vmax = vmin; first_v = .false.
+          else
+            vmin = min(vmin, real(ag%vals(i, j), dp))
+            vmax = max(vmax, real(ag%vals(i, j), dp))
+          end if
+        end if
+      end do
+    end do
+    valid_min = vmin
+    valid_max = vmax
+    if (nval == 0) then
+      out_vals = 0.0_dp
+      return
+    end if
+
+    do j = 1, ny
+      if (ny > 1) then
+        v = 1.0_dp + real(j - 1, dp) * real(ag%nrows - 1, dp) / real(ny - 1, dp)
+      else
+        v = 1.0_dp
+      end if
+      j0 = max(1, min(ag%nrows - 1, int(floor(v))))
+      j1 = min(ag%nrows, j0 + 1)
+      fy = max(0.0_dp, min(1.0_dp, v - real(j0, dp)))
+      do i = 1, nx
+        if (nx > 1) then
+          u = 1.0_dp + real(i - 1, dp) * real(ag%ncols - 1, dp) / real(nx - 1, dp)
+        else
+          u = 1.0_dp
+        end if
+        i0 = max(1, min(ag%ncols - 1, int(floor(u))))
+        i1 = min(ag%ncols, i0 + 1)
+        fx = max(0.0_dp, min(1.0_dp, u - real(i0, dp)))
+
+        ok00 = .not. scene_is_nodata(ag%vals(i0, j0), ag%nodata)
+        ok10 = .not. scene_is_nodata(ag%vals(i1, j0), ag%nodata)
+        ok01 = .not. scene_is_nodata(ag%vals(i0, j1), ag%nodata)
+        ok11 = .not. scene_is_nodata(ag%vals(i1, j1), ag%nodata)
+        v00 = real(ag%vals(i0, j0), dp)
+        v10 = real(ag%vals(i1, j0), dp)
+        v01 = real(ag%vals(i0, j1), dp)
+        v11 = real(ag%vals(i1, j1), dp)
+
+        w00 = (1.0_dp - fx) * (1.0_dp - fy)
+        w10 = fx * (1.0_dp - fy)
+        w01 = (1.0_dp - fx) * fy
+        w11 = fx * fy
+        wsum = 0.0_dp; acc = 0.0_dp
+        if (ok00) then; wsum = wsum + w00; acc = acc + w00 * v00; end if
+        if (ok10) then; wsum = wsum + w10; acc = acc + w10 * v10; end if
+        if (ok01) then; wsum = wsum + w01; acc = acc + w01 * v01; end if
+        if (ok11) then; wsum = wsum + w11; acc = acc + w11 * v11; end if
+        if (wsum > 1.0e-12_dp) then
+          out_vals(i, j) = acc / wsum
+        else
+          out_vals(i, j) = vmin
+        end if
+      end do
+    end do
+  end subroutine asc_resample_bilinear
+
+  !> Convert an imported ESRI .asc elevation/bathymetry raster into a well-balanced
+  !> shallow-water bottom topography field b(nx, ny) in [0, 0.72 * h0].
+  pure subroutine asc_to_bathymetry(ag, nx, ny, h0, b_out)
+    type(asc_grid_t), intent(in) :: ag
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: h0
+    real(dp), intent(out) :: b_out(nx, ny)
+    real(dp) :: vmin, vmax, span, norm_v
+    integer :: i, j
+
+    call asc_resample_bilinear(ag, nx, ny, b_out, vmin, vmax)
+    span = vmax - vmin
+    if (span <= 1.0e-12_dp) then
+      b_out = 0.0_dp
+      return
+    end if
+    do j = 1, ny
+      do i = 1, nx
+        norm_v = max(0.0_dp, min(1.0_dp, (b_out(i, j) - vmin) / span))
+        b_out(i, j) = 0.72_dp * h0 * norm_v
+      end do
+    end do
+  end subroutine asc_to_bathymetry
+
+  !> Convert an imported ESRI .asc elevation raster into a staggered MAC solid
+  !> obstacle mask (0 = solid terrain above frac_thresh, 1 = fluid), keeping a
+  !> safe margin around the domain boundary and bottom smoke jet emitter.
+  pure subroutine asc_to_obstacle_mask(ag, nx, ny, frac_thresh, mask_out)
+    type(asc_grid_t), intent(in) :: ag
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: frac_thresh
+    integer, intent(out) :: mask_out(nx, ny)
+    real(dp), allocatable :: elev(:, :)
+    real(dp) :: vmin, vmax, span, norm_v, thresh
+    integer :: i, j, j_top, margin_x, margin_bot
+
+    allocate(elev(nx, ny))
+    call asc_resample_bilinear(ag, nx, ny, elev, vmin, vmax)
+    mask_out = 1
+    span = vmax - vmin
+    if (span <= 1.0e-12_dp) then
+      deallocate(elev)
+      return
+    end if
+    thresh = max(0.05_dp, min(0.95_dp, frac_thresh))
+    margin_x = max(2, nx / 16)
+    margin_bot = max(4, ny / 6)
+
+    do j = 1, ny
+      ! MAC smoke uses top-down display row index j_top = 1 (north) .. ny (south).
+      j_top = ny - j + 1
+      if (j_top < 3 .or. j_top > ny - margin_bot) cycle
+      do i = 1 + margin_x, nx - margin_x
+        norm_v = (elev(i, j) - vmin) / span
+        if (norm_v >= thresh) mask_out(i, j_top) = 0
+      end do
+    end do
+    deallocate(elev)
+  end subroutine asc_to_obstacle_mask
 
 end module swirltran_ingest

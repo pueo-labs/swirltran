@@ -8,8 +8,11 @@ program check_ingest
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
        scene_read_provenance
   use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
-       asc_destroy, asc_import_to_scene_pack, marshall_palmer_mmhr, &
+       asc_destroy, asc_import_to_scene_pack, asc_resample_bilinear, &
+       asc_to_bathymetry, asc_to_obstacle_mask, marshall_palmer_mmhr, &
        analyze_scene_pack, write_radar_analysis
+  use swirltran_swe, only: swe_sim_t, swe_init, swe_destroy, swe_step, &
+       swe_set_bathymetry_rest, swe_init_terrain_tsunami
   implicit none
 
   integer :: failures
@@ -18,6 +21,7 @@ program check_ingest
   call test_marshall_palmer_oracle()
   call test_esri_asc_import_and_roundtrip()
   call test_radar_and_orography_analytics()
+  call test_terrain_bathymetry_and_obstacles()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_ingest: all passed'
@@ -149,6 +153,63 @@ contains
 
     call scene_destroy(sc)
   end subroutine test_radar_and_orography_analytics
+
+  subroutine test_terrain_bathymetry_and_obstacles()
+    type(asc_grid_t) :: ag
+    type(swe_sim_t) :: sim
+    type(status_t) :: st
+    real(dp), allocatable :: b_field(:, :), h_init(:, :)
+    integer, allocatable :: mask(:, :)
+    real(dp) :: max_dh, max_u, m0, m1
+    integer :: step, n_solid
+
+    call asc_read_grid('scenarios/cascade_ridge.asc', ag, st)
+    call expect(status_is_ok(st) .and. ag%ncols == 32 .and. ag%nrows == 20, &
+         'scenarios/cascade_ridge.asc parses cleanly as 32x20 ESRI ASCII Grid')
+    if (.not. status_is_ok(st)) return
+
+    ! 1. Bathymetry lake-at-rest invariance on real imported .asc terrain.
+    call swe_init(sim, 48, 32, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 0.8_dp, 0.0_dp, 0.008_dp, st)
+    call expect(status_is_ok(st), 'swe_init succeeds for real-terrain bathymetry test')
+    allocate(b_field(48, 32), h_init(48, 32), mask(48, 32))
+    call asc_to_bathymetry(ag, 48, 32, sim%h0, b_field)
+    call expect(minval(b_field) >= 0.0_dp .and. maxval(b_field) <= 0.7201_dp * sim%h0 .and. &
+         maxval(b_field) > 0.5_dp * sim%h0, &
+         'asc_to_bathymetry maps Cascade ridge into safe [0, 0.72*h0] bathymetry')
+
+    call swe_set_bathymetry_rest(sim, b_field)
+    h_init = sim%h
+    do step = 1, 25
+      call swe_step(sim)
+    end do
+    max_dh = maxval(abs(sim%h - h_init))
+    max_u  = max(maxval(abs(sim%u)), maxval(abs(sim%v)))
+    call expect(max_dh <= 1.0e-13_dp .and. max_u <= 1.0e-13_dp, &
+         'imported .asc terrain preserves exact Sadourny lake-at-rest equilibrium')
+
+    ! 2. Real-terrain tsunami mass conservation across Cascade seamounts.
+    call swe_init_terrain_tsunami(sim, b_field)
+    m0 = sum(sim%h)
+    do step = 1, 40
+      call swe_step(sim)
+    end do
+    m1 = sum(sim%h)
+    call expect(abs(m1 - m0) / m0 <= 1.0e-12_dp, &
+         'real-terrain tsunami conserves total water volume to <= 1e-12')
+
+    ! 3. Terrain obstacle mask keeps domain borders clear and marks ridge peaks solid.
+    call asc_to_obstacle_mask(ag, 48, 32, 0.55_dp, mask)
+    n_solid = count(mask == 0)
+    call expect(n_solid > 20 .and. n_solid < 48 * 32 / 2, &
+         'asc_to_obstacle_mask produces interior ridge obstacle cells')
+    call expect(all(mask(:, 1) == 1) .and. all(mask(:, 32) == 1) .and. &
+                all(mask(1, :) == 1) .and. all(mask(48, :) == 1), &
+         'asc_to_obstacle_mask preserves open fluid boundary margins')
+
+    deallocate(b_field, h_init, mask)
+    call swe_destroy(sim)
+    call asc_destroy(ag)
+  end subroutine test_terrain_bathymetry_and_obstacles
 
   subroutine make_tmp_dir(d)
     character(len=*), intent(in) :: d
