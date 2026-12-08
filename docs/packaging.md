@@ -12,10 +12,12 @@ fpm install --profile release --prefix /usr/local
 ## Prebuilt GitHub Releases
 
 Every `v*` git tag triggers [.github/workflows/release.yml](../.github/workflows/release.yml)
-to build, test, and publish self-contained archives plus `SHA256SUMS.txt` for:
+to build, test, smoke-verify unpacked binaries, and publish self-contained archives
+(bundling `LICENSE`, `README.md`, `CHANGELOG.md`, and `scenarios/`) plus verified
+`SHA256SUMS.txt` for:
 - **Linux x86_64** (`swirltran-vX.Y.Z-linux-x86_64.tar.gz`)
 - **macOS arm64** (`swirltran-vX.Y.Z-macos-arm64.tar.gz`)
-- **Windows x86_64** (`swirltran-vX.Y.Z-windows-x86_64.zip`)
+- **Windows x86_64** (`swirltran-vX.Y.Z-windows-x86_64.zip`, statically linked with `-static` and CI-verified with MSYS2 removed from `PATH`)
 
 ## Fortran Ecosystem Registries (Tracked in Issue #41)
 
