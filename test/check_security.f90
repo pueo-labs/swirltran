@@ -13,7 +13,8 @@ program check_security
   use swirltran_ansi, only: MODE_TRUE, density_char
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
        renderer_build_frame, renderer_frame_slice, MAX_RENDER_W
-  use swirltran_tty, only: is_safe_path_dir, is_valid_stty_g
+  use swirltran_tty, only: EV_NONE, EV_MOUSE, tty_event_t, &
+       is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq
   use swirltran_png, only: is_safe_png_path
   use swirltran_scene_display, only: scene_sanitize_ascii, is_valid_sha256_hex
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -31,8 +32,9 @@ program check_security
   type(input_log_t) :: ilog
   type(convect_sim_t) :: csim
   type(moist_sim_t) :: msim
+  type(tty_event_t) :: mev
   character(len=:), allocatable :: frame_s, san_s
-  character(len=32) :: evil_hud
+  character(len=32) :: evil_hud, mseq
   character(len=1) :: dch
 
   failures = 0
@@ -126,6 +128,24 @@ program check_security
   call expect(.not. status_is_ok(st), 'convect_init rejects ny=0 without SIGFPE')
   call moist_init(msim, 16, 0, 4000.0_sp, 1.0_sp, ADV_MACCORMACK, st)
   call expect(.not. status_is_ok(st), 'moist_init rejects ny=0 without SIGFPE')
+
+  ! 7. Wave 15 SGR 1006 mouse sequence parser (valid + malformed/overflow).
+  mseq = achar(27) // '[<32;45;18M'
+  call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
+  call expect(mev%kind == EV_MOUSE .and. mev%mouse_btn == 32 .and. &
+       mev%mouse_col == 45 .and. mev%mouse_row == 18 .and. mev%mouse_press, &
+       'parse_sgr_mouse_seq decodes left-drag press event')
+  mseq = achar(27) // '[<0;12;9m'
+  call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
+  call expect(mev%kind == EV_MOUSE .and. mev%mouse_col == 12 .and. &
+       mev%mouse_row == 9 .and. (.not. mev%mouse_press), &
+       'parse_sgr_mouse_seq decodes button release event')
+  mseq = achar(27) // '[<0;99999;1M'
+  call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
+  call expect(mev%kind == EV_NONE, 'parse_sgr_mouse_seq rejects out-of-range coordinate')
+  mseq = achar(27) // '[<0;12;badM'
+  call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
+  call expect(mev%kind == EV_NONE, 'parse_sgr_mouse_seq rejects non-numeric payload')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_security: ', failures, ' failed'

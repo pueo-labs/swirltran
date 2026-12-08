@@ -13,15 +13,31 @@ module swirltran_png
   implicit none
   private
 
-  public :: MAX_PNG_DIM
+  public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, is_safe_png_path
+  public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
 
   integer, parameter :: MAX_PNG_DIM = 4096
   integer(i64), parameter :: M32 = 4294967295_i64       ! 0xffffffff
   integer(i64), parameter :: CRC_POLY = 3988292384_i64  ! 0xedb88320
   integer(i64), parameter :: ADLER_MOD = 65521_i64
   integer, parameter :: MAX_STORED_BLOCK = 65535
+
+  type :: apng_writer_t
+    logical :: active = .false.
+    integer :: unit_no = -1
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: scale = 2
+    integer :: img_w = 0
+    integer :: img_h = 0
+    integer :: fps = 20
+    integer :: frame_count = 0
+    integer :: seq_num = 0
+    integer(i64) :: actl_pos = 0_i64
+    character(len=256) :: path = ''
+  end type apng_writer_t
 
 contains
 
@@ -308,6 +324,414 @@ contains
     call write_rgb_png(path, img, img_w, img_h, st)
     deallocate(img)
   end subroutine write_palette_sheet_png
+
+  !> Build RGB CRT frame image for a scalar field (shared by PNG and APNG writers).
+  subroutine render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st)
+    integer, intent(in) :: nx, ny, theme_id, sc, pad
+    real(sp), intent(in) :: field(nx, ny)
+    integer, intent(out) :: img(3, nx * sc + 2 * pad, ny * sc + 2 * pad)
+    type(status_t), intent(out) :: st
+    type(palette_lut_t) :: lut
+    integer :: img_w, img_h, i, j, sx, sy, px, py, k
+    integer :: bg_col(3), frame_col(3), c(3)
+    real(sp) :: scan_gain
+
+    img_w = nx * sc + 2 * pad
+    img_h = ny * sc + 2 * pad
+    call palette_init(lut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+
+    bg_col = max(0, lut%rgb(:, 0) / 2)
+    frame_col = lut%rgb(:, 56)
+    do py = 1, img_h
+      do px = 1, img_w
+        img(:, px, py) = bg_col
+      end do
+    end do
+    do px = pad, img_w - pad + 1
+      img(:, px, pad) = frame_col
+      img(:, px, img_h - pad + 1) = frame_col
+    end do
+    do py = pad, img_h - pad + 1
+      img(:, pad, py) = frame_col
+      img(:, img_w - pad + 1, py) = frame_col
+    end do
+    do j = 1, ny
+      do i = 1, nx
+        k = quantize_level(field(i, j))
+        c = lut%rgb(:, k)
+        do sy = 1, sc
+          scan_gain = merge(0.91_sp, 1.0_sp, sc >= 3 .and. sy == sc)
+          py = pad + (j - 1) * sc + sy
+          do sx = 1, sc
+            px = pad + (i - 1) * sc + sx
+            img(:, px, py) = max(0, min(255, nint(real(c, sp) * scan_gain)))
+          end do
+        end do
+      end do
+    end do
+  end subroutine render_field_rgb
+
+  !> Encode an RGB image into RFC 1950 zlib + RFC 1951 stored deflate stream.
+  subroutine encode_rgb_zlib(rgb, width, height, zbuf, z_len)
+    integer, intent(in) :: width, height
+    integer, intent(in) :: rgb(3, width, height)
+    character(len=1), allocatable, intent(out) :: zbuf(:)
+    integer, intent(out) :: z_len
+    integer :: y, x, nblocks, b, b_start, b_len, raw_len, pos, nlen_val, bfinal
+    integer(i64) :: raw_len64, z_len64, adler
+    character(len=1), allocatable :: raw(:)
+
+    raw_len64 = int(height, i64) * (1_i64 + 3_i64 * int(width, i64))
+    raw_len = int(raw_len64)
+    allocate(raw(raw_len))
+    pos = 0
+    do y = 1, height
+      pos = pos + 1
+      raw(pos) = achar(0)
+      do x = 1, width
+        raw(pos + 1) = achar(max(0, min(255, rgb(1, x, y))))
+        raw(pos + 2) = achar(max(0, min(255, rgb(2, x, y))))
+        raw(pos + 3) = achar(max(0, min(255, rgb(3, x, y))))
+        pos = pos + 3
+      end do
+    end do
+
+    nblocks = (raw_len + MAX_STORED_BLOCK - 1) / MAX_STORED_BLOCK
+    z_len64 = 2_i64 + int(nblocks, i64) * 5_i64 + raw_len64 + 4_i64
+    z_len = int(z_len64)
+    allocate(zbuf(z_len))
+    zbuf(1) = achar(120)
+    zbuf(2) = achar(1)
+    pos = 2
+    b_start = 1
+    do b = 1, nblocks
+      b_len = min(MAX_STORED_BLOCK, raw_len - b_start + 1)
+      bfinal = merge(1, 0, b == nblocks)
+      nlen_val = int(ieor(int(b_len, i64), 65535_i64))
+      zbuf(pos + 1) = achar(bfinal)
+      zbuf(pos + 2) = achar(mod(b_len, 256))
+      zbuf(pos + 3) = achar(b_len / 256)
+      zbuf(pos + 4) = achar(mod(nlen_val, 256))
+      zbuf(pos + 5) = achar(nlen_val / 256)
+      pos = pos + 5
+      zbuf(pos + 1:pos + b_len) = raw(b_start:b_start + b_len - 1)
+      pos = pos + b_len
+      b_start = b_start + b_len
+    end do
+    adler = adler32_bytes(raw, raw_len)
+    call put_be32(zbuf(pos + 1:pos + 4), adler)
+    deallocate(raw)
+  end subroutine encode_rgb_zlib
+
+  !> Start streaming a zero-dependency Animated PNG (APNG) file.
+  subroutine apng_begin(aw, path, nx, ny, scale, fps, st)
+    type(apng_writer_t), intent(out) :: aw
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny, scale, fps
+    type(status_t), intent(out) :: st
+    integer, parameter :: PAD = 8
+    integer :: sc, img_w, img_h, ios
+    character(len=1) :: sig(8), ihdr(13), actl(8)
+
+    st = status_ok()
+    if (.not. is_safe_png_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_begin: unsafe or empty output path')
+      return
+    end if
+    if (nx < 1 .or. ny < 1 .or. nx > MAX_PNG_DIM .or. ny > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_begin: invalid nx or ny')
+      return
+    end if
+    sc = max(1, min(4, scale))
+    img_w = nx * sc + 2 * PAD
+    img_h = ny * sc + 2 * PAD
+    if (img_w > MAX_PNG_DIM .or. img_h > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_begin: image exceeds MAX_PNG_DIM')
+      return
+    end if
+
+    open(newunit=aw%unit_no, file=trim(path), access='stream', form='unformatted', &
+         action='readwrite', status='replace', iostat=ios)
+    if (ios /= 0) then
+      aw%unit_no = -1
+      st = status_fail(STAT_IO_ERROR, 'apng_begin: cannot open ' // trim(path))
+      return
+    end if
+
+    sig = [achar(137), achar(80), achar(78), achar(71), &
+           achar(13), achar(10), achar(26), achar(10)]
+    write(aw%unit_no, iostat=ios) sig
+
+    call put_be32(ihdr(1:4), int(img_w, i64))
+    call put_be32(ihdr(5:8), int(img_h, i64))
+    ihdr(9)  = achar(8)
+    ihdr(10) = achar(2)
+    ihdr(11) = achar(0)
+    ihdr(12) = achar(0)
+    ihdr(13) = achar(0)
+    if (ios == 0) call write_chunk(aw%unit_no, 'IHDR', ihdr, 13, ios)
+
+    ! Record acTL stream offset (1-based: 8 sig + 25 IHDR = 33 -> pos 34) and write placeholder.
+    inquire(unit=aw%unit_no, pos=aw%actl_pos)
+    call put_be32(actl(1:4), 0_i64)  ! num_frames patched in apng_finish
+    call put_be32(actl(5:8), 0_i64)  ! num_plays = 0 (infinite loop)
+    if (ios == 0) call write_chunk(aw%unit_no, 'acTL', actl, 8, ios)
+
+    if (ios /= 0) then
+      close(aw%unit_no, iostat=ios)
+      aw%unit_no = -1
+      st = status_fail(STAT_IO_ERROR, 'apng_begin: header write error')
+      return
+    end if
+
+    aw%active = .true.
+    aw%nx = nx; aw%ny = ny; aw%scale = sc
+    aw%img_w = img_w; aw%img_h = img_h
+    aw%fps = max(1, min(60, fps))
+    aw%frame_count = 0
+    aw%seq_num = 0
+    aw%path = trim(path)
+  end subroutine apng_begin
+
+  !> Append one rendered scalar field frame to an open APNG stream.
+  subroutine apng_add_field_frame(aw, field, theme_id, st)
+    type(apng_writer_t), intent(inout) :: aw
+    real(sp), intent(in) :: field(aw%nx, aw%ny)
+    integer, intent(in) :: theme_id
+    type(status_t), intent(out) :: st
+    integer, parameter :: PAD = 8
+    integer, allocatable :: img(:, :, :)
+    character(len=1), allocatable :: zbuf(:), fdat(:)
+    character(len=1) :: fctl(26)
+    integer :: z_len, ios
+
+    st = status_ok()
+    if (.not. aw%active) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_add_field_frame: writer not active')
+      return
+    end if
+
+    allocate(img(3, aw%img_w, aw%img_h))
+    call render_field_rgb(field, aw%nx, aw%ny, theme_id, aw%scale, PAD, img, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(img)
+      return
+    end if
+    call encode_rgb_zlib(img, aw%img_w, aw%img_h, zbuf, z_len)
+    deallocate(img)
+
+    ! Write fcTL chunk (26 bytes).
+    call put_be32(fctl(1:4),   int(aw%seq_num, i64))
+    call put_be32(fctl(5:8),   int(aw%img_w, i64))
+    call put_be32(fctl(9:12),  int(aw%img_h, i64))
+    call put_be32(fctl(13:16), 0_i64)
+    call put_be32(fctl(17:20), 0_i64)
+    call put_be16(fctl(21:22), 1)
+    call put_be16(fctl(23:24), aw%fps)
+    fctl(25) = achar(0)  ! dispose_op = NONE
+    fctl(26) = achar(0)  ! blend_op = SOURCE
+    aw%seq_num = aw%seq_num + 1
+
+    ios = 0
+    call write_chunk(aw%unit_no, 'fcTL', fctl, 26, ios)
+    if (ios == 0) then
+      if (aw%frame_count == 0) then
+        call write_chunk(aw%unit_no, 'IDAT', zbuf, z_len, ios)
+      else
+        allocate(fdat(4 + z_len))
+        call put_be32(fdat(1:4), int(aw%seq_num, i64))
+        fdat(5:4 + z_len) = zbuf(1:z_len)
+        aw%seq_num = aw%seq_num + 1
+        call write_chunk(aw%unit_no, 'fdAT', fdat, 4 + z_len, ios)
+        deallocate(fdat)
+      end if
+    end if
+    deallocate(zbuf)
+
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'apng_add_field_frame: write error')
+      return
+    end if
+    aw%frame_count = aw%frame_count + 1
+  end subroutine apng_add_field_frame
+
+  !> Finalize APNG: write IEND, patch acTL frame count + CRC-32, and close stream.
+  subroutine apng_finish(aw, st)
+    type(apng_writer_t), intent(inout) :: aw
+    type(status_t), intent(out) :: st
+    character(len=1) :: empty_buf(1), actl(8), len_b(4), crc_b(4), crc_in(12)
+    integer(i64) :: crc
+    integer :: ios, cios, i
+
+    st = status_ok()
+    if (.not. aw%active) return
+
+    ios = 0
+    empty_buf(1) = achar(0)
+    call write_chunk(aw%unit_no, 'IEND', empty_buf, 0, ios)
+
+    ! Patch acTL at saved stream offset with final frame_count and exact CRC-32.
+    if (ios == 0) then
+      call put_be32(len_b, 8_i64)
+      call put_be32(actl(1:4), int(aw%frame_count, i64))
+      call put_be32(actl(5:8), 0_i64)
+      crc_in(1) = 'a'; crc_in(2) = 'c'; crc_in(3) = 'T'; crc_in(4) = 'L'
+      do i = 1, 8
+        crc_in(4 + i) = actl(i)
+      end do
+      crc = crc32_bytes(crc_in, 12)
+      call put_be32(crc_b, crc)
+      write(aw%unit_no, pos=aw%actl_pos, iostat=ios) len_b
+      if (ios == 0) write(aw%unit_no, iostat=ios) crc_in
+      if (ios == 0) write(aw%unit_no, iostat=ios) crc_b
+    end if
+
+    close(aw%unit_no, iostat=cios)
+    aw%unit_no = -1
+    aw%active = .false.
+    if (ios /= 0 .or. cios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'apng_finish: I/O error finalizing ' // trim(aw%path))
+    end if
+  end subroutine apng_finish
+
+  !> Pure-Fortran PNG / APNG verifier: checks 8-byte signature, every chunk's
+  !> IEEE 802.3 CRC-32, IHDR dimensions, optional acTL/fcTL sequence, and IEND.
+  subroutine verify_png_file(path, width, height, n_frames, st)
+    character(len=*), intent(in) :: path
+    integer, intent(out) :: width, height, n_frames
+    type(status_t), intent(out) :: st
+    integer :: u, ios, fsize, pos, clen, actl_frames, fctl_count, expected_seq
+    integer(i64) :: crc_got, crc_exp, seq_got
+    character(len=1), allocatable :: raw(:)
+    character(len=4) :: ctype
+    logical :: saw_ihdr, saw_idat, saw_iend
+
+    st = status_ok()
+    width = 0; height = 0; n_frames = 1
+    if (.not. is_safe_png_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'verify_png_file: unsafe path')
+      return
+    end if
+    inquire(file=trim(path), size=fsize, iostat=ios)
+    if (ios /= 0 .or. fsize < 33) then
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: missing or truncated file')
+      return
+    end if
+    allocate(raw(fsize))
+    open(newunit=u, file=trim(path), access='stream', form='unformatted', &
+         action='read', status='old', iostat=ios)
+    if (ios /= 0) then
+      deallocate(raw)
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: cannot open file')
+      return
+    end if
+    read(u, iostat=ios) raw
+    close(u)
+    if (ios /= 0) then
+      deallocate(raw)
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: read failure')
+      return
+    end if
+
+    if (iachar(raw(1)) /= 137 .or. raw(2) /= 'P' .or. raw(3) /= 'N' .or. raw(4) /= 'G' .or. &
+        iachar(raw(5)) /= 13  .or. iachar(raw(6)) /= 10 .or. iachar(raw(7)) /= 26 .or. &
+        iachar(raw(8)) /= 10) then
+      deallocate(raw)
+      st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid PNG signature')
+      return
+    end if
+
+    saw_ihdr = .false.; saw_idat = .false.; saw_iend = .false.
+    actl_frames = -1; fctl_count = 0; expected_seq = 0
+    pos = 9
+    do while (pos + 11 <= fsize)
+      clen = int(get_be32(raw(pos:pos + 3)))
+      if (clen < 0 .or. pos + 11 + clen > fsize) then
+        deallocate(raw)
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: truncated chunk')
+        return
+      end if
+      ctype = raw(pos + 4) // raw(pos + 5) // raw(pos + 6) // raw(pos + 7)
+      crc_exp = crc32_bytes(raw(pos + 4:pos + 7 + clen), 4 + clen)
+      crc_got = get_be32(raw(pos + 8 + clen:pos + 11 + clen))
+      if (crc_got /= crc_exp) then
+        deallocate(raw)
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // ctype)
+        return
+      end if
+
+      if (ctype == 'IHDR') then
+        if (clen /= 13) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IHDR len'); return
+        end if
+        width  = int(get_be32(raw(pos + 8:pos + 11)))
+        height = int(get_be32(raw(pos + 12:pos + 15)))
+        saw_ihdr = .true.
+      else if (ctype == 'acTL') then
+        if (clen /= 8) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL len'); return
+        end if
+        actl_frames = int(get_be32(raw(pos + 8:pos + 11)))
+      else if (ctype == 'fcTL') then
+        if (clen /= 26) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL len'); return
+        end if
+        seq_got = get_be32(raw(pos + 8:pos + 11))
+        if (int(seq_got) /= expected_seq) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL seq'); return
+        end if
+        expected_seq = expected_seq + 1
+        fctl_count = fctl_count + 1
+      else if (ctype == 'fdAT') then
+        if (clen < 5) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT len'); return
+        end if
+        seq_got = get_be32(raw(pos + 8:pos + 11))
+        if (int(seq_got) /= expected_seq) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT seq'); return
+        end if
+        expected_seq = expected_seq + 1
+      else if (ctype == 'IDAT') then
+        saw_idat = .true.
+      else if (ctype == 'IEND') then
+        saw_iend = .true.
+        exit
+      end if
+      pos = pos + 12 + clen
+    end do
+    deallocate(raw)
+
+    if (.not. (saw_ihdr .and. saw_idat .and. saw_iend)) then
+      st = status_fail(STAT_INVALID_ARG, 'verify_png_file: missing required IHDR/IDAT/IEND')
+      return
+    end if
+    if (actl_frames >= 0) then
+      if (actl_frames /= fctl_count .or. actl_frames < 1) then
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: acTL/fcTL frame count mismatch')
+        return
+      end if
+      n_frames = actl_frames
+    else
+      n_frames = 1
+    end if
+  end subroutine verify_png_file
+
+  pure subroutine put_be16(dst, val)
+    character(len=1), intent(out) :: dst(2)
+    integer, intent(in) :: val
+    dst(1) = achar(iand(shiftr(val, 8), 255))
+    dst(2) = achar(iand(val, 255))
+  end subroutine put_be16
+
+  pure function get_be32(src) result(val)
+    character(len=1), intent(in) :: src(4)
+    integer(i64) :: val
+    val = ior(ior(shiftl(int(iachar(src(1)), i64), 24), &
+                  shiftl(int(iachar(src(2)), i64), 16)), &
+              ior(shiftl(int(iachar(src(3)), i64),  8), &
+                  int(iachar(src(4)), i64)))
+  end function get_be32
 
   pure subroutine put_be32(dst, val)
     character(len=1), intent(out) :: dst(4)

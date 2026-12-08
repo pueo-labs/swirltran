@@ -12,7 +12,8 @@ program swirltran_main
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
        palette_init, palette_theme_from_name, palette_theme_name, tonemap_optical
-  use swirltran_png, only: write_field_png, write_palette_sheet_png
+  use swirltran_png, only: write_field_png, write_palette_sheet_png, &
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
@@ -23,7 +24,8 @@ program swirltran_main
        lbm_kinetic_energy, lbm_checksum
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
-       smoke_init_plume, smoke_step, smoke_checksum
+       smoke_init_plume, smoke_step, smoke_checksum, smoke_stir, &
+       smoke_display_field, smoke_view_name, SMOKE_VIEW_DYE, SMOKE_VIEW_PRES
   use swirltran_convect, only: convect_sim_t, convect_diag_t, convect_init, &
        convect_destroy, convect_init_thermal_preset, convect_step, &
        convect_diagnostics, convect_temperature_field, convect_checksum
@@ -34,12 +36,12 @@ program swirltran_main
        karman_step, karman_display_field, karman_checksum
   use swirltran_vorticity, only: vort_sim_t, vort_init, vort_destroy, &
        vort_init_cyclone_preset, vort_init_fujiwhara_preset, vort_inject_pulse, &
-       vort_step, vort_invariants, vort_display_field, vort_checksum
+       vort_stir, vort_step, vort_invariants, vort_display_field, vort_checksum
   use swirltran_kh, only: kh_sim_t, kh_diag_t, kh_init, kh_destroy, &
-       kh_init_shear, kh_step, kh_inject_pulse, kh_diagnostics, &
+       kh_init_shear, kh_step, kh_inject_pulse, kh_stir, kh_diagnostics, &
        kh_display_field, kh_checksum
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
-       swe_step, swe_init_preset, swe_inject_drop, swe_diagnostics, &
+       swe_step, swe_init_preset, swe_inject_drop, swe_stir, swe_diagnostics, &
        swe_display_field, swe_checksum
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
@@ -65,18 +67,19 @@ program swirltran_main
        renderer_set_theme, renderer_clear_persist, renderer_build_frame, &
        renderer_write_frame, renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
-  use swirltran_tty, only: tty_state_t, tty_query_env_size, &
-       tty_enter_display, tty_enter_raw, tty_poll_byte, tty_restore
+  use swirltran_tty, only: EV_KEY, EV_MOUSE, tty_state_t, tty_event_t, &
+       tty_query_env_size, tty_enter_display, tty_enter_raw, &
+       tty_enable_mouse, tty_poll_byte, tty_poll_event, tty_restore
   use swirltran_extras, only: extras_enabled
   implicit none
 
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg
-  character(len=256) :: screenshot_path, out_dir, jsonl_path
+  character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path
   character(len=64) :: sha_digest
-  logical :: show_help, show_version, show_palette, want_stats, force_plain
+  logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll
@@ -101,6 +104,7 @@ program swirltran_main
   solver_arg = 'mac'
   scale_arg = ''
   screenshot_path = ''
+  apng_path = ''
   out_dir = '.'
   jsonl_path = ''
   scenario_path = ''
@@ -110,6 +114,7 @@ program swirltran_main
   sha256_path = ''
   show_help = .false.
   show_version = .false.
+  show_list = .false.
   show_palette = .false.
   want_stats = .false.
   force_plain = .false.
@@ -211,6 +216,11 @@ program swirltran_main
     stop
   end if
 
+  if (show_list) then
+    call print_catalog()
+    stop
+  end if
+
   if (len_trim(sha256_path) > 0) then
     call sha256_file(trim(sha256_path), sha_digest, st)
     if (.not. status_is_ok(st)) then
@@ -282,7 +292,7 @@ program swirltran_main
   if (art_mode) then
     call run_art_mode(mode, nx, ny, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
-         decay_lambda, trim(screenshot_path))
+         decay_lambda, trim(screenshot_path), trim(apng_path))
     stop
   end if
 
@@ -356,7 +366,7 @@ program swirltran_main
     call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
          want_stats, interactive_on, hysteresis, decay_lambda, &
-         trim(screenshot_path), trim(record_input_path), trim(replay_input_path))
+         trim(screenshot_path), trim(apng_path), trim(record_input_path), trim(replay_input_path))
     stop
   else if (trim(demo_name) == 'clouds') then
     call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -403,6 +413,8 @@ contains
         show_help = .true.
       case ('-v', '--version')
         show_version = .true.
+      case ('--list')
+        show_list = .true.
       case ('--palette-test')
         show_palette = .true.
       case ('--stats')
@@ -636,6 +648,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, screenshot_path)
+      case ('--record-apng')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--record-apng requires an output APNG (.png) path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, apng_path)
       case ('--preset')
         i = i + 1
         if (i > argc) then
@@ -879,13 +898,29 @@ contains
     write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
     write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
     write(output_unit, '(a)') '  --screenshot PATH.png   Write pure-Fortran PNG capture of final frame'
+    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep Animated PNG (APNG) from smoke or --art'
     write(output_unit, '(a)') '  --capture-readme        Generate docs/media/ showcase PNG captures'
+    write(output_unit, '(a)') '  --list                  List all demos, presets, themes, scales, and controls'
     write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
     write(output_unit, '(a)') '  --version               Print build and compiler metadata'
   end subroutine print_help
 
+  subroutine print_catalog()
+    write(output_unit, '(a)') 'swirltran 0.9.0 catalog (100% standard Fortran 2018)'
+    write(output_unit, '(a)') ''
+    write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
+    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | shallow-water'
+    write(output_unit, '(a)') &
+         '  Museum (--art):    9-act CRT gallery (1-9 act, n next, m view, t theme, v pulse, s snap, q quit)'
+    write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
+    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
+    write(output_unit, '(a)') '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,shallow_water}.nml'
+    write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
+    write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --sha256 FILE'
+  end subroutine print_catalog
+
   subroutine print_version()
-    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 14: rotating shallow-water, Ghia cavity oracle, 9-act gallery, 3-OS CI)'
+    write(output_unit, '(a)') 'swirltran 0.9.0 (Wave 15: SGR 1006 mouse stirring, live field views, pure-Fortran APNG)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1497,28 +1532,32 @@ contains
     call convect_destroy(sim)
   end subroutine run_thermal_preset
 
-  !> Run the Wave 2/7 2D MAC smoke simulation with optional live or replayed keys.
+  !> Run the Wave 2/7/15 2D MAC smoke simulation with live mouse/keys, views, and APNG export.
   subroutine run_smoke_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, adv_s, pres_m, sync_on, hud_on, skip_alt, is_headless, &
-       print_stats, live_keys, hyst, decay, cap_path, rec_path, rep_path)
+       print_stats, live_keys, hyst, decay, cap_path, apng_out, rec_path, rep_path)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt
     integer, intent(in) :: adv_s, pres_m, hyst
-    character(len=*), intent(in) :: cap_path, rec_path, rep_path
+    character(len=*), intent(in) :: cap_path, apng_out, rec_path, rep_path
     logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
     real(sp), intent(in) :: decay
 
     type(smoke_sim_t) :: sim
     type(renderer_t) :: r
     type(tty_state_t) :: tty
-    type(status_t) :: rst
+    type(tty_event_t) :: ev
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, ast
     type(run_summary_t) :: srec
     type(input_log_t) :: rec_log, rep_log
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, key_code, mid_x, steps_done
+    integer :: nframes, f, plain_stride, cur_tid, key_code, steps_done, view_mode
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: max_div, target_dt_s
+    real(sp) :: gx, gy, prev_gx, prev_gy, vx, vy
     logical :: paused, do_step, got_key, ok_app, use_rep, use_rec, cur_hud
+    logical :: has_prev_mouse, do_apng
 
     if (nframes_opt > 0) then
       nframes = nframes_opt
@@ -1527,8 +1566,12 @@ contains
     end if
     cur_tid = tid
     cur_hud = hud_on
+    view_mode = SMOKE_VIEW_DYE
     paused = .false.
     steps_done = 0
+    has_prev_mouse = .false.
+    prev_gx = 0.5_sp; prev_gy = 0.5_sp
+    do_apng = (len_trim(apng_out) > 0)
     use_rep = (len_trim(rep_path) > 0)
     use_rec = (len_trim(rec_path) > 0)
     call input_log_clear(rec_log)
@@ -1562,15 +1605,27 @@ contains
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
         if (live_keys) then
           call tty_enter_raw(tty, rst)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
       end if
     end if
 
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call smoke_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     max_div = 0.0_dp
-    mid_x = max(1, min(w, w / 2))
     call system_clock(c_run0)
 
     do f = 1, nframes
@@ -1578,7 +1633,25 @@ contains
       if (use_rep) then
         call input_log_poll_frame(rep_log, f, key_code, got_key)
       else if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
-        call tty_poll_byte(tty, key_code, got_key)
+        call tty_poll_event(tty, ev)
+        if (ev%kind == EV_KEY) then
+          got_key = .true.; key_code = ev%key_code
+        else if (ev%kind == EV_MOUSE) then
+          if (ev%mouse_press) then
+            gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+            gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+            if (has_prev_mouse) then
+              vx = 18.0_sp * (gx - prev_gx)
+              vy = 18.0_sp * (gy - prev_gy)
+            else
+              vx = 0.0_sp; vy = -1.2_sp
+            end if
+            call smoke_stir(sim, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
+            prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
+          else
+            has_prev_mouse = .false.
+          end if
+        end if
       end if
       do_step = .not. paused
       if (got_key) then
@@ -1590,8 +1663,10 @@ contains
           do_step = .not. paused
         else if (key_code == iachar('.')) then
           do_step = .true.
-        else if (key_code == iachar('+')) then
-          sim%grid%dye(max(1, mid_x - 2):min(w, mid_x + 2), max(1, h - 5):max(1, h - 1)) = 1.0_sp
+        else if (key_code == iachar('+') .or. key_code == iachar('v')) then
+          call smoke_stir(sim, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
+        else if (key_code == iachar('m')) then
+          view_mode = mod(view_mode, SMOKE_VIEW_PRES) + 1
         else if (key_code == iachar('h')) then
           cur_hud = .not. cur_hud
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
@@ -1605,7 +1680,11 @@ contains
         steps_done = steps_done + 1
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
-      disp = tonemap_optical(sim%grid%dye, 2.4_sp)
+      call smoke_display_field(sim, disp, view_mode)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast)
+        if (.not. status_is_ok(ast)) exit
+      end if
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -1615,10 +1694,10 @@ contains
         else
           hud = ''
           if (cur_hud) then
-            write(hud, '(a,i0,a,i0,a,i0,a,es8.1,a,f5.1,a)') &
-                 ' swirltran smoke ', w, 'x', h, '  step=', steps_done, &
-                 '  div=', sim%last_div_sf, &
-                 '  frame=', real(renderer_frame_bytes(r), dp) / 1000.0_dp, ' KB'
+            write(hud, '(a,i0,a,i0,a,a,a,i0,a,es8.1,a,f5.1,a)') &
+                 ' smoke ', w, 'x', h, ' [', trim(smoke_view_name(view_mode)), &
+                 '] step=', steps_done, ' div=', sim%last_div_sf, &
+                 ' ', real(renderer_frame_bytes(r), dp) / 1000.0_dp, 'KB'
           end if
           call renderer_build_frame(r, disp, hud)
           call renderer_write_frame(r, output_unit, rst)
@@ -1647,11 +1726,21 @@ contains
     if (len_trim(cap_path) > 0) then
       call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, ast)
         call smoke_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
         error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, ast)
+      if (.not. status_is_ok(ast)) then
+        call smoke_destroy(sim)
+        write(error_unit, '(a)') trim(ast%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
 
     if (is_headless .or. print_stats) then
@@ -2465,11 +2554,11 @@ contains
   !> per-cycle seeds, endless loop by default, and quiet equation placards.
   subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
        act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
-       hyst, decay, cap_path)
+       hyst, decay, cap_path, apng_out)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
     logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys
     real(sp), intent(in) :: decay
-    character(len=*), intent(in) :: cap_path
+    character(len=*), intent(in) :: cap_path, apng_out
 
     type(smoke_sim_t) :: s_smoke
     type(kh_sim_t) :: s_kh
@@ -2482,17 +2571,19 @@ contains
     type(art_act_t) :: act
     type(renderer_t) :: r
     type(tty_state_t) :: tty
-    type(status_t) :: rst, tty_st, snap_st
+    type(tty_event_t) :: ev
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, snap_st, ast
     real(sp), allocatable :: disp(:, :)
     character(len=180) :: hud
     character(len=64) :: snap_name
     integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
-    integer :: snap_count, mid_x
+    integer :: snap_count, mid_x, smoke_view, jump_act
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t
-    real(sp) :: fade_g
-    logical :: paused, got_key, quit_now, next_act, endless
+    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy
+    logical :: paused, got_key, quit_now, next_act, endless, has_prev_mouse, do_apng
 
     endless = .false.
     if (nframes_opt > 0) then
@@ -2519,6 +2610,11 @@ contains
     acts_shown = 0
     act_idx = 0
     snap_count = 0
+    smoke_view = SMOKE_VIEW_DYE
+    jump_act = 0
+    has_prev_mouse = .false.
+    prev_gx = 0.5_sp; prev_gy = 0.5_sp
+    do_apng = (len_trim(apng_out) > 0)
     mid_x = max(1, w / 2)
     cur_tid = THEME_AMBER
 
@@ -2530,18 +2626,36 @@ contains
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) call tty_enter_raw(tty, tty_st)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        deallocate(disp); write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
     f = 0
     do while ((endless .or. f < total_frames) .and. (.not. quit_now))
-      act_idx = act_idx + 1
+      if (jump_act >= 1 .and. jump_act <= ART_NUM_ACTS) then
+        act_idx = jump_act
+        jump_act = 0
+      else
+        act_idx = act_idx + 1
+      end if
       acts_shown = acts_shown + 1
       act = art_get_act(act_idx)
       seed_act = art_act_seed(act_idx)
@@ -2639,15 +2753,47 @@ contains
 
         got_key = .false.; key_code = 0
         if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
-          call tty_poll_byte(tty, key_code, got_key)
+          call tty_poll_event(tty, ev)
+          if (ev%kind == EV_KEY) then
+            got_key = .true.; key_code = ev%key_code
+          else if (ev%kind == EV_MOUSE) then
+            if (ev%mouse_press) then
+              gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+              gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+              if (has_prev_mouse) then
+                vx = 16.0_sp * (gx - prev_gx)
+                vy = 16.0_sp * (gy - prev_gy)
+              else
+                vx = 0.0_sp; vy = -1.2_sp
+              end if
+              select case (act%solver_kind)
+              case (ART_ACT_SMOKE)
+                call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
+              case (ART_ACT_KH)
+                call kh_stir(s_kh, gx, gy, vx, vy)
+              case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+                call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+              case (ART_ACT_SWE)
+                call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+              end select
+              prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
+            else
+              has_prev_mouse = .false.
+            end if
+          end if
         end if
         if (got_key) then
           if (key_code == iachar('q') .or. key_code == 3) then
             quit_now = .true.; exit
           else if (key_code == iachar('n') .or. key_code == 32) then
             next_act = .true.; exit
+          else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
+            jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
+            next_act = .true.; exit
           else if (key_code == iachar('p')) then
             paused = .not. paused
+          else if (key_code == iachar('m')) then
+            smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
           else if (key_code == iachar('h')) then
             caption_mode = mod(caption_mode + 1, 3)
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
@@ -2656,7 +2802,7 @@ contains
           else if (key_code == iachar('v') .or. key_code == iachar('+')) then
             select case (act%solver_kind)
             case (ART_ACT_SMOKE)
-              s_smoke%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), max(1, h - 6):max(1, h - 1)) = 1.0_sp
+              call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
             case (ART_ACT_KH)
               call kh_inject_pulse(s_kh)
             case (ART_ACT_THERMAL)
@@ -2678,7 +2824,7 @@ contains
         select case (act%solver_kind)
         case (ART_ACT_SMOKE)
           if (.not. paused) call smoke_step(s_smoke)
-          disp = tonemap_optical(s_smoke%grid%dye, 2.4_sp)
+          call smoke_display_field(s_smoke, disp, smoke_view)
         case (ART_ACT_KH)
           if (.not. paused) call kh_step(s_kh)
           call kh_display_field(s_kh, disp)
@@ -2712,6 +2858,12 @@ contains
           disp = 0.5_sp + fade_g * (disp - 0.5_sp)
         else
           disp = fade_g * disp
+        end if
+        if (do_apng) then
+          call apng_add_field_frame(aw, disp, cur_tid, ast)
+          if (.not. status_is_ok(ast)) then
+            quit_now = .true.; exit
+          end if
         end if
 
         if (.not. is_headless) then
@@ -2756,9 +2908,17 @@ contains
     if (len_trim(cap_path) > 0) then
       call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, ast)
         deallocate(disp); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, ast)
+      if (.not. status_is_ok(ast)) then
+        deallocate(disp); write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
     if (is_headless) then
       wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)

@@ -24,7 +24,7 @@ module swirltran_vorticity
   public :: arakawa_jacobian_dp, periodic_laplacian_dp
   public :: vort_init, vort_destroy, vort_solve_psi
   public :: vort_init_mode, vort_init_beta_vortex, vort_init_cyclone_preset
-  public :: vort_init_fujiwhara_preset, vort_inject_pulse
+  public :: vort_init_fujiwhara_preset, vort_inject_pulse, vort_stir
   public :: vort_step, vort_invariants, vort_centroid, vort_display_field, vort_checksum
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -473,6 +473,33 @@ contains
     sim%zeta = sim%zeta - zmean
     call vort_solve_psi(sim)
   end subroutine vort_inject_pulse
+
+  !> Drop a localized vortex at normalized top-down screen coordinates (gx, gy).
+  pure subroutine vort_stir(sim, gx, gy, sgn)
+    type(vort_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: gx, gy, sgn
+    integer :: i, j
+    real(dp) :: r0, xc, yc, dx, dy, r2, zmean
+
+    r0 = 0.065_dp * sim%ly
+    xc = max(0.0_dp, min(1.0_dp, real(gx, dp))) * sim%lx
+    yc = (1.0_dp - max(0.0_dp, min(1.0_dp, real(gy, dp)))) * sim%ly
+    do j = 1, sim%ny
+      dy = real(j - 1, dp) * sim%h - yc
+      if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+      if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
+      do i = 1, sim%nx
+        dx = real(i - 1, dp) * sim%h - xc
+        if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
+        if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
+        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        if (r2 < 9.0_dp) sim%zeta(i, j) = sim%zeta(i, j) + real(sgn, dp) * 5.0_dp * exp(-r2)
+      end do
+    end do
+    zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
+    sim%zeta = sim%zeta - zmean
+    call vort_solve_psi(sim)
+  end subroutine vort_stir
 
   !> Compute discrete circulation, kinetic energy -0.5*sum(psi*zeta)*h^2, and enstrophy.
   pure subroutine vort_invariants(sim, circ, ke, enst)

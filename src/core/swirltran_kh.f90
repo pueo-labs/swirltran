@@ -28,7 +28,7 @@ module swirltran_kh
 
   public :: kh_sim_t, kh_diag_t
   public :: kh_init, kh_destroy, kh_init_shear, kh_step
-  public :: kh_inject_pulse, kh_diagnostics, kh_display_field, kh_checksum
+  public :: kh_inject_pulse, kh_stir, kh_diagnostics, kh_display_field, kh_checksum
 
   real(dp), parameter :: PI_DP  = 3.14159265358979323846_dp
   real(dp), parameter :: TWO_PI = 6.28318530717958647692_dp
@@ -241,6 +241,42 @@ contains
     end do
     sim%grid%v(:, 0) = sim%grid%v(:, ny)
   end subroutine kh_inject_pulse
+
+  !> Tactile pointer stir at normalized top-down screen coordinates (gx, gy).
+  pure subroutine kh_stir(sim, gx, gy, vx_in, vy_in)
+    type(kh_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: gx, gy, vx_in, vy_in
+    integer :: i, j, nx, ny
+    real(dp) :: h, lx, xc, yc, dx, dy, r2, s0, w, vx, vy
+
+    nx = sim%grid%nx; ny = sim%grid%ny
+    h = real(sim%grid%h, dp)
+    lx = real(nx, dp) * h
+    xc = max(0.0_dp, min(1.0_dp, real(gx, dp))) * lx
+    yc = (1.0_dp - max(0.0_dp, min(1.0_dp, real(gy, dp))))
+    s0 = 0.07_dp
+    vx = max(-2.5_dp, min(2.5_dp, real(vx_in, dp)))
+    vy = max(-2.5_dp, min(2.5_dp, -real(vy_in, dp)))
+    do j = 1, ny
+      dy = (real(j, dp) - 0.5_dp) * h - yc
+      if (dy >  0.5_dp) dy = dy - 1.0_dp
+      if (dy < -0.5_dp) dy = dy + 1.0_dp
+      do i = 1, nx
+        dx = (real(i, dp) - 0.5_dp) * h - xc
+        if (dx >  0.5_dp * lx) dx = dx - lx
+        if (dx < -0.5_dp * lx) dx = dx + lx
+        r2 = (dx * dx + dy * dy) / (s0 * s0)
+        if (r2 < 9.0_dp) then
+          w = exp(-r2)
+          sim%grid%u(i, j) = sim%grid%u(i, j) + real(0.5_dp * vx * w, sp)
+          sim%grid%v(i, j) = sim%grid%v(i, j) + real(0.5_dp * vy * w, sp)
+          sim%grid%dye(i, j) = min(1.0_sp, sim%grid%dye(i, j) + real(0.7_dp * w, sp))
+        end if
+      end do
+    end do
+    sim%grid%u(0, :) = sim%grid%u(nx, :)
+    sim%grid%v(:, 0) = sim%grid%v(:, ny)
+  end subroutine kh_stir
 
   !> Advance one Boussinesq stratified shear time step (exact periodic projection).
   subroutine kh_step(sim)

@@ -65,8 +65,11 @@ jobs:
         run: |
           fpm run
           fpm run -- --version
+          fpm run -- --list
           fpm run -- --sha256 fpm.toml
           fpm run -- --palette-test
+          fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
+          rm -f /tmp/smoke_anim.png
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
           fpm run --profile release -- --demo clouds --headless --size 160x96 --frames 60
@@ -394,5 +397,6 @@ jobs:
           fpm test --profile strict
           fpm run
           fpm run -- --version
+          fpm run -- --list
           fpm run -- --sha256 fpm.toml
           fpm run --profile release -- --preset shallow-water --headless --size 64x32 --frames 20
