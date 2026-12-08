@@ -1359,11 +1359,11 @@ contains
       call rt_destroy(rsim); return
     end if
     allocate(rdisp(128, 80))
-    do step = 1, 65
+    do step = 1, 110
       call rt_step(rsim)
     end do
     do f = 1, 18
-      do step = 1, 8
+      do step = 1, 6
         call rt_step(rsim)
       end do
       call rt_display_field(rsim, rdisp, signed_mode=.false.)
@@ -1396,11 +1396,11 @@ contains
     if (.not. status_is_ok(cst)) then
       deallocate(wkt, mslp, rdisp); call hurdat_destroy(arch); return
     end if
-    do f = 1, arch%storms(idx)%npts
+    do f = min(7, arch%storms(idx)%npts), arch%storms(idx)%npts
       call hurdat_synthesize_frame(arch%storms(idx), f, 160, 96, &
            lon_min, lon_max, lat_min, lat_max, wkt, mslp)
       do j = 1, 96
-        rdisp(:, 96 - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
+        rdisp(:, 96 - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))**0.70_sp
       end do
       call hurdat_overlay_track(arch%storms(idx), f, 160, 96, &
            lon_min, lon_max, lat_min, lat_max, rdisp)

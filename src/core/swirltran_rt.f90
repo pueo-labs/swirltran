@@ -219,7 +219,8 @@ contains
   pure subroutine rt_step(sim)
     type(rt_sim_t), intent(inout) :: sim
     integer :: i, j, nx, ny
-    real(sp) :: dt, h, grav_c, c_face, c_bar
+    real(sp) :: dt, h
+    real(dp) :: grav_c, c_face, c_bar_dp
 
     nx = sim%grid%nx; ny = sim%grid%ny
     dt = sim%dt; h = sim%grid%h
@@ -240,15 +241,19 @@ contains
     end if
 
     ! 3. Boussinesq Atwood gravity forcing on interior vertical MAC faces v(1:nx, 1:ny-1)
-    !    between cell j and j+1: subtract horizontal mean c_bar(j) (pure hydrostatic gradient,
-    !    mathematically identical after Helmholtz-Hodge projection) to eliminate real32
-    !    hydrostatic cancellation and achieve div_sf ~ 1e-7 even for tiny linear modes.
-    grav_c = 2.0_sp * sim%atwood * sim%grav * dt
+    !    between cell j and j+1: subtract exact real64 horizontal mean c_bar_dp (pure
+    !    hydrostatic gradient absorbed by pressure) to eliminate real32 cancellation.
+    grav_c = 2.0_dp * real(sim%atwood, dp) * real(sim%grav, dp) * real(dt, dp)
     do j = 1, ny - 1
-      c_bar = 0.5_sp * (sum(sim%grid%dye(1:nx, j)) + sum(sim%grid%dye(1:nx, j + 1))) / real(nx, sp)
+      c_bar_dp = 0.0_dp
+      do i = 1, nx
+        c_bar_dp = c_bar_dp + 0.5_dp * (real(sim%grid%dye(i, j), dp) + &
+                                        real(sim%grid%dye(i, j + 1), dp))
+      end do
+      c_bar_dp = c_bar_dp / real(nx, dp)
       do concurrent (i = 1:nx) local(c_face)
-        c_face = 0.5_sp * (sim%grid%dye(i, j) + sim%grid%dye(i, j + 1))
-        sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - c_bar)
+        c_face = 0.5_dp * (real(sim%grid%dye(i, j), dp) + real(sim%grid%dye(i, j + 1), dp))
+        sim%grid%v(i, j) = sim%grid%v(i, j) - real(grav_c * (c_face - c_bar_dp), sp)
       end do
     end do
 
