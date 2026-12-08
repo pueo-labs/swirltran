@@ -693,7 +693,7 @@ contains
       do concurrent (j = 1:ny, i = 1:nx)
         div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_hdt
       end do
-      if (nx * ny >= 900000 .and. ny >= 16) then
+      if (nx * ny >= 65536 .and. mod(nx, 2) == 0 .and. ny >= 16) then
         call rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor)
       else
         do k = 1, n_sor
@@ -813,16 +813,20 @@ contains
       do concurrent (j = 1:ny, i = 1:nx)
         div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_hdt
       end do
-      do k = 1, n_sor
-        do c = 0, 1
-          do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
-            i = 2 * ic + mod(j + c, 2)
-            s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
-            p(i, j) = om1 * p(i, j) + om * 0.25_dp * (s - h2 * div(i, j))
+      if (nx * ny >= 65536 .and. mod(nx, 2) == 0 .and. ny >= 16) then
+        call rbsor_wavefront_f64(p, div, nx, ny, h2, om, n_sor)
+      else
+        do k = 1, n_sor
+          do c = 0, 1
+            do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
+              i = 2 * ic + mod(j + c, 2)
+              s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
+              p(i, j) = om1 * p(i, j) + om * 0.25_dp * (s - h2 * div(i, j))
+            end do
+            call bc_p_neumann_f64(p, nx, ny)
           end do
-          call bc_p_neumann_f64(p, nx, ny)
         end do
-      end do
+      end if
       do concurrent (j = 1:ny, i = 1:nx - 1)
         u(i, j) = u(i, j) - sc * (p(i + 1, j) - p(i, j))
       end do
@@ -846,18 +850,41 @@ contains
     p(:, 1) = p(:, 2); p(:, ny) = p(:, ny - 1)
   end subroutine bc_p_neumann_f32
 
-  !> Bit-exact L2-cache temporal wavefront RB-SOR (real32).
-  !> Advances K_BLK=5 sweeps (10 half-sweeps) in a diagonal row pipeline so only
-  !> ~12 rows stay hot in L2 cache, cutting 4K DRAM traffic by ~5x with 0.00 drift.
+  !> Bit-exact unit-stride Split Red/Black L2-cache temporal wavefront RB-SOR (real32).
+  !> Packs p and div into contiguous (nx/2, ny) Red (i+j even) and Black (i+j odd)
+  !> planes so every sweep runs 100% unit-stride SIMD (AVX2/AVX-512/NEON) inside a
+  !> K_BLK=5 diagonal row pipeline, cutting 4K DRAM traffic ~5x with 0.00 drift.
   pure subroutine rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor)
     integer, intent(in) :: nx, ny, n_sor
     real(sp), intent(inout) :: p(nx, ny)
     real(sp), intent(in) :: div(nx, ny), h2, om
-    integer :: k_done, k_blk, n_half, j_lead, stg, j, c, ist, i
+    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
     real(sp) :: om1, om_q, s
+    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
 
+    hx = nx / 2
     om1 = 1.0_sp - om
     om_q = om * 0.25_sp
+    allocate(pr(hx, ny), pb(hx, ny), dr(hx, ny), db(hx, ny))
+
+    do j = 1, ny
+      if (iand(j, 1) == 0) then
+        do k = 1, hx
+          pb(k, j) = p(2 * k - 1, j)
+          pr(k, j) = p(2 * k,     j)
+          db(k, j) = h2 * div(2 * k - 1, j)
+          dr(k, j) = h2 * div(2 * k,     j)
+        end do
+      else
+        do k = 1, hx
+          pr(k, j) = p(2 * k - 1, j)
+          pb(k, j) = p(2 * k,     j)
+          dr(k, j) = h2 * div(2 * k - 1, j)
+          db(k, j) = h2 * div(2 * k,     j)
+        end do
+      end if
+    end do
+
     k_done = 0
     do while (k_done < n_sor)
       k_blk = min(5, n_sor - k_done)
@@ -867,20 +894,172 @@ contains
           j = j_lead - stg
           if (j < 2 .or. j > ny - 1) cycle
           c = iand(stg, 1)
-          ist = 2 + iand(j + c, 1)
-          do i = ist, nx - 1, 2
-            s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
-            p(i, j) = om1 * p(i, j) + om_q * (s - h2 * div(i, j))
-          end do
-          p(1, j)  = p(2, j)
-          p(nx, j) = p(nx - 1, j)
-          if (j == 2) p(1:nx, 1) = p(1:nx, 2)
-          if (j == ny - 1) p(1:nx, ny) = p(1:nx, ny - 1)
+          if (c == 0) then
+            ! Update Red (i+j even) from unit-stride Black neighbors.
+            if (iand(j, 1) == 0) then
+              do concurrent (k = 1:hx - 1) local(s)
+                s = pb(k, j) + pb(k + 1, j) + pb(k, j - 1) + pb(k, j + 1)
+                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
+              end do
+              pb(1, j)  = pr(1, j)
+              pr(hx, j) = pb(hx, j)
+            else
+              do concurrent (k = 2:hx) local(s)
+                s = pb(k - 1, j) + pb(k, j) + pb(k, j - 1) + pb(k, j + 1)
+                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
+              end do
+              pr(1, j)  = pb(1, j)
+              pb(hx, j) = pr(hx, j)
+            end if
+          else
+            ! Update Black (i+j odd) from unit-stride Red neighbors.
+            if (iand(j, 1) == 0) then
+              do concurrent (k = 2:hx) local(s)
+                s = pr(k - 1, j) + pr(k, j) + pr(k, j - 1) + pr(k, j + 1)
+                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
+              end do
+              pb(1, j)  = pr(1, j)
+              pr(hx, j) = pb(hx, j)
+            else
+              do concurrent (k = 1:hx - 1) local(s)
+                s = pr(k, j) + pr(k + 1, j) + pr(k, j - 1) + pr(k, j + 1)
+                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
+              end do
+              pr(1, j)  = pb(1, j)
+              pb(hx, j) = pr(hx, j)
+            end if
+          end if
+          if (j == 2) then
+            pr(1:hx, 1) = pb(1:hx, 2)
+            pb(1:hx, 1) = pr(1:hx, 2)
+          end if
+          if (j == ny - 1) then
+            pr(1:hx, ny) = pb(1:hx, ny - 1)
+            pb(1:hx, ny) = pr(1:hx, ny - 1)
+          end if
         end do
       end do
       k_done = k_done + k_blk
     end do
+
+    do j = 1, ny
+      if (iand(j, 1) == 0) then
+        do k = 1, hx
+          p(2 * k - 1, j) = pb(k, j)
+          p(2 * k,     j) = pr(k, j)
+        end do
+      else
+        do k = 1, hx
+          p(2 * k - 1, j) = pr(k, j)
+          p(2 * k,     j) = pb(k, j)
+        end do
+      end if
+    end do
+    deallocate(pr, pb, dr, db)
   end subroutine rbsor_wavefront_f32
+
+  !> Bit-exact unit-stride Split Red/Black L2-cache temporal wavefront RB-SOR (real64).
+  pure subroutine rbsor_wavefront_f64(p, div, nx, ny, h2, om, n_sor)
+    integer, intent(in) :: nx, ny, n_sor
+    real(dp), intent(inout) :: p(nx, ny)
+    real(dp), intent(in) :: div(nx, ny), h2, om
+    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
+    real(dp) :: om1, om_q, s
+    real(dp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
+
+    hx = nx / 2
+    om1 = 1.0_dp - om
+    om_q = om * 0.25_dp
+    allocate(pr(hx, ny), pb(hx, ny), dr(hx, ny), db(hx, ny))
+
+    do j = 1, ny
+      if (iand(j, 1) == 0) then
+        do k = 1, hx
+          pb(k, j) = p(2 * k - 1, j)
+          pr(k, j) = p(2 * k,     j)
+          db(k, j) = h2 * div(2 * k - 1, j)
+          dr(k, j) = h2 * div(2 * k,     j)
+        end do
+      else
+        do k = 1, hx
+          pr(k, j) = p(2 * k - 1, j)
+          pb(k, j) = p(2 * k,     j)
+          dr(k, j) = h2 * div(2 * k - 1, j)
+          db(k, j) = h2 * div(2 * k,     j)
+        end do
+      end if
+    end do
+
+    k_done = 0
+    do while (k_done < n_sor)
+      k_blk = min(5, n_sor - k_done)
+      n_half = 2 * k_blk
+      do j_lead = 2, (ny - 1) + (n_half - 1)
+        do stg = 0, n_half - 1
+          j = j_lead - stg
+          if (j < 2 .or. j > ny - 1) cycle
+          c = iand(stg, 1)
+          if (c == 0) then
+            if (iand(j, 1) == 0) then
+              do concurrent (k = 1:hx - 1) local(s)
+                s = pb(k, j) + pb(k + 1, j) + pb(k, j - 1) + pb(k, j + 1)
+                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
+              end do
+              pb(1, j)  = pr(1, j)
+              pr(hx, j) = pb(hx, j)
+            else
+              do concurrent (k = 2:hx) local(s)
+                s = pb(k - 1, j) + pb(k, j) + pb(k, j - 1) + pb(k, j + 1)
+                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
+              end do
+              pr(1, j)  = pb(1, j)
+              pb(hx, j) = pr(hx, j)
+            end if
+          else
+            if (iand(j, 1) == 0) then
+              do concurrent (k = 2:hx) local(s)
+                s = pr(k - 1, j) + pr(k, j) + pr(k, j - 1) + pr(k, j + 1)
+                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
+              end do
+              pb(1, j)  = pr(1, j)
+              pr(hx, j) = pb(hx, j)
+            else
+              do concurrent (k = 1:hx - 1) local(s)
+                s = pr(k, j) + pr(k + 1, j) + pr(k, j - 1) + pr(k, j + 1)
+                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
+              end do
+              pr(1, j)  = pb(1, j)
+              pb(hx, j) = pr(hx, j)
+            end if
+          end if
+          if (j == 2) then
+            pr(1:hx, 1) = pb(1:hx, 2)
+            pb(1:hx, 1) = pr(1:hx, 2)
+          end if
+          if (j == ny - 1) then
+            pr(1:hx, ny) = pb(1:hx, ny - 1)
+            pb(1:hx, ny) = pr(1:hx, ny - 1)
+          end if
+        end do
+      end do
+      k_done = k_done + k_blk
+    end do
+
+    do j = 1, ny
+      if (iand(j, 1) == 0) then
+        do k = 1, hx
+          p(2 * k - 1, j) = pb(k, j)
+          p(2 * k,     j) = pr(k, j)
+        end do
+      else
+        do k = 1, hx
+          p(2 * k - 1, j) = pr(k, j)
+          p(2 * k,     j) = pb(k, j)
+        end do
+      end if
+    end do
+    deallocate(pr, pb, dr, db)
+  end subroutine rbsor_wavefront_f64
 
   pure subroutine bc_p_neumann_f64(p, nx, ny)
     integer, intent(in) :: nx, ny

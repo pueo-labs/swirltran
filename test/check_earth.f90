@@ -129,6 +129,16 @@ program check_earth
   non_zero_map = count(rgb(1, :, :) + rgb(2, :, :) + rgb(3, :, :) > 0)
   call expect(non_zero_map > 7000, '2D world map fills full viewport cleanly')
 
+  ! Regression check: HiDPI 2D World Map (out_w > sim%nlon) exercises hi_res coastlines.
+  block
+    integer, allocatable :: hi_rgb(:, :, :)
+    allocate(hi_rgb(3, 280, 140))
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, hi_rgb, 280, 140, 1.0_dp)
+    call expect(maxval(hi_rgb) > 80 .and. minval(hi_rgb) >= 0, &
+         'HiDPI 2D world map (out_w > nlon) renders cleanly with initialized lat_r')
+    deallocate(hi_rgb)
+  end block
+
   sim%layer = EARTH_LAYER_TEMP
   call earth_render_scalar(sim, sc, 120, 64)
   call expect(minval(sc) >= 0.0_sp .and. maxval(sc) <= 1.0_sp, 'scalar temp field in [0, 1]')
@@ -136,12 +146,16 @@ program check_earth
   allocate(ext_g(64, 32))
   do j = 1, 32
     do i = 1, 64
-      ext_g(i, j) = real(sin(real(i, dp) * 0.2_dp) * cos(real(j, dp) * 0.1_dp), sp)
+      ext_g(i, j) = real(j, sp)
     end do
   end do
-  call earth_attach_grid(sim, ext_g, 'ERA5 synthetic 500hPa', st)
+  ext_g(1, 1) = -9999.0_sp
+  call earth_attach_grid(sim, ext_g, 'ERA5 synthetic 500hPa', st, &
+       nodata=-9999.0_sp, south_to_north=.true.)
   call expect(status_is_ok(st) .and. sim%has_ext_data .and. sim%layer == EARTH_LAYER_DATA, &
        'external global grid attaches cleanly onto Earth viewer')
+  call expect(sim%ext_min >= 0.5_sp .and. sim%ext_field(32, 1) > sim%ext_field(32, sim%nlat), &
+       'earth_attach_grid skips NODATA and flips south-to-north rows north-up')
   sim%proj = EARTH_PROJ_GLOBE
   call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
   call expect(maxval(rgb) > 80, 'attached external dataset renders cleanly on 3D globe')

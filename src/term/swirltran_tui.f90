@@ -388,11 +388,12 @@ contains
     end if
     used = used + 2
 
-    if (len_trim(c_title) > max(12, width / 3)) then
+    if (len_trim(c_title) > max(4, min(width - 4, max(12, width / 3)))) then
+      rem = max(4, min(width - 4, max(12, width / 3)))
       s = s // bold_seq(color_mode) // fg_seq(color_mode, acc) // &
-          c_title(1:max(12, width / 3)) // reset_seq(color_mode) // &
+          c_title(1:rem) // reset_seq(color_mode) // &
           fg_bg_seq(color_mode, text_c, bg_bar)
-      used = used + max(12, width / 3)
+      used = used + rem
     else
       s = s // bold_seq(color_mode) // fg_seq(color_mode, acc) // &
           trim(c_title) // reset_seq(color_mode) // &
@@ -400,11 +401,16 @@ contains
       used = used + len_trim(c_title)
     end if
 
-    ! Transient toast pill takes priority on the bar.
+    ! Transient toast pill takes priority on the bar (clipped to prevent wrapping).
     if (has_toast) then
-      s = s // '  ' // fg_bg_seq(color_mode, pill_fg, acc) // ' ' // GLYPH_DIAMOND // ' ' // &
-          trim(c_toast) // ' ' // fg_bg_seq(color_mode, text_c, bg_bar) // clear_eol_seq(color_mode) // &
-          reset_seq(color_mode)
+      rem = width - used - 6
+      if (rem >= 4) then
+        s = s // '  ' // fg_bg_seq(color_mode, pill_fg, acc) // ' ' // GLYPH_DIAMOND // ' ' // &
+            c_toast(1:min(len_trim(c_toast), rem)) // ' ' // fg_bg_seq(color_mode, text_c, bg_bar) // &
+            clear_eol_seq(color_mode) // reset_seq(color_mode)
+      else
+        s = s // clear_eol_seq(color_mode) // reset_seq(color_mode)
+      end if
       return
     end if
 
@@ -483,7 +489,7 @@ contains
     type(art_act_t) :: act
     logical :: is_sel, is_act
 
-    if ((.not. ps%open) .or. color_mode == MODE_PLAIN .or. canvas_w < 44 .or. canvas_rows < 12) then
+    if ((.not. ps%open) .or. color_mode == MODE_PLAIN .or. canvas_w < 46 .or. canvas_rows < 12) then
       s = ''
       return
     end if
@@ -608,35 +614,46 @@ contains
     integer, intent(in) :: unit_no
     character(len=*), intent(in) :: status_ansi, modal_ansi
     type(status_t), intent(out) :: st
-    character(len=:), allocatable :: frame_s, packet
     character(len=8) :: se
-    integer :: ios, nf, nse
+    integer :: ios, nf, nse, body_len
+    logical :: has_chrome, spliced
 
     st = status_ok()
-    frame_s = renderer_frame_slice(r)
-    nf = len(frame_s)
+    nf = r%buf_len
     if (nf == 0 .and. len(status_ansi) == 0 .and. len(modal_ansi) == 0) return
 
     se = sync_end()
     nse = len(se)
-    if (r%mode /= MODE_PLAIN .and. (len(status_ansi) > 0 .or. len(modal_ansi) > 0)) then
+    has_chrome = (r%mode /= MODE_PLAIN .and. (len(status_ansi) > 0 .or. len(modal_ansi) > 0))
+    ios = 0
+
+    ! Stream directly from r%buf without allocating a second copy of the frame.
+    if (has_chrome) then
+      spliced = .false.
       if (r%use_sync .and. nf >= nse) then
-        if (frame_s(nf - nse + 1:nf) == se) then
-          ! Splice TUI chrome inside the existing DEC 2026 synchronized frame.
-          packet = frame_s(1:nf - nse) // status_ansi // modal_ansi // se
-        else
-          packet = sync_start() // frame_s // status_ansi // modal_ansi // se
-        end if
-      else if (r%use_sync) then
-        packet = sync_start() // frame_s // status_ansi // modal_ansi // se
-      else
-        packet = frame_s // status_ansi // modal_ansi
+        if (r%buf(nf - nse + 1:nf) == se) spliced = .true.
       end if
-    else
-      packet = frame_s
+      if (spliced) then
+        body_len = nf - nse
+        if (body_len > 0) write(unit_no, '(a)', advance='no', iostat=ios) r%buf(1:body_len)
+        if (ios == 0 .and. len(status_ansi) > 0) write(unit_no, '(a)', advance='no', iostat=ios) status_ansi
+        if (ios == 0 .and. len(modal_ansi) > 0)  write(unit_no, '(a)', advance='no', iostat=ios) modal_ansi
+        if (ios == 0) write(unit_no, '(a)', advance='no', iostat=ios) se
+      else if (r%use_sync) then
+        write(unit_no, '(a)', advance='no', iostat=ios) sync_start()
+        if (ios == 0 .and. nf > 0) write(unit_no, '(a)', advance='no', iostat=ios) r%buf(1:nf)
+        if (ios == 0 .and. len(status_ansi) > 0) write(unit_no, '(a)', advance='no', iostat=ios) status_ansi
+        if (ios == 0 .and. len(modal_ansi) > 0)  write(unit_no, '(a)', advance='no', iostat=ios) modal_ansi
+        if (ios == 0) write(unit_no, '(a)', advance='no', iostat=ios) se
+      else
+        if (nf > 0) write(unit_no, '(a)', advance='no', iostat=ios) r%buf(1:nf)
+        if (ios == 0 .and. len(status_ansi) > 0) write(unit_no, '(a)', advance='no', iostat=ios) status_ansi
+        if (ios == 0 .and. len(modal_ansi) > 0)  write(unit_no, '(a)', advance='no', iostat=ios) modal_ansi
+      end if
+    else if (nf > 0) then
+      write(unit_no, '(a)', advance='no', iostat=ios) r%buf(1:nf)
     end if
 
-    write(unit_no, '(a)', advance='no', iostat=ios) packet
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'Failed writing frame and TUI chrome to output unit')
       return
