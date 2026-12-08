@@ -72,22 +72,33 @@ jobs:
           mkdir -p "${STAGE}/lib"
           fpm install --compiler "${FC}" --profile release --prefix "${STAGE}"
           BIN="${STAGE}/bin/swirltran"
-          # Bundle Homebrew Fortran/GCC runtime dylibs and rewrite install names so clean macOS hosts need no compiler.
-          otool -L "${BIN}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local' | while read -r dylib; do
+          GCC_LIB_ROOT="$(brew --prefix gcc)/lib"
+          # Bundle Homebrew Fortran/GCC runtime dylibs (including @rpath transitive deps like libgcc_s.1.1.dylib).
+          (otool -L "${BIN}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local|^@rpath/' || true) | while read -r dylib; do
             base="$(basename "${dylib}")"
-            cp -L "${dylib}" "${STAGE}/lib/${base}"
+            src="${dylib}"
+            if [ "${src#@rpath/}" != "${src}" ]; then
+              src="$(find "${GCC_LIB_ROOT}" \( -type f -o -type l \) -name "${base}" | head -n 1)"
+            fi
+            [ -n "${src}" ] && [ -e "${src}" ] || { echo "ERROR: cannot locate ${dylib}"; exit 1; }
+            cp -L "${src}" "${STAGE}/lib/${base}"
             chmod 755 "${STAGE}/lib/${base}"
             install_name_tool -id "@loader_path/${base}" "${STAGE}/lib/${base}"
             install_name_tool -change "${dylib}" "@executable_path/../lib/${base}" "${BIN}"
           done
-          # Resolve any transitive Homebrew dylib dependencies among bundled libraries.
-          for pass in 1 2; do
+          # Resolve transitive Homebrew and @rpath dylib dependencies among bundled libraries.
+          for pass in 1 2 3; do
             for libf in "${STAGE}"/lib/*.dylib; do
               [ -f "${libf}" ] || continue
-              otool -L "${libf}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local' | while read -r dep; do
+              (otool -L "${libf}" | awk 'NR>1 {print $1}' | grep -E '^/opt/homebrew|^/usr/local|^@rpath/' || true) | while read -r dep; do
                 depbase="$(basename "${dep}")"
                 if [ ! -f "${STAGE}/lib/${depbase}" ]; then
-                  cp -L "${dep}" "${STAGE}/lib/${depbase}"
+                  src="${dep}"
+                  if [ "${src#@rpath/}" != "${src}" ]; then
+                    src="$(find "${GCC_LIB_ROOT}" \( -type f -o -type l \) -name "${depbase}" | head -n 1)"
+                  fi
+                  [ -n "${src}" ] && [ -e "${src}" ] || { echo "ERROR: cannot locate ${dep}"; exit 1; }
+                  cp -L "${src}" "${STAGE}/lib/${depbase}"
                   chmod 755 "${STAGE}/lib/${depbase}"
                   install_name_tool -id "@loader_path/${depbase}" "${STAGE}/lib/${depbase}"
                 fi
@@ -101,6 +112,11 @@ jobs:
           done
           codesign --force --sign - "${BIN}"
           otool -L "${BIN}"
+          for libf in "${STAGE}"/lib/*.dylib; do
+            [ -f "${libf}" ] || continue
+            echo "=== ${libf} ==="
+            otool -L "${libf}"
+          done
           cp LICENSE README.md CHANGELOG.md "${STAGE}/"
           cp -r scenarios "${STAGE}/"
           tar -C dist -czf "swirltran-${TAG}-macos-arm64.tar.gz" "swirltran-${TAG}-macos-arm64"
