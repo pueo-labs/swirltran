@@ -31,8 +31,8 @@ module swirltran_render
 
   character(len=1), parameter :: ESC = achar(27)
   integer, parameter :: MAX_CELL_BYTES = 39  ! 36 SGR + 3 UTF-8 U+2580
-  integer, parameter :: MAX_RENDER_W   = 2048
-  integer, parameter :: MAX_RENDER_H   = 2048
+  integer, parameter :: MAX_RENDER_W   = 4096
+  integer, parameter :: MAX_RENDER_H   = 4096
   integer, parameter :: Q_NODATA       = -2
   character(len=*), parameter :: SGR_NODATA_TRUE = ESC // '[38;2;124;130;140;48;2;34;38;44m'
   character(len=*), parameter :: SGR_NODATA_256  = ESC // '[38;5;244;48;5;236m'

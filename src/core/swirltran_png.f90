@@ -17,6 +17,7 @@ module swirltran_png
   public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
+  public :: write_cinema_png, write_bench_card_png
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
 
@@ -783,22 +784,27 @@ contains
     dst(4) = achar(int(iand(val,             255_i64)))
   end subroutine put_be32
 
-  !> Render a 100% pure-Fortran showcase PNG of the 2026+ swirltran Studio UI:
-  !> live OKLab fluid canvas + translucent rounded-corner Command Palette modal
-  !> + phosphor-styled bottom Studio Status Bar.
+  !> Render a 100% pure-Fortran HiDPI showcase PNG of the 2026+ swirltran Studio UI:
+  !> silky bilinear OKLab fluid canvas, frosted-glass backdrop-blurred Command Palette,
+  !> anti-aliased SDF geometric monospace typography, keycap pills, and Studio Status Bar.
   subroutine write_studio_tui_png(path, field, nx, ny, theme_id, st)
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, theme_id
     real(sp), intent(in) :: field(nx, ny)
     type(status_t), intent(out) :: st
-    integer, parameter :: SC = 4, PAD = 8, BAR_H = 26
+    integer, parameter :: FW = 960, FH = 576, BAR_H = 36
+    integer, parameter :: IMG_W = FW, IMG_H = FH + BAR_H
     type(palette_lut_t) :: lut
-    integer, allocatable :: fld_rgb(:, :, :), img(:, :, :)
-    integer :: fw, fh, img_w, img_h, x, y, k
-    integer :: cx0, cy0, cw, ch, ry, pill_y
-    integer :: acc(3), mid(3), dim_c(3), bg_glass(3), bg_bar(3), txt_c(3), dark_fg(3), div_c(3)
-    character(len=34) :: s_names(8)
-    character(len=20) :: s_tags(8)
+    integer, allocatable :: img(:, :, :), blur_bg(:, :, :)
+    integer :: x, y, k, ix0, iy0, ix1, iy1, idx, rgb(3), v_r, v_g, v_b
+    integer :: cx0, cy0, cw, ch, px_cur, py_cur, ry, by, tab_y
+    real(sp) :: fx, fy, tx, ty, val, vig, scan_f, dx_n, dy_n
+    real(sp) :: adv_x, text_w, rx_right, pill_w
+    integer :: acc(3), acc_hi(3), glow_c(3), mid(3), bg_glass(3), bg_bar(3)
+    integer :: txt_hi(3), txt_dim(3), txt_mute(3), dark_fg(3), div_c(3), key_bg(3), key_bd(3), key_fg(3)
+    character(len=5) :: s_num(8)
+    character(len=28) :: s_names(8)
+    character(len=18) :: s_tags(8)
 
     st = status_ok()
     if (nx < 16 .or. ny < 16) then
@@ -808,292 +814,1125 @@ contains
     call palette_init(lut, theme_id, st)
     if (.not. status_is_ok(st)) return
 
-    fw = nx * SC + 2 * PAD
-    fh = ny * SC + 2 * PAD
-    img_w = fw
-    img_h = fh + BAR_H
-    allocate(fld_rgb(3, fw, fh), img(3, img_w, img_h))
-    call render_field_rgb(field, nx, ny, theme_id, SC, PAD, fld_rgb, st, DISPLAY_OLED)
-    if (.not. status_is_ok(st)) then
-      deallocate(fld_rgb, img)
-      return
-    end if
+    allocate(img(3, IMG_W, IMG_H))
 
-    acc      = lut%rgb(:, 228)
-    mid      = lut%rgb(:, 145)
-    dim_c    = [130, 138, 152]
-    bg_glass = [11, 13, 19]
-    bg_bar   = [13, 15, 22]
-    txt_c    = [230, 234, 242]
-    dark_fg  = [10, 12, 16]
-    div_c    = [46, 52, 64]
+    ! 1. Smooth bilinear upsampling of fluid field with OKLab LUT + subtle OLED cinema optics.
+    do y = 1, FH
+      fy = 1.0_sp + real(y - 1, sp) * real(ny - 1, sp) / real(FH - 1, sp)
+      iy0 = max(1, min(ny, int(fy)))
+      iy1 = min(ny, iy0 + 1)
+      ty = fy - real(iy0, sp)
+      dy_n = (real(y, sp) / real(FH, sp) - 0.5_sp) * 2.0_sp
+      if (mod(y, 2) == 0) then
+        scan_f = 0.975_sp
+      else
+        scan_f = 1.0_sp
+      end if
+      do x = 1, FW
+        fx = 1.0_sp + real(x - 1, sp) * real(nx - 1, sp) / real(FW - 1, sp)
+        ix0 = max(1, min(nx, int(fx)))
+        ix1 = min(nx, ix0 + 1)
+        tx = fx - real(ix0, sp)
+        val = (1.0_sp - tx) * (1.0_sp - ty) * field(ix0, iy0) + &
+              tx            * (1.0_sp - ty) * field(ix1, iy0) + &
+              (1.0_sp - tx) * ty            * field(ix0, iy1) + &
+              tx            * ty            * field(ix1, iy1)
+        idx = quantize_level(val)
+        rgb = lut%rgb(:, idx)
+        dx_n = (real(x, sp) / real(FW, sp) - 0.5_sp) * 2.0_sp
+        vig = max(0.76_sp, 1.0_sp - 0.14_sp * (dx_n * dx_n * 0.7_sp + dy_n * dy_n * 0.9_sp))
+        v_r = max(0, min(255, nint(real(rgb(1), sp) * vig * scan_f)))
+        v_g = max(0, min(255, nint(real(rgb(2), sp) * vig * scan_f)))
+        v_b = max(0, min(255, nint(real(rgb(3), sp) * vig * scan_f)))
+        img(1, x, y) = v_r
+        img(2, x, y) = v_g
+        img(3, x, y) = v_b
+      end do
+    end do
 
-    img(:, :, 1:fh) = fld_rgb
-    do y = fh + 1, img_h
-      do x = 1, img_w
+    ! Cohesive luminous phosphor-amber + obsidian 2026+ UI palette.
+    acc      = [246, 178,  66]
+    acc_hi   = [255, 212, 126]
+    glow_c   = [232, 134,  34]
+    mid      = [194, 140,  72]
+    bg_glass = [ 10,  12,  18]
+    bg_bar   = [  9,  11,  16]
+    txt_hi   = [236, 239, 246]
+    txt_dim  = [148, 155, 172]
+    txt_mute = [116, 124, 142]
+    dark_fg  = [ 14,  12,  10]
+    div_c    = [ 42,  46,  58]
+    key_bg   = [ 23,  27,  37]
+    key_bd   = [ 58,  64,  80]
+    key_fg   = [206, 212, 224]
+
+    ! Bottom Studio Status Bar base + crisp hairline separator.
+    do y = FH + 1, IMG_H
+      do x = 1, IMG_W
         img(:, x, y) = bg_bar
       end do
     end do
-    ! Crisp top hairline on bottom Studio Status Bar.
-    do x = 1, img_w
-      img(:, x, fh + 1) = div_c
+    do x = 1, IMG_W
+      img(:, x, FH + 1) = div_c
     end do
 
-    ! Centered translucent rounded-corner Floating Command Palette over live fluid.
-    cw = min(432, img_w - 40)
-    ch = min(258, fh - 40)
-    cx0 = (img_w - cw) / 2
-    cy0 = (fh - ch) / 2
+    ! 2. Floating Command Palette geometry (centered in live fluid viewport).
+    cw = 636
+    ch = 408
+    cx0 = (FW - cw) / 2
+    cy0 = (FH - ch) / 2
 
-    ! Soft drop shadow + 87% obsidian translucent glass fill + 1px phosphor border.
-    call draw_rounded_box(img, img_w, img_h, cx0 + 4, cy0 + 5, cw, ch, 8, [0, 0, 0], 0.45_sp, .false.)
-    call draw_rounded_box(img, img_w, img_h, cx0, cy0, cw, ch, 8, bg_glass, 0.88_sp, .false.)
-    call draw_rounded_box(img, img_w, img_h, cx0, cy0, cw, ch, 8, mid, 1.0_sp, .true.)
+    ! Frosted-glass backdrop blur (3-pass separable box blur over modal region).
+    allocate(blur_bg(3, cw, ch))
+    do y = 1, ch
+      do x = 1, cw
+        blur_bg(:, x, y) = img(:, cx0 + x - 1, cy0 + y - 1)
+      end do
+    end do
+    call box_blur_rgb(blur_bg, cw, ch, 11)
+    call box_blur_rgb(blur_bg, cw, ch, 11)
+    call box_blur_rgb(blur_bg, cw, ch, 9)
 
-    ! Header row: phosphor dot + SWIRLTRAN STUDIO 1.0 + ESC badge.
-    call fill_circle_rgb(img, img_w, img_h, cx0 + 18, cy0 + 16, 4, acc)
-    call draw_text_5x7(img, img_w, img_h, cx0 + 28, cy0 + 12, 'SWIRLTRAN STUDIO 1.0', acc, 1)
-    call draw_rounded_box(img, img_w, img_h, cx0 + cw - 44, cy0 + 9, 32, 14, 3, [28, 32, 42], 1.0_sp, .false.)
-    call draw_text_5x7(img, img_w, img_h, cx0 + cw - 37, cy0 + 12, 'ESC', dim_c, 1)
+    ! Soft elevated multi-layer drop shadow behind modal.
+    call draw_rrect_shadow(img, IMG_W, IMG_H, real(cx0, sp), real(cy0 + 14, sp), &
+         real(cw, sp), real(ch, sp), 14.0_sp, 28.0_sp, 0.56_sp)
+    call draw_rrect_shadow(img, IMG_W, IMG_H, real(cx0, sp), real(cy0 + 4, sp), &
+         real(cw, sp), real(ch, sp), 14.0_sp, 10.0_sp, 0.30_sp)
 
-    ! Tab strip: active [1 SCENES] pill + inactive [2 LOOK & OPTICS] + [3 CONTROLS].
-    pill_y = cy0 + 30
-    call draw_rounded_box(img, img_w, img_h, cx0 + 14, pill_y, 72, 16, 4, acc, 1.0_sp, .false.)
-    call draw_text_5x7(img, img_w, img_h, cx0 + 23, pill_y + 4, '1 SCENES', dark_fg, 1)
-    call draw_text_5x7(img, img_w, img_h, cx0 + 98, pill_y + 4, '2 LOOK & OPTICS', dim_c, 1)
-    call draw_text_5x7(img, img_w, img_h, cx0 + 206, pill_y + 4, '3 CONTROLS', dim_c, 1)
+    ! Composite frosted-glass obsidian panel + subtle vertical sheen + top highlight + crisp border.
+    call draw_frosted_panel(img, IMG_W, IMG_H, blur_bg, cx0, cy0, cw, ch, 14.0_sp, bg_glass, mid, acc)
+    deallocate(blur_bg)
 
-    ! Horizontal divider beneath tabs.
-    do x = cx0 + 2, cx0 + cw - 3
-      img(:, x, cy0 + 52) = div_c
+    ! 3. Modal Header: glowing amber dot + "swirltran studio" + version badge + [Esc] pill.
+    call draw_glow_dot(img, IMG_W, IMG_H, real(cx0 + 27, sp), real(cy0 + 29, sp), 4.2_sp, 12.0_sp, acc_hi, glow_c)
+    px_cur = cx0 + 42
+    py_cur = cy0 + 22
+    call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp), real(py_cur, sp), 13.5_sp, 0.088_sp, &
+         'swirltran', txt_hi, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp) + adv_x + 8.0_sp, real(py_cur, sp), &
+         13.5_sp, 0.068_sp, 'studio', acc, adv_x)
+    ! Version pill badge.
+    text_w = measure_sdf_text('v1.0', 9.5_sp)
+    pill_w = text_w + 14.0_sp
+    call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
+         8.0_sp + adv_x + 12.0_sp, real(cy0 + 20, sp), pill_w, 18.0_sp, 5.0_sp, key_bg, 0.95_sp, key_bd, 0.80_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
+         8.0_sp + adv_x + 19.0_sp, real(cy0 + 24, sp), 9.5_sp, 0.068_sp, 'v1.0', txt_dim, text_w)
+    ! Top-right [Esc] keycap pill.
+    text_w = measure_sdf_text('Esc', 10.0_sp)
+    pill_w = text_w + 16.0_sp
+    call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + cw - 22, sp) - pill_w, real(cy0 + 19, sp), &
+         pill_w, 20.0_sp, 5.0_sp, key_bg, 0.96_sp, key_bd, 0.85_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + cw - 22, sp) - pill_w + 8.0_sp, real(cy0 + 24, sp), &
+         10.0_sp, 0.072_sp, 'Esc', key_fg, text_w)
+
+    ! 4. Tab Strip: active luminous amber pill [1  Scenes] + clean ghost tabs [2  Look & Optics] [3  Controls].
+    tab_y = cy0 + 52
+    text_w = measure_sdf_text('1  Scenes', 11.2_sp)
+    pill_w = text_w + 24.0_sp
+    call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 20, sp), real(tab_y, sp), pill_w, 26.0_sp, &
+         7.0_sp, acc, 0.98_sp, acc_hi, 0.55_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 32, sp), real(tab_y + 7, sp), 11.2_sp, 0.090_sp, &
+         '1  Scenes', dark_fg, text_w)
+
+    px_cur = cx0 + 20 + nint(pill_w) + 18
+    call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp), real(tab_y + 7, sp), 11.2_sp, 0.068_sp, &
+         '2  Look & Optics', txt_dim, adv_x)
+    px_cur = px_cur + nint(adv_x) + 26
+    call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp), real(tab_y + 7, sp), 11.2_sp, 0.068_sp, &
+         '3  Controls', txt_dim, adv_x)
+
+    ! Subtle hairline beneath tabs.
+    do x = cx0 + 1, cx0 + cw - 2
+      call blend_pixel(img, IMG_W, IMG_H, x, cy0 + 88, div_c, 0.85_sp)
     end do
 
-    ! 8 curated scenes with active glowing selection bar on X. JUPITER ZONAL JETS.
-    s_names(1) = 'II.  KELVIN-HELMHOLTZ BILLOWS'
-    s_tags(1)  = 'SHEAR / THERMAL'
-    s_names(2) = 'IV.  RAYLEIGH-TAYLOR PLUMES'
-    s_tags(2)  = 'INSTAB / P31'
-    s_names(3) = 'VI.  FUJIWHARA CYCLONE MERGER'
-    s_tags(3)  = 'VORTEX / P31'
-    s_names(4) = 'VII. VON KARMAN VORTEX STREET'
-    s_tags(4)  = 'WAKE / AMBER'
-    s_names(5) = 'IX.  GULF STREAM DOUBLE-GYRE'
-    s_tags(5)  = 'OCEAN / THERMAL'
-    s_names(6) = 'X.   JUPITER ZONAL JETS & GRS'
-    s_tags(6)  = 'PLANET / AMBER'
-    s_names(7) = 'XI.  ROTATING SHALLOW WATER'
-    s_tags(7)  = 'WAVES / ICE'
-    s_names(8) = 'XII. LATTICE BOLTZMANN D2Q9'
-    s_tags(8)  = 'KINETIC / P39'
+    ! 5. 8 Curated Scenes with mixed-case typography and luminous amber glass active row.
+    s_num(1) = 'II.';  s_names(1) = 'Kelvin-Helmholtz Billows'; s_tags(1) = 'shear ~ thermal'
+    s_num(2) = 'IV.';  s_names(2) = 'Rayleigh-Taylor Plumes';   s_tags(2) = 'instab ~ p31'
+    s_num(3) = 'VI.';  s_names(3) = 'Fujiwhara Cyclone Merger'; s_tags(3) = 'vortex ~ p31'
+    s_num(4) = 'VII.'; s_names(4) = 'Von Karman Vortex Street'; s_tags(4) = 'wake ~ amber'
+    s_num(5) = 'IX.';  s_names(5) = 'Gulf Stream Double-Gyre';  s_tags(5) = 'ocean ~ thermal'
+    s_num(6) = 'X.';   s_names(6) = 'Jupiter Zonal Jets & GRS'; s_tags(6) = 'planet ~ amber'
+    s_num(7) = 'XI.';  s_names(7) = 'Rotating Shallow Water';   s_tags(7) = 'waves ~ ice'
+    s_num(8) = 'XII.'; s_names(8) = 'Lattice Boltzmann D2Q9';   s_tags(8) = 'kinetic ~ p39'
 
     do k = 1, 8
-      ry = cy0 + 60 + (k - 1) * 20
+      ry = cy0 + 98 + (k - 1) * 33
       if (k == 6) then
-        call draw_rounded_box(img, img_w, img_h, cx0 + 10, ry - 3, cw - 20, 17, 4, acc, 1.0_sp, .false.)
-        call draw_text_5x7(img, img_w, img_h, cx0 + 17, ry + 1, '>', dark_fg, 1)
-        call draw_text_5x7(img, img_w, img_h, cx0 + 27, ry + 1, trim(s_names(k)), dark_fg, 1)
-        call draw_text_5x7(img, img_w, img_h, cx0 + cw - 114, ry + 1, trim(s_tags(k)), dark_fg, 1)
+        ! Translucent glowing amber glass selection bar + 3px phosphor left accent pill.
+        call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 14, sp), real(ry - 4, sp), &
+             real(cw - 28, sp), 29.0_sp, 7.0_sp, acc, 0.16_sp, acc, 0.52_sp)
+        call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 17, sp), real(ry + 1, sp), &
+             3.5_sp, 19.0_sp, 1.8_sp, acc_hi, 1.0_sp, acc_hi, 0.0_sp)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 27, sp), real(ry + 5, sp), 12.0_sp, 0.092_sp, &
+             '>', acc_hi, adv_x)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 44, sp), real(ry + 5, sp), 11.8_sp, 0.086_sp, &
+             trim(s_num(k)), acc, adv_x)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 92, sp), real(ry + 5, sp), 12.0_sp, 0.088_sp, &
+             trim(s_names(k)), acc_hi, adv_x)
+        text_w = measure_sdf_text(trim(s_tags(k)), 10.8_sp)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + cw - 26, sp) - text_w, real(ry + 6, sp), &
+             10.8_sp, 0.076_sp, trim(s_tags(k)), acc, adv_x)
       else
-        call draw_text_5x7(img, img_w, img_h, cx0 + 27, ry + 1, trim(s_names(k)), txt_c, 1)
-        call draw_text_5x7(img, img_w, img_h, cx0 + cw - 114, ry + 1, trim(s_tags(k)), dim_c, 1)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 44, sp), real(ry + 5, sp), 11.6_sp, 0.068_sp, &
+             trim(s_num(k)), txt_mute, adv_x)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 92, sp), real(ry + 5, sp), 11.8_sp, 0.068_sp, &
+             trim(s_names(k)), txt_hi, adv_x)
+        text_w = measure_sdf_text(trim(s_tags(k)), 10.6_sp)
+        call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + cw - 26, sp) - text_w, real(ry + 6, sp), &
+             10.6_sp, 0.065_sp, trim(s_tags(k)), txt_mute, adv_x)
       end if
     end do
 
-    ! Modal footer divider + key hints.
-    do x = cx0 + 2, cx0 + cw - 3
-      img(:, x, cy0 + ch - 26) = div_c
+    ! 6. Modal Footer divider + clean keycap hints.
+    do x = cx0 + 1, cx0 + cw - 2
+      call blend_pixel(img, IMG_W, IMG_H, x, cy0 + ch - 40, div_c, 0.85_sp)
     end do
-    call draw_text_5x7(img, img_w, img_h, cx0 + 16, cy0 + ch - 17, &
-         'UP/DN SELECT  ENTER APPLY  TAB SWITCH', dim_c, 1)
-    call draw_text_5x7(img, img_w, img_h, cx0 + cw - 106, cy0 + ch - 17, &
-         'CLICK/ESC CLOSE', mid, 1)
+    rx_right = real(cx0 + 20, sp)
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(cy0 + ch - 29, sp), '^`', 'Select', &
+         9.8_sp, key_bg, key_bd, key_fg, txt_dim)
+    rx_right = rx_right + 16.0_sp
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(cy0 + ch - 29, sp), 'Enter', 'Apply', &
+         9.8_sp, key_bg, key_bd, key_fg, txt_dim)
+    rx_right = rx_right + 16.0_sp
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(cy0 + ch - 29, sp), 'Tab', 'Switch', &
+         9.8_sp, key_bg, key_bd, key_fg, txt_dim)
+    text_w = measure_sdf_text('Click / Esc close', 9.8_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + cw - 20, sp) - text_w, real(cy0 + ch - 24, sp), &
+         9.8_sp, 0.068_sp, 'Click / Esc close', mid, adv_x)
 
-    ! Bottom Studio Status Bar chrome.
-    call fill_circle_rgb(img, img_w, img_h, 14, fh + 13, 4, acc)
-    call draw_text_5x7(img, img_w, img_h, 24, fh + 10, 'X. JUPITER ZONAL JETS', acc, 1)
-    call draw_text_5x7(img, img_w, img_h, 158, fh + 10, '|', div_c, 1)
-    call draw_text_5x7(img, img_w, img_h, 168, fh + 10, 'AMBER / OLED / DRIFT', mid, 1)
-    call draw_text_5x7(img, img_w, img_h, 296, fh + 10, '|', div_c, 1)
-    ! Live progress gauge.
-    do x = 308, 344
-      img(:, x, fh + 13) = acc
-      img(:, x, fh + 14) = acc
-    end do
-    do x = 345, 370
-      img(:, x, fh + 13) = div_c
-      img(:, x, fh + 14) = div_c
-    end do
-    call draw_text_5x7(img, img_w, img_h, img_w - 262, fh + 10, &
-         'TAB MENU  <-/-> SCENE  SPACE PAUSE  ? HELP', dim_c, 1)
+    ! 7. Bottom Studio Status Bar (sleek, aligned, glowing live indicator + keycap pills).
+    by = FH + 18
+    call draw_glow_dot(img, IMG_W, IMG_H, 20.0_sp, real(by, sp), 3.8_sp, 10.0_sp, acc_hi, glow_c)
+    rx_right = 34.0_sp
+    call draw_sdf_text(img, IMG_W, IMG_H, rx_right, real(by - 5, sp), 11.2_sp, 0.086_sp, &
+         'X. Jupiter Zonal Jets', acc_hi, adv_x)
+    rx_right = rx_right + adv_x + 12.0_sp
+    call draw_sdf_text(img, IMG_W, IMG_H, rx_right, real(by - 5, sp), 11.0_sp, 0.068_sp, &
+         '~', txt_mute, adv_x)
+    rx_right = rx_right + adv_x + 12.0_sp
+    call draw_sdf_text(img, IMG_W, IMG_H, rx_right, real(by - 5, sp), 10.8_sp, 0.070_sp, &
+         'amber ~ oled ~ drifters', mid, adv_x)
+    rx_right = rx_right + adv_x + 18.0_sp
 
-    call write_rgb_png(path, img, img_w, img_h, st)
-    deallocate(fld_rgb, img)
+    ! Smooth anti-aliased pill progress gauge.
+    call draw_sdf_rrect(img, IMG_W, IMG_H, rx_right, real(by - 2, sp), 66.0_sp, 5.0_sp, 2.5_sp, &
+         [34, 38, 48], 1.0_sp, [34, 38, 48], 0.0_sp)
+    call draw_sdf_rrect(img, IMG_W, IMG_H, rx_right, real(by - 2, sp), 42.0_sp, 5.0_sp, 2.5_sp, &
+         acc, 1.0_sp, acc_hi, 0.35_sp)
+
+    ! Right-aligned status bar keycap hints.
+    pill_w = measure_keycap_hint('Tab', 'Menu', 9.6_sp) + 12.0_sp + &
+             measure_keycap_hint('{}', 'Scene', 9.6_sp) + 12.0_sp + &
+             measure_keycap_hint('Space', 'Pause', 9.6_sp) + 12.0_sp + &
+             measure_keycap_hint('?', 'Help', 9.6_sp)
+    rx_right = real(IMG_W - 18, sp) - pill_w
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(by - 10, sp), 'Tab', 'Menu', &
+         9.6_sp, key_bg, key_bd, key_fg, txt_dim)
+    rx_right = rx_right + 12.0_sp
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(by - 10, sp), '{}', 'Scene', &
+         9.6_sp, key_bg, key_bd, key_fg, txt_dim)
+    rx_right = rx_right + 12.0_sp
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(by - 10, sp), 'Space', 'Pause', &
+         9.6_sp, key_bg, key_bd, key_fg, txt_dim)
+    rx_right = rx_right + 12.0_sp
+    call draw_keycap_hint(img, IMG_W, IMG_H, rx_right, real(by - 10, sp), '?', 'Help', &
+         9.6_sp, key_bg, key_bd, key_fg, txt_dim)
+
+    call write_rgb_png(path, img, IMG_W, IMG_H, st)
+    deallocate(img)
   end subroutine write_studio_tui_png
+
+  !> Render a HiDPI / 1080p / 4K smooth bilinear cinema PNG with OKLab palette,
+  !> subtle cinema vignette, and optional translucent obsidian+phosphor corner placard.
+  subroutine write_cinema_png(path, field, nx, ny, theme_id, out_w, out_h, title, subtitle, st)
+    character(len=*), intent(in) :: path, title, subtitle
+    integer, intent(in) :: nx, ny, theme_id, out_w, out_h
+    real(sp), intent(in) :: field(nx, ny)
+    type(status_t), intent(out) :: st
+    type(palette_lut_t) :: lut
+    integer, allocatable :: img(:, :, :)
+    integer :: x, y, ix0, iy0, ix1, iy1, idx, rgb(3)
+    real(sp) :: fx, fy, tx, ty, val, dx_n, dy_n, vig, sc_txt, pad_x, pad_y, bw, bh, tw1, tw2, adv_x
+    integer :: acc(3), acc_hi(3), glow_c(3), mid(3), bg_c(3), txt_hi(3)
+
+    st = status_ok()
+    if (nx < 2 .or. ny < 2 .or. out_w < 64 .or. out_h < 64 .or. &
+        out_w > MAX_PNG_DIM .or. out_h > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'write_cinema_png: invalid dimensions (max 4096)')
+      return
+    end if
+    call palette_init(lut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+
+    allocate(img(3, out_w, out_h))
+    do y = 1, out_h
+      fy = 1.0_sp + real(y - 1, sp) * real(ny - 1, sp) / real(out_h - 1, sp)
+      iy0 = max(1, min(ny, int(fy)))
+      iy1 = min(ny, iy0 + 1)
+      ty = fy - real(iy0, sp)
+      dy_n = (real(y, sp) / real(out_h, sp) - 0.5_sp) * 2.0_sp
+      do x = 1, out_w
+        fx = 1.0_sp + real(x - 1, sp) * real(nx - 1, sp) / real(out_w - 1, sp)
+        ix0 = max(1, min(nx, int(fx)))
+        ix1 = min(nx, ix0 + 1)
+        tx = fx - real(ix0, sp)
+        val = (1.0_sp - tx) * (1.0_sp - ty) * field(ix0, iy0) + &
+              tx            * (1.0_sp - ty) * field(ix1, iy0) + &
+              (1.0_sp - tx) * ty            * field(ix0, iy1) + &
+              tx            * ty            * field(ix1, iy1)
+        idx = quantize_level(val)
+        rgb = lut%rgb(:, idx)
+        dx_n = (real(x, sp) / real(out_w, sp) - 0.5_sp) * 2.0_sp
+        vig = max(0.80_sp, 1.0_sp - 0.12_sp * (dx_n * dx_n * 0.65_sp + dy_n * dy_n * 0.85_sp))
+        img(:, x, y) = max(0, min(255, nint(real(rgb, sp) * vig)))
+      end do
+    end do
+
+    if (len_trim(title) > 0) then
+      sc_txt = max(1.0_sp, real(out_h, sp) / 720.0_sp)
+      acc    = lut%rgb(:, 225)
+      acc_hi = lut%rgb(:, 248)
+      glow_c = lut%rgb(:, 180)
+      mid    = lut%rgb(:, 155)
+      bg_c   = [10, 12, 18]
+      txt_hi = [238, 241, 248]
+
+      tw1 = measure_sdf_text(trim(title), 13.0_sp * sc_txt)
+      tw2 = measure_sdf_text(trim(subtitle), 10.0_sp * sc_txt)
+      bw  = max(tw1, tw2) + 46.0_sp * sc_txt
+      bh  = merge(48.0_sp, 32.0_sp, len_trim(subtitle) > 0) * sc_txt
+      pad_x = 22.0_sp * sc_txt
+      pad_y = real(out_h, sp) - bh - 22.0_sp * sc_txt
+      call draw_sdf_rrect(img, out_w, out_h, pad_x, pad_y, bw, bh, 9.0_sp * sc_txt, &
+           bg_c, 0.84_sp, mid, 0.68_sp)
+      call draw_glow_dot(img, out_w, out_h, pad_x + 16.0_sp * sc_txt, pad_y + 16.0_sp * sc_txt, &
+           3.5_sp * sc_txt, 10.0_sp * sc_txt, acc_hi, glow_c)
+      call draw_sdf_text(img, out_w, out_h, pad_x + 30.0_sp * sc_txt, pad_y + 10.0_sp * sc_txt, &
+           13.0_sp * sc_txt, 0.088_sp, trim(title), txt_hi, adv_x)
+      if (len_trim(subtitle) > 0) then
+        call draw_sdf_text(img, out_w, out_h, pad_x + 30.0_sp * sc_txt, pad_y + 29.0_sp * sc_txt, &
+             10.0_sp * sc_txt, 0.068_sp, trim(subtitle), acc, adv_x)
+      end if
+    end if
+
+    call write_rgb_png(path, img, out_w, out_h, st)
+    deallocate(img)
+  end subroutine write_cinema_png
+
+  !> Render a pure-Fortran "Can It Run Swirltran?" Hardware Benchmark Scorecard PNG
+  !> with luminous amber phosphor aesthetic and SDF geometric monospace typography.
+  subroutine write_bench_card_png(path, hw_label, triad_gbs, score, verdict, ntiers, &
+       tier_names, tier_nx, tier_ny, mac_mcups, mac_fps, lbm_mlups, lbm_fps, st)
+    character(len=*), intent(in) :: path, hw_label, verdict
+    real(sp), intent(in) :: triad_gbs
+    integer, intent(in) :: score, ntiers
+    character(len=*), intent(in) :: tier_names(ntiers)
+    integer, intent(in) :: tier_nx(ntiers), tier_ny(ntiers)
+    real(sp), intent(in) :: mac_mcups(ntiers), mac_fps(ntiers), lbm_mlups(ntiers), lbm_fps(ntiers)
+    type(status_t), intent(out) :: st
+    integer, parameter :: IMG_W = 960, IMG_H = 560
+    integer, allocatable :: img(:, :, :)
+    integer :: x, y, k, n_show, ry
+    real(sp) :: dx_n, dy_n, glow_bg, adv_x, tw, bar_w, max_mcups, frac
+    integer :: bg0(3), card_c(3), acc(3), acc_hi(3), glow_c(3), mid(3)
+    integer :: txt_hi(3), txt_dim(3), txt_mute(3), div_c(3), dark_fg(3), track_c(3)
+    character(len=32) :: s_score, s_triad, s_dim, s_mac, s_lbm, s_fps
+
+    st = status_ok()
+    if (ntiers < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'write_bench_card_png: need at least 1 tier')
+      return
+    end if
+
+    bg0      = [  8,  10,  15]
+    card_c   = [ 13,  16,  24]
+    acc      = [246, 178,  66]
+    acc_hi   = [255, 214, 130]
+    glow_c   = [232, 134,  34]
+    mid      = [194, 140,  72]
+    txt_hi   = [238, 241, 248]
+    txt_dim  = [152, 160, 178]
+    txt_mute = [112, 120, 138]
+    div_c    = [ 42,  47,  60]
+    dark_fg  = [ 14,  12,  10]
+    track_c  = [ 28,  32,  44]
+
+    allocate(img(3, IMG_W, IMG_H))
+    ! Deep obsidian backdrop with warm amber radial horizon aura.
+    do y = 1, IMG_H
+      dy_n = (real(y, sp) / real(IMG_H, sp) - 0.18_sp)
+      do x = 1, IMG_W
+        dx_n = (real(x, sp) / real(IMG_W, sp) - 0.50_sp)
+        glow_bg = exp(-4.8_sp * (dx_n * dx_n * 1.4_sp + dy_n * dy_n * 2.2_sp))
+        img(1, x, y) = min(255, bg0(1) + nint(34.0_sp * glow_bg))
+        img(2, x, y) = min(255, bg0(2) + nint(20.0_sp * glow_bg))
+        img(3, x, y) = min(255, bg0(3) + nint( 8.0_sp * glow_bg))
+      end do
+    end do
+
+    ! Outer precision frame card.
+    call draw_sdf_rrect(img, IMG_W, IMG_H, 24.0_sp, 22.0_sp, real(IMG_W - 48, sp), &
+         real(IMG_H - 44, sp), 14.0_sp, card_c, 0.90_sp, mid, 0.55_sp)
+
+    ! Header banner.
+    call draw_glow_dot(img, IMG_W, IMG_H, 52.0_sp, 54.0_sp, 4.8_sp, 14.0_sp, acc_hi, glow_c)
+    call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 46.0_sp, 16.0_sp, 0.090_sp, &
+         'CAN IT RUN SWIRLTRAN?', acc_hi, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 70.0_sp, 10.6_sp, 0.068_sp, &
+         trim(hw_label), txt_dim, adv_x)
+
+    ! Right-side SwirlMark Score + Verdict badge.
+    write(s_score, '(i0)') score
+    tw = measure_sdf_text(trim(s_score), 28.0_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 46, sp) - tw, 38.0_sp, 28.0_sp, 0.092_sp, &
+         trim(s_score), acc_hi, adv_x)
+    tw = measure_sdf_text('SWIRLMARK SCORE', 9.2_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 46, sp) - tw, 72.0_sp, 9.2_sp, 0.068_sp, &
+         'SWIRLMARK SCORE', txt_mute, adv_x)
+
+    ! Verdict pill + STREAM triad bandwidth pill.
+    tw = measure_sdf_text(trim(verdict), 11.0_sp)
+    call draw_sdf_rrect(img, IMG_W, IMG_H, 46.0_sp, 98.0_sp, tw + 24.0_sp, 26.0_sp, 7.0_sp, &
+         acc, 0.96_sp, acc_hi, 0.50_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, 58.0_sp, 105.0_sp, 11.0_sp, 0.090_sp, &
+         trim(verdict), dark_fg, adv_x)
+
+    write(s_triad, '(a,f6.1,a)') 'STREAM Triad: ', triad_gbs, ' GB/s'
+    call draw_sdf_text(img, IMG_W, IMG_H, 46.0_sp + tw + 42.0_sp, 105.0_sp, 11.0_sp, 0.070_sp, &
+         trim(s_triad), mid, adv_x)
+
+    ! Table header divider & column labels.
+    do x = 44, IMG_W - 44
+      call blend_pixel(img, IMG_W, IMG_H, x, 140, div_c, 0.90_sp)
+    end do
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'TIER', txt_mute, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 162.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'GRID', txt_mute, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 294.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'MAC MCUPS', txt_mute, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 424.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'LBM MLUPS', txt_mute, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 558.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'REALTIME FPS', txt_mute, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 718.0_sp, 152.0_sp, 10.0_sp, 0.072_sp, 'THROUGHPUT', txt_mute, adv_x)
+
+    n_show = min(6, ntiers)
+    max_mcups = 1.0_sp
+    do k = 1, n_show
+      max_mcups = max(max_mcups, max(mac_mcups(k), lbm_mlups(k)))
+    end do
+
+    do k = 1, n_show
+      ry = 182 + (k - 1) * 52
+      if (k == n_show) then
+        call draw_sdf_rrect(img, IMG_W, IMG_H, 40.0_sp, real(ry - 8, sp), real(IMG_W - 80, sp), &
+             40.0_sp, 8.0_sp, acc, 0.13_sp, acc, 0.45_sp)
+      else
+        call draw_sdf_rrect(img, IMG_W, IMG_H, 40.0_sp, real(ry - 8, sp), real(IMG_W - 80, sp), &
+             40.0_sp, 8.0_sp, [20, 24, 34], 0.65_sp, div_c, 0.40_sp)
+      end if
+
+      call draw_sdf_text(img, IMG_W, IMG_H, 52.0_sp, real(ry + 5, sp), 12.0_sp, 0.086_sp, &
+           trim(tier_names(k)), merge(acc_hi, txt_hi, k == n_show), adv_x)
+      write(s_dim, '(i0,a,i0)') tier_nx(k), 'x', tier_ny(k)
+      call draw_sdf_text(img, IMG_W, IMG_H, 162.0_sp, real(ry + 6, sp), 11.2_sp, 0.068_sp, &
+           trim(s_dim), txt_dim, adv_x)
+      write(s_mac, '(f8.1)') mac_mcups(k)
+      call draw_sdf_text(img, IMG_W, IMG_H, 294.0_sp, real(ry + 6, sp), 11.5_sp, 0.076_sp, &
+           trim(adjustl(s_mac)), acc, adv_x)
+      write(s_lbm, '(f8.1)') lbm_mlups(k)
+      call draw_sdf_text(img, IMG_W, IMG_H, 424.0_sp, real(ry + 6, sp), 11.5_sp, 0.076_sp, &
+           trim(adjustl(s_lbm)), txt_hi, adv_x)
+      write(s_fps, '(f7.1,a)') max(mac_fps(k), lbm_fps(k)), ' fps'
+      call draw_sdf_text(img, IMG_W, IMG_H, 558.0_sp, real(ry + 6, sp), 11.5_sp, 0.084_sp, &
+           trim(adjustl(s_fps)), merge(acc_hi, mid, max(mac_fps(k), lbm_fps(k)) >= 30.0_sp), adv_x)
+
+      ! Dual-bar visual throughput meter.
+      bar_w = 186.0_sp
+      call draw_sdf_rrect(img, IMG_W, IMG_H, 718.0_sp, real(ry + 3, sp), bar_w, 7.0_sp, 3.5_sp, &
+           track_c, 1.0_sp, track_c, 0.0_sp)
+      frac = max(0.05_sp, min(1.0_sp, mac_mcups(k) / max_mcups))
+      call draw_sdf_rrect(img, IMG_W, IMG_H, 718.0_sp, real(ry + 3, sp), bar_w * frac, 7.0_sp, 3.5_sp, &
+           acc, 1.0_sp, acc_hi, 0.30_sp)
+
+      call draw_sdf_rrect(img, IMG_W, IMG_H, 718.0_sp, real(ry + 15, sp), bar_w, 7.0_sp, 3.5_sp, &
+           track_c, 1.0_sp, track_c, 0.0_sp)
+      frac = max(0.05_sp, min(1.0_sp, lbm_mlups(k) / max_mcups))
+      call draw_sdf_rrect(img, IMG_W, IMG_H, 718.0_sp, real(ry + 15, sp), bar_w * frac, 7.0_sp, 3.5_sp, &
+           [116, 206, 172], 0.92_sp, [170, 236, 210], 0.25_sp)
+    end do
+
+    ! Footer legend.
+    do x = 44, IMG_W - 44
+      call blend_pixel(img, IMG_W, IMG_H, x, IMG_H - 54, div_c, 0.85_sp)
+    end do
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, real(IMG_H - 42, sp), 9.8_sp, 0.068_sp, &
+         '100% Standard Fortran 2018 ~ MAC RB-SOR20 (amber) ~ LBM D2Q9+D2Q5 (teal)', txt_dim, adv_x)
+    tw = measure_sdf_text('swirltran crysis', 9.8_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 48, sp) - tw, real(IMG_H - 42, sp), &
+         9.8_sp, 0.074_sp, 'swirltran crysis', mid, adv_x)
+
+    call write_rgb_png(path, img, IMG_W, IMG_H, st)
+    deallocate(img)
+  end subroutine write_bench_card_png
 
   pure subroutine blend_pixel(img, w, h, x, y, col, alpha)
     integer, intent(in) :: w, h, x, y, col(3)
     integer, intent(inout) :: img(3, w, h)
     real(sp), intent(in) :: alpha
-    real(sp) :: inv_a
+    real(sp) :: a, inv_a
     if (x < 1 .or. x > w .or. y < 1 .or. y > h) return
-    if (alpha >= 0.999_sp) then
+    if (alpha <= 0.001_sp) return
+    a = min(1.0_sp, alpha)
+    if (a >= 0.999_sp) then
       img(:, x, y) = max(0, min(255, col))
     else
-      inv_a = 1.0_sp - alpha
-      img(:, x, y) = max(0, min(255, nint(alpha * real(col, sp) + inv_a * real(img(:, x, y), sp))))
+      inv_a = 1.0_sp - a
+      img(:, x, y) = max(0, min(255, nint(a * real(col, sp) + inv_a * real(img(:, x, y), sp))))
     end if
   end subroutine blend_pixel
 
-  pure subroutine fill_circle_rgb(img, w, h, cx, cy, rad, col)
-    integer, intent(in) :: w, h, cx, cy, rad, col(3)
+  !> Separable 1D horizontal + vertical box blur for smooth frosted-glass backdrop.
+  subroutine box_blur_rgb(buf, w, h, rad)
+    integer, intent(in) :: w, h, rad
+    integer, intent(inout) :: buf(3, w, h)
+    integer, allocatable :: tmp(:, :, :)
+    integer :: x, y, k, acc(3), cnt, x_add, x_sub, y_add, y_sub
+
+    allocate(tmp(3, w, h))
+    cnt = 2 * rad + 1
+    do y = 1, h
+      acc = 0
+      do k = -rad, rad
+        acc = acc + buf(:, max(1, min(w, 1 + k)), y)
+      end do
+      tmp(:, 1, y) = acc / cnt
+      do x = 2, w
+        x_add = min(w, x + rad)
+        x_sub = max(1, x - rad - 1)
+        acc = acc + buf(:, x_add, y) - buf(:, x_sub, y)
+        tmp(:, x, y) = acc / cnt
+      end do
+    end do
+    do x = 1, w
+      acc = 0
+      do k = -rad, rad
+        acc = acc + tmp(:, x, max(1, min(h, 1 + k)))
+      end do
+      buf(:, x, 1) = acc / cnt
+      do y = 2, h
+        y_add = min(h, y + rad)
+        y_sub = max(1, y - rad - 1)
+        acc = acc + tmp(:, x, y_add) - tmp(:, x, y_sub)
+        buf(:, x, y) = acc / cnt
+      end do
+    end do
+    deallocate(tmp)
+  end subroutine box_blur_rgb
+
+  !> Signed distance to an axis-aligned rounded rectangle (negative inside, positive outside).
+  pure function sdf_rrect(px, py, x0, y0, bw, bh, rad) result(d)
+    real(sp), intent(in) :: px, py, x0, y0, bw, bh, rad
+    real(sp) :: d, cx, cy, qx, qy, hx, hy
+    cx = x0 + 0.5_sp * bw
+    cy = y0 + 0.5_sp * bh
+    hx = max(0.0_sp, 0.5_sp * bw - rad)
+    hy = max(0.0_sp, 0.5_sp * bh - rad)
+    qx = abs(px - cx) - hx
+    qy = abs(py - cy) - hy
+    d = hypot(max(qx, 0.0_sp), max(qy, 0.0_sp)) + min(max(qx, qy), 0.0_sp) - rad
+  end function sdf_rrect
+
+  pure subroutine draw_rrect_shadow(img, w, h, x0, y0, bw, bh, rad, spread, max_alpha)
+    integer, intent(in) :: w, h
     integer, intent(inout) :: img(3, w, h)
-    integer :: dx, dy
-    do dy = -rad, rad
-      do dx = -rad, rad
-        if (dx * dx + dy * dy <= rad * rad) then
-          call blend_pixel(img, w, h, cx + dx, cy + dy, col, 1.0_sp)
+    real(sp), intent(in) :: x0, y0, bw, bh, rad, spread, max_alpha
+    integer :: x, y, xmin, xmax, ymin, ymax
+    real(sp) :: d, t, a
+    xmin = max(1, int(x0 - spread) - 2)
+    xmax = min(w, int(x0 + bw + spread) + 2)
+    ymin = max(1, int(y0 - spread) - 2)
+    ymax = min(h, int(y0 + bh + spread) + 2)
+    do y = ymin, ymax
+      do x = xmin, xmax
+        d = sdf_rrect(real(x, sp), real(y, sp), x0, y0, bw, bh, rad)
+        if (d < spread) then
+          if (d <= 0.0_sp) then
+            a = max_alpha
+          else
+            t = 1.0_sp - d / spread
+            a = max_alpha * t * t * (3.0_sp - 2.0_sp * t)
+          end if
+          call blend_pixel(img, w, h, x, y, [0, 0, 0], a)
         end if
       end do
     end do
-  end subroutine fill_circle_rgb
+  end subroutine draw_rrect_shadow
 
-  pure subroutine draw_rounded_box(img, w, h, x0, y0, bw, bh, rad, col, alpha, border_only)
-    integer, intent(in) :: w, h, x0, y0, bw, bh, rad, col(3)
+  pure subroutine draw_frosted_panel(img, w, h, blur_bg, cx0, cy0, cw, ch, rad, glass_c, bd_c, acc_c)
+    integer, intent(in) :: w, h, cx0, cy0, cw, ch
     integer, intent(inout) :: img(3, w, h)
-    real(sp), intent(in) :: alpha
-    logical, intent(in) :: border_only
-    integer :: x, y, rx, ry, cx, cy, d2, r2, rin2
-    logical :: inside, on_edge
+    integer, intent(in) :: blur_bg(3, cw, ch), glass_c(3), bd_c(3), acc_c(3)
+    real(sp), intent(in) :: rad
+    integer :: x, y, lx, ly, fill_c(3), top_sheen(3)
+    real(sp) :: d, cov_in, cov_bd, grad_t, sheen_a
 
-    r2 = rad * rad
-    rin2 = max(0, (rad - 1) * (rad - 1))
-    do y = y0, y0 + bh - 1
-      ry = y - y0
-      do x = x0, x0 + bw - 1
-        rx = x - x0
-        inside = .true.
-        on_edge = (rx == 0 .or. rx == bw - 1 .or. ry == 0 .or. ry == bh - 1)
-        if (rx < rad .and. ry < rad) then
-          cx = rad; cy = rad
-          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
-          inside = (d2 <= r2)
-          on_edge = inside .and. (d2 >= rin2)
-        else if (rx >= bw - rad .and. ry < rad) then
-          cx = bw - 1 - rad; cy = rad
-          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
-          inside = (d2 <= r2)
-          on_edge = inside .and. (d2 >= rin2)
-        else if (rx < rad .and. ry >= bh - rad) then
-          cx = rad; cy = bh - 1 - rad
-          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
-          inside = (d2 <= r2)
-          on_edge = inside .and. (d2 >= rin2)
-        else if (rx >= bw - rad .and. ry >= bh - rad) then
-          cx = bw - 1 - rad; cy = bh - 1 - rad
-          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
-          inside = (d2 <= r2)
-          on_edge = inside .and. (d2 >= rin2)
+    do ly = 1, ch
+      y = cy0 + ly - 1
+      grad_t = max(0.0_sp, 1.0_sp - real(ly - 1, sp) / real(max(1, ch - 1), sp))
+      do lx = 1, cw
+        x = cx0 + lx - 1
+        d = sdf_rrect(real(x, sp), real(y, sp), real(cx0, sp), real(cy0, sp), &
+                      real(cw, sp), real(ch, sp), rad)
+        cov_in = max(0.0_sp, min(1.0_sp, 0.5_sp - d))
+        if (cov_in > 0.001_sp) then
+          ! 22% blurred live fluid + 78% obsidian glass + subtle warm top sheen.
+          fill_c = nint(0.22_sp * real(blur_bg(:, lx, ly), sp) + 0.78_sp * real(glass_c, sp) + &
+                        grad_t * grad_t * real([10, 8, 5], sp))
+          call blend_pixel(img, w, h, x, y, fill_c, cov_in * 0.96_sp)
+          ! Subtle inner top-edge glass specular highlight.
+          if (ly <= 2 .and. d < -0.5_sp) then
+            sheen_a = 0.22_sp * real(3 - ly, sp) * 0.5_sp
+            top_sheen = nint(0.55_sp * real(acc_c, sp) + 0.45_sp * real([255, 250, 240], sp))
+            call blend_pixel(img, w, h, x, y, top_sheen, sheen_a * cov_in)
+          end if
         end if
-        if (border_only) then
-          if (on_edge) call blend_pixel(img, w, h, x, y, col, alpha)
-        else if (inside) then
-          call blend_pixel(img, w, h, x, y, col, alpha)
+        ! Crisp anti-aliased 1.2px warm phosphor border.
+        cov_bd = max(0.0_sp, min(1.0_sp, 1.15_sp - abs(d + 0.45_sp)))
+        if (cov_bd > 0.001_sp) then
+          call blend_pixel(img, w, h, x, y, bd_c, cov_bd * (0.68_sp + 0.24_sp * grad_t))
         end if
       end do
     end do
-  end subroutine draw_rounded_box
+  end subroutine draw_frosted_panel
 
-  pure subroutine draw_text_5x7(img, w, h, x0, y0, txt, col, scale)
-    integer, intent(in) :: w, h, x0, y0, col(3), scale
+  pure subroutine draw_sdf_rrect(img, w, h, x0, y0, bw, bh, rad, fill_c, fill_a, bd_c, bd_a)
+    integer, intent(in) :: w, h, fill_c(3), bd_c(3)
     integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: x0, y0, bw, bh, rad, fill_a, bd_a
+    integer :: x, y, xmin, xmax, ymin, ymax
+    real(sp) :: d, cov_in, cov_bd
+
+    xmin = max(1, int(x0) - 2)
+    xmax = min(w, int(x0 + bw) + 2)
+    ymin = max(1, int(y0) - 2)
+    ymax = min(h, int(y0 + bh) + 2)
+    do y = ymin, ymax
+      do x = xmin, xmax
+        d = sdf_rrect(real(x, sp), real(y, sp), x0, y0, bw, bh, rad)
+        if (fill_a > 0.001_sp) then
+          cov_in = max(0.0_sp, min(1.0_sp, 0.5_sp - d))
+          if (cov_in > 0.001_sp) call blend_pixel(img, w, h, x, y, fill_c, cov_in * fill_a)
+        end if
+        if (bd_a > 0.001_sp) then
+          cov_bd = max(0.0_sp, min(1.0_sp, 1.05_sp - abs(d + 0.35_sp)))
+          if (cov_bd > 0.001_sp) call blend_pixel(img, w, h, x, y, bd_c, cov_bd * bd_a)
+        end if
+      end do
+    end do
+  end subroutine draw_sdf_rrect
+
+  pure subroutine draw_glow_dot(img, w, h, cx, cy, rad, glow_r, core_c, halo_c)
+    integer, intent(in) :: w, h, core_c(3), halo_c(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: cx, cy, rad, glow_r
+    integer :: x, y, xmin, xmax, ymin, ymax
+    real(sp) :: d, t, cov
+
+    xmin = max(1, int(cx - glow_r) - 1)
+    xmax = min(w, int(cx + glow_r) + 1)
+    ymin = max(1, int(cy - glow_r) - 1)
+    ymax = min(h, int(cy + glow_r) + 1)
+    do y = ymin, ymax
+      do x = xmin, xmax
+        d = hypot(real(x, sp) - cx, real(y, sp) - cy)
+        if (d < glow_r) then
+          t = 1.0_sp - d / glow_r
+          call blend_pixel(img, w, h, x, y, halo_c, 0.36_sp * t * t)
+        end if
+        cov = max(0.0_sp, min(1.0_sp, rad + 0.5_sp - d))
+        if (cov > 0.001_sp) call blend_pixel(img, w, h, x, y, core_c, cov)
+      end do
+    end do
+  end subroutine draw_glow_dot
+
+  pure function measure_sdf_text(txt, gh) result(w)
     character(len=*), intent(in) :: txt
-    integer :: i, r, c, sx, sy, bits(7), gx, gy, sc
+    real(sp), intent(in) :: gh
+    real(sp) :: w
+    integer :: n
+    n = len(txt)
+    if (n <= 0) then
+      w = 0.0_sp
+    else
+      w = real(n - 1, sp) * 0.76_sp * gh + 0.68_sp * gh
+    end if
+  end function measure_sdf_text
+
+  pure function measure_keycap_hint(key_txt, lbl_txt, gh) result(total_w)
+    character(len=*), intent(in) :: key_txt, lbl_txt
+    real(sp), intent(in) :: gh
+    real(sp) :: total_w, kw, lw
+    kw = measure_sdf_text(key_txt, gh) + 12.0_sp
+    lw = measure_sdf_text(lbl_txt, gh)
+    total_w = kw + 6.0_sp + lw
+  end function measure_keycap_hint
+
+  pure subroutine draw_keycap_hint(img, w, h, x_cur, y_top, key_txt, lbl_txt, gh, &
+                                   kbg, kbd, kfg, lfg)
+    integer, intent(in) :: w, h, kbg(3), kbd(3), kfg(3), lfg(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(inout) :: x_cur
+    real(sp), intent(in) :: y_top, gh
+    character(len=*), intent(in) :: key_txt, lbl_txt
+    real(sp) :: kw, pill_w, adv_x, bh
+
+    kw = measure_sdf_text(key_txt, gh)
+    pill_w = kw + 12.0_sp
+    bh = gh + 9.0_sp
+    call draw_sdf_rrect(img, w, h, x_cur, y_top, pill_w, bh, 4.5_sp, kbg, 0.96_sp, kbd, 0.85_sp)
+    call draw_sdf_text(img, w, h, x_cur + 6.0_sp, y_top + 4.5_sp, gh, 0.074_sp, key_txt, kfg, adv_x)
+    call draw_sdf_text(img, w, h, x_cur + pill_w + 6.0_sp, y_top + 4.5_sp, gh, 0.068_sp, lbl_txt, lfg, adv_x)
+    x_cur = x_cur + pill_w + 6.0_sp + measure_sdf_text(lbl_txt, gh)
+  end subroutine draw_keycap_hint
+
+  !> Anti-aliased SDF geometric monospace string renderer (isotropic subpixel distance).
+  pure subroutine draw_sdf_text(img, w, h, x0, y0, gh, weight, txt, col, width_out)
+    integer, intent(in) :: w, h, col(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: x0, y0, gh, weight
+    character(len=*), intent(in) :: txt
+    real(sp), intent(out) :: width_out
+    integer :: i, x, y, xmin, xmax, ymin, ymax
+    real(sp) :: gx, sr_px, aa, px, py, d_px, cov
     character(len=1) :: ch
 
-    sc = max(1, scale)
+    sr_px = weight * gh
+    aa = 0.55_sp
     do i = 1, len(txt)
       ch = txt(i:i)
-      bits = glyph_5x7(ch)
-      gx = x0 + (i - 1) * 6 * sc
-      do r = 1, 7
-        do c = 0, 4
-          if (btest(bits(r), 4 - c)) then
-            do sy = 0, sc - 1
-              gy = y0 + (r - 1) * sc + sy
-              do sx = 0, sc - 1
-                call blend_pixel(img, w, h, gx + c * sc + sx, gy, col, 1.0_sp)
-              end do
-            end do
+      if (ch == ' ') cycle
+      gx = x0 + real(i - 1, sp) * 0.76_sp * gh
+      xmin = max(1, int(gx - 0.12_sp * gh) - 2)
+      xmax = min(w, int(gx + 0.82_sp * gh) + 2)
+      ymin = max(1, int(y0 - 0.14_sp * gh) - 2)
+      ymax = min(h, int(y0 + 1.38_sp * gh) + 2)
+      do y = ymin, ymax
+        py = (real(y, sp) - y0) / gh
+        do x = xmin, xmax
+          px = (real(x, sp) - gx) / gh
+          d_px = sdf_glyph(ch, px, py) * gh
+          cov = max(0.0_sp, min(1.0_sp, (sr_px + aa - d_px) / (2.0_sp * aa)))
+          if (cov > 0.002_sp) then
+            call blend_pixel(img, w, h, x, y, col, cov)
           end if
         end do
       end do
     end do
-  end subroutine draw_text_5x7
+    width_out = measure_sdf_text(txt, gh)
+  end subroutine draw_sdf_text
 
-  !> Crisp 5x7 uppercase/digit/symbol pixel bitmap (5-bit rows, MSB = leftmost pixel).
-  pure function glyph_5x7(ch_in) result(rows)
-    character(len=1), intent(in) :: ch_in
-    integer :: rows(7), ic
-    character(len=1) :: ch
-
-    ic = iachar(ch_in)
-    if (ic >= iachar('a') .and. ic <= iachar('z')) then
-      ch = achar(ic - 32)
+  pure function d_seg(px, py, x1, y1, x2, y2) result(d)
+    real(sp), intent(in) :: px, py, x1, y1, x2, y2
+    real(sp) :: d, vx, vy, wx, wy, denom, t
+    vx = x2 - x1
+    vy = y2 - y1
+    wx = px - x1
+    wy = py - y1
+    denom = vx * vx + vy * vy
+    if (denom <= 1.0e-12_sp) then
+      d = hypot(wx, wy)
     else
-      ch = ch_in
+      t = max(0.0_sp, min(1.0_sp, (wx * vx + wy * vy) / denom))
+      d = hypot(wx - t * vx, wy - t * vy)
     end if
+  end function d_seg
 
+  pure function d_pt(px, py, cx, cy) result(d)
+    real(sp), intent(in) :: px, py, cx, cy
+    real(sp) :: d
+    d = hypot(px - cx, py - cy)
+  end function d_pt
+
+  pure function d_carc(px, py, cx, cy, r, a1, a2) result(d)
+    real(sp), intent(in) :: px, py, cx, cy, r, a1, a2
+    real(sp) :: d, dx, dy, ang, da, span, d1, d2
+    real(sp), parameter :: TWO_PI = 6.283185307179586_sp
+
+    dx = px - cx
+    dy = py - cy
+    span = a2 - a1
+    ang = atan2(dy, dx)
+    da = modulo(ang - a1, TWO_PI)
+    if (da <= span) then
+      d = abs(hypot(dx, dy) - r)
+    else
+      d1 = hypot(px - (cx + r * cos(a1)), py - (cy + r * sin(a1)))
+      d2 = hypot(px - (cx + r * cos(a2)), py - (cy + r * sin(a2)))
+      d = min(d1, d2)
+    end if
+  end function d_carc
+
+  !> Exact isotropic signed-distance geometric monospace glyph library (A-Z, a-z, 0-9, icons).
+  !> Coordinate space: x in [0.08, 0.64] (center 0.36), y=0 cap-top, y=0.32 x-height, y=1 baseline.
+  pure function sdf_glyph(ch, x, y) result(d)
+    character(len=1), intent(in) :: ch
+    real(sp), intent(in) :: x, y
+    real(sp) :: d
+    real(sp), parameter :: PI = 3.141592653589793_sp
+    real(sp), parameter :: HPI = 1.570796326794897_sp
+    real(sp), parameter :: TWO_PI = 6.283185307179586_sp
+
+    d = 10.0_sp
     select case (ch)
-    case ('A'); rows = [14, 17, 17, 31, 17, 17, 17]
-    case ('B'); rows = [30, 17, 17, 30, 17, 17, 30]
-    case ('C'); rows = [14, 17, 16, 16, 16, 17, 14]
-    case ('D'); rows = [28, 18, 17, 17, 17, 18, 28]
-    case ('E'); rows = [31, 16, 16, 30, 16, 16, 31]
-    case ('F'); rows = [31, 16, 16, 30, 16, 16, 16]
-    case ('G'); rows = [14, 17, 16, 23, 17, 17, 15]
-    case ('H'); rows = [17, 17, 17, 31, 17, 17, 17]
-    case ('I'); rows = [14,  4,  4,  4,  4,  4, 14]
-    case ('J'); rows = [ 7,  2,  2,  2, 18, 18, 12]
-    case ('K'); rows = [17, 18, 20, 24, 20, 18, 17]
-    case ('L'); rows = [16, 16, 16, 16, 16, 16, 31]
-    case ('M'); rows = [17, 27, 21, 21, 17, 17, 17]
-    case ('N'); rows = [17, 25, 21, 19, 17, 17, 17]
-    case ('O'); rows = [14, 17, 17, 17, 17, 17, 14]
-    case ('P'); rows = [30, 17, 17, 30, 16, 16, 16]
-    case ('Q'); rows = [14, 17, 17, 17, 21, 18, 13]
-    case ('R'); rows = [30, 17, 17, 30, 20, 18, 17]
-    case ('S'); rows = [15, 16, 16, 14,  1,  1, 30]
-    case ('T'); rows = [31,  4,  4,  4,  4,  4,  4]
-    case ('U'); rows = [17, 17, 17, 17, 17, 17, 14]
-    case ('V'); rows = [17, 17, 17, 17, 10, 10,  4]
-    case ('W'); rows = [17, 17, 17, 21, 21, 27, 17]
-    case ('X'); rows = [17, 17, 10,  4, 10, 17, 17]
-    case ('Y'); rows = [17, 17, 10,  4,  4,  4,  4]
-    case ('Z'); rows = [31,  1,  2,  4,  8, 16, 31]
-    case ('0'); rows = [14, 17, 19, 21, 25, 17, 14]
-    case ('1'); rows = [ 4, 12,  4,  4,  4,  4, 14]
-    case ('2'); rows = [14, 17,  1,  2,  4,  8, 31]
-    case ('3'); rows = [30,  1,  1, 14,  1,  1, 30]
-    case ('4'); rows = [ 2,  6, 10, 18, 31,  2,  2]
-    case ('5'); rows = [31, 16, 30,  1,  1, 17, 14]
-    case ('6'); rows = [14, 16, 30, 17, 17, 17, 14]
-    case ('7'); rows = [31,  1,  2,  4,  8,  8,  8]
-    case ('8'); rows = [14, 17, 17, 14, 17, 17, 14]
-    case ('9'); rows = [14, 17, 17, 15,  1,  2, 12]
-    case ('.'); rows = [ 0,  0,  0,  0,  0, 12, 12]
-    case (','); rows = [ 0,  0,  0,  0,  4,  4,  8]
-    case (':'); rows = [ 0,  4,  4,  0,  4,  4,  0]
-    case ('-'); rows = [ 0,  0,  0, 31,  0,  0,  0]
-    case ('/'); rows = [ 1,  2,  2,  4,  8,  8, 16]
-    case ('|'); rows = [ 4,  4,  4,  4,  4,  4,  4]
-    case ('&'); rows = [12, 18, 20,  8, 21, 18, 13]
-    case ('?'); rows = [14, 17,  1,  6,  4,  0,  4]
-    case ('<'); rows = [ 2,  4,  8, 16,  8,  4,  2]
-    case ('>'); rows = [ 8,  4,  2,  1,  2,  4,  8]
-    case ('+'); rows = [ 0,  4,  4, 31,  4,  4,  0]
-    case default; rows = [0, 0, 0, 0, 0, 0, 0]
+    ! ---- Uppercase A-Z ----
+    case ('A')
+      d = min(d_seg(x, y, 0.36_sp, 0.00_sp, 0.08_sp, 1.00_sp), &
+              d_seg(x, y, 0.36_sp, 0.00_sp, 0.64_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.18_sp, 0.68_sp, 0.54_sp, 0.68_sp))
+    case ('B')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.38_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.48_sp, 0.40_sp, 0.48_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 1.00_sp, 0.40_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.38_sp, 0.24_sp, 0.24_sp, -HPI, HPI))
+      d = min(d, d_carc(x, y, 0.40_sp, 0.74_sp, 0.26_sp, -HPI, HPI))
+    case ('C')
+      d = min(d_carc(x, y, 0.36_sp, 0.28_sp, 0.28_sp, PI, 1.86_sp * PI), &
+              d_seg(x, y, 0.08_sp, 0.28_sp, 0.08_sp, 0.72_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.14_sp * PI, PI))
+    case ('D')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.34_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 1.00_sp, 0.34_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.34_sp, 0.30_sp, 0.30_sp, -HPI, 0.0_sp))
+      d = min(d, d_seg(x, y, 0.64_sp, 0.30_sp, 0.64_sp, 0.70_sp))
+      d = min(d, d_carc(x, y, 0.34_sp, 0.70_sp, 0.30_sp, 0.0_sp, HPI))
+    case ('E')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.62_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.48_sp, 0.54_sp, 0.48_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 1.00_sp, 0.62_sp, 1.00_sp))
+    case ('F')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.62_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.48_sp, 0.52_sp, 0.48_sp))
+    case ('G')
+      d = min(d_carc(x, y, 0.36_sp, 0.28_sp, 0.28_sp, PI, 1.86_sp * PI), &
+              d_seg(x, y, 0.08_sp, 0.28_sp, 0.08_sp, 0.72_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.64_sp, 0.54_sp, 0.64_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.40_sp, 0.54_sp, 0.64_sp, 0.54_sp))
+    case ('H')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.62_sp, 0.00_sp, 0.62_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.48_sp, 0.62_sp, 0.48_sp))
+    case ('I')
+      d = min(d_seg(x, y, 0.36_sp, 0.00_sp, 0.36_sp, 1.00_sp), &
+              d_seg(x, y, 0.20_sp, 0.00_sp, 0.52_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.20_sp, 1.00_sp, 0.52_sp, 1.00_sp))
+    case ('J')
+      d = min(d_seg(x, y, 0.24_sp, 0.00_sp, 0.58_sp, 0.00_sp), &
+              d_seg(x, y, 0.54_sp, 0.00_sp, 0.54_sp, 0.76_sp))
+      d = min(d, d_carc(x, y, 0.32_sp, 0.76_sp, 0.22_sp, 0.0_sp, 0.94_sp * PI))
+    case ('K')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.62_sp, 0.00_sp, 0.10_sp, 0.54_sp))
+      d = min(d, d_seg(x, y, 0.26_sp, 0.38_sp, 0.64_sp, 1.00_sp))
+    case ('L')
+      d = min(d_seg(x, y, 0.12_sp, 0.00_sp, 0.12_sp, 1.00_sp), &
+              d_seg(x, y, 0.12_sp, 1.00_sp, 0.62_sp, 1.00_sp))
+    case ('M')
+      d = min(d_seg(x, y, 0.04_sp, 1.00_sp, 0.04_sp, 0.00_sp), &
+              d_seg(x, y, 0.04_sp, 0.00_sp, 0.36_sp, 0.64_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.64_sp, 0.68_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.68_sp, 0.00_sp, 0.68_sp, 1.00_sp))
+    case ('N')
+      d = min(d_seg(x, y, 0.10_sp, 1.00_sp, 0.10_sp, 0.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.62_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 1.00_sp, 0.62_sp, 0.00_sp))
+    case ('O')
+      d = min(d_carc(x, y, 0.36_sp, 0.28_sp, 0.28_sp, PI, TWO_PI), &
+              d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.08_sp, 0.28_sp, 0.08_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.64_sp, 0.28_sp, 0.64_sp, 0.72_sp))
+    case ('P')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.38_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.52_sp, 0.38_sp, 0.52_sp))
+      d = min(d, d_carc(x, y, 0.38_sp, 0.26_sp, 0.26_sp, -HPI, HPI))
+    case ('Q')
+      d = min(d_carc(x, y, 0.36_sp, 0.28_sp, 0.28_sp, PI, TWO_PI), &
+              d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.08_sp, 0.28_sp, 0.08_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.64_sp, 0.28_sp, 0.64_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.44_sp, 0.78_sp, 0.66_sp, 1.06_sp))
+    case ('R')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.10_sp, 1.00_sp), &
+              d_seg(x, y, 0.10_sp, 0.00_sp, 0.38_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.52_sp, 0.38_sp, 0.52_sp))
+      d = min(d, d_carc(x, y, 0.38_sp, 0.26_sp, 0.26_sp, -HPI, HPI))
+      d = min(d, d_seg(x, y, 0.38_sp, 0.52_sp, 0.64_sp, 1.00_sp))
+    case ('S')
+      d = min(d_carc(x, y, 0.36_sp, 0.25_sp, 0.25_sp, HPI, 1.86_sp * PI), &
+              d_carc(x, y, 0.36_sp, 0.75_sp, 0.25_sp, -HPI, 0.86_sp * PI))
+    case ('T')
+      d = min(d_seg(x, y, 0.06_sp, 0.00_sp, 0.66_sp, 0.00_sp), &
+              d_seg(x, y, 0.36_sp, 0.00_sp, 0.36_sp, 1.00_sp))
+    case ('U')
+      d = min(d_seg(x, y, 0.08_sp, 0.00_sp, 0.08_sp, 0.72_sp), &
+              d_seg(x, y, 0.64_sp, 0.00_sp, 0.64_sp, 0.72_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.0_sp, PI))
+    case ('V')
+      d = min(d_seg(x, y, 0.08_sp, 0.00_sp, 0.36_sp, 1.00_sp), &
+              d_seg(x, y, 0.64_sp, 0.00_sp, 0.36_sp, 1.00_sp))
+    case ('W')
+      d = min(d_seg(x, y, 0.04_sp, 0.00_sp, 0.19_sp, 1.00_sp), &
+              d_seg(x, y, 0.19_sp, 1.00_sp, 0.36_sp, 0.38_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.38_sp, 0.53_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.53_sp, 1.00_sp, 0.68_sp, 0.00_sp))
+    case ('X')
+      d = min(d_seg(x, y, 0.08_sp, 0.00_sp, 0.64_sp, 1.00_sp), &
+              d_seg(x, y, 0.64_sp, 0.00_sp, 0.08_sp, 1.00_sp))
+    case ('Y')
+      d = min(d_seg(x, y, 0.08_sp, 0.00_sp, 0.36_sp, 0.50_sp), &
+              d_seg(x, y, 0.64_sp, 0.00_sp, 0.36_sp, 0.50_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.50_sp, 0.36_sp, 1.00_sp))
+    case ('Z')
+      d = min(d_seg(x, y, 0.08_sp, 0.00_sp, 0.64_sp, 0.00_sp), &
+              d_seg(x, y, 0.64_sp, 0.00_sp, 0.08_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.08_sp, 1.00_sp, 0.64_sp, 1.00_sp))
+
+    ! ---- Lowercase a-z (tall modern x-height = 0.32) ----
+    case ('a')
+      d = min(d_carc(x, y, 0.36_sp, 0.54_sp, 0.24_sp, 1.15_sp * PI, TWO_PI), &
+              d_seg(x, y, 0.60_sp, 0.54_sp, 0.60_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.30_sp, 0.64_sp, 0.60_sp, 0.64_sp))
+      d = min(d, d_carc(x, y, 0.30_sp, 0.82_sp, 0.18_sp, HPI, 1.5_sp * PI))
+      d = min(d, d_seg(x, y, 0.30_sp, 1.00_sp, 0.60_sp, 1.00_sp))
+    case ('b')
+      d = min(d_seg(x, y, 0.12_sp, 0.00_sp, 0.12_sp, 1.00_sp), &
+              d_seg(x, y, 0.12_sp, 0.32_sp, 0.36_sp, 0.32_sp))
+      d = min(d, d_seg(x, y, 0.12_sp, 1.00_sp, 0.36_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, -HPI, 0.0_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 0.58_sp, 0.62_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.0_sp, HPI))
+    case ('c')
+      d = min(d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, PI, 1.85_sp * PI), &
+              d_seg(x, y, 0.10_sp, 0.58_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.15_sp * PI, PI))
+    case ('d')
+      d = min(d_seg(x, y, 0.60_sp, 0.00_sp, 0.60_sp, 1.00_sp), &
+              d_seg(x, y, 0.36_sp, 0.32_sp, 0.60_sp, 0.32_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 1.00_sp, 0.60_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, PI, 1.5_sp * PI))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.58_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, HPI, PI))
+    case ('e')
+      d = min(d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, PI, TWO_PI), &
+              d_seg(x, y, 0.10_sp, 0.64_sp, 0.62_sp, 0.64_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 0.58_sp, 0.62_sp, 0.64_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.58_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.18_sp * PI, PI))
+    case ('f')
+      d = min(d_carc(x, y, 0.50_sp, 0.20_sp, 0.20_sp, PI, 1.72_sp * PI), &
+              d_seg(x, y, 0.30_sp, 0.20_sp, 0.30_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.14_sp, 0.36_sp, 0.54_sp, 0.36_sp))
+    case ('g')
+      d = min(d_seg(x, y, 0.60_sp, 0.32_sp, 0.60_sp, 1.04_sp), &
+              d_carc(x, y, 0.36_sp, 1.04_sp, 0.24_sp, 0.0_sp, 0.88_sp * PI))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.32_sp, 0.60_sp, 0.32_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.96_sp, 0.60_sp, 0.96_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.56_sp, 0.24_sp, PI, 1.5_sp * PI))
+      d = min(d, d_seg(x, y, 0.12_sp, 0.56_sp, 0.12_sp, 0.72_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.72_sp, 0.24_sp, HPI, PI))
+    case ('h')
+      d = min(d_seg(x, y, 0.12_sp, 0.00_sp, 0.12_sp, 1.00_sp), &
+              d_carc(x, y, 0.36_sp, 0.56_sp, 0.24_sp, PI, TWO_PI))
+      d = min(d, d_seg(x, y, 0.60_sp, 0.56_sp, 0.60_sp, 1.00_sp))
+    case ('i')
+      d = min(d_seg(x, y, 0.36_sp, 0.34_sp, 0.36_sp, 1.00_sp), &
+              d_seg(x, y, 0.22_sp, 0.34_sp, 0.36_sp, 0.34_sp))
+      d = min(d, d_seg(x, y, 0.20_sp, 1.00_sp, 0.52_sp, 1.00_sp))
+      d = min(d, d_pt(x, y, 0.36_sp, 0.10_sp) - 0.015_sp)
+    case ('j')
+      d = min(d_seg(x, y, 0.44_sp, 0.34_sp, 0.44_sp, 1.06_sp), &
+              d_seg(x, y, 0.28_sp, 0.34_sp, 0.44_sp, 0.34_sp))
+      d = min(d, d_carc(x, y, 0.24_sp, 1.06_sp, 0.20_sp, 0.0_sp, 0.86_sp * PI))
+      d = min(d, d_pt(x, y, 0.44_sp, 0.10_sp) - 0.015_sp)
+    case ('k')
+      d = min(d_seg(x, y, 0.14_sp, 0.00_sp, 0.14_sp, 1.00_sp), &
+              d_seg(x, y, 0.58_sp, 0.34_sp, 0.14_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.28_sp, 0.60_sp, 0.60_sp, 1.00_sp))
+    case ('l')
+      d = min(d_seg(x, y, 0.34_sp, 0.00_sp, 0.34_sp, 0.86_sp), &
+              d_seg(x, y, 0.20_sp, 0.00_sp, 0.34_sp, 0.00_sp))
+      d = min(d, d_carc(x, y, 0.48_sp, 0.86_sp, 0.14_sp, HPI, PI))
+      d = min(d, d_seg(x, y, 0.48_sp, 1.00_sp, 0.56_sp, 1.00_sp))
+    case ('m')
+      d = min(d_seg(x, y, 0.04_sp, 0.32_sp, 0.04_sp, 1.00_sp), &
+              d_carc(x, y, 0.20_sp, 0.48_sp, 0.16_sp, PI, TWO_PI))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.48_sp, 0.36_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.52_sp, 0.48_sp, 0.16_sp, PI, TWO_PI))
+      d = min(d, d_seg(x, y, 0.68_sp, 0.48_sp, 0.68_sp, 1.00_sp))
+    case ('n')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.12_sp, 1.00_sp), &
+              d_carc(x, y, 0.36_sp, 0.56_sp, 0.24_sp, PI, TWO_PI))
+      d = min(d, d_seg(x, y, 0.60_sp, 0.56_sp, 0.60_sp, 1.00_sp))
+    case ('o')
+      d = min(d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, PI, TWO_PI), &
+              d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.58_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 0.58_sp, 0.62_sp, 0.74_sp))
+    case ('p')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.12_sp, 1.28_sp), &
+              d_seg(x, y, 0.12_sp, 0.32_sp, 0.36_sp, 0.32_sp))
+      d = min(d, d_seg(x, y, 0.12_sp, 1.00_sp, 0.36_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, -HPI, 0.0_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 0.58_sp, 0.62_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.0_sp, HPI))
+    case ('q')
+      d = min(d_seg(x, y, 0.60_sp, 0.32_sp, 0.60_sp, 1.28_sp), &
+              d_seg(x, y, 0.36_sp, 0.32_sp, 0.60_sp, 0.32_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 1.00_sp, 0.60_sp, 1.00_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.58_sp, 0.26_sp, PI, 1.5_sp * PI))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.58_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, HPI, PI))
+    case ('r')
+      d = min(d_seg(x, y, 0.18_sp, 0.32_sp, 0.18_sp, 1.00_sp), &
+              d_carc(x, y, 0.42_sp, 0.56_sp, 0.24_sp, PI, 1.72_sp * PI))
+    case ('s')
+      d = min(d_carc(x, y, 0.36_sp, 0.49_sp, 0.17_sp, HPI, 1.85_sp * PI), &
+              d_carc(x, y, 0.36_sp, 0.83_sp, 0.17_sp, -HPI, 0.85_sp * PI))
+    case ('t')
+      d = min(d_seg(x, y, 0.34_sp, 0.10_sp, 0.34_sp, 0.84_sp), &
+              d_carc(x, y, 0.50_sp, 0.84_sp, 0.16_sp, HPI, PI))
+      d = min(d, d_seg(x, y, 0.50_sp, 1.00_sp, 0.58_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.16_sp, 0.34_sp, 0.56_sp, 0.34_sp))
+    case ('u')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.12_sp, 0.76_sp), &
+              d_carc(x, y, 0.36_sp, 0.76_sp, 0.24_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.60_sp, 0.32_sp, 0.60_sp, 1.00_sp))
+    case ('v')
+      d = min(d_seg(x, y, 0.10_sp, 0.32_sp, 0.36_sp, 1.00_sp), &
+              d_seg(x, y, 0.62_sp, 0.32_sp, 0.36_sp, 1.00_sp))
+    case ('w')
+      d = min(d_seg(x, y, 0.04_sp, 0.32_sp, 0.19_sp, 1.00_sp), &
+              d_seg(x, y, 0.19_sp, 1.00_sp, 0.36_sp, 0.52_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.52_sp, 0.53_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.53_sp, 1.00_sp, 0.68_sp, 0.32_sp))
+    case ('x')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.60_sp, 1.00_sp), &
+              d_seg(x, y, 0.60_sp, 0.32_sp, 0.12_sp, 1.00_sp))
+    case ('y')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.36_sp, 0.94_sp), &
+              d_seg(x, y, 0.60_sp, 0.32_sp, 0.22_sp, 1.28_sp))
+    case ('z')
+      d = min(d_seg(x, y, 0.12_sp, 0.32_sp, 0.60_sp, 0.32_sp), &
+              d_seg(x, y, 0.60_sp, 0.32_sp, 0.12_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.12_sp, 1.00_sp, 0.60_sp, 1.00_sp))
+
+    ! ---- Digits 0-9 ----
+    case ('0')
+      d = min(d_carc(x, y, 0.36_sp, 0.28_sp, 0.28_sp, PI, TWO_PI), &
+              d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, 0.0_sp, PI))
+      d = min(d, d_seg(x, y, 0.08_sp, 0.28_sp, 0.08_sp, 0.72_sp))
+      d = min(d, d_seg(x, y, 0.64_sp, 0.28_sp, 0.64_sp, 0.72_sp))
+      d = min(d, d_pt(x, y, 0.36_sp, 0.50_sp) - 0.01_sp)
+    case ('1')
+      d = min(d_seg(x, y, 0.38_sp, 0.00_sp, 0.38_sp, 1.00_sp), &
+              d_seg(x, y, 0.20_sp, 0.18_sp, 0.38_sp, 0.00_sp))
+      d = min(d, d_seg(x, y, 0.18_sp, 1.00_sp, 0.58_sp, 1.00_sp))
+    case ('2')
+      d = min(d_carc(x, y, 0.36_sp, 0.26_sp, 0.26_sp, 1.08_sp * PI, 2.12_sp * PI), &
+              d_seg(x, y, 0.59_sp, 0.36_sp, 0.10_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 1.00_sp, 0.62_sp, 1.00_sp))
+    case ('3')
+      d = min(d_carc(x, y, 0.36_sp, 0.24_sp, 0.24_sp, 1.15_sp * PI, 2.50_sp * PI), &
+              d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, -HPI, 0.90_sp * PI))
+    case ('4')
+      d = min(d_seg(x, y, 0.48_sp, 0.00_sp, 0.48_sp, 1.00_sp), &
+              d_seg(x, y, 0.48_sp, 0.00_sp, 0.10_sp, 0.68_sp))
+      d = min(d, d_seg(x, y, 0.10_sp, 0.68_sp, 0.64_sp, 0.68_sp))
+    case ('5')
+      d = min(d_seg(x, y, 0.58_sp, 0.00_sp, 0.14_sp, 0.00_sp), &
+              d_seg(x, y, 0.14_sp, 0.00_sp, 0.14_sp, 0.44_sp))
+      d = min(d, d_seg(x, y, 0.14_sp, 0.44_sp, 0.36_sp, 0.44_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.72_sp, 0.28_sp, -HPI, 0.92_sp * PI))
+    case ('6')
+      d = min(d_carc(x, y, 0.38_sp, 0.28_sp, 0.28_sp, PI, 1.72_sp * PI), &
+              d_seg(x, y, 0.10_sp, 0.28_sp, 0.10_sp, 0.74_sp))
+      d = min(d, d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.0_sp, TWO_PI))
+    case ('7')
+      d = min(d_seg(x, y, 0.10_sp, 0.00_sp, 0.62_sp, 0.00_sp), &
+              d_seg(x, y, 0.62_sp, 0.00_sp, 0.26_sp, 1.00_sp))
+    case ('8')
+      d = min(d_carc(x, y, 0.36_sp, 0.24_sp, 0.24_sp, 0.0_sp, TWO_PI), &
+              d_carc(x, y, 0.36_sp, 0.74_sp, 0.26_sp, 0.0_sp, TWO_PI))
+    case ('9')
+      d = min(d_carc(x, y, 0.36_sp, 0.26_sp, 0.26_sp, 0.0_sp, TWO_PI), &
+              d_seg(x, y, 0.62_sp, 0.26_sp, 0.62_sp, 0.72_sp))
+      d = min(d, d_carc(x, y, 0.34_sp, 0.72_sp, 0.28_sp, 0.0_sp, 0.72_sp * PI))
+
+    ! ---- Punctuation & UI Vector Icons ----
+    case ('.')
+      d = d_pt(x, y, 0.36_sp, 0.94_sp) - 0.02_sp
+    case (',')
+      d = d_seg(x, y, 0.38_sp, 0.92_sp, 0.28_sp, 1.14_sp)
+    case (':')
+      d = min(d_pt(x, y, 0.36_sp, 0.42_sp), d_pt(x, y, 0.36_sp, 0.92_sp)) - 0.02_sp
+    case ('-')
+      d = d_seg(x, y, 0.14_sp, 0.56_sp, 0.58_sp, 0.56_sp)
+    case ('/')
+      d = d_seg(x, y, 0.56_sp, 0.04_sp, 0.16_sp, 1.02_sp)
+    case ('|')
+      d = d_seg(x, y, 0.36_sp, 0.00_sp, 0.36_sp, 1.04_sp)
+    case ('+')
+      d = min(d_seg(x, y, 0.12_sp, 0.52_sp, 0.60_sp, 0.52_sp), &
+              d_seg(x, y, 0.36_sp, 0.28_sp, 0.36_sp, 0.76_sp))
+    case ('%')
+      d = min(d_seg(x, y, 0.60_sp, 0.04_sp, 0.12_sp, 0.98_sp), &
+              d_carc(x, y, 0.22_sp, 0.22_sp, 0.13_sp, 0.0_sp, TWO_PI))
+      d = min(d, d_carc(x, y, 0.50_sp, 0.80_sp, 0.13_sp, 0.0_sp, TWO_PI))
+    case ('(')
+      d = d_carc(x, y, 0.78_sp, 0.50_sp, 0.62_sp, 0.70_sp * PI, 1.30_sp * PI)
+    case (')')
+      d = d_carc(x, y, -0.06_sp, 0.50_sp, 0.62_sp, -0.30_sp * PI, 0.30_sp * PI)
+    case ('&')
+      d = min(d_carc(x, y, 0.32_sp, 0.22_sp, 0.18_sp, 0.75_sp * PI, 2.25_sp * PI), &
+              d_carc(x, y, 0.30_sp, 0.76_sp, 0.24_sp, 0.20_sp * PI, 1.50_sp * PI))
+      d = min(d, d_seg(x, y, 0.18_sp, 0.34_sp, 0.62_sp, 1.00_sp))
+      d = min(d, d_seg(x, y, 0.62_sp, 0.56_sp, 0.42_sp, 0.96_sp))
+    case ('?')
+      d = min(d_carc(x, y, 0.36_sp, 0.24_sp, 0.24_sp, 1.05_sp * PI, 2.48_sp * PI), &
+              d_seg(x, y, 0.36_sp, 0.48_sp, 0.36_sp, 0.68_sp))
+      d = min(d, d_pt(x, y, 0.36_sp, 0.94_sp) - 0.02_sp)
+    case ('>')
+      d = min(d_seg(x, y, 0.22_sp, 0.20_sp, 0.52_sp, 0.50_sp), &
+              d_seg(x, y, 0.52_sp, 0.50_sp, 0.22_sp, 0.80_sp))
+    case ('<')
+      d = min(d_seg(x, y, 0.52_sp, 0.20_sp, 0.22_sp, 0.50_sp), &
+              d_seg(x, y, 0.22_sp, 0.50_sp, 0.52_sp, 0.80_sp))
+    case ('~')  ! centered middot interpunct
+      d = d_pt(x, y, 0.36_sp, 0.56_sp) - 0.025_sp
+    case ('{')  ! vector left arrow
+      d = min(d_seg(x, y, 0.12_sp, 0.52_sp, 0.62_sp, 0.52_sp), &
+              d_seg(x, y, 0.32_sp, 0.30_sp, 0.12_sp, 0.52_sp))
+      d = min(d, d_seg(x, y, 0.12_sp, 0.52_sp, 0.32_sp, 0.74_sp))
+    case ('}')  ! vector right arrow
+      d = min(d_seg(x, y, 0.10_sp, 0.52_sp, 0.60_sp, 0.52_sp), &
+              d_seg(x, y, 0.40_sp, 0.30_sp, 0.60_sp, 0.52_sp))
+      d = min(d, d_seg(x, y, 0.60_sp, 0.52_sp, 0.40_sp, 0.74_sp))
+    case ('^')  ! vector up arrow
+      d = min(d_seg(x, y, 0.36_sp, 0.12_sp, 0.36_sp, 0.88_sp), &
+              d_seg(x, y, 0.18_sp, 0.34_sp, 0.36_sp, 0.12_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.12_sp, 0.54_sp, 0.34_sp))
+    case ('`')  ! vector down arrow
+      d = min(d_seg(x, y, 0.36_sp, 0.12_sp, 0.36_sp, 0.88_sp), &
+              d_seg(x, y, 0.18_sp, 0.66_sp, 0.36_sp, 0.88_sp))
+      d = min(d, d_seg(x, y, 0.36_sp, 0.88_sp, 0.54_sp, 0.66_sp))
+    case default
+      d = 10.0_sp
     end select
-  end function glyph_5x7
+  end function sdf_glyph
 
   subroutine write_chunk(u, ctype, payload, plen, ios)
     integer, intent(in) :: u, plen

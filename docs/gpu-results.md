@@ -9,7 +9,8 @@ Test program: [experiments/gpu/dc_offload_spike.f90](../experiments/gpu/dc_offlo
 | CPU reference (x86_64 CI) | `gfortran 16.2.0 -std=f2018 -O3` | **PASS (CPU ref)** | `89.23` | `rel_l2 = 0.000E+00`, `max_abs = 0.000E+00` | Verified on GitHub-hosted Linux CI |
 | **gfortran GPU** | None | **Unsupported** | - | - | gfortran has no `do concurrent` GPU offload |
 | **Apple GPU (Metal)** | None | **Unsupported** | - | - | No Fortran compiler in this plan offloads `do concurrent` to Apple Metal; Apple Silicon is CPU-only |
-| **NVIDIA GPU** | `nvfortran 26.11 -O3 -stdpar=gpu` | **Not tested** | - | - | Requires NVIDIA GPU + HPC SDK (not present on CPU-only CI) |
+| **NVIDIA GPU (Fortran `do concurrent`)** | `nvfortran 26.11 -O3 -stdpar=gpu` | **Not tested** | - | - | Requires NVIDIA HPC SDK (`nvfortran`) |
+| **NVIDIA RTX 4090 24 GB (GPU roofline ref)** | `CUDA 13.1 nvcc -O3 -arch=sm_89` (external scratch harness, zero CUDA in repo) | **Measured (6-tier)** | `408.1` (`512x512`) / `4703.7` (`4K MAC`) / `7473.0` (`4K LBM`) | Same MAC RB-SOR20 + LBM D2Q9+D2Q5 equations | `903.17 GB/s` triad; **`567.1 FPS` MAC & `901.0 FPS` LBM at 4K UHD (`3840x2160`)**, SwirlMark `45,222` |
 | **AMD GPU** | `flang 23.1.7 -O3 -fopenmp -fdo-concurrent-to-openmp=device --offload-arch=<arch>` | **Not tested** | - | - | Requires AMD ROCm GPU + LLVM Flang |
 | **Intel GPU** | `ifx 2026 -O3 -fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` | **Not tested** | - | - | Requires Intel GPU + oneAPI `ifx` |
 

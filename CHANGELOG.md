@@ -5,6 +5,23 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.1.0] - 2026-12-08 (Can It Run Swirltran? 4K Benchmarks, SDF Typography & Universal Data Hub)
+
+### Pure-Fortran Anti-Aliased SDF Typography & Frosted-Glass Showcase (`src/core/swirltran_png.f90`)
+- **HiDPI Studio UI Showcase (`docs/media/swirltran-studio-tui.png`):** upgraded `write_studio_tui_png` to a `960x612` bilinearly upsampled fluid canvas with a 3-pass separable frosted-glass backdrop blur, soft elevated SDF drop shadows, luminous phosphor accents, keycap pills, and a pure-Fortran anti-aliased Signed Distance Field (SDF) geometric monospace typeface (`A-Z`, `a-z`, `0-9`, punctuation, and vector arrows) with zero external fonts or libraries.
+- **4K UHD Cinema Export (`--4k out.png`, `--cinema`):** added `write_cinema_png` supporting smooth bilinear upsampling up to `3840x2160` (`4K UHD`) with subtle cinema vignette and translucent SDF corner placard across all 12 solvers and dataset replays.
+- **Pure-Fortran Benchmark Scorecard PNG (`write_bench_card_png`):** `swirltran crysis --screenshot card.png` exports a `960x560` dark-obsidian + phosphor scorecard PNG (`docs/media/swirltran-bench-card.png`).
+
+### "Can It Run Swirltran?" Multi-Resolution Benchmark Mode (`src/core/swirltran_bench.f90`)
+- **6-Tier Resolution Stress Ladder (`swirltran crysis` / `--can-it-run` / `--ladder`):** benchmarks both MAC RB-SOR20 Navier-Stokes and D2Q9+D2Q5 Thermal Lattice Boltzmann (`do concurrent` real32, validated against `explicit_loop`) across `Retro CRT (160x96)`, `Ref 512 (512x512)`, `720p HD (1280x720)`, `1080p FHD (1920x1080)`, `1440p QHD (2560x1440)`, and `4K UHD (3840x2160)`, reporting SwirlMark score, real-time equivalent FPS, STREAM triad memory bandwidth ceiling, JSONL export, and Verdict tier (`RETRO CRT READY` through `4K EXASCALE READY`).
+- **4K Resolution Scale Presets (`--scale` & `--size`):** added `retro`, `720p`, `1080p`, `1440p`, and `4k` to `--scale`, raised renderer/scene/CLI dimension caps safely to `4096x4096` (preserving the 256 MB OOM DoS cap).
+- **Measured Hardware Roofline (`docs/benchmarks.md`, `docs/gpu-results.md`):** recorded 6-tier `Retro -> 4K` benchmarks on AMD Ryzen 9 5950X (`gfortran 16.2.0 -O3`, `30.2 FPS` at 1080p, `6.2 FPS` at 4K) vs NVIDIA GeForce RTX 4090 24 GB (`567.1 FPS` MAC / `901.0 FPS` LBM at 4K UHD, `903.2 GB/s` triad, SwirlMark `45,222`).
+
+### Universal Zero-Dep Data Ingest & Extensible Hugging Face Adapter Hub
+- **Native Pure-Fortran `.npy` & `.csv`/`.tsv` Readers (`src/core/swirltran_ingest.f90`):** parses NumPy `.npy` v1.0/v2.0/v3.0 tensors (2D/3D/4D, float32/float64, C-order and Fortran-order, NaN -> NODATA) and universal gridded `.csv`/`.tsv` matrices directly in pure Fortran 2018 (`--import-npy`, `--import-csv`).
+- **One-Word Universal Opener (`swirltran open <path>` & `swirltran import <file>`):** automatically detects and opens `.npy`, `.csv`/`.tsv`, `.asc`, `SWRLPK01` scene packs, NOAA HURDAT2, NDBC buoy, and SWPC geomagnetic archives without flag memorization.
+- **Extensible Dataset Adapter Hub (`tools/swirltran_fetch.py`):** modular Python adapter registry strictly outside `fpm build` with built-in adapters for Hugging Face *The Well* (`hf-the-well`), *PDEBench* (`hf-pdebench`), *WeatherBench 2 / ERA5* (`weatherbench2`), generic Hugging Face Hub (`hf-generic`), NOAA live feeds (`noaa-hurdat2`, `noaa-ndbc`, `noaa-swpc`), local home grids (`local`), and custom `--adapter-file` user plugins.
+
 ## [1.0.0] - 2026-12-08 (Stable 1.0 Release: Unified 2026+ Pure-Fortran TUI Studio)
 
 ### Unified 2026+ TUI Across All Solvers & Live Controls

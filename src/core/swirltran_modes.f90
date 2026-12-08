@@ -102,6 +102,8 @@ contains
     end do
 
     select case (trim(low))
+    case ('retro', 'crt')
+      nx = 160; ny = 96
     case ('small', 's')
       if (is_bench) then
         nx = 160; ny = 96
@@ -126,6 +128,14 @@ contains
       else
         nx = 320; ny = 192
       end if
+    case ('720p', 'hd')
+      nx = 1280; ny = 720
+    case ('1080p', 'fhd', 'fullhd')
+      nx = 1920; ny = 1080
+    case ('1440p', 'qhd', '2k')
+      nx = 2560; ny = 1440
+    case ('4k', '2160p', 'uhd')
+      nx = 3840; ny = 2160
     case ('auto')
       if (is_bench) then
         nx = 256; ny = 256
@@ -141,7 +151,8 @@ contains
       end if
     case default
       st = status_fail(STAT_INVALID_ARG, &
-           'Unknown --scale: ' // trim(low) // ' (valid: small, medium, large, ultra, auto)')
+           'Unknown --scale: ' // trim(low) // &
+           ' (valid: retro, small, medium, large, ultra, 720p, 1080p, 1440p, 4k, auto)')
     end select
   end subroutine scale_resolve_dims
 

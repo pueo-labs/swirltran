@@ -14,17 +14,19 @@
 module swirltran_bench
   use, intrinsic :: iso_fortran_env, only: output_unit, compiler_version, compiler_options
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG, STAT_IO_ERROR
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
+       STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_reduce, only: bit_checksum_sp, bit_checksum_dp, pairwise_sum2d_dp
   use swirltran_lbm, only: lbm_eq9_dp, lbm_eq5_dp, lbm_bench_step_sp, lbm_bench_step_dp
   implicit none
   private
 
   public :: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS
-  public :: PREC_F32, PREC_F64
-  public :: bench_row_t
+  public :: PREC_F32, PREC_F64, CRYSIS_NUM_TIERS
+  public :: bench_row_t, crysis_tier_t
   public :: variant_name, measure_triad_gbs
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
+  public :: crysis_tier_spec, run_crysis_tier, crysis_compute_score
 
   integer, parameter :: VAR_LOOP       = 1
   integer, parameter :: VAR_ARRAY      = 2
@@ -33,6 +35,7 @@ module swirltran_bench
 
   integer, parameter :: PREC_F32 = 32
   integer, parameter :: PREC_F64 = 64
+  integer, parameter :: CRYSIS_NUM_TIERS = 6
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
 
@@ -61,6 +64,17 @@ module swirltran_bench
     integer(i64) :: checksum = 0_i64
     logical :: valid = .false.
   end type bench_row_t
+
+  type :: crysis_tier_t
+    character(len=16) :: name = ''
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: steps = 0
+    type(bench_row_t) :: mac_row
+    type(bench_row_t) :: lbm_row
+    real(dp) :: mac_fps = 0.0_dp
+    real(dp) :: lbm_fps = 0.0_dp
+  end type crysis_tier_t
 
 contains
 
@@ -949,5 +963,214 @@ contains
       a(j + 1) = key
     end do
   end subroutine sort_dp
+
+  !> Standard "Can It Run Swirltran?" resolution ladder tiers (Retro CRT -> 4K UHD).
+  pure subroutine crysis_tier_spec(tier_idx, name, nx, ny, steps)
+    integer, intent(in) :: tier_idx
+    character(len=16), intent(out) :: name
+    integer, intent(out) :: nx, ny, steps
+
+    select case (tier_idx)
+    case (1)
+      name = 'Retro CRT';  nx =  160; ny =   96; steps = 80
+    case (2)
+      name = 'Ref 512';    nx =  512; ny =  512; steps = 20
+    case (3)
+      name = '720p HD';    nx = 1280; ny =  720; steps = 8
+    case (4)
+      name = '1080p FHD';  nx = 1920; ny = 1080; steps = 5
+    case (5)
+      name = '1440p QHD';  nx = 2560; ny = 1440; steps = 3
+    case default
+      name = '4K UHD';     nx = 3840; ny = 2160; steps = 2
+    end select
+  end subroutine crysis_tier_spec
+
+  !> Low-memory real32 LBM initializer (avoids 1.8 GB f64 staging at 4K UHD).
+  pure subroutine init_lbm_bench_sp(f, g, nx, ny)
+    integer, intent(in) :: nx, ny
+    real(sp), intent(out) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
+    integer :: i, j
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, feq(0:8), geq(0:4)
+
+    kx = 2.0_dp * PI_DP / real(nx, dp)
+    ky = 2.0_dp * PI_DP / real(ny, dp)
+    do j = 1, ny
+      y = (real(j, dp) - 0.5_dp) * ky
+      do i = 1, nx
+        x = (real(i, dp) - 0.5_dp) * kx
+        ux0 = -0.04_dp * cos(x) * sin(y)
+        uy0 =  0.04_dp * sin(x) * cos(y)
+        rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
+        t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
+        call lbm_eq9_dp(rho0, ux0, uy0, feq)
+        call lbm_eq5_dp(t0, ux0, uy0, geq)
+        f(i, j, 0:8) = real(feq, sp)
+        g(i, j, 0:4) = real(geq, sp)
+      end do
+    end do
+  end subroutine init_lbm_bench_sp
+
+  !> Run one "Can It Run Swirltran?" tier (MAC RB-SOR20 + LBM D2Q9+D2Q5 in do_concurrent f32).
+  subroutine run_crysis_tier(tier_idx, reps, triad_gbs, tier, st)
+    integer, intent(in) :: tier_idx, reps
+    real(dp), intent(in) :: triad_gbs
+    type(crysis_tier_t), intent(out) :: tier
+    type(status_t), intent(out) :: st
+    integer :: nx, ny, steps, nrep, r, s, n_sor
+    real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
+    real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
+    real(dp), allocatable :: times(:)
+    real(sp) :: h, dt, d_diff, om, itf, itt, ga
+    real(dp) :: cells_total
+    integer(i64) :: c0, c1, crate, ck
+    type(bench_row_t) :: chk_rows(6)
+
+    st = status_ok()
+    if (tier_idx < 1 .or. tier_idx > CRYSIS_NUM_TIERS) then
+      st = status_fail(STAT_INVALID_ARG, 'run_crysis_tier: invalid tier index')
+      return
+    end if
+
+    call crysis_tier_spec(tier_idx, tier%name, nx, ny, steps)
+    tier%nx = nx
+    tier%ny = ny
+    tier%steps = steps
+    nrep = max(3, reps)
+    n_sor = 20
+
+    ! On tier 1, verify exact cross-variant correctness against explicit_loop.
+    if (tier_idx == 1) then
+      call run_bench_case(nx, ny, 8, n_sor, 5, triad_gbs, chk_rows, st)
+      if (.not. status_is_ok(st)) return
+      if (.not. chk_rows(VAR_CONCURRENT)%valid) then
+        st = status_fail(STAT_INVALID_ARG, 'run_crysis_tier: MAC variant verification failed')
+        return
+      end if
+    end if
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    allocate(times(nrep))
+
+    ! 1. MAC RB-SOR20 do_concurrent real32 timing.
+    allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
+    h = 1.0_sp / real(ny, sp)
+    dt = 0.01_sp
+    d_diff = 0.05_sp
+    om = real(2.0_dp / (1.0_dp + sin(PI_DP / real(max(nx, ny), dp))), sp)
+
+    call init_bench_fields_f32(u, v, p, q, nx, ny, h)
+    call step_f32(VAR_CONCURRENT, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+
+    do r = 1, nrep
+      call init_bench_fields_f32(u, v, p, q, nx, ny, h)
+      call system_clock(c0)
+      do s = 1, steps
+        call step_f32(VAR_CONCURRENT, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    ck = bit_checksum_sp(p, bit_checksum_sp(q))
+    call fill_row_metrics(tier%mac_row, VAR_CONCURRENT, PREC_F32, nx, ny, steps, n_sor, &
+         nrep, triad_gbs, times, ck)
+    tier%mac_row%valid = .true.
+    tier%mac_fps = real(steps, dp) / max(tier%mac_row%median_s, 1.0e-9_dp)
+    deallocate(u, v, p, div, q, q_tmp)
+
+    ! 2. LBM D2Q9 + D2Q5 do_concurrent real32 timing.
+    allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
+    itf = 1.0_sp / 0.75_sp
+    itt = 1.0_sp / 0.80_sp
+    ga  = 1.0e-4_sp
+
+    call init_lbm_bench_sp(f, g, nx, ny)
+    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+
+    do r = 1, nrep
+      call init_lbm_bench_sp(f, g, nx, ny)
+      call system_clock(c0)
+      do s = 1, steps
+        if (mod(s, 2) == 1) then
+          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+        else
+          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+        end if
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    call sort_dp(times, nrep)
+    cells_total = real(nx, dp) * real(ny, dp) * real(steps, dp)
+    tier%lbm_row%variant = variant_name(VAR_CONCURRENT)
+    tier%lbm_row%solver = 'lbm_d2q9_d2q5'
+    tier%lbm_row%prec_bits = PREC_F32
+    tier%lbm_row%nx = nx; tier%lbm_row%ny = ny
+    tier%lbm_row%steps = steps; tier%lbm_row%n_sor = 0; tier%lbm_row%reps = nrep
+    tier%lbm_row%modeled_b_cell = 112
+    tier%lbm_row%median_s = times((nrep + 1) / 2)
+    tier%lbm_row%min_s = times(1); tier%lbm_row%max_s = times(nrep)
+    tier%lbm_row%median_mcups = (cells_total * 1.0e-6_dp) / tier%lbm_row%median_s
+    tier%lbm_row%min_mcups = (cells_total * 1.0e-6_dp) / tier%lbm_row%max_s
+    tier%lbm_row%max_mcups = (cells_total * 1.0e-6_dp) / tier%lbm_row%min_s
+    tier%lbm_row%ns_per_cell = (tier%lbm_row%median_s * 1.0e9_dp) / cells_total
+    tier%lbm_row%est_gbs = (112.0_dp * cells_total * 1.0e-9_dp) / tier%lbm_row%median_s
+    tier%lbm_row%triad_gbs = triad_gbs
+    tier%lbm_row%bw_frac = tier%lbm_row%est_gbs / max(triad_gbs, 1.0e-9_dp)
+    if (mod(steps, 2) == 1) then
+      tier%lbm_row%checksum = bit_checksum_sp(fn(:, :, 0))
+    else
+      tier%lbm_row%checksum = bit_checksum_sp(f(:, :, 0))
+    end if
+    tier%lbm_row%valid = .true.
+    tier%lbm_fps = real(steps, dp) / max(tier%lbm_row%median_s, 1.0e-9_dp)
+
+    deallocate(f, fn, g, gn, times)
+  end subroutine run_crysis_tier
+
+  !> Compute composite SwirlMark score and "Can It Run Swirltran?" tier verdict.
+  pure subroutine crysis_compute_score(tiers, ntiers, score, verdict)
+    integer, intent(in) :: ntiers
+    type(crysis_tier_t), intent(in) :: tiers(ntiers)
+    integer, intent(out) :: score
+    character(len=28), intent(out) :: verdict
+    integer :: k, best_rank
+    real(dp) :: log_sum, combined, fps_k
+
+    log_sum = 0.0_dp
+    do k = 1, ntiers
+      combined = max(1.0e-3_dp, 0.5_dp * (tiers(k)%mac_row%median_mcups + tiers(k)%lbm_row%median_mcups))
+      log_sum = log_sum + log(combined)
+    end do
+    score = max(1, nint(10.0_dp * exp(log_sum / real(max(1, ntiers), dp))))
+
+    best_rank = 0
+    do k = 1, ntiers
+      fps_k = max(tiers(k)%mac_fps, tiers(k)%lbm_fps)
+      if (tiers(k)%nx >= 3840 .and. fps_k >= 30.0_dp) then
+        best_rank = max(best_rank, 5)
+      else if (tiers(k)%nx >= 2560 .and. fps_k >= 30.0_dp) then
+        best_rank = max(best_rank, 4)
+      else if (tiers(k)%nx >= 1920 .and. fps_k >= 30.0_dp) then
+        best_rank = max(best_rank, 3)
+      else if (tiers(k)%nx >= 1280 .and. fps_k >= 30.0_dp) then
+        best_rank = max(best_rank, 2)
+      else if (tiers(k)%nx >= 160 .and. fps_k >= 60.0_dp) then
+        best_rank = max(best_rank, 1)
+      end if
+    end do
+
+    select case (best_rank)
+    case (5); verdict = '4K EXASCALE READY'
+    case (4); verdict = '1440P QHD TITAN'
+    case (3); verdict = '1080P FHD CRUISER'
+    case (2); verdict = '720P HD WORKSTATION'
+    case (1); verdict = 'RETRO CRT READY'
+    case default; verdict = 'VINTAGE TERMINAL'
+    end select
+  end subroutine crysis_compute_score
 
 end module swirltran_bench

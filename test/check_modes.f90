@@ -40,13 +40,23 @@ program check_modes
   call scale_resolve_dims('auto', .false., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 160 .and. ny == 96, 'visual auto fallback -> 160x96')
 
-  ! 3. Benchmark scale presets.
+  ! 3. Benchmark & HD/4K scale presets.
   call scale_resolve_dims('small', .true., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 160 .and. ny == 96, 'bench small -> 160x96')
   call scale_resolve_dims('medium', .true., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 256 .and. ny == 256, 'bench medium -> 256x256')
   call scale_resolve_dims('large', .true., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 512 .and. ny == 512, 'bench large -> 512x512')
+  call scale_resolve_dims('retro', .false., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 160 .and. ny == 96, 'scale retro -> 160x96')
+  call scale_resolve_dims('720p', .true., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 1280 .and. ny == 720, 'scale 720p -> 1280x720')
+  call scale_resolve_dims('1080p', .true., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 1920 .and. ny == 1080, 'scale 1080p -> 1920x1080')
+  call scale_resolve_dims('1440p', .true., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 2560 .and. ny == 1440, 'scale 1440p -> 2560x1440')
+  call scale_resolve_dims('4k', .true., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 3840 .and. ny == 2160, 'scale 4k -> 3840x2160')
 
   ! 4. Invalid scale rejected cleanly.
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)

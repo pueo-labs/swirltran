@@ -104,3 +104,29 @@ Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal lattice with Guo (2002) forcing (`m
 Running the strict `rel_l2_vs_loop` receipt on **LLVM Flang 22.1.8** immediately caught two real cross-compiler subtleties:
 1. **Triad DCE:** LLVM `-O3` dead-code-eliminated a pure repeated `a = b + s*c` loop until `measure_triad_gbs` varied `scalar` per repetition and fed a Fortran `volatile` sink (`triad BW = 14.87 GB/s` serial on Flang 22.1.8).
 2. **Nested `cshift`:** LLVM Flang 22.1.8 silently miscompiled nested `cshift(cshift(f(:,:,q), s1, dim=1), s2, dim=2)` in LBM `whole_array`. Replacing nested `cshift` with pure whole-array periodic array-section pulls restored `0.00E+00` equivalence across both compilers.
+
+## "Can It Run Swirltran?" Multi-Resolution Ladder (`Retro CRT` -> `4K UHD`)
+
+Reproduce the 6-tier stress ladder and pure-Fortran scorecard PNG locally:
+
+```sh
+fpm run --profile release -- crysis --jsonl bench_crysis.jsonl --screenshot bench_card.png
+```
+
+Measured on **AMD Ryzen 9 5950X (Zen 3, 16C/32T)** using single-thread standard Fortran 2018 (`GCC 16.2.0 -std=f2018 -O3`, triad `23.67 GB/s`, and `-O3 -march=native`, triad `24.69 GB/s`) alongside the exact-equation **NVIDIA GeForce RTX 4090 (SM 8.9, 128 SMs, 24 GB VRAM)** GPU roofline reference (`CUDA 13.1 nvcc -O3 -arch=sm_89`, triad `903.17 GB/s`):
+
+| Tier | Grid | Ryzen 9 5950X 1T (`-O3`) MAC / LBM | Ryzen 9 5950X 1T (`-march=native`) MAC / LBM | RTX 4090 GPU Roofline MAC / LBM | RTX 4090 Real-Time FPS (MAC / LBM) |
+|---|---|---:|---:|---:|---:|
+| `Retro CRT` | `160x96` | `87.28 MCUPS` / `36.90 MLUPS` (`5682.5` / `2402.5 fps`) | `79.04` / `47.75` (`5145.8` / `3108.6 fps`) | `24.63` / `1883.46` | `1,603.5` / `122,621.2 fps` |
+| `Ref 512` | `512x512` | `89.36 MCUPS` / `20.86 MLUPS` (`340.9` / `79.6 fps`) | `74.13` / `19.40` (`282.8` / `74.0 fps`) | `408.07` / `21713.32` | `1,556.7` / `82,829.7 fps` |
+| `720p HD` | `1280x720` | `89.11 MCUPS` / `18.51 MLUPS` (`96.7` / `20.1 fps`) | `70.03` / `22.80` (`76.0` / `24.7 fps`) | `1364.30` / `8484.15` | `1,480.4` / `9,205.9 fps` |
+| `1080p FHD` | `1920x1080` | `62.65 MCUPS` / `17.64 MLUPS` (`30.2` / `8.5 fps`) | `62.97` / `19.64` (`30.4` / `9.5 fps`) | `2646.54` / `7294.67` | `1,276.3` / `3,517.9 fps` |
+| `1440p QHD` | `2560x1440` | `63.80 MCUPS` / `16.50 MLUPS` (`17.3` / `4.5 fps`) | `57.04` / `19.97` (`15.5` / `5.4 fps`) | `3449.38` / `7428.30` | `935.7` / `2,015.1 fps` |
+| `4K UHD` | `3840x2160` | `51.36 MCUPS` / `17.33 MLUPS` (`6.2` / `2.1 fps`) | `49.76` / `19.80` (`6.0` / `2.4 fps`) | `4703.70` / `7473.01` | **`567.1` / `901.0 fps`** |
+| **SwirlMark** | Composite | **`466` (`1080P FHD CRUISER`)** | **`444` (`1080P FHD CRUISER`)** | **`45,222` (`4K EXASCALE READY`)** | **567-901 fps at 4K UHD** |
+
+Architectural observations:
+- **Single-thread CPU holds 30.2 FPS at Full HD (`1920x1080`):** pure standard Fortran 2018 MAC RB-SOR20 runs real-time Full HD fluid projection on a single Zen 3 core.
+- **Tiny grids (`160x96`) favor CPU over GPU on MAC:** 40 stride-2 RB-SOR sweeps per step are kernel-launch-latency bound on a GPU (`1,603 fps` vs `5,682 fps` CPU), whereas LBM's single pull-fused kernel immediately rockets to `122,621 fps`.
+- **L2 cache resonance at `512x512`:** the RTX 4090's 72 MB L2 cache holds the entire `512x512` LBM state (`29 MB`), sustaining **`21,713 MLUPS`** (`269%` of off-chip VRAM triad bandwidth!).
+- **4K UHD (`3840x2160`, 8.29M cells):** the RTX 4090 saturates its `903.2 GB/s` memory bus (`146%` modeled BW via L2 reuse) to deliver **`567.1 FPS`** on MAC Navier-Stokes and **`901.0 FPS`** on thermal LBM.
