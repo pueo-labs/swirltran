@@ -61,12 +61,21 @@ program embed_heat_demo
     if (mod(step, 5) == 0) then
       write(hud, '(a,i0,a,f6.3)') ' 2D heat dipole step=', step, ' t=', t_sim
       call swirl_live_draw(view, u, st, hud=trim(hud))
+      if (.not. status_is_ok(st)) exit
       call swirl_movie_frame(mov, u, st)
+      if (.not. status_is_ok(st)) exit
     end if
   end do
 
   call swirl_live_close(view)
+  if (.not. status_is_ok(st)) then
+    call swirl_movie_close(mov, st)
+    write(error_unit, '(a)') trim(st%message); error stop 1
+  end if
   call swirl_movie_close(mov, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message); error stop 1
+  end if
   call swirl_save_png('embed_heat_final.png', u, st, theme='thermal', scale=3, &
        vmin=-1.0_real64, vmax=1.0_real64)
   if (.not. status_is_ok(st)) then

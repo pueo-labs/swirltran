@@ -9,6 +9,7 @@
 !> Neumann pressure projection (div_sf <= 1e-6). Verified against Chandrasekhar
 !> (1961) viscous linear growth rate sigma(k) = sqrt(At*g*k*tanh(k*Ly/2) + nu^2*k^4) - nu*k^2.
 module swirltran_rt
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
@@ -57,14 +58,19 @@ contains
   !>   sigma(k) = sqrt(At * g * k * tanh(k * Ly / 2) + nu^2 * k^4) - nu * k^2.
   pure function rt_chandrasekhar_sigma(atwood, grav, nu, k_wave, ly) result(sig)
     real(dp), intent(in) :: atwood, grav, nu, k_wave, ly
-    real(dp) :: sig, s0_sq, visc_k2
+    real(dp) :: sig, s0_sq, visc_k2, denom
 
-    if (atwood <= 0.0_dp .or. grav <= 0.0_dp .or. k_wave <= 0.0_dp) then
+    if (atwood <= 0.0_dp .or. grav <= 0.0_dp .or. k_wave <= 0.0_dp .or. ly <= 0.0_dp) then
       sig = 0.0_dp; return
     end if
     s0_sq = atwood * grav * k_wave * tanh(0.5_dp * k_wave * ly)
     visc_k2 = max(0.0_dp, nu) * k_wave * k_wave
-    sig = s0_sq / (sqrt(s0_sq + visc_k2 * visc_k2) + visc_k2)
+    denom = sqrt(s0_sq + visc_k2 * visc_k2) + visc_k2
+    if (denom > 0.0_dp) then
+      sig = s0_sq / denom
+    else
+      sig = 0.0_dp
+    end if
   end function rt_chandrasekhar_sigma
 
   subroutine rt_init(sim, nx, ny, atwood, grav, nu, dt, st, kappa)
@@ -76,6 +82,11 @@ contains
     real(sp) :: h, kap_use
 
     st = status_ok()
+    if (.not. (ieee_is_finite(atwood) .and. ieee_is_finite(grav) .and. &
+               ieee_is_finite(nu) .and. ieee_is_finite(dt))) then
+      st = status_fail(STAT_INVALID_ARG, 'rt_init: non-finite physics parameter')
+      return
+    end if
     if (nx < 16 .or. ny < 16 .or. atwood <= 0.0_dp .or. atwood > 1.0_dp .or. &
         grav <= 0.0_dp .or. nu < 0.0_dp .or. dt <= 0.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'rt_init: invalid grid, Atwood, gravity, nu, or dt')
@@ -84,6 +95,9 @@ contains
 
     h = 1.0_sp / real(ny, sp)
     if (present(kappa)) then
+      if (.not. ieee_is_finite(kappa)) then
+        st = status_fail(STAT_INVALID_ARG, 'rt_init: non-finite kappa'); return
+      end if
       if (kappa < 0.0_dp) then
         st = status_fail(STAT_INVALID_ARG, 'rt_init: kappa must be >= 0')
         return
@@ -136,6 +150,7 @@ contains
     call grid_zero(sim%grid)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
+    sim%last_div_sf = 0.0_dp
 
     do j = 1, ny
       y = (real(j, dp) - 0.5_dp) * h
@@ -164,6 +179,7 @@ contains
     call grid_zero(sim%grid)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
+    sim%last_div_sf = 0.0_dp
 
     do j = 1, ny
       y = (real(j, dp) - 0.5_dp) * h
@@ -217,30 +233,30 @@ contains
     sim%grid%u = sim%grid%u_tmp
     sim%grid%v = sim%grid%v_tmp
 
-    ! 2. Viscous diffusion (guarded for explicit FTCS stability).
-    if (sim%nu > 0.0_sp .and. sim%nu * dt / (h * h) < 0.24_sp) then
+    ! 2. Viscous diffusion (diffuse_velocity_ftcs auto-substeps for explicit stability).
+    if (sim%nu > 0.0_sp) then
       call diffuse_velocity_ftcs(sim%grid%u, sim%grid%v, sim%grid%mask, &
            nx, ny, h, dt, sim%nu, sim%grid%bc, sim%grid%u_tmp, sim%grid%v_tmp)
     end if
 
-    ! 3. Boussinesq Atwood gravity forcing on interior vertical faces:
-    !    dv/dt = -2 * At * g * (c - 1/2).
+    ! 3. Boussinesq Atwood gravity forcing on interior vertical MAC faces v(1:nx, 1:ny-1)
+    !    sitting between cell j (below) and cell j+1 (above): dv/dt = -2 * At * g * (c - 1/2).
     grav_c = 2.0_sp * sim%atwood * sim%grav * dt
-    do concurrent (j = 2:ny, i = 1:nx) local(c_face)
-      c_face = 0.5_sp * (sim%grid%dye(i, j - 1) + sim%grid%dye(i, j))
+    do concurrent (j = 1:ny - 1, i = 1:nx) local(c_face)
+      c_face = 0.5_sp * (sim%grid%dye(i, j) + sim%grid%dye(i, j + 1))
       sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - 0.5_sp)
     end do
 
     ! 4. Exact DCT-II divergence-free projection.
     call rt_project(sim)
 
-    ! 5. Advect heavy-fluid fraction c with divergence-free velocity + gentle scalar diffusion.
+    ! 5. Advect heavy-fluid fraction c with divergence-free velocity + scalar diffusion.
     call advect_scalar(sim%grid%dye, sim%grid%u, sim%grid%v, sim%grid%mask, &
          nx, ny, h, dt, sim%grid%bc, ADV_MACCORMACK, &
          sim%grid%dye_tmp, sim%grid%s_hat, sim%grid%s_back, &
          sim%grid%s_lo, sim%grid%s_hi)
     sim%grid%dye = max(0.0_sp, min(1.0_sp, sim%grid%dye_tmp))
-    if (sim%kappa > 0.0_sp .and. sim%kappa * dt / (h * h) < 0.24_sp) then
+    if (sim%kappa > 0.0_sp) then
       call diffuse_scalar_ftcs(sim%grid%dye, sim%grid%mask, nx, ny, &
            h, dt, sim%kappa, sim%grid%bc, sim%grid%dye_tmp)
       sim%grid%dye = max(0.0_sp, min(1.0_sp, sim%grid%dye))
@@ -265,7 +281,7 @@ contains
         r2 = real((i - cx)**2 + (j - cy)**2, dp)
         if (r2 < 3.5_dp * rad2) then
           sim%grid%dye(i, j) = min(1.0_sp, sim%grid%dye(i, j) + real(0.75_dp * exp(-r2 / rad2), sp))
-          if (j >= 2 .and. j <= ny) then
+          if (j >= 1 .and. j <= ny - 1) then
             sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.45_dp * exp(-r2 / rad2), sp)
           end if
         end if
@@ -278,9 +294,13 @@ contains
     type(rt_sim_t), intent(inout) :: sim
     real(sp), intent(in) :: gx, gy, vx_in, vy_in
     integer :: i, j, nx, ny, cx, cy
-    real(dp) :: r2, rad2, g_w
+    real(dp) :: r2, rad2, g_w, vx_c, vy_c
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. &
+               ieee_is_finite(vx_in) .and. ieee_is_finite(vy_in))) return
     nx = sim%grid%nx; ny = sim%grid%ny
+    vx_c = max(-3.0_dp, min(3.0_dp, real(vx_in, dp)))
+    vy_c = max(-3.0_dp, min(3.0_dp, real(vy_in, dp)))
     cx = max(2, min(nx - 1, nint(max(0.0_sp, min(1.0_sp, gx)) * real(nx - 1, sp)) + 1))
     ! Display is flipped (top of screen = j=ny), so map screen gy to grid y = 1 - gy.
     cy = max(2, min(ny - 1, nint((1.0_sp - max(0.0_sp, min(1.0_sp, gy))) * real(ny - 1, sp)) + 1))
@@ -290,8 +310,8 @@ contains
         r2 = real((i - cx)**2 + (j - cy)**2, dp)
         if (r2 < 3.0_dp * rad2) then
           g_w = exp(-r2 / rad2)
-          sim%grid%u(i, j) = sim%grid%u(i, j) + real(0.35_dp * real(vx_in, dp) * g_w, sp)
-          sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.35_dp * real(vy_in, dp) * g_w, sp)
+          sim%grid%u(i, j) = sim%grid%u(i, j) + real(0.35_dp * vx_c * g_w, sp)
+          sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.35_dp * vy_c * g_w, sp)
         end if
       end do
     end do
@@ -311,7 +331,8 @@ contains
     c_dp = real(sim%grid%dye, dp)
     do j = 1, ny
       do i = 1, nx
-        v_sq(i, j) = 0.5_dp * (0.5_dp * real(sim%grid%v(i, j) + sim%grid%v(i, j + 1), dp))**2
+        ! MAC v(1:nx, 0:ny): bottom face of cell j is v(i, j-1), top face is v(i, j).
+        v_sq(i, j) = 0.5_dp * (0.5_dp * real(sim%grid%v(i, j - 1) + sim%grid%v(i, j), dp))**2
       end do
     end do
 

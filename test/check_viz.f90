@@ -35,7 +35,7 @@ contains
 
     do j = 1, 6
       do i = 1, 8
-        a_sp(i, j) = real(i - 1, sp) / 7.0_sp * 10.0_sp - 5.0_sp
+        a_sp(i, j) = real(i - 1, sp) / 7.0_sp * 6.0_sp + real(j - 1, sp) / 5.0_sp * 4.0_sp - 5.0_sp
         a_dp(i, j) = real(a_sp(i, j), dp)
       end do
     end do
@@ -44,8 +44,10 @@ contains
     call expect(abs(minval(n_sp)) < 1.0e-6_sp .and. abs(maxval(n_sp) - 1.0_sp) < 1.0e-6_sp, &
          'swirl_normalize(sp) maps arbitrary span cleanly to [0, 1]')
 
+    ! a_dp(1,1) = -5 -> 0.25 (mapped to row 6 after flip_y), a_dp(8,6) = +5 -> 0.75 (row 1).
     call swirl_normalize(a_dp, n_sp, vmin=-10.0_dp, vmax=10.0_dp, flip_y=.true.)
-    call expect(abs(n_sp(1, 6) - 0.25_sp) < 1.0e-6_sp .and. abs(n_sp(8, 1) - 0.75_sp) < 1.0e-6_sp, &
+    call expect(abs(n_sp(1, 6) - 0.25_sp) < 1.0e-6_sp .and. abs(n_sp(8, 1) - 0.75_sp) < 1.0e-6_sp .and. &
+                abs(n_sp(1, 1) - 0.45_sp) < 1.0e-6_sp, &
          'swirl_normalize(dp) locks fixed [vmin, vmax] scale and flips y-axis cleanly')
 
     ! Constant field maps safely without divide-by-zero (0.5 in signed anomaly mode).
@@ -75,7 +77,8 @@ contains
     call expect(status_is_ok(st), 'swirl_save_png(dp) writes OKLab PNG cleanly')
     if (status_is_ok(st)) then
       call verify_png_file(PNG_FILE, vw, vh, vframes, st)
-      call expect(status_is_ok(st) .and. vw == 48 .and. vh == 32 .and. vframes == 1, &
+      ! write_field_png adds 10-pixel CRT bezel padding per side: (24*2+20)x(16*2+20) = 68x52.
+      call expect(status_is_ok(st) .and. vw == 68 .and. vh == 52 .and. vframes == 1, &
            'swirl_save_png output passes pure-Fortran PNG CRC-32 verifier')
     end if
 
@@ -94,7 +97,8 @@ contains
       call swirl_movie_close(mov, st)
       call expect(status_is_ok(st), 'swirl_movie_close finalizes APNG stream')
       call verify_png_file(APNG_FILE, vw, vh, vframes, st)
-      call expect(status_is_ok(st) .and. vw == 24 .and. vh == 16 .and. vframes == 4, &
+      ! apng_begin adds 8-pixel CRT bezel padding per side: (24*1+16)x(16*1+16) = 40x32.
+      call expect(status_is_ok(st) .and. vw == 40 .and. vh == 32 .and. vframes == 4, &
            'swirl_movie APNG passes pure-Fortran 4-frame CRC-32 & fcTL verifier')
     end if
 

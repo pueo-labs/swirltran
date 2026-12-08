@@ -46,21 +46,21 @@ contains
     call expect(status_is_ok(st), 'rt_init succeeds for Chandrasekhar single-mode oracle')
     if (.not. status_is_ok(st)) return
 
-    call rt_init_single_mode(sim, mode_m=2, amp=0.004_dp, width=0.016_dp)
+    call rt_init_single_mode(sim, mode_m=2, amp=0.001_dp, width=0.015_dp)
     d1 = rt_diagnostics(sim)
     mass0 = d1%mass_mean
     max_div = 0.0_dp
 
-    ! Allow initial transient (0 -> t1 = 0.12 s) to project onto growing eigenmode,
-    ! then measure exponential rate over [t1 = 0.12 s, t2 = 0.30 s].
-    do step = 1, 40
+    ! Starting from rest (v(0)=0), linear vertical velocity grows as sinh(sigma*t).
+    ! Measure over [t1=0.27s, t2=0.45s] where sigma*t1 >= 1.5 and sinh(sigma*t) ~ exp(sigma*t)/2.
+    do step = 1, 90
       call rt_step(sim)
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
     end do
     d1 = rt_diagnostics(sim)
     t1 = sim%sim_time
 
-    do step = 41, 100
+    do step = 91, 150
       call rt_step(sim)
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
     end do
@@ -94,9 +94,13 @@ contains
     integer :: step
 
     call rt_init(a, 64, 48, 0.30_dp, 9.81_dp, 1.5e-4_dp, 0.004_dp, st)
-    call rt_init(b, 64, 48, 0.30_dp, 9.81_dp, 1.5e-4_dp, 0.004_dp, st)
-    call expect(status_is_ok(st), 'rt_init succeeds for multi-mode determinism test')
+    call expect(status_is_ok(st), 'rt_init(a) succeeds for multi-mode determinism test')
     if (.not. status_is_ok(st)) return
+    call rt_init(b, 64, 48, 0.30_dp, 9.81_dp, 1.5e-4_dp, 0.004_dp, st)
+    call expect(status_is_ok(st), 'rt_init(b) succeeds for multi-mode determinism test')
+    if (.not. status_is_ok(st)) then
+      call rt_destroy(a); return
+    end if
 
     call rt_init_multimode(a)
     call rt_init_multimode(b)

@@ -12,6 +12,7 @@
 !>   call swirl_live_close(view)
 module swirltran_live
   use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
@@ -95,6 +96,12 @@ contains
     view%out_unit = uout
     view%has_range = (present(vmin) .and. present(vmax))
     if (view%has_range) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: vmin/vmax must be finite'); return
+      end if
+      if (vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: vmax must exceed vmin'); return
+      end if
       view%vmin = vmin; view%vmax = vmax
     end if
     view%flip_y = .true.
@@ -103,9 +110,10 @@ contains
     call renderer_init(view%r, nx, ny, cmode, tid, st, &
          use_sync=sync_on, hysteresis=4, decay_lambda=0.0_sp, quant_step=3)
     if (.not. status_is_ok(st)) return
+    view%color_mode = view%r%mode
     allocate(view%scratch(nx, ny))
-    if (cmode /= MODE_PLAIN) then
-      call tty_enter_display(view%tty, uout, cmode, alt_on)
+    if (view%color_mode /= MODE_PLAIN) then
+      call tty_enter_display(view%tty, uout, view%color_mode, alt_on)
     end if
     view%active = .true.
   end subroutine swirl_live_open
@@ -125,9 +133,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'swirl_live_draw: array shape mismatch'); return
     end if
     if (view%has_range) then
-      call swirl_normalize(field, view%scratch, vmin=real(view%vmin, sp), &
-           vmax=real(view%vmax, sp), signed_mode=(view%theme_id == THEME_ANOMALY), &
-           flip_y=view%flip_y)
+      call swirl_normalize(field, view%scratch, &
+           vmin=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), view%vmin)), sp), &
+           vmax=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), view%vmax)), sp), &
+           signed_mode=(view%theme_id == THEME_ANOMALY), flip_y=view%flip_y)
     else
       call swirl_normalize(field, view%scratch, signed_mode=(view%theme_id == THEME_ANOMALY), &
            flip_y=view%flip_y)

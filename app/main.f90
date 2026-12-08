@@ -798,7 +798,7 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') &
-               '--preset requires thermal|karman|cyclone|kh|fujiwhara|gyre|shallow-water|tsunami'
+               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|shallow-water|tsunami'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -1381,7 +1381,9 @@ contains
     if (.not. status_is_ok(cst)) return
     idx = hurdat_find_storm(arch, 'PATRICIA')
     if (idx <= 0) then
-      call hurdat_destroy(arch); return
+      call hurdat_destroy(arch)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_rt_and_patricia_readme: PATRICIA not found')
+      return
     end if
     call hurdat_analyze_storm(arch%storms(idx), hs)
     lon_min = max(-179.5_dp, hs%lon_min - 4.0_dp)
@@ -2621,6 +2623,7 @@ contains
     call rt_init_multimode(sim)
     call particles_init(pc, 180, w, h, 77_i64, max_age=180)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -3841,6 +3844,9 @@ contains
             jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
             next_act = .true.; exit
           else if (key_code == iachar('0')) then
+            jump_act = min(ART_NUM_ACTS, 10)
+            next_act = .true.; exit
+          else if (key_code == iachar('-')) then
             jump_act = ART_NUM_ACTS
             next_act = .true.; exit
           else if (key_code == iachar('p')) then

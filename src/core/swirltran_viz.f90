@@ -93,13 +93,27 @@ contains
           end if
         end do
       end do
-      if (is_signed .and. has_any) then
-        hi = max(abs(lo), abs(hi))
-        lo = -hi
+      if (has_any) then
+        if (hi <= lo + 1.0e-30_dp) then
+          norm = real(neutral, sp)
+          return
+        end if
+        if (is_signed) then
+          hi = max(abs(lo), abs(hi))
+          lo = -hi
+        end if
       end if
     end if
 
-    if ((.not. has_any) .or. hi <= lo + 1.0e-30_dp) then
+    if (.not. has_any) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (hi <= lo + 1.0e-30_dp) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (.not. ieee_is_finite(hi - lo)) then
       norm = real(neutral, sp)
       return
     end if
@@ -109,8 +123,8 @@ contains
       jd = merge(ny - j + 1, j, do_flip)
       do i = 1, nx
         if (ieee_is_finite(field(i, j))) then
-          v = (real(field(i, j), dp) - lo) * inv_span
-          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, v)), sp)
+          v = max(lo, min(hi, real(field(i, j), dp)))
+          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
         else
           norm(i, jd) = real(neutral, sp)
         end if
@@ -153,13 +167,27 @@ contains
           end if
         end do
       end do
-      if (is_signed .and. has_any) then
-        hi = max(abs(lo), abs(hi))
-        lo = -hi
+      if (has_any) then
+        if (hi <= lo + 1.0e-30_dp) then
+          norm = real(neutral, sp)
+          return
+        end if
+        if (is_signed) then
+          hi = max(abs(lo), abs(hi))
+          lo = -hi
+        end if
       end if
     end if
 
-    if ((.not. has_any) .or. hi <= lo + 1.0e-30_dp) then
+    if (.not. has_any) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (hi <= lo + 1.0e-30_dp) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (.not. ieee_is_finite(hi - lo)) then
       norm = real(neutral, sp)
       return
     end if
@@ -169,8 +197,8 @@ contains
       jd = merge(ny - j + 1, j, do_flip)
       do i = 1, nx
         if (ieee_is_finite(field(i, j))) then
-          v = (field(i, j) - lo) * inv_span
-          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, v)), sp)
+          v = max(lo, min(hi, field(i, j)))
+          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
         else
           norm(i, jd) = real(neutral, sp)
         end if
@@ -277,13 +305,19 @@ contains
       if (.not. status_is_ok(st)) return
     end if
     sc = 2
-    if (present(scale)) sc = max(1, min(8, scale))
+    if (present(scale)) sc = max(1, min(4, scale))
     rate = 12
     if (present(fps)) rate = max(1, min(60, fps))
 
     mov%theme_id = tid
     mov%has_range = (present(vmin) .and. present(vmax))
     if (mov%has_range) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmin/vmax must be finite'); return
+      end if
+      if (vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmax must exceed vmin'); return
+      end if
       mov%vmin = vmin; mov%vmax = vmax
     end if
     mov%flip_y = .true.
@@ -308,9 +342,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'swirl_movie_frame: array shape mismatch'); return
     end if
     if (mov%has_range) then
-      call swirl_normalize_sp(field, mov%scratch, vmin=real(mov%vmin, sp), &
-           vmax=real(mov%vmax, sp), signed_mode=(mov%theme_id == THEME_ANOMALY), &
-           flip_y=mov%flip_y)
+      call swirl_normalize_sp(field, mov%scratch, &
+           vmin=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), mov%vmin)), sp), &
+           vmax=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), mov%vmax)), sp), &
+           signed_mode=(mov%theme_id == THEME_ANOMALY), flip_y=mov%flip_y)
     else
       call swirl_normalize_sp(field, mov%scratch, signed_mode=(mov%theme_id == THEME_ANOMALY), &
            flip_y=mov%flip_y)

@@ -815,23 +815,33 @@ contains
     integer, intent(in) :: upto_idx, nx, ny
     real(dp), intent(in) :: lon_min, lon_max, lat_min, lat_max
     real(sp), intent(inout) :: disp(nx, ny)
-    integer :: k, ix, iy, dx, dy, nmax, s, ns, ix0, iy0, ix1, iy1, px, py
-    real(dp) :: inv_dlon, inv_dlat, fx, fy, frac
+    integer :: k, ix, iy, dx, dy, nmax, s, ns, ix0, iy0, ix1, iy1, px, py, lim_n
+    real(dp) :: inv_dlon, inv_dlat, fx, fy, frac, f0x, f0y, f1x, f1y
     real(sp) :: glow
 
-    if (storm%npts < 1 .or. nx < 2 .or. ny < 2) return
-    if (lon_max <= lon_min .or. lat_max <= lat_min) return
+    if (storm%npts < 1 .or. upto_idx < 1 .or. nx < 2 .or. ny < 2) return
+    if (.not. allocated(storm%pts)) return
+    if (.not. (ieee_is_finite(lon_min) .and. ieee_is_finite(lon_max) .and. &
+               ieee_is_finite(lat_min) .and. ieee_is_finite(lat_max))) return
+    if (lon_max - lon_min <= 1.0e-12_dp .or. lat_max - lat_min <= 1.0e-12_dp) return
     inv_dlon = 1.0_dp / (lon_max - lon_min)
     inv_dlat = 1.0_dp / (lat_max - lat_min)
-    nmax = max(1, min(storm%npts, upto_idx))
+    nmax = min(storm%npts, upto_idx)
+    lim_n = 2 * (nx + ny)
 
     ! Draw subtle dotted radar track line between consecutive historical fixes.
     do k = 1, nmax - 1
-      ix0 = nint((storm%pts(k)%lon - lon_min) * inv_dlon * real(nx - 1, dp)) + 1
-      iy0 = ny - nint((storm%pts(k)%lat - lat_min) * inv_dlat * real(ny - 1, dp))
-      ix1 = nint((storm%pts(k + 1)%lon - lon_min) * inv_dlon * real(nx - 1, dp)) + 1
-      iy1 = ny - nint((storm%pts(k + 1)%lat - lat_min) * inv_dlat * real(ny - 1, dp))
-      ns = max(2, max(abs(ix1 - ix0), abs(iy1 - iy0)))
+      f0x = max(-10.0_dp, min(real(nx + 10, dp), &
+           (storm%pts(k)%lon - lon_min) * inv_dlon * real(nx - 1, dp) + 1.0_dp))
+      f0y = max(-10.0_dp, min(real(ny + 10, dp), &
+           real(ny, dp) - (storm%pts(k)%lat - lat_min) * inv_dlat * real(ny - 1, dp)))
+      f1x = max(-10.0_dp, min(real(nx + 10, dp), &
+           (storm%pts(k + 1)%lon - lon_min) * inv_dlon * real(nx - 1, dp) + 1.0_dp))
+      f1y = max(-10.0_dp, min(real(ny + 10, dp), &
+           real(ny, dp) - (storm%pts(k + 1)%lat - lat_min) * inv_dlat * real(ny - 1, dp)))
+      ix0 = nint(f0x); iy0 = nint(f0y)
+      ix1 = nint(f1x); iy1 = nint(f1y)
+      ns = max(2, min(lim_n, max(abs(ix1 - ix0), abs(iy1 - iy0))))
       glow = real(0.24_dp + 0.30_dp * real(k, dp) / real(max(1, nmax), dp), sp)
       do s = 0, ns
         frac = real(s, dp) / real(ns, dp)
@@ -847,6 +857,8 @@ contains
     do k = 1, nmax
       fx = (storm%pts(k)%lon - lon_min) * inv_dlon * real(nx - 1, dp)
       fy = (storm%pts(k)%lat - lat_min) * inv_dlat * real(ny - 1, dp)
+      if (fx < -2.0_dp .or. fx > real(nx + 2, dp) .or. &
+          fy < -2.0_dp .or. fy > real(ny + 2, dp)) cycle
       ix = nint(fx) + 1
       iy = ny - nint(fy)
       glow = real(0.45_dp + 0.45_dp * real(k, dp) / real(max(1, nmax), dp), sp)
