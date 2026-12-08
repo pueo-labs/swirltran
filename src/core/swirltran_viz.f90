@@ -1,0 +1,393 @@
+!> Wave 21 high-level embedding API for external Fortran 2018 projects.
+!>
+!> 100% standard Fortran 2018, terminal-free, zero external libraries, zero network.
+!> Drop swirltran into any fpm.toml to save publication-quality OKLab-colored PNGs
+!> or stream looping Animated PNGs directly from real32 or real64 2D arrays:
+!>
+!>   call swirl_save_png('temp.png', field_dp, st, theme='thermal')
+!>
+!>   call swirl_movie_open(mov, 'anim.png', nx, ny, st, theme='amber', fps=12)
+!>   do step = 1, 60
+!>     call swirl_movie_frame(mov, field_dp, st)
+!>   end do
+!>   call swirl_movie_close(mov, st)
+module swirltran_viz
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use swirltran_kinds, only: sp, dp
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
+       STAT_INVALID_ARG
+  use swirltran_palette, only: THEME_AMBER, THEME_ANOMALY, palette_theme_from_name
+  use swirltran_png, only: apng_writer_t, write_field_png, apng_begin, &
+       apng_add_field_frame, apng_finish
+  implicit none
+  private
+
+  public :: swirl_movie_t
+  public :: swirl_normalize, swirl_save_png
+  public :: swirl_movie_open, swirl_movie_frame, swirl_movie_close
+
+  type :: swirl_movie_t
+    type(apng_writer_t) :: writer
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: theme_id = THEME_AMBER
+    logical :: has_range = .false.
+    real(dp) :: vmin = 0.0_dp
+    real(dp) :: vmax = 1.0_dp
+    logical :: flip_y = .true.
+    logical :: active = .false.
+    real(sp), allocatable :: scratch(:, :)
+  end type swirl_movie_t
+
+  interface swirl_normalize
+    module procedure swirl_normalize_sp
+    module procedure swirl_normalize_dp
+  end interface swirl_normalize
+
+  interface swirl_save_png
+    module procedure swirl_save_png_sp
+    module procedure swirl_save_png_dp
+  end interface swirl_save_png
+
+  interface swirl_movie_frame
+    module procedure swirl_movie_frame_sp
+    module procedure swirl_movie_frame_dp
+  end interface swirl_movie_frame
+
+contains
+
+  !> Normalize any 2D real32 array to [0, 1] for OKLab rendering.
+  !> Non-finite entries map safely to 0.0 (or 0.5 when signed_mode=.true.).
+  !> Pass explicit vmin and vmax to lock a fixed physical color scale across frames.
+  pure subroutine swirl_normalize_sp(field, norm, vmin, vmax, signed_mode, flip_y)
+    real(sp), intent(in) :: field(:, :)
+    real(sp), intent(out) :: norm(:, :)
+    real(sp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: signed_mode, flip_y
+    integer :: nx, ny, i, j, jd
+    real(dp) :: lo, hi, inv_span, v, neutral
+    logical :: has_any, is_signed, do_flip
+
+    nx = size(field, 1); ny = size(field, 2)
+    is_signed = .false.
+    if (present(signed_mode)) is_signed = signed_mode
+    do_flip = .false.
+    if (present(flip_y)) do_flip = flip_y
+    neutral = merge(0.5_dp, 0.0_dp, is_signed)
+
+    if (present(vmin) .and. present(vmax)) then
+      lo = real(vmin, dp); hi = real(vmax, dp)
+      has_any = (ieee_is_finite(lo) .and. ieee_is_finite(hi))
+    else
+      lo = 0.0_dp; hi = 0.0_dp; has_any = .false.
+      do j = 1, ny
+        do i = 1, nx
+          if (ieee_is_finite(field(i, j))) then
+            v = real(field(i, j), dp)
+            if (.not. has_any) then
+              lo = v; hi = v; has_any = .true.
+            else
+              if (v < lo) lo = v
+              if (v > hi) hi = v
+            end if
+          end if
+        end do
+      end do
+      if (has_any) then
+        if (hi <= lo + 1.0e-30_dp) then
+          norm = real(neutral, sp)
+          return
+        end if
+        if (is_signed) then
+          hi = max(abs(lo), abs(hi))
+          lo = -hi
+        end if
+      end if
+    end if
+
+    if (.not. has_any) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (hi <= lo + 1.0e-30_dp) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (.not. ieee_is_finite(hi - lo)) then
+      norm = real(neutral, sp)
+      return
+    end if
+
+    inv_span = 1.0_dp / (hi - lo)
+    do j = 1, ny
+      jd = merge(ny - j + 1, j, do_flip)
+      do i = 1, nx
+        if (ieee_is_finite(field(i, j))) then
+          v = max(lo, min(hi, real(field(i, j), dp)))
+          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
+        else
+          norm(i, jd) = real(neutral, sp)
+        end if
+      end do
+    end do
+  end subroutine swirl_normalize_sp
+
+  !> Normalize any 2D real64 array to [0, 1] for OKLab rendering.
+  pure subroutine swirl_normalize_dp(field, norm, vmin, vmax, signed_mode, flip_y)
+    real(dp), intent(in) :: field(:, :)
+    real(sp), intent(out) :: norm(:, :)
+    real(dp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: signed_mode, flip_y
+    integer :: nx, ny, i, j, jd
+    real(dp) :: lo, hi, inv_span, v, neutral
+    logical :: has_any, is_signed, do_flip
+
+    nx = size(field, 1); ny = size(field, 2)
+    is_signed = .false.
+    if (present(signed_mode)) is_signed = signed_mode
+    do_flip = .false.
+    if (present(flip_y)) do_flip = flip_y
+    neutral = merge(0.5_dp, 0.0_dp, is_signed)
+
+    if (present(vmin) .and. present(vmax)) then
+      lo = vmin; hi = vmax
+      has_any = (ieee_is_finite(lo) .and. ieee_is_finite(hi))
+    else
+      lo = 0.0_dp; hi = 0.0_dp; has_any = .false.
+      do j = 1, ny
+        do i = 1, nx
+          if (ieee_is_finite(field(i, j))) then
+            v = field(i, j)
+            if (.not. has_any) then
+              lo = v; hi = v; has_any = .true.
+            else
+              if (v < lo) lo = v
+              if (v > hi) hi = v
+            end if
+          end if
+        end do
+      end do
+      if (has_any) then
+        if (hi <= lo + 1.0e-30_dp) then
+          norm = real(neutral, sp)
+          return
+        end if
+        if (is_signed) then
+          hi = max(abs(lo), abs(hi))
+          lo = -hi
+        end if
+      end if
+    end if
+
+    if (.not. has_any) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (hi <= lo + 1.0e-30_dp) then
+      norm = real(neutral, sp)
+      return
+    end if
+    if (.not. ieee_is_finite(hi - lo)) then
+      norm = real(neutral, sp)
+      return
+    end if
+
+    inv_span = 1.0_dp / (hi - lo)
+    do j = 1, ny
+      jd = merge(ny - j + 1, j, do_flip)
+      do i = 1, nx
+        if (ieee_is_finite(field(i, j))) then
+          v = max(lo, min(hi, field(i, j)))
+          norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
+        else
+          norm(i, jd) = real(neutral, sp)
+        end if
+      end do
+    end do
+  end subroutine swirl_normalize_dp
+
+  !> 1-line OKLab PNG export directly from a 2D real32 Fortran array.
+  subroutine swirl_save_png_sp(path, field, st, theme, scale, vmin, vmax, flip_y)
+    character(len=*), intent(in) :: path
+    real(sp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: theme
+    integer, intent(in), optional :: scale
+    real(sp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: flip_y
+    real(sp), allocatable :: norm(:, :)
+    integer :: nx, ny, tid, sc
+    logical :: do_flip
+
+    nx = size(field, 1); ny = size(field, 2)
+    if (nx < 1 .or. ny < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: empty 2D array'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    sc = 3
+    if (present(scale)) sc = max(1, min(8, scale))
+    do_flip = .true.
+    if (present(flip_y)) do_flip = flip_y
+
+    allocate(norm(nx, ny))
+    if (present(vmin) .and. present(vmax)) then
+      call swirl_normalize_sp(field, norm, vmin=vmin, vmax=vmax, &
+           signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
+    else
+      call swirl_normalize_sp(field, norm, signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
+    end if
+    call write_field_png(trim(path), norm, nx, ny, tid, sc, st)
+    deallocate(norm)
+  end subroutine swirl_save_png_sp
+
+  !> 1-line OKLab PNG export directly from a 2D real64 Fortran array.
+  subroutine swirl_save_png_dp(path, field, st, theme, scale, vmin, vmax, flip_y)
+    character(len=*), intent(in) :: path
+    real(dp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: theme
+    integer, intent(in), optional :: scale
+    real(dp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: flip_y
+    real(sp), allocatable :: norm(:, :)
+    integer :: nx, ny, tid, sc
+    logical :: do_flip
+
+    nx = size(field, 1); ny = size(field, 2)
+    if (nx < 1 .or. ny < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_png: empty 2D array'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    sc = 3
+    if (present(scale)) sc = max(1, min(8, scale))
+    do_flip = .true.
+    if (present(flip_y)) do_flip = flip_y
+
+    allocate(norm(nx, ny))
+    if (present(vmin) .and. present(vmax)) then
+      call swirl_normalize_dp(field, norm, vmin=vmin, vmax=vmax, &
+           signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
+    else
+      call swirl_normalize_dp(field, norm, signed_mode=(tid == THEME_ANOMALY), flip_y=do_flip)
+    end if
+    call write_field_png(trim(path), norm, nx, ny, tid, sc, st)
+    deallocate(norm)
+  end subroutine swirl_save_png_dp
+
+  !> Open a streaming zero-dependency Animated PNG (APNG) recorder for a Fortran time loop.
+  subroutine swirl_movie_open(mov, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y)
+    type(swirl_movie_t), intent(out) :: mov
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: theme
+    integer, intent(in), optional :: scale, fps
+    real(dp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: flip_y
+    integer :: tid, sc, rate
+
+    mov%active = .false.
+    mov%nx = nx; mov%ny = ny
+    if (nx < 1 .or. ny < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: invalid dimensions'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    sc = 2
+    if (present(scale)) sc = max(1, min(4, scale))
+    rate = 12
+    if (present(fps)) rate = max(1, min(60, fps))
+
+    mov%theme_id = tid
+    mov%has_range = (present(vmin) .and. present(vmax))
+    if (mov%has_range) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmin/vmax must be finite'); return
+      end if
+      if (vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmax must exceed vmin'); return
+      end if
+      mov%vmin = vmin; mov%vmax = vmax
+    end if
+    mov%flip_y = .true.
+    if (present(flip_y)) mov%flip_y = flip_y
+
+    call apng_begin(mov%writer, trim(path), nx, ny, sc, rate, st)
+    if (.not. status_is_ok(st)) return
+    allocate(mov%scratch(nx, ny))
+    mov%active = .true.
+  end subroutine swirl_movie_open
+
+  !> Append one 2D real32 frame to an open APNG movie.
+  subroutine swirl_movie_frame_sp(mov, field, st)
+    type(swirl_movie_t), intent(inout) :: mov
+    real(sp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+
+    if (.not. mov%active) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_frame: movie not open'); return
+    end if
+    if (size(field, 1) /= mov%nx .or. size(field, 2) /= mov%ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_frame: array shape mismatch'); return
+    end if
+    if (mov%has_range) then
+      call swirl_normalize_sp(field, mov%scratch, &
+           vmin=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), mov%vmin)), sp), &
+           vmax=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), mov%vmax)), sp), &
+           signed_mode=(mov%theme_id == THEME_ANOMALY), flip_y=mov%flip_y)
+    else
+      call swirl_normalize_sp(field, mov%scratch, signed_mode=(mov%theme_id == THEME_ANOMALY), &
+           flip_y=mov%flip_y)
+    end if
+    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st)
+  end subroutine swirl_movie_frame_sp
+
+  !> Append one 2D real64 frame to an open APNG movie.
+  subroutine swirl_movie_frame_dp(mov, field, st)
+    type(swirl_movie_t), intent(inout) :: mov
+    real(dp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+
+    if (.not. mov%active) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_frame: movie not open'); return
+    end if
+    if (size(field, 1) /= mov%nx .or. size(field, 2) /= mov%ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_frame: array shape mismatch'); return
+    end if
+    if (mov%has_range) then
+      call swirl_normalize_dp(field, mov%scratch, vmin=mov%vmin, vmax=mov%vmax, &
+           signed_mode=(mov%theme_id == THEME_ANOMALY), flip_y=mov%flip_y)
+    else
+      call swirl_normalize_dp(field, mov%scratch, signed_mode=(mov%theme_id == THEME_ANOMALY), &
+           flip_y=mov%flip_y)
+    end if
+    call apng_add_field_frame(mov%writer, mov%scratch, mov%theme_id, st)
+  end subroutine swirl_movie_frame_dp
+
+  !> Finalize and patch acTL frame count on an open APNG movie.
+  subroutine swirl_movie_close(mov, st)
+    type(swirl_movie_t), intent(inout) :: mov
+    type(status_t), intent(out) :: st
+
+    if (.not. mov%active) then
+      st = status_ok()
+      if (allocated(mov%scratch)) deallocate(mov%scratch)
+      return
+    end if
+    call apng_finish(mov%writer, st)
+    if (allocated(mov%scratch)) deallocate(mov%scratch)
+    mov%active = .false.
+  end subroutine swirl_movie_close
+
+end module swirltran_viz

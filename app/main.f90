@@ -42,6 +42,9 @@ program swirltran_main
   use swirltran_kh, only: kh_sim_t, kh_diag_t, kh_init, kh_destroy, &
        kh_init_shear, kh_step, kh_inject_pulse, kh_stir, kh_diagnostics, &
        kh_display_field, kh_checksum
+  use swirltran_rt, only: rt_sim_t, rt_diag_t, rt_init, rt_destroy, &
+       rt_init_multimode, rt_step, rt_inject_plume, rt_stir, rt_diagnostics, &
+       rt_display_field, rt_checksum
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -56,8 +59,8 @@ program swirltran_main
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
-       ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-       ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, &
+       ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
+       ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, &
        ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
        scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
        art_format_placard
@@ -74,8 +77,8 @@ program swirltran_main
        asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
        hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
-       hurdat_synthesize_frame, hurdat_export_scene_pack, hurdat_write_catalog, &
-       hurdat_write_report
+       hurdat_synthesize_frame, hurdat_overlay_track, hurdat_export_scene_pack, &
+       hurdat_write_catalog, hurdat_write_report
   use swirltran_buoy, only: buoy_stats_t, buoy_analyze_file, buoy_write_report
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
@@ -106,7 +109,7 @@ program swirltran_main
   integer :: bench_steps, bench_reps, act_seconds
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
-  real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, query_lat, query_lon
+  real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
   type(scenario_cfg_t) :: scfg
   integer :: theme_id, mode, env_cols, env_rows
   logical :: env_found
@@ -180,6 +183,7 @@ program swirltran_main
   re_val = 100.0_dp
   beta_val = 2.2_dp
   ri_val = 0.04_dp
+  atwood_val = 0.25_dp
   query_lat = 0.0_dp
   query_lon = 0.0_dp
 
@@ -205,7 +209,7 @@ program swirltran_main
     beta_set = .true.
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'gyre', 'shallow-water', 'swe', 'tsunami')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'shallow-water', 'swe', 'tsunami')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -379,6 +383,12 @@ program swirltran_main
       call run_kh_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            ri_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else if (trim(preset_name) == 'rt' .or. trim(preset_name) == 'rayleigh-taylor') then
+      call run_rt_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           atwood_val, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           trim(apng_path), particles_on)
       stop
     else if (trim(preset_name) == 'fujiwhara') then
       call run_fujiwhara_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -788,7 +798,7 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') &
-               '--preset requires thermal|karman|cyclone|kh|fujiwhara|gyre|shallow-water|tsunami'
+               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|shallow-water|tsunami'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -802,6 +812,18 @@ contains
         call parse_cli_dp(val, ri_val, ok_num)
         if (.not. ok_num .or. ri_val < 0.0_dp .or. ri_val > 10.0_dp) then
           write(error_unit, '(a)') '--ri must be finite and in [0, 10]'
+          parsed_ok = .false.; return
+        end if
+      case ('--atwood')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--atwood requires an Atwood number in (0, 1]'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, atwood_val, ok_num)
+        if (.not. ok_num .or. atwood_val <= 0.0_dp .or. atwood_val > 1.0_dp) then
+          write(error_unit, '(a)') '--atwood must be finite and in (0, 1]'
           parsed_ok = .false.; return
         end if
       case ('--re')
@@ -986,13 +1008,14 @@ contains
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
     write(output_unit, '(a)') &
-         '  --art                   10-act CRT gallery (0-9:act n:next o:drifters m:view t:theme v:pulse s:snap q:quit)'
+         '  --art                   11-act CRT gallery (0-9:act n:next o:drifters m:view t:theme v:pulse s:snap q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
     write(output_unit, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifter overlay (live toggle: o)'
-    write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
+    write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|ultra|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
-    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|gyre|shallow-water|tsunami  Physics preset'
+    write(output_unit, '(a)') &
+         '  --preset thermal|karman|cyclone|kh|rt|fujiwhara|gyre|shallow-water|tsunami  Physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
@@ -1009,7 +1032,7 @@ contains
     write(output_unit, '(a)') '  --replay-input FILE     Deterministically replay recorded input events'
     write(output_unit, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers for thermal/lbm'
     write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone/gyre)'
-    write(output_unit, '(a)') '  --ri R                  Richardson number for Kelvin-Helmholtz (--preset kh, default 0.04)'
+    write(output_unit, '(a)') '  --ri R / --atwood A     Richardson (--preset kh) & Atwood (--preset rt, default 0.25)'
     write(output_unit, '(a)') '  --solver mac|lbm|both   Benchmark solver backend (default mac)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
     write(output_unit, '(a)') '  --bench-sweep           Run multi-grid benchmark sweep (160x96 up to 512x512)'
@@ -1049,13 +1072,14 @@ contains
     write(output_unit, '(a)') 'swirltran 0.9.0 catalog (100% standard Fortran 2018)'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
-    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | gyre | shallow-water | tsunami'
     write(output_unit, '(a)') &
-         '  Museum (--art):    10-act CRT gallery (0-9 act, n next, o drifters, m view, t theme, v pulse, s snap, q quit)'
+         '  Presets (--preset): thermal | karman | cyclone | kh | rt | fujiwhara | gyre | shallow-water | tsunami'
+    write(output_unit, '(a)') &
+         '  Museum (--art):    11-act CRT gallery (0-9 act, n next, o drifters, m view, t theme, v pulse, s snap, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
-    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
+    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
     write(output_unit, '(a)') &
-         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,gyre,shallow_water}.nml'
+         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,shallow_water}.nml'
     write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
     write(output_unit, '(a)') &
          '  NOAA Archives:     scenarios/hurdat2_legends.txt (--hurdat2) | scenarios/ndbc_46041_sample.txt (--buoy)'
@@ -1067,7 +1091,7 @@ contains
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 20: NOAA HURDAT2/NDBC data lab, Mars MOLA terrain, 10-act CRT gallery)'
+         'swirltran 0.9.0 (Wave 21: Rayleigh-Taylor plumes, 3-line Fortran embedding API, NOAA HURDAT2/NDBC)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1260,11 +1284,134 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 21 Rayleigh-Taylor mushroom plumes (PNG & APNG) + Hurricane Patricia track APNG.
+    call capture_rt_and_patricia_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,gyre,swe,palettes}.png + APNGs'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,rt,fujiwhara,gyre,swe,palettes}.png + APNGs'
   end subroutine run_capture_readme
+
+  subroutine capture_rt_and_patricia_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(smoke_sim_t) :: ssim
+    type(rt_sim_t) :: rsim
+    type(hurdat_archive_t) :: arch
+    type(hurdat_stats_t) :: hs
+    type(apng_writer_t) :: aw
+    type(status_t) :: fst
+    real(sp), allocatable :: rdisp(:, :), wkt(:, :), mslp(:, :)
+    real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s
+    integer :: step, f, j, idx
+
+    ! 0. 18-frame 128x80 looping P3 Amber CRT smoke plume APNG for the README hero gallery.
+    call smoke_init(ssim, 128, 80, 1.0_sp / 80.0_sp, 0.025_sp, BC_WALL, &
+         ADV_MACCORMACK, PRES_EXACT_DCT, cst, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call smoke_init_plume(ssim, 42_i64)
+    call apng_begin(aw, 'docs/media/swirltran-smoke-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call smoke_destroy(ssim); return
+    end if
+    allocate(rdisp(128, 80))
+    do step = 1, 80
+      call smoke_step(ssim)
+    end do
+    do f = 1, 18
+      do step = 1, 4
+        call smoke_step(ssim)
+      end do
+      rdisp = tonemap_optical(ssim%grid%dye, 2.4_sp)
+      call apng_add_field_frame(aw, rdisp, THEME_AMBER, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(rdisp)
+    call smoke_destroy(ssim)
+    if (.not. status_is_ok(cst)) return
+
+    ! 1. Crisp 160x96 Rayleigh-Taylor mushroom plumes + secondary KH crown curls (Amber phosphor).
+    call rt_init(rsim, 160, 96, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, cst)
+    if (.not. status_is_ok(cst)) return
+    call rt_init_multimode(rsim)
+    do step = 1, 185
+      call rt_step(rsim)
+    end do
+    allocate(rdisp(160, 96))
+    call rt_display_field(rsim, rdisp, signed_mode=.false.)
+    call write_field_png('docs/media/swirltran-rt.png', rdisp, 160, 96, THEME_AMBER, 3, cst)
+    deallocate(rdisp)
+    call rt_destroy(rsim)
+    if (.not. status_is_ok(cst)) return
+
+    ! 2. 18-frame 128x80 looping APNG of Rayleigh-Taylor mushroom plume roll-up (P31 phosphor).
+    call rt_init(rsim, 128, 80, 0.30_dp, 9.81_dp, 1.5e-4_dp, 0.004_dp, cst)
+    if (.not. status_is_ok(cst)) return
+    call rt_init_multimode(rsim)
+    call apng_begin(aw, 'docs/media/swirltran-rt-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call rt_destroy(rsim); return
+    end if
+    allocate(rdisp(128, 80))
+    do step = 1, 110
+      call rt_step(rsim)
+    end do
+    do f = 1, 18
+      do step = 1, 6
+        call rt_step(rsim)
+      end do
+      call rt_display_field(rsim, rdisp, signed_mode=.false.)
+      call apng_add_field_frame(aw, rdisp, THEME_P31, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(rdisp)
+    call rt_destroy(rsim)
+    if (.not. status_is_ok(cst)) return
+
+    ! 3. 19-frame 160x96 looping APNG of real NOAA HURDAT2 Hurricane Patricia (EP202015, 185 kt/872 hPa).
+    call hurdat_read_file('scenarios/hurdat2_legends.txt', arch, cst)
+    if (.not. status_is_ok(cst)) return
+    idx = hurdat_find_storm(arch, 'PATRICIA')
+    if (idx <= 0) then
+      call hurdat_destroy(arch)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_rt_and_patricia_readme: PATRICIA not found')
+      return
+    end if
+    call hurdat_analyze_storm(arch%storms(idx), hs)
+    lon_min = max(-179.5_dp, hs%lon_min - 4.0_dp)
+    lon_max = min( 179.5_dp, hs%lon_max + 4.0_dp)
+    lat_min = max( -89.0_dp, hs%lat_min - 3.0_dp)
+    lat_max = min(  89.0_dp, hs%lat_max + 3.0_dp)
+    vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
+    allocate(wkt(160, 96), mslp(160, 96), rdisp(160, 96))
+    call apng_begin(aw, 'docs/media/swirltran-patricia-anim.png', 160, 96, 1, 5, cst)
+    if (.not. status_is_ok(cst)) then
+      deallocate(wkt, mslp, rdisp); call hurdat_destroy(arch); return
+    end if
+    do f = min(7, arch%storms(idx)%npts), arch%storms(idx)%npts
+      call hurdat_synthesize_frame(arch%storms(idx), f, 160, 96, &
+           lon_min, lon_max, lat_min, lat_max, wkt, mslp)
+      do j = 1, 96
+        rdisp(:, 96 - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))**0.70_sp
+      end do
+      call hurdat_overlay_track(arch%storms(idx), f, 160, 96, &
+           lon_min, lon_max, lat_min, lat_max, rdisp)
+      call apng_add_field_frame(aw, rdisp, THEME_THERMAL, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(wkt, mslp, rdisp)
+    call hurdat_destroy(arch)
+  end subroutine capture_rt_and_patricia_readme
 
   subroutine capture_gyre_readme(cst)
     type(status_t), intent(out) :: cst
@@ -2433,6 +2580,174 @@ contains
     call kh_destroy(sim)
   end subroutine run_kh_preset
 
+  !> Run Wave 21 2D Boussinesq Rayleigh-Taylor instability preset (--preset rt).
+  subroutine run_rt_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, at_in, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, live_keys, hyst, decay, cap_path, apng_out, part_init)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: at_in
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, part_init
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out
+
+    type(rt_sim_t) :: sim
+    type(rt_diag_t) :: dg
+    type(particle_cloud_t) :: pc
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, max_div, dt_rt
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    max_div = 0.0_dp
+    do_apng = (len_trim(apng_out) > 0)
+    ast = status_ok()
+    dt_rt = min(0.004_dp, 0.35_dp / real(max(32, h), dp))
+    call rt_init(sim, w, h, at_in, 9.81_dp, 1.4e-4_dp, dt_rt, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call rt_init_multimode(sim)
+    call particles_init(pc, 180, w, h, 77_i64, max_age=180)
+    allocate(disp(w, h))
+    disp = 0.0_sp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+      if (quit_now) exit
+      if (m_hit) call rt_stir(sim, m_gx, m_gy, 0.0_sp, merge(1.4_sp, -1.4_sp, iand(m_btn, 3) == 2))
+      if (pulse_req) call rt_inject_plume(sim)
+      if (do_step) then
+        call rt_step(sim)
+        if (part_init) call particles_step_mac(pc, sim%grid%u, sim%grid%v, w, h, &
+             sim%grid%h, sim%dt, periodic=.false.)
+        steps_done = steps_done + 1
+      end if
+      if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+      call rt_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      if (part_init) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast)
+        if (.not. status_is_ok(ast)) exit
+      end if
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            dg = rt_diagnostics(sim)
+            write(hud, '(a,f4.2,a,f5.3,a,es8.1,a,i0)') &
+                 ' rayleigh-taylor At=', at_in, ' W=', dg%mix_width, &
+                 ' div=', sim%last_div_sf, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, fst)
+        call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast)) then
+        call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+      if (.not. status_is_ok(fst)) then
+        call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(fst%message); error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    if (is_headless .or. print_stats) then
+      dg = rt_diagnostics(sim)
+      srec%scenario = 'preset_rt'
+      srec%advection = 'maccormack'
+      srec%pressure = 'exact_dct'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = max_div
+      srec%ke = dg%ke
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = rt_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= 1.0e-5_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call particles_destroy(pc)
+    call rt_destroy(sim)
+  end subroutine run_rt_preset
+
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
@@ -2974,7 +3289,7 @@ contains
     type(status_t) :: hst, fst
     real(sp), allocatable :: wkt(:, :), mslp(:, :), disp(:, :)
     real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s, lat0, lon0
-    integer :: idx, f, nt
+    integer :: idx, f, j, nt
 
     call hurdat_read_file(trim(path), arch, hst)
     if (.not. status_is_ok(hst)) then
@@ -3015,7 +3330,9 @@ contains
            max(-179.5_dp, lon0 - 4.5_dp), min(179.5_dp, lon0 + 4.5_dp), &
            max(-89.0_dp, lat0 - 3.0_dp), min(89.0_dp, lat0 + 3.0_dp), wkt, mslp)
       vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
-      disp = max(0.0_sp, min(1.0_sp, wkt / real(vmax_s, sp)))
+      do j = 1, h
+        disp(:, h - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
+      end do
       call write_field_png(trim(cap_path), disp, w, h, tid, 3, hst)
       deallocate(wkt, mslp, disp)
       if (.not. status_is_ok(hst)) then
@@ -3041,7 +3358,11 @@ contains
       do f = 1, nt
         call hurdat_synthesize_frame(arch%storms(idx), f, w, h, &
              lon_min, lon_max, lat_min, lat_max, wkt, mslp)
-        disp = max(0.0_sp, min(1.0_sp, wkt / real(vmax_s, sp)))
+        do j = 1, h
+          disp(:, h - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
+        end do
+        call hurdat_overlay_track(arch%storms(idx), f, w, h, &
+             lon_min, lon_max, lat_min, lat_max, disp)
         call apng_add_field_frame(aw, disp, tid, hst)
         if (.not. status_is_ok(hst)) exit
       end do
@@ -3261,6 +3582,7 @@ contains
 
     type(smoke_sim_t) :: s_smoke
     type(kh_sim_t) :: s_kh
+    type(rt_sim_t) :: s_rt
     type(convect_sim_t) :: s_therm
     type(moist_sim_t) :: s_cloud
     type(karman_sim_t) :: s_karm
@@ -3400,6 +3722,13 @@ contains
           s_cloud%diurnal_period_s = 1200.0_dp
           do ws = 1, w_steps; call moist_step(s_cloud); end do
         end if
+      case (ART_ACT_RT)
+        call rt_init(s_rt, w, h, 0.30_dp, 9.81_dp, 1.4e-4_dp, &
+             min(0.004_dp, 0.35_dp / real(max(32, h), dp)), rst)
+        if (status_is_ok(rst)) then
+          call rt_init_multimode(s_rt)
+          do ws = 1, w_steps; call rt_step(s_rt); end do
+        end if
       case (ART_ACT_FUJIWHARA)
         call vort_init(s_vort, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, &
              0.015_dp, rst)
@@ -3488,6 +3817,8 @@ contains
                   call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
                 case (ART_ACT_KH)
                   call kh_stir(s_kh, gx, gy, vx, vy)
+                case (ART_ACT_RT)
+                  call rt_stir(s_rt, gx, gy, vx, vy)
                 case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
                   call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                 case (ART_ACT_GYRE)
@@ -3513,6 +3844,9 @@ contains
             jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
             next_act = .true.; exit
           else if (key_code == iachar('0')) then
+            jump_act = min(ART_NUM_ACTS, 10)
+            next_act = .true.; exit
+          else if (key_code == iachar('-')) then
             jump_act = ART_NUM_ACTS
             next_act = .true.; exit
           else if (key_code == iachar('p')) then
@@ -3533,6 +3867,8 @@ contains
               call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
             case (ART_ACT_KH)
               call kh_inject_pulse(s_kh)
+            case (ART_ACT_RT)
+              call rt_inject_plume(s_rt)
             case (ART_ACT_THERMAL)
               s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
             case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
@@ -3574,6 +3910,14 @@ contains
         case (ART_ACT_CLOUDS)
           if (.not. paused) call moist_step(s_cloud)
           call moist_display_field(s_cloud, disp)
+        case (ART_ACT_RT)
+          if (.not. paused) then
+            call rt_step(s_rt)
+            if (act_part) call particles_step_mac(pc, s_rt%grid%u, s_rt%grid%v, &
+                 w, h, s_rt%grid%h, s_rt%dt, periodic=.false.)
+          end if
+          call rt_display_field(s_rt, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
         case (ART_ACT_FUJIWHARA)
           if (.not. paused) then
             call vort_step(s_vort)
@@ -3651,6 +3995,7 @@ contains
       case (ART_ACT_KH);                 call kh_destroy(s_kh)
       case (ART_ACT_THERMAL);            call convect_destroy(s_therm)
       case (ART_ACT_CLOUDS);             call moist_destroy(s_cloud)
+      case (ART_ACT_RT);                 call rt_destroy(s_rt)
       case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
       case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
       case (ART_ACT_GYRE);               call gyre_destroy(s_gyre)

@@ -9,7 +9,7 @@ That makes `swirltran` directly useful as a drop-in extension for **other Fortra
 ### A. Live In-Situ SSH Monitoring of Your Own Fortran Solver
 When you are SSH'd into an HPC cluster (Perlmutter, Derecho, Frontier, or a university lab server) running a 2D slice of a climate, ocean, CFD, plasma, or seismic code, you often wait hours before opening a plotting tool just to discover a boundary instability or CFL blow-up.
 
-With `swirltran` added as an `fpm` dependency, **15 lines of standard Fortran** turn any 2D `real(sp)` array into a flicker-free, diff-compressed (`~5x` bandwidth reduction), perceptually uniform OKLab 24-bit half-block live monitor right inside your SSH session (and automatic zero-ESC plain-text logging when `NO_COLOR=1` or redirected to a Slurm log file):
+With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (`swirltran_live` and `swirltran_viz`) turn any `real32` or `real64` 2D array into a flicker-free, diff-compressed (`~5x` bandwidth reduction), perceptually uniform OKLab 24-bit half-block live monitor right inside your SSH session (and automatic zero-ESC plain-text logging when `NO_COLOR=1` or redirected to a Slurm log file). See the runnable CI-tested example in [example/embed_heat_demo.f90](../example/embed_heat_demo.f90) (`fpm run --profile release --example embed_heat_demo`):
 
 ```toml
 # In your project's fpm.toml
@@ -19,36 +19,40 @@ swirltran = { git = "https://github.com/pueo-labs/swirltran" }
 
 ```fortran
 program monitor_my_solver
-  use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp
+  use, intrinsic :: iso_fortran_env, only: real64
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_palette, only: THEME_THERMAL
-  use swirltran_ansi, only: detect_color_mode
-  use swirltran_render, only: renderer_t, renderer_init, renderer_build_frame, &
-       renderer_write_frame, renderer_destroy
+  use swirltran_viz, only: swirl_movie_t, swirl_save_png, &
+       swirl_movie_open, swirl_movie_frame, swirl_movie_close
+  use swirltran_live, only: swirl_live_t, swirl_live_open, swirl_live_draw, &
+       swirl_live_close
   implicit none
 
   integer, parameter :: NX = 160, NY = 96
-  real(sp) :: field(NX, NY)
-  type(renderer_t) :: r
+  real(real64) :: temp(NX, NY)
+  type(swirl_live_t) :: view
+  type(swirl_movie_t) :: mov
   type(status_t) :: st
-  integer :: mode, step
+  integer :: step
 
-  mode = detect_color_mode()
-  call renderer_init(r, NX, NY, mode, THEME_THERMAL, st, use_sync=.true., hysteresis=4)
+  call swirl_live_open(view, NX, NY, st, theme='thermal', vmin=-1.0_real64, vmax=1.0_real64)
+  call swirl_movie_open(mov, 'evolution.png', NX, NY, st, theme='thermal', fps=12, &
+       vmin=-1.0_real64, vmax=1.0_real64)
   if (.not. status_is_ok(st)) error stop 1
 
   do step = 1, 200
-    ! ... advance your own Fortran PDE solver and normalize a 2D slice into field in [0, 1] ...
-    call renderer_build_frame(r, field, ' my_solver step ', st)
-    if (status_is_ok(st)) call renderer_write_frame(r, output_unit, st)
+    ! ... advance your own Fortran PDE solver into temp(NX, NY) ...
+    call swirl_live_draw(view, temp, st, hud='my_solver live')
+    call swirl_movie_frame(mov, temp, st)
   end do
-  call renderer_destroy(r)
+
+  call swirl_live_close(view)
+  call swirl_movie_close(mov, st)
+  call swirl_save_png('final_frame.png', temp, st, theme='thermal', scale=3)
 end program monitor_my_solver
 ```
 
 ### B. Direct-From-Fortran Publication PNG & Animated PNG Export (Zero `libpng` / Zero Python)
-Instead of writing raw binary dumps and maintaining separate Python post-processing scripts just to inspect an experiment, any Fortran code can import `swirltran_png` to emit RFC-compliant, perceptually uniform **24-bit OKLab PNG snapshots** and **looping Animated PNG (APNG) movies** directly from the solver loop, plus verify its own output CRCs:
+Instead of writing raw binary dumps and maintaining separate Python post-processing scripts just to inspect an experiment, any Fortran code can call `swirl_save_png` / `swirl_movie_*` (or low-level `swirltran_png`) to emit RFC-compliant, perceptually uniform **24-bit OKLab PNG snapshots** and **looping Animated PNG (APNG) movies** directly from the solver loop, plus verify its own output CRCs with `verify_png_file`:
 
 ```fortran
 use swirltran_png, only: write_field_png, apng_writer_t, apng_begin, &

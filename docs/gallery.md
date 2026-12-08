@@ -1,17 +1,25 @@
 # Visual Gallery and Phosphor Themes
 
 Every image and animation below is computed directly by `swirltran`'s pure Fortran 2018
-solvers, colored through its perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`), and
-written directly by its zero-dependency Fortran PNG/APNG encoder
-(`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
+solvers and public-data engines, colored through its perceptual OKLab phosphor pipeline
+(`max_jnd = 0.0049`), and written directly by its zero-dependency Fortran PNG/APNG
+encoder (`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
 
-## Live Motion in 100% Pure Fortran (Animated PNG)
+## Live Motion in 100% Pure Fortran (24-bit Animated PNG)
 
-| Kelvin-Helmholtz billow roll-up (`--preset kh --theme thermal`, 18-frame APNG) | Gulf Stream double-gyre + drifters (`--preset gyre --particles --theme thermal`, 18-frame APNG) |
+| P3 Amber phosphor smoke (`--demo smoke --theme amber`) | Kelvin-Helmholtz billows (`--preset kh --theme thermal`) |
 |---|---|
-| ![swirltran Kelvin-Helmholtz animated billow roll-up](media/swirltran-kh-anim.png) | ![swirltran Gulf Stream double-gyre animated jet and drifters](media/swirltran-gyre-anim.png) |
+| ![swirltran P3 amber phosphor smoke animation](media/swirltran-smoke-anim.png) | ![swirltran Kelvin-Helmholtz animated billow roll-up](media/swirltran-kh-anim.png) |
 
-*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `src/core/swirltran_kh.f90` (`Ri = 0.04 < 1/4`, Miles-Howard instability) and `src/core/swirltran_gyre.f90` + `src/core/swirltran_particles.f90` (Stommel 1948 / Munk 1950 barotropic ocean gyre + RK2 Lagrangian drifters).*
+| Rayleigh-Taylor mushroom plumes (`--preset rt --theme p31`) | Gulf Stream double-gyre + drifters (`--preset gyre --particles`) |
+|---|---|
+| ![swirltran Rayleigh-Taylor animated mushroom plumes](media/swirltran-rt-anim.png) | ![swirltran Gulf Stream double-gyre animated jet and drifters](media/swirltran-gyre-anim.png) |
+
+| Real NOAA HURDAT2 Hurricane Patricia (`EP202015`, `185 kt / 872 hPa / +105 kt` RI) |
+|---|
+| ![swirltran NOAA HURDAT2 Hurricane Patricia animated Holland 1980 track](media/swirltran-patricia-anim.png) |
+
+*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `swirltran_smoke`, `swirltran_kh`, `swirltran_rt`, `swirltran_gyre` + `swirltran_particles`, and verbatim NOAA NHC HURDAT2 best-track data via `swirltran_hurdat` (Holland 1980 gradient-wind vortex + radar track trail).*
 
 ## Solver and Preset Captures
 
@@ -27,13 +35,17 @@ written directly by its zero-dependency Fortran PNG/APNG encoder
 |---|---|
 | ![swirltran von Karman vortex street](media/swirltran-karman.png) | ![swirltran beta-plane cyclone vorticity](media/swirltran-cyclone.png) |
 
-| Kelvin-Helmholtz breaking billows (`--preset kh --theme thermal`) | Fujiwhara twin-cyclone merger (`--preset fujiwhara --theme p31`) |
+| Kelvin-Helmholtz breaking billows (`--preset kh --theme thermal`) | Rayleigh-Taylor mushroom plumes (`--preset rt --theme amber`) |
 |---|---|
-| ![swirltran Kelvin-Helmholtz cat's-eye billows](media/swirltran-kh.png) | ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) |
+| ![swirltran Kelvin-Helmholtz cat's-eye billows](media/swirltran-kh.png) | ![swirltran Rayleigh-Taylor mushroom plumes](media/swirltran-rt.png) |
 
-| Rotating shallow-water interference (`--preset shallow-water --theme ice`) | Gulf Stream ocean double-gyre + drifters (`--preset gyre --particles --theme thermal`) |
+| Fujiwhara twin-cyclone merger (`--preset fujiwhara --theme p31`) | Rotating shallow-water interference (`--preset shallow-water --theme ice`) |
 |---|---|
-| ![swirltran rotating shallow-water waves](media/swirltran-swe.png) | ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) |
+| ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) | ![swirltran rotating shallow-water waves](media/swirltran-swe.png) |
+
+| Gulf Stream ocean double-gyre + drifters (`--preset gyre --particles --theme thermal`) |
+|---|
+| ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 
@@ -49,5 +61,5 @@ Top to bottom:
 7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`)
 
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
-terminal with `fpm run -- --palette-test`, or launch the endless 10-act CRT museum
-exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.
+terminal with `fpm run -- --palette-test`, or launch the endless 11-act CRT/OLED
+museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

@@ -31,6 +31,7 @@ module swirltran_hurdat
   public :: hurdat_read_file, hurdat_destroy, hurdat_find_storm
   public :: hurdat_analyze_storm, hurdat_saffir_simpson, haversine_km
   public :: holland_b_param, holland_profile, hurdat_synthesize_frame
+  public :: hurdat_overlay_track
   public :: hurdat_export_scene_pack, hurdat_write_catalog, hurdat_write_report
 
   integer, parameter :: HURDAT_MAX_STORMS = 4096
@@ -805,6 +806,78 @@ contains
       end do
     end do
   end subroutine hurdat_synthesize_frame
+
+  !> Overlay a subtle phosphor radar breadcrumb trail for historical track fixes 1..upto_idx
+  !> onto a display buffer disp(nx, ny) oriented top-down (j=1 north, j=ny south).
+  pure subroutine hurdat_overlay_track(storm, upto_idx, nx, ny, lon_min, lon_max, &
+       lat_min, lat_max, disp)
+    type(hurdat_storm_t), intent(in) :: storm
+    integer, intent(in) :: upto_idx, nx, ny
+    real(dp), intent(in) :: lon_min, lon_max, lat_min, lat_max
+    real(sp), intent(inout) :: disp(nx, ny)
+    integer :: k, ix, iy, dx, dy, nmax, s, ns, ix0, iy0, ix1, iy1, px, py, lim_n
+    real(dp) :: inv_dlon, inv_dlat, fx, fy, frac, f0x, f0y, f1x, f1y
+    real(sp) :: glow
+
+    if (storm%npts < 1 .or. upto_idx < 1 .or. nx < 2 .or. ny < 2) return
+    if (.not. allocated(storm%pts)) return
+    if (.not. (ieee_is_finite(lon_min) .and. ieee_is_finite(lon_max) .and. &
+               ieee_is_finite(lat_min) .and. ieee_is_finite(lat_max))) return
+    if (lon_max - lon_min <= 1.0e-12_dp .or. lat_max - lat_min <= 1.0e-12_dp) return
+    inv_dlon = 1.0_dp / (lon_max - lon_min)
+    inv_dlat = 1.0_dp / (lat_max - lat_min)
+    nmax = min(storm%npts, upto_idx)
+    lim_n = 2 * (nx + ny)
+
+    ! Draw subtle dotted radar track line between consecutive historical fixes.
+    do k = 1, nmax - 1
+      f0x = max(-10.0_dp, min(real(nx + 10, dp), &
+           (storm%pts(k)%lon - lon_min) * inv_dlon * real(nx - 1, dp) + 1.0_dp))
+      f0y = max(-10.0_dp, min(real(ny + 10, dp), &
+           real(ny, dp) - (storm%pts(k)%lat - lat_min) * inv_dlat * real(ny - 1, dp)))
+      f1x = max(-10.0_dp, min(real(nx + 10, dp), &
+           (storm%pts(k + 1)%lon - lon_min) * inv_dlon * real(nx - 1, dp) + 1.0_dp))
+      f1y = max(-10.0_dp, min(real(ny + 10, dp), &
+           real(ny, dp) - (storm%pts(k + 1)%lat - lat_min) * inv_dlat * real(ny - 1, dp)))
+      ix0 = nint(f0x); iy0 = nint(f0y)
+      ix1 = nint(f1x); iy1 = nint(f1y)
+      ns = max(2, min(lim_n, max(abs(ix1 - ix0), abs(iy1 - iy0))))
+      glow = real(0.24_dp + 0.30_dp * real(k, dp) / real(max(1, nmax), dp), sp)
+      do s = 0, ns
+        frac = real(s, dp) / real(ns, dp)
+        px = nint(real(ix0, dp) + frac * real(ix1 - ix0, dp))
+        py = nint(real(iy0, dp) + frac * real(iy1 - iy0, dp))
+        if (px >= 1 .and. px <= nx .and. py >= 1 .and. py <= ny) then
+          disp(px, py) = max(disp(px, py), glow)
+        end if
+      end do
+    end do
+
+    ! Mark each 6-hourly historical fix with a crisp pinpoint bead.
+    do k = 1, nmax
+      fx = (storm%pts(k)%lon - lon_min) * inv_dlon * real(nx - 1, dp)
+      fy = (storm%pts(k)%lat - lat_min) * inv_dlat * real(ny - 1, dp)
+      if (fx < -2.0_dp .or. fx > real(nx + 2, dp) .or. &
+          fy < -2.0_dp .or. fy > real(ny + 2, dp)) cycle
+      ix = nint(fx) + 1
+      iy = ny - nint(fy)
+      glow = real(0.45_dp + 0.45_dp * real(k, dp) / real(max(1, nmax), dp), sp)
+      do dy = -1, 1
+        do dx = -1, 1
+          if (abs(dx) + abs(dy) <= 1) then
+            px = ix + dx; py = iy + dy
+            if (px >= 1 .and. px <= nx .and. py >= 1 .and. py <= ny) then
+              if (dx == 0 .and. dy == 0) then
+                disp(px, py) = max(disp(px, py), min(0.95_sp, glow))
+              else
+                disp(px, py) = max(disp(px, py), 0.55_sp * glow)
+              end if
+            end if
+          end if
+        end do
+      end do
+    end do
+  end subroutine hurdat_overlay_track
 
   !> Compile a selected HURDAT2 storm into a versioned SWRLPK01 scene pack +
   !> provenance.nml sidecar (fields: wind_kt [kt] and mslp_hpa [hPa]).
