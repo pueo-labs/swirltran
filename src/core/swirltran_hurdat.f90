@@ -761,9 +761,14 @@ contains
     else
       pmin = max(870.0_dp, P_AMBIENT_HPA - dp_kraft)
     end if
-    ! Keep ambient environmental pressure above pmin even when embedded in a high-pressure ridge
-    ! (e.g. Hurricane Andrew 1992-08-20 with 40-45 kt winds at 1014-1015 hPa).
-    p_env = max(P_AMBIENT_HPA, pmin + dp_kraft)
+    ! Keep ambient environmental pressure above pmin when embedded in a high-pressure ridge
+    ! (e.g. Hurricane Andrew 1992-08-20 with 40-45 kt winds at 1014-1015 hPa), while preserving
+    ! standard 1013.25 hPa ambient sea-level pressure for ordinary low-pressure cyclones.
+    if (pmin >= P_AMBIENT_HPA - 2.0_dp) then
+      p_env = pmin + dp_kraft
+    else
+      p_env = P_AMBIENT_HPA
+    end if
     rmw_km = estimate_rmw_km(storm%pts(idx))
     b_val = holland_b_param(vmax, pmin, p_env_in=p_env)
 
@@ -958,7 +963,11 @@ contains
     else
       pmin_p = max(870.0_dp, P_AMBIENT_HPA - dp_k)
     end if
-    p_env_p = max(P_AMBIENT_HPA, pmin_p + dp_k)
+    if (pmin_p >= P_AMBIENT_HPA - 2.0_dp) then
+      p_env_p = pmin_p + dp_k
+    else
+      p_env_p = P_AMBIENT_HPA
+    end if
     b_val = holland_b_param(vmax_p, pmin_p, p_env_in=p_env_p)
     call holland_profile(rmw_km, rmw_km, pmin_p, b_val, storm%pts(ip)%lat, &
          v_eye, p_eye, p_env_in=p_env_p)
