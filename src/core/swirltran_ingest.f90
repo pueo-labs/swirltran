@@ -11,6 +11,7 @@
 !>     95th-percentile reflectivity, storm-core centroid (lat, lon), and
 !>     lowland-vs-mountain orographic reflectivity split on archived packs.
 module swirltran_ingest
+  use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
@@ -308,7 +309,8 @@ contains
           exit
         end if
         close(u)
-        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: unknown header key ' // trim(key))
+        st = status_fail(STAT_FORMAT_ERROR, &
+             'asc_read_grid: unknown header key ' // scene_sanitize_ascii(key))
         return
       end select
     end do
@@ -339,8 +341,14 @@ contains
       do while (got_n < grid%ncols)
         call next_ws_token(line, lpos, tok, f1)
         if (.not. f1) then
-          read(u, '(a)', iostat=ios) line
-          if (ios /= 0) then
+          line = ''
+          read(u, '(a)', advance='no', iostat=ios) line
+          if (ios == 0) then
+            close(u); deallocate(grid%vals)
+            st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: raster line exceeds 16384-char limit')
+            return
+          end if
+          if (ios /= iostat_eor .and. (ios /= iostat_end .or. len_trim(line) == 0)) then
             close(u); deallocate(grid%vals)
             st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: truncated raster data')
             return
@@ -612,7 +620,8 @@ contains
          'field: ', scene_sanitize_ascii(sc%field_names(s%field_idx)), &
          ' (', scene_sanitize_ascii(sc%field_units(s%field_idx)), &
          ')  checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
-    if (prov%loaded .and. s%frame_idx <= prov%n_times) then
+    if (prov%loaded .and. s%frame_idx >= 1 .and. &
+        s%frame_idx <= min(prov%n_times, size(prov%valid_utc))) then
       write(unit_no, '(a,a,a,a)') 'valid_utc: ', scene_sanitize_ascii(prov%valid_utc(s%frame_idx)), &
            '  product: ', scene_sanitize_ascii(prov%product_id)
     end if
@@ -623,7 +632,7 @@ contains
          'range: min=', s%min_valid, '  p95=', s%p95_valid, &
          '  max=', s%max_valid, '  mean_echo=', s%mean_echo
     if (s%max_rain_mmhr > 0.0_dp) then
-      write(unit_no, '(a,f7.3,a,f7.2,a)') &
+      write(unit_no, '(a,f9.3,a,f9.2,a)') &
            'Marshall-Palmer (Z=200 R^1.6): mean_echo=', s%mean_rain_mmhr, &
            ' mm/hr   peak=', s%max_rain_mmhr, ' mm/hr'
     end if

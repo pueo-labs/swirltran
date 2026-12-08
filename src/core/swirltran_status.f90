@@ -36,11 +36,18 @@ contains
     integer, intent(in) :: code
     character(len=*), intent(in) :: msg
     type(status_t) :: st
+    integer :: i, n, ic
     st%code = code
     st%message = ''
-    if (len(msg) > 0) then
-      st%message = msg(1:min(len(msg), MSG_LEN))
-    end if
+    n = min(len_trim(msg), MSG_LEN)
+    do i = 1, n
+      ic = iachar(msg(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        st%message(i:i) = msg(i:i)
+      else
+        st%message(i:i) = '?'
+      end if
+    end do
   end function status_fail
 
   pure function status_is_ok(st) result(ok)

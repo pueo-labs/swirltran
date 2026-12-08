@@ -18,13 +18,14 @@ dependencies, zero network access, and zero telemetry.
 | `--preset rt` | 2D Boussinesq Rayleigh-Taylor heavy-over-light mixing (`--atwood A`) | Clamped MacCormack MAC solver with exact hydrostatic-mean subtraction & DCT-II projection, Chandrasekhar (1961) viscous linear growth & mushroom plumes |
 | `--preset fujiwhara` | 2D co-rotating twin-cyclone merger (f-plane, `d/R0 = 2.5`) | Arakawa (1966) Jacobian + RK4 + spectral Poisson, super-Gaussian cores below Melander-Zabusky-McWilliams critical ratio (`3.3`) |
 | `--preset gyre` | 2D wind-driven ocean double-gyre & Gulf Stream western boundary current | Stommel (1948) / Munk (1950) barotropic QG vorticity, Arakawa (1966) Jacobian, exact orthonormal DST-I Dirichlet Poisson solve, RK4 |
+| `--preset jupiter` | 2D Jovian banded zonal jets & Great Red Spot (`scenarios/jupiter.nml`) | Beta-plane barotropic QG vorticity with biharmonic hyperviscosity (`-nu4 nabla^4 zeta`), Rhines (1975) zonostrophic jets, and Marcus (1988) matching-sign shear-band vortices |
 | `--particles` / `o` | Glowing Lagrangian fluorescent fluid drifters | Second-order RK2 midpoint advector (`particles_step_mac` / `particles_step_psi`) with bilinear velocity interpolation and phosphor splat |
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
 | `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf (or real `--terrain FILE.asc`), Green's Law (`eta ~ H^(-1/4)`) |
-| `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
-| `--art` | Endless 11-act museum CRT/OLED phosphor exhibition | Cycles all 11 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `1`-`9`/`0`/`-` act keys, `m` views, `o` drifters, `v` pulse, `s` unfaded PNG snap, and `h` placard |
+| `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
+| `--art` | Endless 12-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 12 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, per-tube CRT afterglow, SGR 1006 mouse stirring, `1`-`9`/`0`/`-`/`=` act keys, `m` views, `o` drifters, `v` pulse, `s` unfaded PNG snap, `h` placard, and `?` live help |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
-| `--hurdat2` / `--buoy` | Pure-Fortran NOAA HURDAT2 & NDBC ocean buoy lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG) and NDBC ocean buoy telemetry (deep-water wave power kW/m, steepness, Beaufort) |
+| `--hurdat2` / `--buoy` / `--solar` | Pure-Fortran NOAA HURDAT2, NDBC buoy & SWPC space weather lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG), NDBC ocean buoy telemetry (wave power kW/m, steepness, Beaufort), and SWPC `DGD.txt` geomagnetic indices (G1-G5 storm scale, Starkov auroral oval latitude) |
 | `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
 | `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `ultra`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, `320x192`, or HiDPI terminal-fitted `auto` (up to `640x384`); Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
@@ -32,7 +33,7 @@ dependencies, zero network access, and zero telemetry.
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 30 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
+All 32 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -50,6 +51,7 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
 | `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
 | `check_gyre` | Stommel (1948) exact western boundary current, `beta < 0` coast flip, nonlinear double-gyre stability | Stommel `rel_L2 = 2.98e-3`, `11.01x` westward intensification, `beta < 0` flips cleanly east (`0.108`), bit-exact |
+| `check_jupiter` | Exact biharmonic damping, odd-`n` DFT orthonormality, Rossby phase speed, Rhines (1975) spontaneous jet emergence & Marcus (1988) GRS | Biharmonic `1.55e-13`, DFT `1.91e-15`, Rossby phase `1.43e-7`, Rhines jet fraction `0.719` (`beta=45`) vs `0.421` (`beta=0`), bit-exact |
 | `check_particles` | RK2 solid-body `2*pi` rotation convergence (`dt -> dt/2`), zero-drift bounds & splat | Exact 2nd-order convergence `order_p = 2.00` (`err_240 = 7.58e-3`), bit-exact |
 | `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v = 72.3x` billow rollup vs supercritical `1.00x`, `div_sf = 1.23e-7`, bit-exact |
 | `check_rt` | Chandrasekhar (1961) viscous Rayleigh-Taylor linear growth, mass conservation & mushroom plumes | `sig_meas = 5.24` vs `5.50` (`4.84%`), `dmass = 2.9e-9`, `div_sf <= 1e-5`, bit-exact |
@@ -59,12 +61,13 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_ingest` | Pure-Fortran ESRI `.asc` round-trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
 | `check_hurdat` | Holland (1980) cyclostrophic exact peak, Haversine arc, verbatim NOAA Andrew/Katrina/Patricia + `SWRLPK01` export | Exact Holland peak `< 1e-11`, Patricia `185 kt / 872 hPa / +105 kt` RI, Katrina `150 kt / 902 hPa / +50 kt` RI, SHA-256 pack verified |
 | `check_buoy` | Exact deep-water wave power `(rho*g^2/64pi)*Hs^2*Te`, `L0`, verbatim NOAA NDBC `46041` telemetry | Exact wave-power formula `< 1e-12`, 48 real NDBC observations with `MM` gaps parsed cleanly |
+| `check_space` | NOAA SWPC `DGD.txt` parser (incl. `(8i2)` partial day), G1-G5 storm scale, Starkov (1994) auroral oval & injection rejection | 30 real days parsed (`peak_Kp = 5.00`, `G1 Minor`, `55.5 deg` oval); overlong, ESC, and `/` inputs rejected |
 | `check_png` | RFC CRC-32/Adler-32, static PNG & 4-frame APNG stream round-trip | All CRC-32 vectors, `acTL`/`fcTL`/`fdAT` sequence & dimensions verified in pure Fortran |
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
-| `check_modes` | `--scale` visual/bench presets, `ultra`/`auto` clamping, 11-act `--art` playlist & fade | All 5 scale presets, 11 alternating-theme acts, smoothstep envelope, and 3-way placard verified |
-| `check_hygiene` & `check_security` | Language rule & `src/core/` seam scan, `stty -g` & path allowlists, HUD sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
+| `check_modes` | `--scale` visual/bench presets, `ultra`/`auto` clamping, 12-act `--art`, physics-adaptive dwell & smooth early fade | All 5 scale presets, 12 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
+| `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
 
@@ -90,10 +93,12 @@ mkdir -p data/puget_sound_pscz
 fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
 COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8
 
-# Run real-topography tsunami shoaling or mountain-wake smoke directly over an ESRI .asc raster
+# Run real-topography tsunami shoaling, Jupiter Great Red Spot, Gulf Stream, or NOAA SWPC space weather
+COLORTERM=truecolor fpm run --profile release -- --preset jupiter --particles --hud
 COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --theme p39
 COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --theme amber
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/mars_valles_marineris.asc --theme amber
+fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
 
 # Or reproduce, analyze, and query one verified archived Seattle KATX radar + terrain frame (docs/puget-sound-recipe.md)
 python3 tools/build_seattle_pscz_pack.py --out data/seattle_katx_20250421

@@ -57,7 +57,7 @@ contains
   !> Requires even ny >= 2 for UTF-8 half-block packing.
   subroutine swirl_live_open(view, nx, ny, st, theme, force_plain, use_alt, &
        use_sync, out_unit, vmin, vmax, flip_y)
-    type(swirl_live_t), intent(out) :: view
+    type(swirl_live_t), intent(inout) :: view
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
     character(len=*), intent(in), optional :: theme
@@ -68,6 +68,7 @@ contains
     integer :: tid, cmode, uout
     logical :: alt_on, sync_on
 
+    if (view%active) call swirl_live_close(view)
     view%active = .false.
     view%frame_idx = 0
     view%nx = nx; view%ny = ny
@@ -94,6 +95,9 @@ contains
     view%theme_id = tid
     view%color_mode = cmode
     view%out_unit = uout
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: vmin and vmax must be passed together'); return
+    end if
     view%has_range = (present(vmin) .and. present(vmax))
     if (view%has_range) then
       if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax))) then

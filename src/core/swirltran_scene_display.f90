@@ -391,9 +391,12 @@ contains
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: unsupported provenance_version')
       return
     end if
+    if (.not. ieee_is_finite(no_echo_threshold)) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: non-finite no_echo_threshold')
+      return
+    end if
     if (has_explicit_scale) then
-      if (.not. ieee_is_finite(scale_min) .or. .not. ieee_is_finite(scale_max) .or. &
-          .not. ieee_is_finite(no_echo_threshold)) then
+      if (.not. ieee_is_finite(scale_min) .or. .not. ieee_is_finite(scale_max)) then
         st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: non-finite scale bounds')
         return
       end if
@@ -510,14 +513,19 @@ contains
 
   pure logical function scene_is_nodata(val, nodata_sentinel)
     real(sp), intent(in) :: val, nodata_sentinel
-    real(sp) :: tol
+    real(dp) :: tol, dv
 
     if (.not. ieee_is_finite(val)) then
       scene_is_nodata = .true.
       return
     end if
-    tol = 1.0e-3_sp * max(1.0_sp, abs(nodata_sentinel))
-    scene_is_nodata = (abs(val - nodata_sentinel) <= tol)
+    if (.not. ieee_is_finite(nodata_sentinel)) then
+      scene_is_nodata = .false.
+      return
+    end if
+    tol = 1.0e-3_dp * max(1.0_dp, abs(real(nodata_sentinel, dp)))
+    dv = abs(real(val, dp) - real(nodata_sentinel, dp))
+    scene_is_nodata = (dv <= tol)
   end function scene_is_nodata
 
   pure logical function scene_frame_is_unavailable(prov, frame_idx)
@@ -552,10 +560,11 @@ contains
     type(scene_frame_stats_t), intent(out) :: stats
     type(scene_scale_t) :: scl
     integer :: i, j, j_disp
-    real(sp) :: val, span, norm
+    real(sp) :: val
+    real(dp) :: span, norm
 
     scl = scene_resolve_scale(sc, prov, field_idx)
-    span = max(1.0e-6_sp, scl%vmax - scl%vmin)
+    span = max(1.0e-6_dp, real(scl%vmax, dp) - real(scl%vmin, dp))
 
     stats%n_total = sc%nx * sc%ny
     stats%n_echo = 0
@@ -607,12 +616,12 @@ contains
             disp(i, j_disp) = 0.0_sp
             stats%n_no_echo = stats%n_no_echo + 1
           else
-            norm = max(0.0_sp, min(1.0_sp, (val - scl%vmin) / span))
+            norm = max(0.0_dp, min(1.0_dp, (real(val, dp) - real(scl%vmin, dp)) / span))
             if (scl%has_no_echo_thresh) then
               ! Keep valid echoes cleanly above dark clear-air no-echo (0.0).
-              disp(i, j_disp) = 0.06_sp + 0.94_sp * norm
+              disp(i, j_disp) = 0.06_sp + 0.94_sp * real(norm, sp)
             else
-              disp(i, j_disp) = norm
+              disp(i, j_disp) = real(norm, sp)
             end if
             stats%n_echo = stats%n_echo + 1
           end if
@@ -688,8 +697,11 @@ contains
       q%lat = prov%lat_min + (real(iy, dp) - 0.5_dp) / real(sc%ny, dp) * (prov%lat_max - prov%lat_min)
     end if
 
-    if (prov%loaded .and. frame_idx <= prov%n_times .and. len_trim(prov%valid_utc(frame_idx)) > 0) then
-      q%valid_utc = trim(prov%valid_utc(frame_idx))
+    if (prov%loaded .and. frame_idx >= 1 .and. &
+        frame_idx <= min(prov%n_times, PROV_MAX_FRAMES)) then
+      if (len_trim(prov%valid_utc(frame_idx)) > 0) then
+        q%valid_utc = trim(prov%valid_utc(frame_idx))
+      end if
     else if (.not. scene_kind_requires_provenance(sc%scene_kind)) then
       q%valid_utc = 'SYNTHETIC-T'
     end if

@@ -249,6 +249,8 @@ contains
     integer :: i, j, nx, ny
     real(dp) :: h, lx, xc, yc, dx, dy, r2, s0, w, vx, vy
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. &
+               ieee_is_finite(vx_in) .and. ieee_is_finite(vy_in))) return
     nx = sim%grid%nx; ny = sim%grid%ny
     h = real(sim%grid%h, dp)
     lx = real(nx, dp) * h

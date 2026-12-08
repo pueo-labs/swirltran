@@ -354,36 +354,21 @@ contains
     end if
     phi_p = sim%f_amp / (sim%r_drag * ky * ky)
 
-    ! Overflow-safe formulation for both positive and negative beta.
-    if (sim%beta >= 0.0_dp) then
-      ea1 = exp(a1 * sim%lx)
-      ea2 = exp(a2 * sim%lx)
-      p_c = (1.0_dp - ea2) / (ea1 - ea2)
-      q_c = (ea1 - 1.0_dp) / (ea1 - ea2)
-      do j = 1, sim%ny
-        y = real(j, dp) * sim%h
-        sy = sin(ky * y)
-        do i = 1, sim%nx
-          x = real(i, dp) * sim%h
-          psi_exact(i, j) = phi_p * (1.0_dp - p_c * exp(a1 * x) - q_c * exp(a2 * x)) * sy
-        end do
+    ! Overflow-safe shifted formulation for ALL beta (positive, zero, or negative):
+    ! since a1 > 0 and a2 < 0, exp(-a1*Lx), exp(a2*Lx), exp(a1*(x-Lx)), and exp(a2*x) <= 1.
+    ea1 = exp(-a1 * sim%lx)
+    ea2 = exp(a2 * sim%lx)
+    p_c = (1.0_dp - ea2) / (1.0_dp - ea1 * ea2)
+    q_c = (1.0_dp - ea1) / (1.0_dp - ea1 * ea2)
+    do j = 1, sim%ny
+      y = real(j, dp) * sim%h
+      sy = sin(ky * y)
+      do i = 1, sim%nx
+        x = real(i, dp) * sim%h
+        psi_exact(i, j) = phi_p * &
+             (1.0_dp - p_c * exp(a1 * (x - sim%lx)) - q_c * exp(a2 * x)) * sy
       end do
-    else
-      ! Shift positive exponent a1*x by exp(-a1*Lx) so exp(a1*(x-Lx)) <= 1.
-      ea1 = exp(-a1 * sim%lx)
-      ea2 = exp(a2 * sim%lx)
-      p_c = (1.0_dp - ea2) / (1.0_dp - ea1 * ea2)
-      q_c = (1.0_dp - ea1) / (1.0_dp - ea1 * ea2)
-      do j = 1, sim%ny
-        y = real(j, dp) * sim%h
-        sy = sin(ky * y)
-        do i = 1, sim%nx
-          x = real(i, dp) * sim%h
-          psi_exact(i, j) = phi_p * &
-               (1.0_dp - p_c * exp(a1 * (x - sim%lx)) - q_c * exp(a2 * x)) * sy
-        end do
-      end do
-    end if
+    end do
   end subroutine gyre_stommel_exact_psi
 
   !> Inject a live mesoscale ocean eddy ring into the Gulf Stream separation zone ('v' key).
@@ -409,6 +394,7 @@ contains
     integer :: i, j
     real(dp) :: xc, yc, dx, dy, r0, r2
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. ieee_is_finite(sgn))) return
     r0 = 0.065_dp * sim%ly
     xc = max(0.05_dp, min(0.95_dp, real(gx, dp))) * sim%lx
     yc = (1.0_dp - max(0.05_dp, min(0.95_dp, real(gy, dp)))) * sim%ly

@@ -35,7 +35,7 @@ module swirltran_scene
     character(len=16) :: scene_kind = 'truth'
     character(len=64) :: scene_id = ''
     character(len=128) :: title = ''
-    character(len=32) :: generator_rev = 'swirltran-0.2.0'
+    character(len=32) :: generator_rev = 'swirltran-0.9.0'
     integer :: seed = 42
     integer :: nx = 0
     integer :: ny = 0
@@ -64,11 +64,12 @@ contains
 
     n = len_trim(dir_path)
     ok = (n > 0 .and. n <= 200 .and. index(dir_path(1:n), '..') == 0 .and. &
-          index(dir_path(1:n), '\') == 0)
+          index(dir_path(1:n), '\') == 0 .and. index(dir_path(1:n), ':') == 0 .and. &
+          index(dir_path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
       ic = iachar(dir_path(i:i))
-      if (ic < 32 .or. ic == 127) then
+      if (ic < 32 .or. (ic >= 127 .and. ic <= 159)) then
         ok = .false.
         return
       end if
@@ -163,8 +164,11 @@ contains
     end if
 
     if (.not. ieee_is_finite(sc%dx_m) .or. .not. ieee_is_finite(sc%dy_m) .or. &
-        .not. ieee_is_finite(sc%dt_s) .or. .not. ieee_is_finite(sc%nodata_value) .or. &
-        sc%dx_m <= 0.0_dp .or. sc%dy_m <= 0.0_dp .or. sc%dt_s <= 0.0_dp) then
+        .not. ieee_is_finite(sc%dt_s) .or. .not. ieee_is_finite(sc%nodata_value)) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_write: non-finite grid spacing or time step')
+      return
+    end if
+    if (sc%dx_m <= 0.0_dp .or. sc%dy_m <= 0.0_dp .or. sc%dt_s <= 0.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'scene_write: invalid grid spacing or time step')
       return
     end if
@@ -193,40 +197,40 @@ contains
       st = status_fail(STAT_IO_ERROR, 'scene_write: cannot open ' // trim(nml_path))
       return
     end if
-    write(u, '(a)') '! swirltran scene pack manifest (format v1)'
-    write(u, '(a)') '&scene_meta'
-    write(u, '(a,i0)')   '  format_version = ', sc%format_version
-    write(u, '(a,a)')    '  scene_kind     = ', nml_quote(sc%scene_kind)
-    write(u, '(a,a)')    '  scene_id       = ', nml_quote(sc%scene_id)
-    write(u, '(a,a)')    '  title          = ', nml_quote(sc%title)
-    write(u, '(a,a)')    '  generator_rev  = ', nml_quote(sc%generator_rev)
-    write(u, '(a,i0)')   '  seed           = ', sc%seed
-    write(u, '(a)') '/'
-    write(u, '(a)') '&grid_spec'
-    write(u, '(a,i0)')    '  nx             = ', sc%nx
-    write(u, '(a,i0)')    '  ny             = ', sc%ny
-    write(u, '(a,i0)')    '  nt             = ', sc%nt
-    write(u, '(a,i0)')    '  nfields        = ', sc%nfields
-    write(u, '(a,es20.12)') '  dx_m           = ', sc%dx_m
-    write(u, '(a,es20.12)') '  dy_m           = ', sc%dy_m
-    write(u, '(a,es20.12)') '  dt_s           = ', sc%dt_s
-    write(u, '(a,es16.8)')  '  nodata_value   = ', sc%nodata_value
-    write(u, '(a,a)')     '  crs_desc       = ', nml_quote(sc%crs_desc)
-    write(u, '(a,a)')     '  wind_convention = ', nml_quote(sc%wind_convention)
-    write(u, '(a)') '/'
-    write(u, '(a)') '&fields_spec'
+    write(u, '(a)', iostat=ios) '! swirltran scene pack manifest (format v1)'
+    if (ios == 0) write(u, '(a)', iostat=ios) '&scene_meta'
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)   '  format_version = ', sc%format_version
+    if (ios == 0) write(u, '(a,a)', iostat=ios)    '  scene_kind     = ', nml_quote(sc%scene_kind)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)    '  scene_id       = ', nml_quote(sc%scene_id)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)    '  title          = ', nml_quote(sc%title)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)    '  generator_rev  = ', nml_quote(sc%generator_rev)
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)   '  seed           = ', sc%seed
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
+    if (ios == 0) write(u, '(a)', iostat=ios) '&grid_spec'
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)    '  nx             = ', sc%nx
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)    '  ny             = ', sc%ny
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)    '  nt             = ', sc%nt
+    if (ios == 0) write(u, '(a,i0)', iostat=ios)    '  nfields        = ', sc%nfields
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  dx_m           = ', sc%dx_m
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  dy_m           = ', sc%dy_m
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  dt_s           = ', sc%dt_s
+    if (ios == 0) write(u, '(a,es16.8)', iostat=ios)  '  nodata_value   = ', sc%nodata_value
+    if (ios == 0) write(u, '(a,a)', iostat=ios)     '  crs_desc       = ', nml_quote(sc%crs_desc)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)     '  wind_convention = ', nml_quote(sc%wind_convention)
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
+    if (ios == 0) write(u, '(a)', iostat=ios) '&fields_spec'
     do f = 1, sc%nfields
-      write(u, '(a,i0,a,a)') '  field_names(', f, ') = ', nml_quote(sc%field_names(f))
-      write(u, '(a,i0,a,a)') '  field_units(', f, ') = ', nml_quote(sc%field_units(f))
+      if (ios == 0) write(u, '(a,i0,a,a)', iostat=ios) '  field_names(', f, ') = ', nml_quote(sc%field_names(f))
+      if (ios == 0) write(u, '(a,i0,a,a)', iostat=ios) '  field_units(', f, ') = ', nml_quote(sc%field_units(f))
     end do
-    write(u, '(a)') '/'
-    write(u, '(a)') '&provenance'
-    write(u, '(a,a)') '  source_desc      = ', nml_quote(sc%source_desc)
-    write(u, '(a,a)') '  payload_checksum = ', nml_quote(sc%payload_checksum)
-    write(u, '(a)') '/'
-    close(u, iostat=ios)
-    if (ios /= 0) then
-      st = status_fail(STAT_IO_ERROR, 'scene_write: error closing scene.nml')
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
+    if (ios == 0) write(u, '(a)', iostat=ios) '&provenance'
+    if (ios == 0) write(u, '(a,a)', iostat=ios) '  source_desc      = ', nml_quote(sc%source_desc)
+    if (ios == 0) write(u, '(a,a)', iostat=ios) '  payload_checksum = ', nml_quote(sc%payload_checksum)
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
+    close(u, iostat=cios)
+    if (ios /= 0 .or. cios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'scene_write: error writing scene.nml')
       return
     end if
 
@@ -263,7 +267,7 @@ contains
     character(len=8) :: magic, got_ck
     integer(i32) :: hdr(8)
     integer(i64) :: fsize, expected_size
-    integer :: u, ios, cios, i, j, f, t
+    integer :: u, ios, i, j, f, t
 
     integer :: format_version, seed, nx, ny, nt, nfields
     character(len=16) :: scene_kind, payload_checksum
@@ -316,8 +320,11 @@ contains
       return
     end if
     if (.not. ieee_is_finite(dx_m) .or. .not. ieee_is_finite(dy_m) .or. &
-        .not. ieee_is_finite(dt_s) .or. .not. ieee_is_finite(nodata_value) .or. &
-        dx_m <= 0.0_dp .or. dy_m <= 0.0_dp .or. dt_s <= 0.0_dp) then
+        .not. ieee_is_finite(dt_s) .or. .not. ieee_is_finite(nodata_value)) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: non-finite spacing or dt in scene.nml')
+      return
+    end if
+    if (dx_m <= 0.0_dp .or. dy_m <= 0.0_dp .or. dt_s <= 0.0_dp) then
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read: invalid spacing or dt in scene.nml')
       return
     end if

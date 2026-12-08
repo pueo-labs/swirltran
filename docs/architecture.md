@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 21, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 22, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -29,12 +29,13 @@ src/
     swirltran_karman.f90         ! Masked cylinder von Karman vortex street (--preset karman)
     swirltran_vorticity.f90      ! Barotropic beta-plane cyclone & Fujiwhara merger (K14)
     swirltran_gyre.f90           ! Stommel/Munk wind-driven ocean double-gyre & Gulf Stream
+    swirltran_jupiter.f90        ! Jovian Rhines banded zonal jets & Marcus Great Red Spot
     swirltran_particles.f90      ! RK2 Lagrangian fluorescent particle drifter advector
     swirltran_kh.f90             ! Stratified double-shear Kelvin-Helmholtz billows (--preset kh)
     swirltran_rt.f90             ! Boussinesq Rayleigh-Taylor mushroom plumes (--preset rt)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + triad BW + JSONL
-    swirltran_modes.f90          ! --scale presets (incl. ultra/640x384 auto) and 11-act --art
+    swirltran_modes.f90          ! --scale presets (ultra/640x384 auto), 12-act --art & adaptive dwell
     swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/normalize)
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
@@ -43,9 +44,10 @@ src/
     swirltran_ingest.f90         ! Pure-Fortran ESRI .asc ingest, terrain mapping, radar analytics
     swirltran_hurdat.f90         ! Pure-Fortran NOAA HURDAT2 cyclone analytics & Holland 1980 vortex
     swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
+    swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
-    swirltran_ansi.f90           ! Escape sequences, NO_COLOR/COLORTERM/TERM detection
+    swirltran_ansi.f90           ! Escape sequences, NO_COLOR/COLORTERM/WT_SESSION/TERM detection
     swirltran_render.f90         ! Preallocated frame buffer, half-block pack, diff, sync (K3)
     swirltran_plain.f90          ! Screen-reader-friendly append-only text mode
     swirltran_tty.f90            ! Isolated stty -g save/restore, /dev/tty poll, SGR 1006 mouse
@@ -53,13 +55,12 @@ src/
   extras/                        ! Compiled ONLY when --profile extras is enabled
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
-  main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, bench
-  scene_gen.f90                  ! Standalone offline pure-Fortran scene-pack generator
+  main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, --gen-scene, bench
 example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
-scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2 & NDBC samples
+scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check_*.f90                    ! 30 pure-Fortran unit, oracle, convergence & hygiene suites
+  check*.f90                     ! 32 pure-Fortran unit, oracle, convergence & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

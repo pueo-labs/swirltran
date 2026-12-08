@@ -187,6 +187,7 @@ contains
     integer :: os_len
 
     st = status_ok()
+    if (tty%raw_active) return
     os_val = ''
     call get_environment_variable('OS', os_val, length=os_len)
     if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
@@ -194,10 +195,10 @@ contains
       return
     end if
     call get_environment_variable('TMPDIR', tmpdir, length=n, status=env_st)
-    if (env_st /= 0 .or. n <= 0) then
+    if (env_st /= 0 .or. n <= 0 .or. n > 180) then
       tmpdir = '/tmp'
     else
-      tmpdir = tmpdir(1:min(n, 180))
+      tmpdir = tmpdir(1:n)
       if (.not. is_safe_path_dir(trim(tmpdir))) tmpdir = '/tmp'
     end if
 
@@ -223,9 +224,10 @@ contains
       st = status_fail(STAT_IO_ERROR, 'Failed to read saved stty -g state')
       return
     end if
+    tty%saved_stty = ''
     read(u, '(a)', iostat=ios) tty%saved_stty
-    close(u, status='delete', iostat=ios)
-    if (.not. is_valid_stty_g(tty%saved_stty)) then
+    close(u, status='delete', iostat=ex_st)
+    if (ios /= 0 .or. .not. is_valid_stty_g(tty%saved_stty)) then
       tty%saved_stty = ''
       st = status_fail(STAT_IO_ERROR, 'Saved stty -g state failed allowlist validation')
       return

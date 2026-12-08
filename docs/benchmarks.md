@@ -1,4 +1,4 @@
-# Wave 3 and Wave 6 Benchmark Results
+# CPU, Vectorization, and Multi-Compiler Benchmark Results
 
 Measured on GitHub-hosted Linux x86_64 CI (`gcc:latest`, GCC 16.2.0, `fpm 0.14.0`, `-std=f2018 -O3 -march=x86-64`).
 

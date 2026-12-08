@@ -1,17 +1,19 @@
-!> Wave 9/11/13 QoL scale presets and museum-grade CRT phosphor art exhibition.
+!> Wave 9/11/13/22 QoL scale presets and museum-grade CRT phosphor art exhibition.
 !>
 !> Terminal-free pure standard Fortran 2018 helper module:
-!>   - Resolves --scale small|medium|large|auto into validated (nx, ny)
+!>   - Resolves --scale small|medium|large|ultra|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 8-act real-physics playlist (all verified solvers:
-!>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Benard
-!>     convection, Fujiwhara twin-cyclone merger, von Karman vortex street,
-!>     Rossby beta-plane vorticity, and P39 long-persistence LBM D2Q9+D2Q5),
-!>     whisper-quiet museum equation placards, smoothstep CRT fade envelope
-!>     with dark phosphor breath between acts, and deterministic per-cycle
-!>     seed progression.
+!>   - Defines the curated 12-act real-physics playlist (all verified solvers:
+!>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Taylor,
+!>     Rayleigh-Benard convection, Fujiwhara twin-cyclone merger, von Karman
+!>     vortex street, Rossby beta-plane vorticity, Gulf Stream double-gyre,
+!>     Jupiter zonal jets & Great Red Spot, rotating shallow water, and P39
+!>     long-persistence LBM D2Q9+D2Q5), whisper-quiet museum equation placards,
+!>     smoothstep CRT fade envelope with dark phosphor breath between acts, and
+!>     deterministic per-cycle seed progression.
 module swirltran_modes
-  use swirltran_kinds, only: sp, i64
+  use swirltran_kinds, only: sp, dp, i64
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   use swirltran_palette, only: THEME_AMBER, THEME_P31, THEME_P39, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY
@@ -21,13 +23,14 @@ module swirltran_modes
   public :: ART_NUM_ACTS
   public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_RT, &
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM
+            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
-  public :: art_act_t
-  public :: scale_resolve_dims, art_get_act, art_fade_envelope
-  public :: art_act_seed, art_format_placard
+  public :: art_act_t, activity_tracker_t
+  public :: scale_resolve_dims, art_get_act, art_act_frames, art_early_fade_frames
+  public :: art_fade_envelope, art_act_seed, art_format_placard
+  public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS      = 11
+  integer, parameter :: ART_NUM_ACTS      = 12
   integer, parameter :: ART_ACT_SMOKE     = 1
   integer, parameter :: ART_ACT_KH        = 2
   integer, parameter :: ART_ACT_CLOUDS    = 3
@@ -37,8 +40,9 @@ module swirltran_modes
   integer, parameter :: ART_ACT_KARMAN    = 7
   integer, parameter :: ART_ACT_CYCLONE   = 8
   integer, parameter :: ART_ACT_GYRE      = 9
-  integer, parameter :: ART_ACT_SWE       = 10
-  integer, parameter :: ART_ACT_LBM       = 11
+  integer, parameter :: ART_ACT_JUPITER   = 10
+  integer, parameter :: ART_ACT_SWE       = 11
+  integer, parameter :: ART_ACT_LBM       = 12
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -48,13 +52,26 @@ module swirltran_modes
     integer :: solver_kind = ART_ACT_SMOKE
     integer :: theme_id = THEME_AMBER
     integer :: warmup_steps = 40
+    integer :: ideal_sec = 14
+    logical :: is_transient = .false.
     character(len=44) :: label = ''
     character(len=64) :: equation = ''
   end type art_act_t
 
+  !> Pure-Fortran physics activity tracker for adaptive transient lifecycle pacing.
+  !> Monitors smoothed physical energy (KE, enstrophy, or mixing progress) so
+  !> transient flows (RT, KH, Fujiwhara, SWE) smoothly transition or re-seed
+  !> once post-climax quiescence is reached, while driven flows run indefinitely.
+  type :: activity_tracker_t
+    integer :: frames_seen = 0
+    integer :: quiet_streak = 0
+    real(dp) :: peak_energy = 0.0_dp
+    real(dp) :: ema_energy = 0.0_dp
+  end type activity_tracker_t
+
 contains
 
-  !> Resolve --scale small|medium|large|auto into validated (nx, ny) with even ny.
+  !> Resolve --scale small|medium|large|ultra|auto into validated (nx, ny) with even ny.
   pure subroutine scale_resolve_dims(scale_name, is_bench, env_cols, env_rows, &
        env_found, nx, ny, st)
     character(len=*), intent(in) :: scale_name
@@ -124,70 +141,168 @@ contains
       act%solver_kind = ART_ACT_SMOKE
       act%theme_id = THEME_AMBER
       act%warmup_steps = 50
+      act%ideal_sec = 16
+      act%is_transient = .false.
       act%label = 'I. P3 Amber Plume'
       act%equation = 'Du/Dt = -grad p + nu lap u  |  Fortran 2018'
     case (2)
       act%solver_kind = ART_ACT_KH
       act%theme_id = THEME_THERMAL
       act%warmup_steps = 110
+      act%ideal_sec = 11
+      act%is_transient = .true.
       act%label = 'II. Kelvin-Helmholtz Billows (1868)'
       act%equation = 'Ri = 0.04 < 1/4 (Miles-Howard)  |  OKLab Thermal'
     case (3)
       act%solver_kind = ART_ACT_CLOUDS
       act%theme_id = THEME_ICE
       act%warmup_steps = 90
+      act%ideal_sec = 16
+      act%is_transient = .false.
       act%label = 'III. Cumulus Towers'
       act%equation = 'Bolton (1980) + Kessler Rain  |  Ice'
     case (4)
       act%solver_kind = ART_ACT_RT
       act%theme_id = THEME_P31
       act%warmup_steps = 95
+      act%ideal_sec = 10
+      act%is_transient = .true.
       act%label = 'IV. Rayleigh-Taylor Plumes (1883)'
       act%equation = 'sigma = sqrt(At g k + nu^2 k^4) - nu k^2  |  P31'
     case (5)
       act%solver_kind = ART_ACT_THERMAL
       act%theme_id = THEME_AMBER
       act%warmup_steps = 80
+      act%ideal_sec = 16
+      act%is_transient = .false.
       act%label = 'V. Rayleigh-Benard (1900)'
       act%equation = 'Ra = 1.2e5, Pr = 0.7  |  P3 Amber'
     case (6)
       act%solver_kind = ART_ACT_FUJIWHARA
       act%theme_id = THEME_P31
       act%warmup_steps = 35
+      act%ideal_sec = 12
+      act%is_transient = .true.
       act%label = 'VI. Fujiwhara Cyclone Merger (1921)'
       act%equation = 'd/R0 = 2.5 < 3.3  |  P31 Phosphor'
     case (7)
       act%solver_kind = ART_ACT_KARMAN
       act%theme_id = THEME_AMBER
       act%warmup_steps = 160
+      act%ideal_sec = 16
+      act%is_transient = .false.
       act%label = 'VII. von Karman Street (1911)'
       act%equation = 'Re = 100, St = 0.17  |  P3 Amber'
     case (8)
       act%solver_kind = ART_ACT_CYCLONE
       act%theme_id = THEME_ANOMALY
       act%warmup_steps = 40
+      act%ideal_sec = 13
+      act%is_transient = .true.
       act%label = 'VIII. Rossby Beta-Plane (1939)'
       act%equation = 'dq/dt + J(psi,q) = 0  |  Anomaly'
     case (9)
       act%solver_kind = ART_ACT_GYRE
       act%theme_id = THEME_THERMAL
       act%warmup_steps = 85
+      act%ideal_sec = 18
+      act%is_transient = .false.
       act%label = 'IX. Gulf Stream Double-Gyre (1948)'
       act%equation = 'r lap psi + beta psi_x = curl tau  |  Thermal'
     case (10)
+      act%solver_kind = ART_ACT_JUPITER
+      act%theme_id = THEME_AMBER
+      act%warmup_steps = 45
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%label = 'X. Jupiter Zonal Jets (1975)'
+      act%equation = 'k_beta = sqrt(beta / 2U)  |  P3 Amber'
+    case (11)
       act%solver_kind = ART_ACT_SWE
       act%theme_id = THEME_ICE
       act%warmup_steps = 25
-      act%label = 'X. Rotating Shallow Water (1938)'
+      act%ideal_sec = 11
+      act%is_transient = .true.
+      act%label = 'XI. Rotating Shallow Water (1938)'
       act%equation = 'omega^2 = f^2 + g H k^2 (Sadourny)  |  Ice'
     case default
       act%solver_kind = ART_ACT_LBM
       act%theme_id = THEME_P39
       act%warmup_steps = 45
-      act%label = 'XI. Lattice Boltzmann D2Q9'
+      act%ideal_sec = 16
+      act%is_transient = .false.
+      act%label = 'XII. Lattice Boltzmann D2Q9'
       act%equation = 'f_i(x+c_i,t+1) = f_i + Omega_i  |  P39 Radar'
     end select
   end function art_get_act
+
+  !> Physics-adaptive frame budget for an exhibit act: scales each act's natural
+  !> dwell time (shorter for transient climax acts, longer for self-sustaining
+  !> ocean/planetary/turbulent acts) proportionally to base_sec.
+  pure function art_act_frames(act, base_sec, fps) result(nframes)
+    type(art_act_t), intent(in) :: act
+    integer, intent(in) :: base_sec, fps
+    integer :: nframes, scaled_sec
+
+    scaled_sec = max(3, nint(real(act%ideal_sec, dp) * real(max(2, base_sec), dp) / 14.0_dp))
+    nframes = max(12, max(1, fps) * scaled_sec)
+  end function art_act_frames
+
+  !> C1-smooth early transition frame target so art_fade_envelope starts tangentially
+  !> from gain = 1.0 (zero jump) when a transient act finishes its climax early.
+  pure function art_early_fade_frames(f_act) result(target_frames)
+    integer, intent(in) :: f_act
+    integer :: target_frames
+    ! breath_n <= 6, fade_n <= 14 -> 22 frames guarantees rem >= fade_n at f_act.
+    target_frames = max(24, f_act + 22)
+  end function art_early_fade_frames
+
+  !> Reset physics activity tracker at the start of an act or cycle.
+  pure subroutine activity_reset(tr)
+    type(activity_tracker_t), intent(out) :: tr
+    tr%frames_seen = 0
+    tr%quiet_streak = 0
+    tr%peak_energy = 0.0_dp
+    tr%ema_energy = 0.0_dp
+  end subroutine activity_reset
+
+  !> Update smoothed energy monitor and report whether a transient flow has
+  !> reached post-climax quiescence (done_hint or sustained low energy).
+  pure subroutine activity_update(tr, energy_now, min_frames, quiet_frac, &
+       quiet_hold, done_hint, exhausted)
+    type(activity_tracker_t), intent(inout) :: tr
+    real(dp), intent(in) :: energy_now, quiet_frac
+    integer, intent(in) :: min_frames, quiet_hold
+    logical, intent(in) :: done_hint
+    logical, intent(out) :: exhausted
+    real(dp) :: e_pos
+
+    exhausted = .false.
+    tr%frames_seen = tr%frames_seen + 1
+    e_pos = 0.0_dp
+    if (ieee_is_finite(energy_now)) e_pos = max(0.0_dp, energy_now)
+
+    if (tr%frames_seen == 1) then
+      tr%ema_energy = e_pos
+      tr%peak_energy = e_pos
+    else
+      tr%ema_energy = 0.85_dp * tr%ema_energy + 0.15_dp * e_pos
+      if (tr%ema_energy > tr%peak_energy) tr%peak_energy = tr%ema_energy
+    end if
+
+    if (tr%frames_seen < max(1, min_frames)) return
+
+    if (done_hint) then
+      tr%quiet_streak = tr%quiet_streak + 1
+    else if (tr%peak_energy > 1.0e-12_dp .and. &
+             tr%ema_energy < quiet_frac * tr%peak_energy) then
+      tr%quiet_streak = tr%quiet_streak + 1
+    else
+      tr%quiet_streak = 0
+    end if
+
+    if (tr%quiet_streak >= max(1, quiet_hold)) exhausted = .true.
+  end subroutine activity_update
 
   !> Deterministic per-cycle seed so long museum runs never repeat identical eddies.
   pure function art_act_seed(act_idx) result(seed)
@@ -249,7 +364,7 @@ contains
       line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
     case (ART_CAPTION_CONTROLS)
       line = ' ' // trim(act%label) // ' [' // trim(theme_name) // &
-           ']  0-9:act n:next m:view o:drifters t:theme v:pulse s:snap h:placard q:quit'
+           ']  1-9/0/-/=:act n:next m:view o:drifters t:theme v:pulse s:snap h/?:help q:quit'
     case default
       line = ''
     end select

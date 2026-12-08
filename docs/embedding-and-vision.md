@@ -2,7 +2,7 @@
 
 Most people meet `swirltran` as a luminous terminal fluid and weather simulator. Underneath the CLI, however, `src/core/` and `src/term/` form a **zero-dependency Fortran 2018 library** built with strict architectural seams (`src/core/` never touches a terminal, never calls `stop`, and never imports C or OpenMP).
 
-That makes `swirltran` directly useful as a drop-in extension for **other Fortran scientific and HPC projects** -- especially codes running over SSH on headless Linux clusters, Slurm nodes, and supercomputers where X11 forwarding, ParaView servers, or Python/matplotlib environments are slow, unavailable, or fragile.
+That makes `swirltran` directly useful as a drop-in extension for **other Fortran scientific and HPC projects**, especially codes running over SSH on headless Linux clusters, Slurm nodes, and supercomputers where X11 forwarding, ParaView servers, or Python/matplotlib environments are slow, unavailable, or fragile.
 
 ## 1. Where swirltran Fits in Real Fortran Projects
 
@@ -77,20 +77,22 @@ Every module in `src/core/` is terminal-free and independently reusable in resea
 
 ### D. Teaching Computational Fluid Dynamics, Geophysical Fluid Dynamics, and Modern Fortran
 For university courses in CFD, atmospheric dynamics, or scientific computing, `swirltran` is a self-contained laboratory:
-- Students read **one clean Fortran 2018 file per canonical PDE** (Navier-Stokes MAC, Rayleigh-Benard Boussinesq, moist Bolton/Kessler clouds, D2Q9/D2Q5 LBM, Arakawa beta-plane vorticity, Kelvin-Helmholtz Miles-Howard shear, Sadourny shallow-water / tsunami shoaling, Stommel/Munk ocean double-gyre).
-- Every solver ships with an **automated analytical or published benchmark oracle** (Ghia-Ghia-Shin 1982 `Re=100`/`Re=400`, Chandrasekhar / exact discrete `Ra_c^h`, Miles-Howard `Ri_c=1/4`, Melander-Zabusky-McWilliams `d/R0=3.3`, Poincare dispersion, Green's Law `H^(-1/4)`, Stommel 1948 exact analytical western boundary layer `0.298%` L2) so students see both the equations **and** how to prove a numerical code is right.
+- Students read **one clean Fortran 2018 file per canonical PDE** (Navier-Stokes MAC, Rayleigh-Benard Boussinesq, moist Bolton/Kessler clouds, D2Q9/D2Q5 LBM, Arakawa beta-plane vorticity, Kelvin-Helmholtz Miles-Howard shear, Rayleigh-Taylor Chandrasekhar plumes, Sadourny shallow-water / tsunami shoaling, Stommel/Munk ocean double-gyre, and Rhines/Marcus Jovian zonal jets & Great Red Spot).
+- Every solver ships with an **automated analytical or published benchmark oracle** (Ghia-Ghia-Shin 1982 `Re=100`/`Re=400`, Chandrasekhar / exact discrete `Ra_c^h`, Miles-Howard `Ri_c=1/4`, Chandrasekhar viscous RT growth, Melander-Zabusky-McWilliams `d/R0=3.3`, Poincare dispersion, Green's Law `H^(-1/4)`, Stommel 1948 exact analytical western boundary layer `0.298%` L2, and Rhines 1975 zonostrophic jet emergence) so students see both the equations **and** how to prove a numerical code is right.
 
-## 2. Creative Open Scientific Datasets Roadmap (Near Term)
+## 2. Open Scientific Datasets Lab (Shipped and Upcoming)
 
-Modern Fortran excels at chewing through plain-text and binary scientific archives with zero runtime overhead. Beyond the existing verified **NOAA NEXRAD Level II (`KATX`)** radar replay and **ESRI `.asc`** GIS ingest (`scenarios/cascade_ridge.asc`, `scenarios/cascadia_trench.asc`), high-impact zero-API-key dataset integrations fit `swirltran`'s pure-Fortran philosophy naturally:
+Modern Fortran excels at chewing through plain-text and binary scientific archives with zero runtime overhead. Every dataset below runs in 100% pure Fortran 2018 with zero API keys (see [docs/datasets.md](datasets.md) for runnable commands and verbatim bundled samples):
 
-1. **NOAA NHC HURDAT2 Tropical Cyclone Archive (1851-present, plain ASCII CSV):**
-   - 100% pure Fortran 2018 can parse the official NOAA HURDAT2 text files directly with zero external libraries, compute **Accumulated Cyclone Energy (ACE)**, **Saffir-Simpson category**, **24-hour rapid intensification (`dV/24h >= 30 kt`)**, and Haversine track distance, and reconstruct live Holland (1980) gradient-wind fields in luminous phosphor.
-2. **NOAA NDBC Ocean Buoy Telemetry (`ndbc.noaa.gov/data/realtime2/*.txt`, plain ASCII):**
-   - Pure-Fortran parser computing significant wave height `Hs`, wave steepness, and deep-water wave energy flux `P = (rho g^2 / 64 pi) Hs^2 Tp` (kW/m) directly from real Pacific/Atlantic buoy records to drive `--preset shallow-water`.
-3. **NASA PDS Planetary Topography (Mars MOLA Olympus Mons & Valles Marineris, Lunar LRO DEMs) & NOAA NCEI ETOPO 2022:**
-   - Standard `.asc` cutouts feed straight into `--terrain FILE.asc` for Martian canyon dust wakes and Pacific Mariana Trench / Hawaiian seamount tsunami refraction.
-4. **Hugging Face SciML PDE Suites (`polymathic-ai/the_well`, `pdebench`, `WeatherBench 2`):**
+1. **NOAA NHC HURDAT2 Tropical Cyclone Archive (Shipped, `--hurdat2`):**
+   - Parses official NOAA HURDAT2 plain-ASCII CSV files directly, computing **Accumulated Cyclone Energy (ACE)**, **Saffir-Simpson category**, **24-hour rapid intensification (`dV/24h >= 30 kt`)**, Haversine track distance, and live Holland (1980) gradient-wind `SWRLPK01` packs and looping track APNGs.
+2. **NOAA NDBC Ocean Buoy Telemetry (Shipped, `--buoy`):**
+   - Pure-Fortran parser computing significant wave height `Hs`, wave steepness, and deep-water wave energy flux `P = (rho g^2 / 64 pi) Hs^2 Te` (kW/m) directly from real Pacific/Atlantic buoy records (`scenarios/ndbc_46041_sample.txt`).
+3. **NOAA SWPC Daily Geomagnetic Indices & Auroral Oval (Shipped, `--solar`):**
+   - Parses real NOAA SWPC `DGD.txt` records (including packed `(8i2)` partial-day rows), classifying NOAA G1-G5 geomagnetic storms and Starkov (1994) auroral oval latitude (`scenarios/swpc_geomag_sample.txt`).
+4. **Earth Bathymetry & Mars MOLA Topography (Shipped, `--terrain`, `--import-asc`):**
+   - Standard `.asc` cutouts (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`, plus external NOAA ETOPO 2022 and NASA PDS MOLA DEMs) feed straight into live tsunami refraction and Martian canyon dust wakes.
+5. **Hugging Face SciML PDE Suites (`polymathic-ai/the_well`, `pdebench`, `WeatherBench 2`):**
    - `swirltran` serves as a fast, zero-dependency ground-truth Fortran reference generator (exporting deterministic `SWRLPK01` + SHA-256 receipts + APNG slices) to compare neural operators (FNOs, U-Nets, GraphCast-style surrogates) against exact conservative PDE discretizations (mass, energy, enstrophy, divergence-free velocity).
 
 ## 3. Longer-Term Cutting-Edge Fortran Vision

@@ -103,7 +103,28 @@ downloads and SHA-256-verifies one archived NOAA NEXRAD Level II radar volume
 Marshall-Palmer (`Z = 200 R^1.6`) rain rates and lowland-vs-mountain orographic splits.
 See [docs/puget-sound-recipe.md](puget-sound-recipe.md).
 
-## 5. Hugging Face & Open SciML PDE Benchmark Ecosystems
+## 6. NOAA SWPC Daily Geomagnetic Indices & Auroral Oval (`--solar`)
+
+NOAA's Space Weather Prediction Center publishes the official daily planetary geomagnetic
+index archive (`DGD.txt`, US Government public domain, zero API keys):
+
+- Archive index: `https://services.swpc.noaa.gov/text/daily-geomagnetic-indices.txt`
+- Bundled verbatim NOAA sample: `scenarios/swpc_geomag_sample.txt` (30-day rolling record
+  including partial-day packed Fortran `(8i2)` rows with `-1` future slots).
+
+What `src/core/swirltran_space.f90` computes in 100% pure Fortran 2018:
+- Fixed-column, non-list-directed parsing of Fredericksburg (`A`, `8 x K`), College/Alaska
+  (`A`, `8 x K`), and Planetary (`Ap`, `8 x Kp`) 3-hour indices, including packed `-1`
+  fill tokens and strict control-character/overlong-line guards.
+- Official **NOAA Space Weather G-Scale** (`G0 Quiet` through `G5 Extreme`, `Kp = 5..9`).
+- **Starkov (1994) equatorward auroral oval boundary** in geomagnetic latitude
+  (`phi_eq = 67.0 - 2.3 * Kp`), active storm count (`Kp >= 5`), and peak `Kp`/`Ap` dates.
+
+```sh
+fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
+```
+
+## 7. Hugging Face & Open SciML PDE Benchmark Ecosystems
 
 Modern ML-for-physics suites on Hugging Face share the exact canonical PDEs solved and
 verified analytically in `swirltran`:
@@ -118,5 +139,5 @@ verified analytically in `swirltran`:
 Any 2D slice exported to ESRI `.asc` or the 40-byte-header `SWRLPK01` binary format
 ([docs/scene-pack.md](scene-pack.md)) can be replayed in `swirltran` with fixed
 physical scales, queried cell-by-cell, or compared directly against `swirltran`'s
-analytical PDE oracles (`check_ghia`, `check_convection`, `check_kh`, `check_gyre`,
-`check_swe`). See [docs/embedding-and-vision.md](embedding-and-vision.md).
+analytical PDE oracles (`check_ghia`, `check_convection`, `check_kh`, `check_rt`,
+`check_gyre`, `check_jupiter`, `check_swe`). See [docs/embedding-and-vision.md](embedding-and-vision.md).

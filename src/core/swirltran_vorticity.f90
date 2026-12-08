@@ -14,6 +14,7 @@
 !> and northwestward beta drift for zeta > 0, beta > 0), not a full shallow-water
 !> or primitive-equation tropical cyclone. See docs/math/obstacles-and-vorticity.md.
 module swirltran_vorticity
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
@@ -167,7 +168,13 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'vort_init: nx, ny must be in 8..512')
       return
     end if
-    if (ly <= 0.0_dp .or. dt <= 0.0_dp .or. nu < 0.0_dp .or. mu < 0.0_dp) then
+    if (.not. (ieee_is_finite(ly) .and. ieee_is_finite(beta) .and. &
+               ieee_is_finite(nu) .and. ieee_is_finite(mu) .and. ieee_is_finite(dt))) then
+      st = status_fail(STAT_INVALID_ARG, 'vort_init: non-finite physics parameter')
+      return
+    end if
+    if (ly < 1.0e-3_dp .or. ly > 1.0e6_dp .or. dt <= 0.0_dp .or. &
+        nu < 0.0_dp .or. mu < 0.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'vort_init: invalid ly, dt, nu, or mu')
       return
     end if
@@ -481,6 +488,7 @@ contains
     integer :: i, j
     real(dp) :: r0, xc, yc, dx, dy, r2, zmean
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. ieee_is_finite(sgn))) return
     r0 = 0.065_dp * sim%ly
     xc = max(0.0_dp, min(1.0_dp, real(gx, dp))) * sim%lx
     yc = (1.0_dp - max(0.0_dp, min(1.0_dp, real(gy, dp)))) * sim%ly

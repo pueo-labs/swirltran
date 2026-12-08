@@ -82,6 +82,14 @@ contains
     real(dp) :: rac, h, a, at2, pit2, kt2, cph
     integer :: m
 
+    if (ny < 2 .or. .not. ieee_is_finite(aspect_w)) then
+      rac = 0.0_dp
+      return
+    end if
+    if (aspect_w <= 1.0e-6_dp) then
+      rac = 0.0_dp
+      return
+    end if
     m = 1
     if (present(mode_m)) m = max(1, mode_m)
     h = 1.0_dp / real(ny, dp)
@@ -90,7 +98,11 @@ contains
     pit2 = (4.0_dp / (h * h)) * sin(0.5_dp * PI_DP * h)**2
     kt2 = at2 + pit2
     cph = cos(0.5_dp * PI_DP * h)
-    rac = (kt2**3) / (at2 * cph * cph)
+    if (at2 <= 1.0e-30_dp .or. abs(cph) <= 1.0e-12_dp) then
+      rac = 0.0_dp
+    else
+      rac = (kt2**3) / (at2 * cph * cph)
+    end if
   end function discrete_mac_rac
 
   !> Exact discrete MAC linear growth rate sigma_h (in diffusive units kappa/d^2)
@@ -133,8 +145,9 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be finite')
       return
     end if
-    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. dt <= 0.0_sp) then
-      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, and dt must be > 0')
+    if (ra < 1.0e-6_dp .or. ra > 1.0e12_dp .or. &
+        pr < 1.0e-6_dp .or. pr > 1.0e6_dp .or. dt <= 0.0_sp) then
+      st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, or dt out of safe range')
       return
     end if
     h = 1.0_sp / real(ny, sp)

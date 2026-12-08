@@ -1,19 +1,22 @@
 !> Wave 9/11 verification tests for --scale presets and museum --art playlist.
 program check_modes
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_palette, only: THEME_ICE, THEME_P31, THEME_P39, THEME_THERMAL
+  use swirltran_palette, only: THEME_AMBER, THEME_ICE, THEME_P31, THEME_P39, THEME_THERMAL
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_RT, &
-       ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, &
+       ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
-       art_act_seed, art_format_placard
+       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
+       art_act_frames, art_early_fade_frames, art_fade_envelope, art_act_seed, &
+       art_format_placard, activity_reset, activity_update
   implicit none
 
-  integer :: failures, nx, ny, k
+  integer :: failures, nx, ny, k, f_rt, f_jup
   type(status_t) :: st
-  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, prev_act
+  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, prev_act
+  type(activity_tracker_t) :: tr
+  logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
   integer(i64) :: s1, s2
   character(len=180) :: p_off, p_plac, p_ctrl
@@ -49,9 +52,9 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 11-act playlist metadata, unique solvers (incl. KH, RT, Fujiwhara, Gyre, SWE, P39 LBM),
+  ! 5. Museum 12-act playlist metadata, unique solvers (incl. KH, RT, Fujiwhara, Gyre, Jupiter, SWE, P39 LBM),
   !    no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 11, 'exhibition playlist has 11 curated physics acts')
+  call expect(ART_NUM_ACTS == 12, 'exhibition playlist has 12 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -67,6 +70,7 @@ program check_modes
   act9  = art_get_act(9)
   act10 = art_get_act(10)
   act11 = art_get_act(11)
+  act12 = art_get_act(12)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -75,10 +79,12 @@ program check_modes
        'act VI showcases Fujiwhara twin-cyclone merger in P31 phosphor green')
   call expect(act9%solver_kind == ART_ACT_GYRE .and. act9%theme_id == THEME_THERMAL, &
        'act IX showcases Gulf Stream double-gyre in OKLab thermal')
-  call expect(act10%solver_kind == ART_ACT_SWE .and. act10%theme_id == THEME_ICE, &
-       'act X showcases rotating shallow-water waves in Ice theme')
-  call expect(act11%solver_kind == ART_ACT_LBM .and. act11%theme_id == THEME_P39, &
-       'act XI showcases LBM D2Q9+D2Q5 in P39 long-persistence radar green')
+  call expect(act10%solver_kind == ART_ACT_JUPITER .and. act10%theme_id == THEME_AMBER, &
+       'act X showcases Jupiter zonal jets and Great Red Spot in P3 Amber')
+  call expect(act11%solver_kind == ART_ACT_SWE .and. act11%theme_id == THEME_ICE, &
+       'act XI showcases rotating shallow-water waves in Ice theme')
+  call expect(act12%solver_kind == ART_ACT_LBM .and. act12%theme_id == THEME_P39, &
+       'act XII showcases LBM D2Q9+D2Q5 in P39 long-persistence radar green')
 
   ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
   s1 = art_act_seed(1)
@@ -97,15 +103,45 @@ program check_modes
   call expect(g_breath == 0.0_sp, 'tail dark phosphor breath holds pure black before theme switch')
 
   ! 8. Restrained 3-way museum placard formatter (off / placard / controls).
-  p_off  = art_format_placard(act11, 'p39', ART_CAPTION_OFF)
-  p_plac = art_format_placard(act11, 'p39', ART_CAPTION_PLACARD)
-  p_ctrl = art_format_placard(act11, 'p39', ART_CAPTION_CONTROLS)
+  p_off  = art_format_placard(act12, 'p39', ART_CAPTION_OFF)
+  p_plac = art_format_placard(act12, 'p39', ART_CAPTION_PLACARD)
+  p_ctrl = art_format_placard(act12, 'p39', ART_CAPTION_CONTROLS)
   call expect(len_trim(p_off) == 0, 'ART_CAPTION_OFF emits pure full-bleed (empty strip)')
   call expect(index(p_plac, 'Lattice Boltzmann') > 0 .and. index(p_plac, 'Omega_i') > 0 .and. &
        index(p_plac, 'q:quit') == 0, 'ART_CAPTION_PLACARD shows equation without keybinding clutter')
   call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'o:drifters') > 0 .and. &
-       index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h:placard') > 0, &
+       index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h/?:help') > 0, &
        'ART_CAPTION_CONTROLS shows live key legend including drifters & PNG snapshot')
+
+  ! 9. Physics-adaptive act durations, C1-smooth early fade, and quiescence detector.
+  f_rt  = art_act_frames(act4, 14, 30)
+  f_jup = art_act_frames(act10, 14, 30)
+  call expect(act4%is_transient .and. (.not. act10%is_transient) .and. f_jup > f_rt, &
+       'self-sustaining planetary acts receive longer adaptive dwell than transient climax acts')
+  k = art_early_fade_frames(120)
+  call expect(art_fade_envelope(120, k) == 1.0_sp .and. &
+       art_fade_envelope(128, k) < 1.0_sp .and. art_fade_envelope(k, k) == 0.0_sp, &
+       'art_early_fade_frames transitions C1-smoothly from 1.0 to 0.0 with zero jump')
+
+  ! Sustained driven flow never falsely triggers quiescence.
+  call activity_reset(tr)
+  any_exh = .false.
+  do k = 1, 80
+    call activity_update(tr, 1.0_dp, min_frames=20, quiet_frac=0.25_dp, &
+         quiet_hold=10, done_hint=.false., exhausted=exhausted)
+    if (exhausted) any_exh = .true.
+  end do
+  call expect(.not. any_exh, 'sustained driven energy never falsely triggers transient quiescence')
+
+  ! Decaying transient triggers quiescence cleanly after min_frames + quiet_hold.
+  call activity_reset(tr)
+  any_exh = .false.
+  do k = 1, 60
+    call activity_update(tr, merge(1.0_dp, 0.05_dp, k <= 15), min_frames=20, &
+         quiet_frac=0.25_dp, quiet_hold=10, done_hint=.false., exhausted=exhausted)
+    if (exhausted) any_exh = .true.
+  end do
+  call expect(any_exh, 'decaying transient flow cleanly triggers post-climax adaptive transition')
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_modes: all passed'

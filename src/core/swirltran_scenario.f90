@@ -62,15 +62,34 @@ contains
 
     n = len_trim(path)
     ok = (n > 0 .and. n <= 220 .and. index(path(1:n), '..') == 0 .and. &
-          index(path(1:n), '\') == 0)
+          index(path(1:n), '\') == 0 .and. index(path(1:n), ':') == 0 .and. &
+          index(path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
       ic = iachar(path(i:i))
-      if (ic < 32 .or. ic == 127) then
+      if (ic < 32 .or. (ic >= 127 .and. ic <= 159)) then
         ok = .false.; return
       end if
     end do
   end function is_safe_file_path
+
+  pure function sanitize_nml_token(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=32) :: out
+    character(len=32) :: tmp
+    integer :: i, ic
+
+    tmp = adjustl(s)
+    out = ''
+    do i = 1, min(len_trim(tmp), len(out))
+      ic = iachar(tmp(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        out(i:i) = tmp(i:i)
+      else
+        out(i:i) = '?'
+      end if
+    end do
+  end function sanitize_nml_token
 
   pure subroutine scenario_defaults(cfg)
     type(scenario_cfg_t), intent(out) :: cfg
@@ -144,18 +163,20 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: non-finite physics parameter')
       return
     end if
-    if (ra <= 0.0_dp .or. pr <= 0.0_dp .or. re <= 0.1_dp .or. &
+    if (ra < 1.0e-2_dp .or. ra > 1.0e9_dp .or. &
+        pr < 1.0e-3_dp .or. pr > 1.0e4_dp .or. &
+        re <= 0.1_dp .or. re > 1.0e5_dp .or. &
         abs(beta) > 1.0e4_dp .or. ri < 0.0_dp .or. ri > 10.0_dp .or. &
-        afterglow_ms < 0.0_sp) then
+        afterglow_ms < 0.0_sp .or. afterglow_ms > 60000.0_sp) then
       st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: physics parameters out of range')
       return
     end if
 
     cfg%format_version = format_version
-    cfg%mode = adjustl(mode)
-    cfg%theme = adjustl(theme)
-    cfg%advection = adjustl(advection)
-    cfg%pressure = adjustl(pressure)
+    cfg%mode = sanitize_nml_token(mode)
+    cfg%theme = sanitize_nml_token(theme)
+    cfg%advection = sanitize_nml_token(advection)
+    cfg%pressure = sanitize_nml_token(pressure)
     cfg%nx = nx; cfg%ny = ny; cfg%fps = fps; cfg%frames = frames
     cfg%hysteresis = max(0, min(64, hysteresis))
     cfg%seed = seed

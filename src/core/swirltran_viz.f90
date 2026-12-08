@@ -109,19 +109,21 @@ contains
       norm = real(neutral, sp)
       return
     end if
+    if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
+      norm = real(neutral, sp)
+      return
+    end if
     if (hi <= lo + 1.0e-30_dp) then
       norm = real(neutral, sp)
       return
     end if
-    if (.not. ieee_is_finite(hi - lo)) then
-      norm = real(neutral, sp)
-      return
-    end if
 
+    norm = real(neutral, sp)
     inv_span = 1.0_dp / (hi - lo)
-    do j = 1, ny
+    do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
-      do i = 1, nx
+      if (jd < 1 .or. jd > size(norm, 2)) cycle
+      do i = 1, min(nx, size(norm, 1))
         if (ieee_is_finite(field(i, j))) then
           v = max(lo, min(hi, real(field(i, j), dp)))
           norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
@@ -183,19 +185,21 @@ contains
       norm = real(neutral, sp)
       return
     end if
+    if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
+      norm = real(neutral, sp)
+      return
+    end if
     if (hi <= lo + 1.0e-30_dp) then
       norm = real(neutral, sp)
       return
     end if
-    if (.not. ieee_is_finite(hi - lo)) then
-      norm = real(neutral, sp)
-      return
-    end if
 
+    norm = real(neutral, sp)
     inv_span = 1.0_dp / (hi - lo)
-    do j = 1, ny
+    do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
-      do i = 1, nx
+      if (jd < 1 .or. jd > size(norm, 2)) cycle
+      do i = 1, min(nx, size(norm, 1))
         if (ieee_is_finite(field(i, j))) then
           v = max(lo, min(hi, field(i, j)))
           norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
@@ -284,7 +288,7 @@ contains
 
   !> Open a streaming zero-dependency Animated PNG (APNG) recorder for a Fortran time loop.
   subroutine swirl_movie_open(mov, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y)
-    type(swirl_movie_t), intent(out) :: mov
+    type(swirl_movie_t), intent(inout) :: mov
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
@@ -292,12 +296,17 @@ contains
     integer, intent(in), optional :: scale, fps
     real(dp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
+    type(status_t) :: close_st
     integer :: tid, sc, rate
 
+    if (mov%active) call swirl_movie_close(mov, close_st)
     mov%active = .false.
     mov%nx = nx; mov%ny = ny
     if (nx < 1 .or. ny < 1) then
       st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: invalid dimensions'); return
+    end if
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmin and vmax must be passed together'); return
     end if
     tid = THEME_AMBER
     if (present(theme)) then

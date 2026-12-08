@@ -85,11 +85,17 @@ contains
     sim%pres_method = pres_method
     sim%dt = dt
     sim%nu = 0.0_sp
-    if (present(nu)) sim%nu = max(0.0_sp, nu)
+    if (present(nu)) then
+      if (ieee_is_finite(nu)) sim%nu = max(0.0_sp, nu)
+    end if
     sim%kappa = 0.0_sp
-    if (present(kappa)) sim%kappa = max(0.0_sp, kappa)
+    if (present(kappa)) then
+      if (ieee_is_finite(kappa)) sim%kappa = max(0.0_sp, kappa)
+    end if
     sim%vort_eps = 0.0_sp
-    if (present(vort_eps)) sim%vort_eps = max(0.0_sp, vort_eps)
+    if (present(vort_eps)) then
+      if (ieee_is_finite(vort_eps)) sim%vort_eps = max(0.0_sp, vort_eps)
+    end if
     sim%seed = 42_i64
     if (present(seed)) sim%seed = seed
     call rng_seed(sim%rng, sim%seed)
@@ -249,6 +255,8 @@ contains
     real(sp) :: dx, dy, r2, w, vx, vy
     logical :: do_solid
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. &
+               ieee_is_finite(vx_in) .and. ieee_is_finite(vy_in))) return
     do_solid = .false.
     if (present(paint_solid)) do_solid = paint_solid
     nx = sim%grid%nx; ny = sim%grid%ny

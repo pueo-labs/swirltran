@@ -1,16 +1,21 @@
 # swirltran
 
-**Where 1957 atmospheric physics meets luminous CRT and OLED phosphor art.** A real fluid and weather simulation, geophysical data lab, reusable `fpm` visualization library, and numerical benchmark that runs and draws itself in your terminal, written in **100% standard Fortran 2018** with zero external dependencies.
+[![CI](https://github.com/pueo-labs/swirltran/actions/workflows/ci.yml/badge.svg)](https://github.com/pueo-labs/swirltran/actions/workflows/ci.yml)
+[![Fortran 2018](https://img.shields.io/badge/Fortran-2018-734f96)](docs/architecture.md)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-2ea44f)](README.md#the-language-rule)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-| Amber phosphor smoke (`--demo smoke`) | Kelvin-Helmholtz billows (`--preset kh`) |
-|---|---|
-| ![swirltran P3 amber phosphor smoke animation](docs/media/swirltran-smoke-anim.png) | ![swirltran Kelvin-Helmholtz animated billow roll-up](docs/media/swirltran-kh-anim.png) |
+**Where 1957 atmospheric physics meets luminous CRT and OLED phosphor art.** A verified fluid and geophysical simulator, public-data weather lab, reusable `fpm` visualization library, and multi-compiler numerical benchmark running directly in your terminal, written in **100% standard Fortran 2018** with zero external dependencies.
 
-| Rayleigh-Taylor plumes (`--preset rt`) | Gulf Stream double-gyre + drifters (`--preset gyre`) |
-|---|---|
-| ![swirltran Rayleigh-Taylor animated mushroom plumes](docs/media/swirltran-rt-anim.png) | ![swirltran Gulf Stream double-gyre animated jet and drifters](docs/media/swirltran-gyre-anim.png) |
+| Amber phosphor smoke (`--demo smoke`) | Kelvin-Helmholtz billows (`--preset kh`) | Rayleigh-Taylor plumes (`--preset rt`) |
+|---|---|---|
+| ![swirltran P3 amber phosphor smoke animation](docs/media/swirltran-smoke-anim.png) | ![swirltran Kelvin-Helmholtz animated billow roll-up](docs/media/swirltran-kh-anim.png) | ![swirltran Rayleigh-Taylor animated mushroom plumes](docs/media/swirltran-rt-anim.png) |
 
-*Live looping 24-bit Animated PNGs computed directly by `swirltran`'s pure Fortran 2018 PDE solvers, colored through its perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`), and written by its zero-dependency Fortran PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). Open [docs/gallery.md](docs/gallery.md) to watch **NOAA HURDAT2 Hurricane Patricia (`185 kt / 872 hPa`) animated along its historical track**, plus all 11 solver captures and the 7-theme OKLab palette sheet.*
+| Gulf Stream double-gyre (`--preset gyre`) | Jupiter Great Red Spot (`--preset jupiter`) | NOAA Hurricane Patricia (`--hurdat2`) |
+|---|---|---|
+| ![swirltran Gulf Stream double-gyre animated jet and drifters](docs/media/swirltran-gyre-anim.png) | ![swirltran Jupiter Great Red Spot and Rhines zonal jets animation](docs/media/swirltran-jupiter-anim.png) | ![swirltran NOAA HURDAT2 Hurricane Patricia animated Holland 1980 track](docs/media/swirltran-patricia-anim.png) |
+
+*Every looping 24-bit Animated PNG above was computed directly by `swirltran`'s pure Fortran 2018 solvers and NOAA data engines, colored through its perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`), and written by its zero-dependency Fortran PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). See [docs/gallery.md](docs/gallery.md) for all 12 full-size solver captures and the 7-theme OKLab palette sheet.*
 
 ```
 > be me
@@ -26,26 +31,26 @@ Requires a Fortran 2018 compiler (**gfortran 15+** or **LLVM Flang 21+**) and [f
 ```sh
 fpm build && fpm test
 
-# Endless 11-act CRT/OLED phosphor museum gallery (mouse stirring + keys 1-9, 0, -, m, o, t, v, s, h, q)
+# Endless 12-act CRT/OLED phosphor gallery (mouse stirring + keys 1-9, 0, -, =, ?, m, o, t, v, s, h, q)
 COLORTERM=truecolor fpm run --profile release -- --art --scale auto
 
-# High-resolution individual solvers (scales from 80x24 terminals up to HiDPI/4K/OLED via --scale ultra or --size)
-COLORTERM=truecolor fpm run --profile release -- --preset rt --theme p31 --particles --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale ultra --interactive --hud
+# Individual live solvers (continuous in interactive terminals; scales from 80x24 up to 4K/OLED via --scale ultra/auto)
+COLORTERM=truecolor fpm run --profile release -- --preset jupiter --particles --hud
+COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --hud
+COLORTERM=truecolor fpm run --profile release -- --preset rt --theme p31 --particles --hud
 ```
 
-Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose. Prebuilt Linux x86_64, macOS arm64, and Windows x86_64 archives publish on tagged releases via [.github/workflows/release.yml](.github/workflows/release.yml) (see [docs/packaging.md](docs/packaging.md)).
+Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose. Native Windows Terminal (`WT_SESSION`) auto-enables 24-bit truecolor. Prebuilt static Linux x86_64, macOS arm64, and Windows x86_64 archives publish on tagged releases via [.github/workflows/release.yml](.github/workflows/release.yml) ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## Built for OLED, CRT, and HiDPI terminals
 
-- **True black OKLab phosphor themes:** `amber` (P3), `green` (P1), `p31`, `p39` (long-persistence radar), `thermal`, `ice`, and `anomaly` start from deep zero-luminance black (pixels completely off on OLED, unexcited phosphor glass on CRTs) and ramp smoothly in perceptual OKLab luminance (`max_jnd = 0.0049`) with rate-independent `--afterglow` decay and DEC 2026 synchronized frames.
-- **Standard terminal to 4K scaling:** UTF-8 half-blocks (`▀`) pack two vertical pixels into every character cell, scaling from classic `80x24` (`--scale small`, `80x48`) through `--scale medium` (`160x96`), `--scale large` (`240x120`), `--scale ultra` (`320x192`), `--scale auto` (fits modern HiDPI/OLED terminals up to `640x384`), and explicit `--size WxH` up to `2048x2048`.
-- **Tactile museum controls:** pure-Fortran SGR 1006 mouse tracking (left-drag stirs fluid/vortices across `smoke`, `kh`, `rt`, `cyclone`, `fujiwhara`, `gyre`, `shallow-water`, and `tsunami`; right-drag paints obstacles in `smoke`), live observable cycling (`m`), fluorescent RK2 Lagrangian drifters (`o` / `--particles`), instant pulses (`v`), unfaded PNG snapshots (`s`), and streaming APNG export (`--record-apng`).
+- **True pixel-off OLED black and physical display optics (`--display oled|crt|vector|lcd`, live `d` key):** all 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`) start at exact `[0, 0, 0]` (`idx256 = 16`, pixels completely off on OLED), while `--display crt` adds 2D Gaussian electron-beam halation, physical current-modulated scanlines, and off-axis tube vignette; `--display vector` renders Tektronix 4010 storage-tube glowing filaments; and `--display lcd` applies a BT.1886 shadow-toe lift for daylight matte panels. Each phosphor tube carries its authentic afterglow time constant (`P31 = 130 ms` to `P39 = 550 ms`) with DEC 2026 synchronized frames ([docs/display-optics.md](docs/display-optics.md)).
+- **Physics-adaptive continuous live visuals:** live interactive runs never stop after a short fixed loop. Driven flows (`smoke`, `thermal`, `clouds`, `karman`, `cyclone`, `gyre`, `jupiter`, `lbm`) run indefinitely, while transient instabilities (`kh`, `rt`, `fujiwhara`, `tsunami`) monitor live domain activity and smoothly re-seed or perform a zero-jump transition right after climax (batch/headless/non-TTY runs remain strictly finite).
+- **80x24 to 4K scaling and tactile controls:** UTF-8 half-blocks (`▀`) scale from `--scale small` (`80x48`) through `medium` (`160x96`), `large` (`240x120`), `ultra` (`320x192`), terminal-fitted `auto` (up to `640x384`), and `--size WxH` up to `2048x2048`. SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside live observable cycling (`m`), fluorescent RK2 Lagrangian drifters (`o`), pulses (`v`), unfaded PNG snaps (`s`), streaming APNG capture (`--record-apng`), and live help (`?`).
 
 ## Embed in your own Fortran project (3 lines, zero dependencies)
 
-Add `swirltran` to any `fpm.toml` to get direct-from-Fortran OKLab PNGs, looping APNGs, and SSH/Slurm-safe live terminal monitoring from any `real32` or `real64` 2D array (see runnable [example/embed_heat_demo.f90](example/embed_heat_demo.f90) and [docs/embedding-and-vision.md](docs/embedding-and-vision.md)):
+Add `swirltran` to any `fpm.toml` to get direct-from-Fortran OKLab PNGs, looping APNGs, and SSH/Slurm-safe live terminal monitoring from any `real32` or `real64` 2D array ([example/embed_heat_demo.f90](example/embed_heat_demo.f90), [docs/embedding-and-vision.md](docs/embedding-and-vision.md)):
 
 ```fortran
 use swirltran_viz,  only: swirl_movie_t, swirl_save_png, swirl_movie_open, swirl_movie_frame, swirl_movie_close
@@ -58,11 +63,18 @@ call swirl_live_open(view, nx, ny, st, theme='p39')   ! auto-falls back to zero-
 
 Run the included external-user example directly: `fpm run --profile release --example embed_heat_demo`.
 
-## Verified science & real public datasets (100% Fortran)
+## Verified Physics & Public Data Lab (32 Pure-Fortran Oracles)
 
-- **30 verified physics, geophysical, and numerical oracles:** exact MAC projection (`1e-7`), Ghia-Ghia-Shin (1982) lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset (`0.24%`), LBM vs MAC onset (`0.25%`), moist parcel adiabat (`0.058 K`), von Karman shedding (`St = 0.1737`), Arakawa Jacobian conservation (`<= 7.6e-18`), Rossby dispersion (`5.14e-10`), Stommel (1948) exact western boundary current (`0.298%` L2, `11.0x` intensification), Chandrasekhar (1961) Rayleigh-Taylor viscous growth (`4.84%`, `dmass = 2.9e-9`), RK2 Lagrangian advection (`p = 2.00`), Miles-Howard KH threshold, Fujiwhara critical merger, Sadourny shallow-water dispersion (`5.94e-10`) & Green's Law shoaling (`1.434x`), Holland (1980) hurricane gradient wind & NOAA HURDAT2 ACE/RI, NDBC deep-water wave power, and FIPS 180-4 SHA-256.
-- **Real public datasets, zero API keys:** analyze verbatim NOAA NHC HURDAT2 cyclone archives (`--hurdat2 scenarios/hurdat2_legends.txt`, reproducing Patricia's `185 kt / 872 hPa / +105 kt/24h` RI and compiling Holland 1980 `SWRLPK01` packs & track APNGs), compute deep-water wave power from NOAA NDBC ocean buoys (`--buoy scenarios/ndbc_46041_sample.txt`: `128.14 kW/m`), run live tsunami refraction or canyon wakes over Earth & Mars ESRI `.asc` topography (`--terrain scenarios/cascadia_trench.asc` or `scenarios/mars_valles_marineris.asc`), and analyze archived Seattle `KATX` NEXRAD radar (`--analyze-pack`). See [docs/datasets.md](docs/datasets.md).
-- **Two independent compilers, three OSes, four real terminals:** CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps on **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; [docs/renderer-results.md](docs/renderer-results.md)).
+| Domain | Commands | Verified Oracles & Real Public Datasets (Zero API Keys) |
+|---|---|---|
+| Incompressible CFD | `--demo smoke`, `--preset karman`, `--demo lbm` | Ghia-Ghia-Shin (1982) cavity `Re=100` (`0.15%` L2) & `Re=400` (`0.71%` L2); `St = 0.1737`; LBM vs MAC onset (`0.25%`) |
+| Convection & Clouds | `--preset thermal`, `--demo clouds` | Exact discrete MAC `Ra_c^h` onset (`0.24%`); Bolton/Newton moist adiabat (`0.058 K`, `q_t` drift `7.8e-17`) |
+| Stratified Instabilities | `--preset kh`, `--preset rt` | Miles-Howard `Ri_c = 1/4` (`72.3x` vs `1.00x`); Chandrasekhar (1961) viscous RT growth (`4.84%`, `dmass = 2.9e-9`) |
+| Geophysical & Planetary | `--preset cyclone`, `fujiwhara`, `gyre`, `jupiter` | Arakawa invariants (`<= 7.6e-18`); Stommel (1948) WBC (`0.298%` L2, `11.0x`); Rhines (1975) Jovian jets (`0.719` vs `0.421`) & Great Red Spot; RK2 drifters (`p = 2.00`) |
+| Waves & Real Terrain | `--preset shallow-water`, `tsunami --terrain` | Sadourny Poincare dispersion (`5.94e-10`), exact lake-at-rest (`0.00`), Green's Law (`1.434x`); Cascadia, Cascades & Mars Valles Marineris `.asc` DEMs |
+| NOAA Weather & Space | `--hurdat2`, `--buoy`, `--solar`, `--analyze-pack` | Verbatim NOAA HURDAT2 (Patricia `185 kt / 872 hPa / +105 kt` RI), NDBC `46041` (`128.14 kW/m`), SWPC `DGD.txt` (`Kp=5`, `55.5 deg` aurora), `KATX` NEXRAD radar & FIPS 180-4 SHA-256 |
+
+CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps across **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; [docs/renderer-results.md](docs/renderer-results.md)).
 
 ## CPU, coarray, and GPU-ready benchmarks (`512x512`, zero `!$omp` in source)
 
@@ -76,7 +88,7 @@ Run `--bench` or `--bench-all --jsonl bench.jsonl` to reproduce locally. Measure
 | LBM (`lbm_d2q9_d2q5`) | LLVM Flang 22.1.8 `-fdo-concurrent-to-openmp=host` | `f32` / `f64` | `whole_array` / `do_concurrent` | `75.9` / `43.2 MLUPS` | **2.02x multi-core `do_concurrent` scaling** in `f64` |
 | Coarray MAC (`libcaf_shmem`) | GCC 16.2 `-fcoarray=lib` | `f64` | 2 images (`GFORTRAN_NUM_IMAGES=2`) | `37.5 MCUPS` | **1.40x speedup** over 1 image, `0.000E+00` drift |
 
-The same unmodified `do concurrent` kernels are ready for GPU offload via `nvfortran -stdpar=gpu`, `flang -fdo-concurrent-to-openmp=device`, or `ifx -fopenmp-target-do-concurrent` (see [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), and [docs/gpu-results.md](docs/gpu-results.md)).
+The same unmodified `do concurrent` kernels are ready for GPU offload via `nvfortran -stdpar=gpu`, `flang -fdo-concurrent-to-openmp=device`, or `ifx -fopenmp-target-do-concurrent` ([docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), [docs/gpu-results.md](docs/gpu-results.md)).
 
 ## The language rule
 
@@ -85,13 +97,15 @@ The same unmodified `do concurrent` kernels are ready for GPU offload via `nvfor
 - **Default build:** zero `iso_c_binding`, zero `!$omp`, zero external libraries, zero network calls, zero telemetry, enforced permanently across `src/`, `app/`, `test/`, `example/`, and `fpm.toml` by `test/check_hygiene.f90`.
 - **Architecture:** thin ANSI/TTY client (`src/term/`) over a reusable terminal-free Fortran library (`src/core/`). Optional C-interop lives strictly behind `fpm build --profile extras` (`src/extras/swirltran_extras.F90`).
 
-## Docs
+## Docs & Reproducibility
 
-- [docs/gallery.md](docs/gallery.md): all 5 live pure-Fortran APNG animations (including Hurricane Patricia), all 11 solver captures, and the 7-theme OKLab palette sheet.
+- [docs/gallery.md](docs/gallery.md): all 6 live pure-Fortran APNG animations (including Jupiter and Hurricane Patricia), all 12 solver captures, and the 7-theme OKLab palette sheet.
+- [docs/display-optics.md](docs/display-optics.md): OLED, CRT electron-beam halation/scanlines, Tektronix vector scope, and IPS LCD optics guide (`--display`, live `d` key) with side-by-side renders.
 - [docs/embedding-and-vision.md](docs/embedding-and-vision.md): 3-line Fortran library embedding guide (`swirltran_viz` / `swirltran_live`) and long-term Fortran vision.
-- [docs/datasets.md](docs/datasets.md): zero-API-key public datasets lab (NOAA HURDAT2, NDBC buoys, NEXRAD, Cascadia bathymetry, Mars MOLA, Hugging Face SciML).
-- [docs/users-guide.md](docs/users-guide.md): physics solvers, 30 verification oracles, `--terrain` & interactive controls, and unsupported regimes.
-- [ROADMAP.md](ROADMAP.md), [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/scene-pack.md](docs/scene-pack.md), [docs/puget-sound-recipe.md](docs/puget-sound-recipe.md), [docs/packaging.md](docs/packaging.md), [docs/heritage.md](docs/heritage.md).
+- [docs/datasets.md](docs/datasets.md): zero-API-key public datasets lab (NOAA HURDAT2, NDBC buoys, SWPC space weather, NEXRAD, Cascadia bathymetry, Mars MOLA, SciML).
+- [docs/users-guide.md](docs/users-guide.md): physics solvers, 32 verification oracles, `--terrain` & interactive controls, and unsupported regimes.
+- [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md), [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/scene-pack.md](docs/scene-pack.md), [docs/puget-sound-recipe.md](docs/puget-sound-recipe.md), [docs/packaging.md](docs/packaging.md), [docs/heritage.md](docs/heritage.md).
+- **Cite & verify:** see [CITATION.cff](CITATION.cff); reproduce every oracle with `fpm test --profile strict && fpm test --profile debug`.
 
 ## License
 

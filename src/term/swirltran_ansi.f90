@@ -82,6 +82,13 @@ contains
       end if
     end if
 
+    ! Windows Terminal natively supports 24-bit RGB truecolor via WT_SESSION.
+    call get_environment_variable('WT_SESSION', val, length=n, status=stat)
+    if ((stat == 0 .or. stat == -1) .and. n > 0) then
+      mode = MODE_TRUE
+      return
+    end if
+
     call get_environment_variable('TERM', val, length=n, status=stat)
     if (stat == 0 .and. n > 0) then
       if (index(val(1:min(n, len(val))), '256color') > 0) mode = MODE_256
@@ -105,7 +112,11 @@ contains
       tid = THEME_AMBER
     end if
     call palette_init(lut, tid, st)
-    t = max(0.0_sp, min(1.0_sp, level))
+    if (ieee_is_finite(level)) then
+      t = max(0.0_sp, min(1.0_sp, level))
+    else
+      t = 0.0_sp
+    end if
     k = max(0, min(LUT_SIZE - 1, nint(t * real(LUT_SIZE - 1, sp))))
     rgb = lut%rgb(:, k)
   end function phosphor_rgb
@@ -288,13 +299,16 @@ contains
     integer, intent(in) :: mode, rgb(3), base
     character(len=:), allocatable :: s
     character(len=32) :: buf
+    integer :: c(3), b_c
 
+    c = max(0, min(255, rgb))
+    b_c = max(0, min(107, base))
     select case (mode)
     case (MODE_TRUE)
-      write(buf, '(i0,a,i0,a,i0,a,i0)') base, ';2;', rgb(1), ';', rgb(2), ';', rgb(3)
+      write(buf, '(i0,a,i0,a,i0,a,i0)') b_c, ';2;', c(1), ';', c(2), ';', c(3)
       s = ESC // '[' // trim(buf) // 'm'
     case (MODE_256)
-      write(buf, '(i0,a,i0)') base, ';5;', rgb_to_256_xterm(rgb)
+      write(buf, '(i0,a,i0)') b_c, ';5;', rgb_to_256_xterm(c)
       s = ESC // '[' // trim(buf) // 'm'
     case default
       s = ''

@@ -24,7 +24,7 @@ The people on the 1957 paper were Backus, Beeber, Best, Goldberg, Haibt, Herrick
 
 ## From value to practice
 
-The project is at an early stage. The entries below describe the intended practice, and the ROADMAP says in which wave each one lands.
+Each practice below is live in the repository and verified across Waves 0 through 22 ([ROADMAP.md](../ROADMAP.md)).
 
 | Value from the history | What it means in this project |
 |---|---|
@@ -32,7 +32,7 @@ The project is at an early stage. The entries below describe the intended practi
 | Trust the compiler | The whole-array and `do concurrent` variants are the reference source. A hand-tuned variant (manual blocking, unrolling) is kept only if it beats the plain version by a margin stated in advance on every supported compiler. Otherwise it is deleted and the result is reported (ROADMAP wave 3). |
 | A person owns the whole program | `fpm build`, `fpm test` and `fpm run` are the whole workflow. There are no dependencies, so one reader can follow a frame from scenario file to terminal without leaving the repository. |
 | Portable numbers | Standard Fortran 2018 only, checked with `-std=f2018` (issue #6). Real kinds are named, never assumed. Reproducibility claims name compiler, flags and CPU, as under Honest limits. |
-| Programs and libraries that outlive their machines | No dependencies, no C, committed reference outputs checked by `fpm test`, and a version number in every scenario file so old inputs keep working or fail with a clear message. Both are planned, not built yet. |
+| Programs and libraries that outlive their machines | No dependencies, no C, committed reference outputs checked by `fpm test`, and a version number in every scenario file so old inputs keep working or fail with a clear message (`src/core/swirltran_scenario.f90`, `src/core/swirltran_scene.f90`). |
 | Small, sharp tools | Advection, projection, buoyancy and rendering are separate routines that can each be run and tested headless. |
 | A deck you can read and hand to someone | A scenario is a small plain-text namelist file with comment lines and a format version, one run per file (ROADMAP wave 7). The recorded input replay file is its companion. |
 | A run that ends in a printed result | Every headless run ends with a plain-text summary in 80 columns, in the spirit of a line-printer listing. A sketch follows. |
@@ -40,7 +40,7 @@ The project is at an early stage. The entries below describe the intended practi
 
 ## A run summary, sketched
 
-This is a format sketch with placeholder values, not output from a measured run. It is planned for the end of every headless run.
+This is the 80-column plain-text format emitted by `src/core/swirltran_summary.f90` at the end of headless runs (shown with placeholder values):
 
 ```
 SWIRLTRAN RUN SUMMARY

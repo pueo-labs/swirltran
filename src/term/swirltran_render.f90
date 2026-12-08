@@ -12,7 +12,8 @@ module swirltran_render
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
-       apply_persistence
+       apply_persistence, apply_persistence_diverging, &
+       DISPLAY_OLED, NUM_DISPLAY_PROFILES, display_apply_optics
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
        ansi_lut_t, ansi_lut_init, verify_half_block_bytes, sync_start, &
        sync_end, reset_seq
@@ -21,8 +22,10 @@ module swirltran_render
 
   public :: MAX_RENDER_W, MAX_RENDER_H
   public :: renderer_t, canvas_t
-  public :: renderer_init, renderer_destroy, renderer_set_theme
-  public :: renderer_invalidate, renderer_clear_persist, renderer_build_frame, renderer_write_frame
+  public :: renderer_init, renderer_destroy, renderer_set_theme, renderer_set_decay
+  public :: renderer_set_display
+  public :: renderer_invalidate, renderer_clear_persist, renderer_attenuate_persist
+  public :: renderer_build_frame, renderer_write_frame
   public :: renderer_frame_bytes, renderer_frame_slice
   public :: canvas_init, canvas_destroy, canvas_apply_frame
 
@@ -43,13 +46,18 @@ module swirltran_render
     integer :: hysteresis = 0
     integer :: quant_step = 1
     real(sp) :: decay_lambda = 0.0_sp
+    integer :: display_profile = DISPLAY_OLED
     logical :: has_prev = .false.
+    logical :: had_hud = .false.
     logical :: half_block_ok = .false.
     type(palette_lut_t) :: plut
     type(ansi_lut_t) :: alut
     integer, allocatable :: prev_q(:, :)
     integer, allocatable :: curr_q(:, :)
     real(sp), allocatable :: persist(:, :)
+    real(sp), allocatable :: opt_in(:, :)
+    real(sp), allocatable :: opt_field(:, :)
+    real(sp), allocatable :: opt_tmp(:, :)
     character(len=:), allocatable :: buf
     integer :: buf_cap = 0
     integer :: buf_len = 0
@@ -71,12 +79,12 @@ contains
 
   !> Allocate frame buffer and state arrays once for an (nx, ny) pixel field.
   subroutine renderer_init(r, nx, ny, mode, theme_id, st, use_sync, &
-       hysteresis, decay_lambda, quant_step)
+       hysteresis, decay_lambda, quant_step, display_profile)
     type(renderer_t), intent(out) :: r
     integer, intent(in) :: nx, ny, mode, theme_id
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync
-    integer, intent(in), optional :: hysteresis, quant_step
+    integer, intent(in), optional :: hysteresis, quant_step, display_profile
     real(sp), intent(in), optional :: decay_lambda
     integer(i64) :: cap64
     integer :: cap
@@ -114,13 +122,27 @@ contains
         r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
       end if
     end if
+    r%display_profile = DISPLAY_OLED
+    if (present(display_profile)) then
+      if (display_profile >= 1 .and. display_profile <= NUM_DISPLAY_PROFILES) then
+        r%display_profile = display_profile
+      end if
+    end if
 
     call ansi_lut_init(r%alut, r%plut, r%mode)
 
-    allocate(r%prev_q(nx, ny), r%curr_q(nx, ny), r%persist(nx, ny))
+    allocate(r%prev_q(nx, ny), r%curr_q(nx, ny), r%persist(nx, ny), &
+         r%opt_in(nx, ny), r%opt_field(nx, ny), r%opt_tmp(nx, ny))
     r%prev_q = -1
     r%curr_q = 0
-    r%persist = 0.0_sp
+    if (r%plut%is_diverging) then
+      r%persist = 0.5_sp
+    else
+      r%persist = 0.0_sp
+    end if
+    r%opt_in = 0.0_sp
+    r%opt_field = 0.0_sp
+    r%opt_tmp = 0.0_sp
     r%has_prev = .false.
 
     ! Worst-case capacity computed in int64 to avoid signed 32-bit overflow.
@@ -141,10 +163,14 @@ contains
     if (allocated(r%prev_q)) deallocate(r%prev_q)
     if (allocated(r%curr_q)) deallocate(r%curr_q)
     if (allocated(r%persist)) deallocate(r%persist)
+    if (allocated(r%opt_in)) deallocate(r%opt_in)
+    if (allocated(r%opt_field)) deallocate(r%opt_field)
+    if (allocated(r%opt_tmp)) deallocate(r%opt_tmp)
     if (allocated(r%buf)) deallocate(r%buf)
     r%nx = 0; r%ny = 0; r%nrows = 0
     r%buf_cap = 0; r%buf_len = 0
     r%has_prev = .false.
+    r%had_hud = .false.
   end subroutine renderer_destroy
 
   !> Switch palette theme and invalidate previous frame so next draw repaints.
@@ -159,6 +185,29 @@ contains
     call renderer_invalidate(r)
   end subroutine renderer_set_theme
 
+  !> Update phosphor afterglow decay factor in [0, 0.99] dynamically (e.g. per CRT tube).
+  pure subroutine renderer_set_decay(r, decay_lambda)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: decay_lambda
+    if (ieee_is_finite(decay_lambda)) then
+      r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
+    else
+      r%decay_lambda = 0.0_sp
+    end if
+  end subroutine renderer_set_decay
+
+  !> Switch display optics profile (DISPLAY_OLED/CRT/VECTOR/LCD) dynamically.
+  pure subroutine renderer_set_display(r, display_profile)
+    type(renderer_t), intent(inout) :: r
+    integer, intent(in) :: display_profile
+    if (display_profile >= 1 .and. display_profile <= NUM_DISPLAY_PROFILES) then
+      r%display_profile = display_profile
+    else
+      r%display_profile = DISPLAY_OLED
+    end if
+    call renderer_invalidate(r)
+  end subroutine renderer_set_display
+
   !> Mark previous frame invalid so the next frame performs a full repaint.
   pure subroutine renderer_invalidate(r)
     type(renderer_t), intent(inout) :: r
@@ -169,9 +218,30 @@ contains
   !> Reset phosphor afterglow buffer and invalidate diff state between exhibit acts.
   pure subroutine renderer_clear_persist(r)
     type(renderer_t), intent(inout) :: r
-    if (allocated(r%persist)) r%persist = 0.0_sp
+    if (allocated(r%persist)) then
+      if (r%plut%is_diverging) then
+        r%persist = 0.5_sp
+      else
+        r%persist = 0.0_sp
+      end if
+    end if
     call renderer_invalidate(r)
   end subroutine renderer_clear_persist
+
+  !> Gently cool phosphor persistence toward dark/neutral during smoothstep tail breaths.
+  pure subroutine renderer_attenuate_persist(r, factor)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: factor
+    real(sp) :: f_c
+    if (.not. allocated(r%persist)) return
+    f_c = 0.0_sp
+    if (ieee_is_finite(factor)) f_c = max(0.0_sp, min(1.0_sp, factor))
+    if (r%plut%is_diverging) then
+      r%persist = 0.5_sp + f_c * (r%persist - 0.5_sp)
+    else
+      r%persist = f_c * r%persist
+    end if
+  end subroutine renderer_attenuate_persist
 
   !> Assemble the next frame into the preallocated buffer (zero heap allocations).
   !> In MODE_PLAIN emits pure ASCII rows separated by newlines with zero ESC bytes (#27).
@@ -194,37 +264,89 @@ contains
     ovf = .false.
     has_mask = present(mask_nodata)
 
-    ! Step 1: optional persistence + quantize + flicker hysteresis (bypassed for no-coverage).
-    do j = 1, r%ny
-      do i = 1, r%nx
-        is_nd = .false.
-        if (has_mask) is_nd = mask_nodata(i, j)
-        if (is_nd) then
-          r%curr_q(i, j) = Q_NODATA
-          r%persist(i, j) = 0.0_sp
-          cycle
-        end if
-        if (r%decay_lambda > 0.0_sp) then
-          val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
-          r%persist(i, j) = val
-        else
-          val = field(i, j)
-        end if
-        raw_q = quantize_level(val)
-        if (r%quant_step > 1) then
-          raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
-        end if
-        if (r%has_prev .and. r%hysteresis > 0 .and. r%prev_q(i, j) >= 0) then
-          if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
-            r%curr_q(i, j) = r%prev_q(i, j)
+    ! Step 1: optional persistence + display optics + quantize + flicker hysteresis.
+    if (r%display_profile == DISPLAY_OLED) then
+      do j = 1, r%ny
+        do i = 1, r%nx
+          is_nd = .false.
+          if (has_mask) is_nd = mask_nodata(i, j)
+          if (is_nd) then
+            r%curr_q(i, j) = Q_NODATA
+            r%persist(i, j) = 0.0_sp
+            cycle
+          end if
+          if (r%decay_lambda > 0.0_sp) then
+            if (r%plut%is_diverging) then
+              val = apply_persistence_diverging(r%persist(i, j), field(i, j), r%decay_lambda)
+            else
+              val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
+            end if
+            r%persist(i, j) = val
+          else
+            val = field(i, j)
+          end if
+          raw_q = quantize_level(val)
+          if (r%quant_step > 1) then
+            raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
+          end if
+          if (r%has_prev .and. r%hysteresis > 0 .and. r%prev_q(i, j) >= 0) then
+            if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
+              r%curr_q(i, j) = r%prev_q(i, j)
+            else
+              r%curr_q(i, j) = raw_q
+            end if
           else
             r%curr_q(i, j) = raw_q
           end if
-        else
-          r%curr_q(i, j) = raw_q
-        end if
+        end do
       end do
-    end do
+    else
+      do j = 1, r%ny
+        do i = 1, r%nx
+          is_nd = .false.
+          if (has_mask) is_nd = mask_nodata(i, j)
+          if (is_nd) then
+            r%persist(i, j) = merge(0.5_sp, 0.0_sp, r%plut%is_diverging)
+            r%opt_in(i, j) = r%persist(i, j)
+          else if (r%decay_lambda > 0.0_sp) then
+            if (r%plut%is_diverging) then
+              val = apply_persistence_diverging(r%persist(i, j), field(i, j), r%decay_lambda)
+            else
+              val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
+            end if
+            r%persist(i, j) = val
+            r%opt_in(i, j) = val
+          else
+            r%opt_in(i, j) = field(i, j)
+          end if
+        end do
+      end do
+      call display_apply_optics(r%display_profile, r%plut%is_diverging, &
+           r%nx, r%ny, r%opt_in, r%opt_field, r%opt_tmp)
+      do j = 1, r%ny
+        do i = 1, r%nx
+          is_nd = .false.
+          if (has_mask) is_nd = mask_nodata(i, j)
+          if (is_nd) then
+            r%curr_q(i, j) = Q_NODATA
+            cycle
+          end if
+          raw_q = quantize_level(r%opt_field(i, j))
+          if (r%quant_step > 1) then
+            raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
+          end if
+          if (r%has_prev .and. r%hysteresis > 0 .and. r%prev_q(i, j) >= 0) then
+            if (abs(raw_q - r%prev_q(i, j)) <= r%hysteresis) then
+              r%curr_q(i, j) = r%prev_q(i, j)
+            else
+              r%curr_q(i, j) = raw_q
+            end if
+          else
+            r%curr_q(i, j) = raw_q
+          end if
+        end do
+      end do
+    end if
 
     pos = 0
     changed = 0
@@ -365,19 +487,34 @@ contains
       end do
     end do
 
-    ! Step 3: optional restrained bottom instrument telemetry strip.
+    ! Step 3: phosphor-etched bottom instrument strip (and clean clear-on-hide).
+    use_hud = .false.
+    hlen = 0
     if (present(hud_line)) then
       hlen = len_trim(hud_line)
       use_hud = (hlen > 0)
-      if (use_hud) then
-        if (emitted_color) then
-          call append_str(r%buf, pos, reset_seq(r%mode), ovf)
-          emitted_color = .false.
-        end if
-        call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
-        call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
-        call append_str(r%buf, pos, ESC // '[K', ovf)
+    end if
+    if (use_hud) then
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      fg = merge(210, 148, r%plut%is_diverging)
+      bg = merge(127, 0, r%plut%is_diverging)
+      call append_str(r%buf, pos, ESC // '[', ovf)
+      call append_str(r%buf, pos, r%alut%fg_params(fg)(1:r%alut%fg_plen(fg)), ovf)
+      call append_char(r%buf, pos, ';', ovf)
+      call append_str(r%buf, pos, r%alut%bg_params(bg)(1:r%alut%bg_plen(bg)), ovf)
+      call append_char(r%buf, pos, 'm', ovf)
+      emitted_color = .true.
+      call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .true.
+    else if (r%had_hud) then
+      if (emitted_color) then
+        call append_str(r%buf, pos, reset_seq(r%mode), ovf)
+        emitted_color = .false.
       end if
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .false.
     end if
 
     if (emitted_color) then

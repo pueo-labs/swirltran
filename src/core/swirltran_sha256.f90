@@ -199,18 +199,20 @@ contains
 
     st = status_ok()
     hex_out = repeat('0', 64)
-    if (len_trim(path) == 0 .or. len_trim(path) > 240 .or. index(path, '..') > 0) then
+    if (len_trim(path) == 0 .or. len_trim(path) > 240 .or. index(path, '..') > 0 .or. &
+        index(path, '\') > 0 .or. index(path, ':') > 0 .or. index(path, '//') > 0) then
       st = status_fail(STAT_INVALID_ARG, 'sha256_file: unsafe or empty file path')
       return
     end if
     do i = 1, len_trim(path)
       ic = iachar(path(i:i))
-      if (ic < 32 .or. ic == 127) then
+      if (ic < 32 .or. (ic >= 127 .and. ic <= 159)) then
         st = status_fail(STAT_INVALID_ARG, 'sha256_file: control char in path')
         return
       end if
     end do
 
+    fsize = -1_i64
     inquire(file=trim(path), size=fsize, iostat=ios)
     if (ios /= 0 .or. fsize < 0_i64) then
       st = status_fail(STAT_IO_ERROR, 'sha256_file: cannot stat ' // trim(path))
