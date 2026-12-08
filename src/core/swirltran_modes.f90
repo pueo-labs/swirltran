@@ -407,7 +407,7 @@ contains
       end if
     case (ART_CAPTION_CONTROLS)
       line = ' [' // trim(badge) // &
-           '] 1-9/0/-/=:act n:next d:optics t:theme o:drifters p/.:pause v:pulse s:snap h/? q:quit'
+           '] 1-9/0/-/=:act n:next d:optics t:theme o:drifters p/.:pause v:pulse s:snap h/?:help q:quit'
     case default
       if (is_paused) then
         line = ' ' // trim(act%label) // ' [PAUSED]  (p resume, . step, q quit)'
