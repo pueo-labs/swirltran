@@ -1873,10 +1873,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
 
@@ -2046,10 +2042,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
 
@@ -2486,10 +2478,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     diam = max(4.0_dp, 0.15_dp * real(h, dp))
@@ -2614,10 +2602,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     call activity_reset(tr)
@@ -2758,10 +2742,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     cyc_seed = 42_i64
@@ -2911,10 +2891,6 @@ contains
     cur_hud = hud_on
     show_part = part_init
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     cyc_seed = 77_i64
@@ -3099,10 +3075,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     fuji_cyc = 0
@@ -3253,10 +3225,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     view_mode = GYRE_VIEW_JET
@@ -3474,10 +3442,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     show_part = part_init
     do_apng = (len_trim(apng_out) > 0)
@@ -3692,10 +3656,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     steps_done = 0
     call activity_reset(tr)
@@ -4092,10 +4052,6 @@ contains
     cur_hud = .true.
     if (hud_on) cur_hud = .true.
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
 
     if (.not. is_headless) then
@@ -4924,10 +4880,6 @@ contains
     cur_tid = tid
     cur_hud = hud_on
     paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
     quit_now = .false.
     ! Keep BGK relaxation safely above 0.51 and Mach <= 0.1.
     ra_use = min(ra_in, 5.0e4_dp)
