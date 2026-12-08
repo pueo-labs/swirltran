@@ -154,8 +154,8 @@ contains
       st = status_fail(STAT_FORMAT_ERROR, 'scenario_read_nml: unsupported or missing format_version (expected 1)')
       return
     end if
-    if (nx < 8 .or. nx > 2048 .or. ny < 8 .or. ny > 2048 .or. mod(ny, 2) /= 0) then
-      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: invalid nx/ny (even ny in 8..2048 required)')
+    if (nx < 8 .or. nx > 4096 .or. ny < 8 .or. ny > 4096 .or. mod(ny, 2) /= 0) then
+      st = status_fail(STAT_INVALID_ARG, 'scenario_read_nml: invalid nx/ny (even ny in 8..4096 required)')
       return
     end if
     if (fps < 1 .or. fps > 240 .or. frames < 1 .or. frames > 100000) then

@@ -78,11 +78,15 @@ jobs:
           fpm run --profile release -- crysis --max-tier 1 --reps 5 --screenshot /tmp/crysis_card.png
           fpm run --profile release -- --verify-png /tmp/crysis_card.png
           rm -f /tmp/crysis_card.png
+          fpm run --profile release -- quad --headless --frames 5 --screenshot /tmp/quad_wall.png
+          fpm run --profile release -- --verify-png /tmp/quad_wall.png
+          rm -f /tmp/quad_wall.png
           fpm run --profile release -- open scenarios/ndbc_46041_sample.txt
           fpm run --profile release -- open scenarios/swpc_geomag_sample.txt
           fpm run --profile release -- open scenarios/hurdat2_legends.txt
           fpm run --profile release -- --verify-png docs/media/swirltran-studio-tui.png
           fpm run --profile release -- --verify-png docs/media/swirltran-bench-card.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-quad-showcase.png
           python3 tools/swirltran_fetch.py list
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60

@@ -124,7 +124,7 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'jupiter_init: non-finite physics parameter')
       return
     end if
-    if (nx < 16 .or. ny < 16 .or. nx > 1024 .or. ny > 1024 .or. &
+    if (nx < 16 .or. ny < 16 .or. nx > 4096 .or. ny > 4096 .or. &
         ly < 1.0e-3_dp .or. ly > 1.0e6_dp .or. abs(beta) > 1.0e5_dp .or. &
         r_drag < 0.0_dp .or. r_drag > 1.0e4_dp .or. &
         nu4 < 0.0_dp .or. nu4 > 1.0e4_dp .or. dt <= 0.0_dp .or. dt > 10.0_dp) then
