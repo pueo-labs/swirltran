@@ -577,7 +577,7 @@ contains
     if (.not. aw%active) return
 
     if (aw%frame_count < 1) then
-      close(aw%unit_no, iostat=cios)
+      close(aw%unit_no, status='delete', iostat=cios)
       aw%unit_no = -1
       aw%active = .false.
       st = status_fail(STAT_INVALID_ARG, 'apng_finish: zero frames recorded')

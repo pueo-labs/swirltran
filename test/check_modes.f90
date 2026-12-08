@@ -8,8 +8,8 @@ program check_modes
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
-       art_act_frames, art_fade_envelope, art_act_seed, art_format_placard, &
-       activity_reset, activity_update
+       art_act_frames, art_early_fade_frames, art_fade_envelope, art_act_seed, &
+       art_format_placard, activity_reset, activity_update
   implicit none
 
   integer :: failures, nx, ny, k, f_rt, f_jup
@@ -113,11 +113,15 @@ program check_modes
        index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h/?:help') > 0, &
        'ART_CAPTION_CONTROLS shows live key legend including drifters & PNG snapshot')
 
-  ! 9. Physics-adaptive act durations and transient quiescence detector.
+  ! 9. Physics-adaptive act durations, C1-smooth early fade, and quiescence detector.
   f_rt  = art_act_frames(act4, 14, 30)
   f_jup = art_act_frames(act10, 14, 30)
   call expect(act4%is_transient .and. (.not. act10%is_transient) .and. f_jup > f_rt, &
        'self-sustaining planetary acts receive longer adaptive dwell than transient climax acts')
+  k = art_early_fade_frames(120)
+  call expect(art_fade_envelope(120, k) == 1.0_sp .and. &
+       art_fade_envelope(128, k) < 1.0_sp .and. art_fade_envelope(k, k) == 0.0_sp, &
+       'art_early_fade_frames transitions C1-smoothly from 1.0 to 0.0 with zero jump')
 
   ! Sustained driven flow never falsely triggers quiescence.
   call activity_reset(tr)

@@ -2,8 +2,9 @@
 
 Every image and animation below is computed directly by `swirltran`'s pure Fortran 2018
 solvers and public-data engines, colored through its perceptual OKLab phosphor pipeline
-(`max_jnd = 0.0049`), and written directly by its zero-dependency Fortran PNG/APNG
-encoder (`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
+(`max_jnd = 0.0049`, starting from exact `[0, 0, 0]` pixel-off OLED black), and written
+directly by its zero-dependency Fortran PNG/APNG encoder
+(`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
 
 ## Live Motion in 100% Pure Fortran (24-bit Animated PNG)
 
@@ -15,11 +16,11 @@ encoder (`fpm run --profile release -- --capture-readme`, verified with `--verif
 |---|---|
 | ![swirltran Rayleigh-Taylor animated mushroom plumes](media/swirltran-rt-anim.png) | ![swirltran Gulf Stream double-gyre animated jet and drifters](media/swirltran-gyre-anim.png) |
 
-| Real NOAA HURDAT2 Hurricane Patricia (`EP202015`, `185 kt / 872 hPa / +105 kt` RI) |
-|---|
-| ![swirltran NOAA HURDAT2 Hurricane Patricia animated Holland 1980 track](media/swirltran-patricia-anim.png) |
+| Jupiter Great Red Spot & Rhines jets (`--preset jupiter --particles`) | Real NOAA HURDAT2 Hurricane Patricia (`EP202015`, `185 kt / 872 hPa`) |
+|---|---|
+| ![swirltran Jupiter Great Red Spot and Rhines zonal jets animation](media/swirltran-jupiter-anim.png) | ![swirltran NOAA HURDAT2 Hurricane Patricia animated Holland 1980 track](media/swirltran-patricia-anim.png) |
 
-*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `swirltran_smoke`, `swirltran_kh`, `swirltran_rt`, `swirltran_gyre` + `swirltran_particles`, and verbatim NOAA NHC HURDAT2 best-track data via `swirltran_hurdat` (Holland 1980 gradient-wind vortex + radar track trail).*
+*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `swirltran_smoke`, `swirltran_kh`, `swirltran_rt`, `swirltran_gyre`, `swirltran_jupiter` + `swirltran_particles`, and verbatim NOAA NHC HURDAT2 best-track data via `swirltran_hurdat` (Holland 1980 gradient-wind vortex + radar track trail).*
 
 ## Solver and Preset Captures
 
@@ -43,23 +44,23 @@ encoder (`fpm run --profile release -- --capture-readme`, verified with `--verif
 |---|---|
 | ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) | ![swirltran rotating shallow-water waves](media/swirltran-swe.png) |
 
-| Gulf Stream ocean double-gyre + drifters (`--preset gyre --particles --theme thermal`) |
-|---|
-| ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) |
+| Gulf Stream ocean double-gyre + drifters (`--preset gyre --particles --theme thermal`) | Jupiter banded jets & Great Red Spot (`--preset jupiter --particles --theme amber`) |
+|---|---|
+| ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) | ![swirltran Jupiter Great Red Spot and zonal jets with drifters](media/swirltran-jupiter.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)
 
 Top to bottom:
-1. `amber` (P3 warm amber phosphor, default)
-2. `green` (P1 classic green phosphor)
-3. `p31` (brighter high-contrast green data-display phosphor)
-4. `p39` (long-persistence green phosphor)
-5. `thermal` (sequential cool-to-warm luminance ramp)
-6. `ice` (cloud/condensate cyan-white optical-depth ramp)
-7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`)
+1. `amber` (P3 warm amber phosphor, default, `240 ms` CRT afterglow, `[0,0,0]` OLED black)
+2. `green` (P1 classic green phosphor, `190 ms` CRT afterglow, `[0,0,0]` OLED black)
+3. `p31` (bright high-contrast green oscilloscope phosphor, `130 ms` CRT afterglow, `[0,0,0]` OLED black)
+4. `p39` (long-persistence green radar phosphor, `550 ms` CRT afterglow, `[0,0,0]` OLED black)
+5. `thermal` (sequential cool-to-warm luminance ramp, `180 ms` afterglow, `[0,0,0]` OLED black)
+6. `ice` (cloud/condensate cyan-white optical-depth ramp, `180 ms` afterglow, `[0,0,0]` OLED black)
+7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`, `210 ms` symmetric persistence)
 
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
-terminal with `fpm run -- --palette-test`, or launch the endless 11-act CRT/OLED
+terminal with `fpm run -- --palette-test`, or launch the endless 12-act CRT/OLED
 museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

@@ -10,6 +10,7 @@
 !>   - Peak/mean Hs, Tp, wind/gust (m/s & kt), minimum sea-level pressure, sea-surface temp,
 !>     and Beaufort force classification.
 module swirltran_buoy
+  use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
@@ -25,6 +26,7 @@ module swirltran_buoy
   public :: buoy_analyze_file, buoy_write_report
 
   integer, parameter :: BUOY_MAX_OBS = 100000
+  integer, parameter :: BUOY_MAX_LINES = 1000000
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
   real(dp), parameter :: RHO_SEA = 1025.0_dp
   real(dp), parameter :: G_ACCEL = 9.80665_dp
@@ -233,8 +235,8 @@ contains
     type(buoy_stats_t), intent(out) :: bs
     type(status_t), intent(out) :: st
 
-    integer :: u, ios, nt, yr, mo, dy, hr, mn
-    character(len=512) :: line
+    integer :: u, ios, nt, yr, mo, dy, hr, mn, n_lines
+    character(len=513) :: line
     character(len=24) :: toks(24)
     real(dp) :: wspd, gst, hs, dpd, pres, wtmp, p_kwm, l0, steep
     real(dp) :: sum_hs, sum_pow, sum_wtmp
@@ -262,16 +264,31 @@ contains
     end if
 
     sum_hs = 0.0_dp; sum_pow = 0.0_dp; sum_wtmp = 0.0_dp
+    n_lines = 0
     do
-      read(u, '(a)', iostat=ios) line
-      if (ios < 0) exit
-      if (ios > 0) then
+      line = ''
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == iostat_end .and. len_trim(line) == 0) exit
+      if (ios == 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: line exceeds 512 chars'); return
+      end if
+      if (ios /= iostat_eor .and. ios /= iostat_end) then
         close(u); st = status_fail(STAT_IO_ERROR, 'buoy_analyze_file: read error'); return
       end if
+      n_lines = n_lines + 1
+      if (n_lines > BUOY_MAX_LINES) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: exceeds max line limit'); return
+      end if
       call strip_cr_buoy(line)
-      if (len_trim(line) == 0) cycle
+      if (len_trim(line) == 0) then
+        if (ios == iostat_end) exit
+        cycle
+      end if
       line = adjustl(line)
-      if (line(1:1) == '#') cycle
+      if (line(1:1) == '#') then
+        if (ios == iostat_end) exit
+        cycle
+      end if
 
       call split_ws_tokens(line, 24, toks, nt)
       if (nt < 15) then
@@ -371,6 +388,7 @@ contains
         bs%n_wtmp = bs%n_wtmp + 1
         sum_wtmp = sum_wtmp + wtmp
       end if
+      if (ios == iostat_end) exit
     end do
     close(u)
 

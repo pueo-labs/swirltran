@@ -265,8 +265,8 @@ contains
     type(space_stats_t), intent(out) :: ss
     type(status_t), intent(out) :: st
 
-    integer :: u, ios, nt, yr, mo, dy, ap_val, k, first_char, n_lines, nread
-    character(len=512) :: line
+    integer :: u, ios, nt, yr, mo, dy, ap_val, k, first_char, n_lines
+    character(len=513) :: line
     character(len=24) :: toks(SPACE_MAX_TOKS)
     character(len=16) :: date_str
     real(dp) :: kp_val, sum_kp, sum_ap
@@ -297,9 +297,8 @@ contains
     n_lines = 0
     do
       line = ''
-      nread = 0
-      read(u, '(a)', advance='no', size=nread, iostat=ios) line
-      if (ios == iostat_end .and. nread == 0) exit
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == iostat_end .and. len_trim(line) == 0) exit
       if (ios == 0) then
         close(u); st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: line exceeds 512 chars'); return
       end if

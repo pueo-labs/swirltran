@@ -19,7 +19,8 @@ module swirltran_palette
   public :: linear_to_oklab, oklab_to_linear, oklch_to_oklab
   public :: oklch_gamut_clip, rgb_to_256_xterm, xterm_256_rgb
   public :: palette_init, palette_theme_from_name, palette_theme_name
-  public :: quantize_level, tonemap_optical, apply_persistence
+  public :: palette_default_afterglow_ms
+  public :: quantize_level, tonemap_optical, apply_persistence, apply_persistence_diverging
 
   integer, parameter :: THEME_AMBER   = 1
   integer, parameter :: THEME_GREEN   = 2
@@ -304,31 +305,32 @@ contains
 
     select case (theme_id)
     case (THEME_AMBER)
-      l_min = 0.12_dp; l_max = 0.96_dp; hue_deg = 70.0_dp
-      c_end = 0.015_dp; c_peak = 0.175_dp
+      ! True OLED pixel-off black (L=0, rgb=[0,0,0]) rising to incandescent P3 amber.
+      l_min = 0.0_dp; l_max = 0.96_dp; hue_deg = 70.0_dp
+      c_end = 0.0_dp; c_peak = 0.175_dp
     case (THEME_GREEN)
-      l_min = 0.12_dp; l_max = 0.95_dp; hue_deg = 143.0_dp
-      c_end = 0.015_dp; c_peak = 0.180_dp
+      l_min = 0.0_dp; l_max = 0.95_dp; hue_deg = 143.0_dp
+      c_end = 0.0_dp; c_peak = 0.180_dp
     case (THEME_P31)
-      l_min = 0.11_dp; l_max = 0.97_dp; hue_deg = 148.0_dp
-      c_end = 0.015_dp; c_peak = 0.230_dp
+      l_min = 0.0_dp; l_max = 0.97_dp; hue_deg = 148.0_dp
+      c_end = 0.0_dp; c_peak = 0.230_dp
     case (THEME_P39)
-      l_min = 0.10_dp; l_max = 0.88_dp; hue_deg = 138.0_dp
-      c_end = 0.012_dp; c_peak = 0.140_dp
+      l_min = 0.0_dp; l_max = 0.88_dp; hue_deg = 138.0_dp
+      c_end = 0.0_dp; c_peak = 0.140_dp
     case (THEME_ICE)
-      l_min = 0.12_dp; l_max = 0.96_dp; hue_deg = 218.0_dp
-      c_end = 0.015_dp; c_peak = 0.140_dp
+      l_min = 0.0_dp; l_max = 0.96_dp; hue_deg = 218.0_dp
+      c_end = 0.0_dp; c_peak = 0.140_dp
     case (THEME_THERMAL)
-      ! Sequential cool-to-warm luminance ramp (monotone L, multi-hue).
+      ! Sequential cool-to-warm luminance ramp from true OLED black (monotone L, multi-hue).
       lut%is_diverging = .false.
       lut%is_single_hue = .false.
-      l_min = 0.15_dp; l_max = 0.96_dp; hue_deg = 68.0_dp
-      c_end = 0.015_dp; c_peak = 0.170_dp
+      l_min = 0.0_dp; l_max = 0.96_dp; hue_deg = 68.0_dp
+      c_end = 0.0_dp; c_peak = 0.170_dp
     case (THEME_ANOMALY)
-      ! Symmetric dark-CRT diverging ramp: neutral at t=0.5, symmetric L wings (#23).
+      ! Symmetric dark-CRT diverging ramp: deep obsidian neutral at t=0.5, symmetric L wings (#23).
       lut%is_diverging = .true.
       lut%is_single_hue = .false.
-      l_min = 0.16_dp; l_max = 0.88_dp; hue_deg = 68.0_dp
+      l_min = 0.05_dp; l_max = 0.88_dp; hue_deg = 68.0_dp
       c_end = 0.0_dp; c_peak = 0.140_dp
     case default
       st = status_fail(STAT_INVALID_ARG, 'Invalid theme_id in palette_init')
@@ -441,5 +443,40 @@ contains
     lam = max(0.0_sp, min(1.0_sp, decay_lambda))
     out_val = max(c_safe, lam * p_safe)
   end function apply_persistence
+
+  !> Authentic per-tube CRT phosphor persistence time constant [ms].
+  !> P31 oscilloscope phosphor snaps fast; P39 radar glass holds long trails.
+  pure function palette_default_afterglow_ms(theme_id) result(tau_ms)
+    integer, intent(in) :: theme_id
+    real(sp) :: tau_ms
+
+    select case (theme_id)
+    case (THEME_P31);     tau_ms = 130.0_sp
+    case (THEME_P39);     tau_ms = 550.0_sp
+    case (THEME_AMBER);   tau_ms = 240.0_sp
+    case (THEME_GREEN);   tau_ms = 220.0_sp
+    case (THEME_THERMAL); tau_ms = 180.0_sp
+    case (THEME_ICE);     tau_ms = 180.0_sp
+    case (THEME_ANOMALY); tau_ms = 210.0_sp
+    case default;         tau_ms = 220.0_sp
+    end select
+  end function palette_default_afterglow_ms
+
+  !> Symmetric diverging phosphor persistence around neutral 0.5 (NaN-safe).
+  !> Preserves luminous wakes for BOTH positive (amber) and negative (cyan) excursions.
+  pure elemental function apply_persistence_diverging(prev, curr, decay_lambda) result(out_val)
+    real(sp), intent(in) :: prev, curr, decay_lambda
+    real(sp) :: out_val
+    real(sp) :: lam, dp_s, dc_s
+
+    dp_s = 0.0_sp
+    dc_s = 0.0_sp
+    if (ieee_is_finite(prev)) dp_s = prev - 0.5_sp
+    if (ieee_is_finite(curr)) dc_s = curr - 0.5_sp
+    lam = max(0.0_sp, min(1.0_sp, decay_lambda))
+    dp_s = lam * dp_s
+    out_val = 0.5_sp + merge(dc_s, dp_s, abs(dc_s) >= abs(dp_s))
+    out_val = max(0.0_sp, min(1.0_sp, out_val))
+  end function apply_persistence_diverging
 
 end module swirltran_palette

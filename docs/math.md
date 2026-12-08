@@ -1,6 +1,6 @@
 # The mathematics of swirltran
 
-Status: plan with checked numbers. Every kernel the [roadmap](../ROADMAP.md) implies is written down here with its equation, discrete operator, boundary conditions, stability and consistency analysis, test oracle and tolerance, and its fit for the compile-only GPU plan ([#14](https://github.com/pueo-labs/swirltran/issues/14)). All of it is hand-written standard Fortran 2018: no BLAS, no LAPACK, no FFT library, no borrowed kernels.
+Status: implemented and verified (Waves 0 through 22; 32 pure-Fortran test suites). Every kernel in the [roadmap](../ROADMAP.md) is documented here with its equation, discrete operator, boundary conditions, stability and consistency analysis, test oracle and tolerance, and its fit for the compile-only GPU plan ([#14](https://github.com/pueo-labs/swirltran/issues/14)). All of it is hand-written standard Fortran 2018: no BLAS, no LAPACK, no FFT library, no borrowed kernels.
 
 | File | Content |
 |---|---|
@@ -62,7 +62,12 @@ Status: plan with checked numbers. Every kernel the [roadmap](../ROADMAP.md) imp
 | K12 | D2Q9 lattice Boltzmann | 6 | none yet | K9, K10 |
 | K13 | cylinder mask (Kármán) | 7 | [#12](https://github.com/pueo-labs/swirltran/issues/12) (`karman`) | K6b |
 | K14 | barotropic vorticity, Arakawa Jacobian | 7 | [#12](https://github.com/pueo-labs/swirltran/issues/12) (`cyclone`) | K6b |
-| K15 | coarray split | 7 (toolchain check earlier) | [#10](https://github.com/pueo-labs/swirltran/issues/10) | K5, K6 |
+| K15 | coarray split | 7 | [#10](https://github.com/pueo-labs/swirltran/issues/10) | K5, K6 |
+| K16 | stratified double-shear Kelvin-Helmholtz (`swirltran_kh`) & Fujiwhara merger | 13 | Miles-Howard `Ri_c=1/4`, MZM `d/R0=3.3` | K5, K6 |
+| K17 | rotating shallow-water & tsunami shoaling (`swirltran_swe`, Sadourny C-grid) | 14, 16 | Poincare dispersion, Green's Law `H^(-1/4)` | K4 |
+| K18 | Stommel/Munk ocean double-gyre (`swirltran_gyre`) & RK2 particles (`swirltran_particles`) | 19 | Stommel (1948) exact WBC, RK2 `p=2.00` | K14 |
+| K19 | Boussinesq Rayleigh-Taylor plumes (`swirltran_rt`) | 21 | Chandrasekhar (1961) viscous growth | K5, K6, K8 |
+| K20 | Jovian Rhines banded zonal jets & Marcus Great Red Spot (`swirltran_jupiter`) | 22 | Biharmonic damping, Rossby phase, Rhines (1975) jets | K14 |
 
 ## Decisions this plan makes
 

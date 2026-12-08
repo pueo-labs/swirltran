@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to `swirltran` are documented in this file.
+Every release obeys the language rule: 100% standard Fortran 2018 in the default
+build, zero external dependencies, zero C/OpenMP directives, zero network calls,
+and zero telemetry.
+
+## [0.9.0] - Unreleased (Waves 0 through 22)
+
+### Physics Solvers and Verified Analytical Oracles (32 Pure-Fortran Test Suites)
+- **2D Incompressible MAC Smoke (`--demo smoke`):** staggered MAC grid, RK2 clamped MacCormack advection, exact `real64`-basis DCT-II, pure-Fortran radix-2 FFT + Makhoul DCT-II, stride-2 RB-SOR, and obstacle-masked geometric multigrid V(2,2), verified by Ghia-Ghia-Shin (1982) lid-driven cavity at `Re = 100` (`0.15%` L2) and `Re = 400` (`0.71%` L2).
+- **Dry Rayleigh-Benard Convection (`--preset thermal`):** exact discrete MAC onset `Ra_c^h` within `0.24%` and Shraiman-Siggia Nusselt triad within `3.1%`.
+- **Moist Cumulus Clouds (`--demo clouds`):** Bolton (1980) `e_s(T)`, 4-step exact-derivative Newton saturation adjustment (`0.058 K` parcel adiabat, `7.8e-17` `q_t` drift), Kessler warm rain, and diurnal cycle.
+- **Lattice Boltzmann (`--demo lbm`):** pull-fused SoA D2Q9 BGK + D2Q5 thermal solver with Guo (2002) body forcing (`0.09%` viscosity, `0.37%` Poiseuille, `0.25%` RB onset agreement vs MAC).
+- **von Karman Vortex Street (`--preset karman`):** masked circular cylinder (`Re = 20` symmetry `4.32e-7`, `Re = 100` shedding `St = 0.1737`).
+- **Barotropic Vorticity, Fujiwhara Merger, and Jupiter Banded Zonal Jets (`--preset cyclone`, `--preset fujiwhara`, `--preset jupiter`):** Arakawa (1966) energy/enstrophy-conserving Jacobian (`<= 7.6e-18`), exact periodic spectral Poisson solve, biharmonic hyperviscosity (`1.55e-13`), Rossby phase velocity (`1.43e-7`), Melander-Zabusky-McWilliams critical merger (`d/R0 = 3.3`), spontaneous Rhines (1975) zonostrophic jet emergence (`0.719` vs `0.421`), and Marcus (1988) Great Red Spot & Oval BA shear-band vortices.
+- **Kelvin-Helmholtz Stratified Shear (`--preset kh`):** Miles-Howard (`Ri_c = 1/4`) breaking billow rollup (`72.3x` vs `1.00x`).
+- **Rayleigh-Taylor Heavy-over-Light Plumes (`--preset rt`):** Chandrasekhar (1961) viscous linear growth (`4.84%`, `dmass = 2.9e-9`).
+- **Gulf Stream Ocean Double-Gyre & Lagrangian Drifters (`--preset gyre`, `--particles`):** Stommel (1948) exact western boundary current (`0.298%` L2, `11.01x` westward intensification) + 2nd-order RK2 fluorescent particle drifters (`p = 2.00`).
+- **Rotating Shallow-Water & Variable-Bathymetry Tsunami (`--preset shallow-water`, `--preset tsunami`):** Sadourny (1975) energy-conserving C-grid (`5.94e-10` Poincare dispersion, `0.00` lake-at-rest, `1.434x` Green's Law shelf shoaling).
+
+### Public Geophysical Datasets Lab (Zero API Keys, 100% Pure Fortran)
+- **NOAA NHC HURDAT2 Tropical Cyclones (`--hurdat2`):** ACE, Saffir-Simpson scale, exact 24-hour Gregorian Rapid Intensification (reproducing Hurricane Patricia `185 kt / 872 hPa / +105 kt`), Holland (1980) gradient-wind `SWRLPK01` export, and looping track APNGs.
+- **NOAA NDBC Ocean Buoys (`--buoy`):** `MM`-safe parser, deep-water wave power flux (`kW/m`), steepness, and Beaufort scale.
+- **NOAA SWPC Geomagnetic Indices & Auroral Oval (`--solar`):** real-time/archive `DGD.txt` parser (`(8i2)` partial-day aware), NOAA G1-G5 storm classification, Starkov (1994) auroral oval latitude, and geomagnetic storm diagnostics.
+- **Earth & Mars ESRI `.asc` Topography (`--terrain`, `--import-asc`):** live tsunami refraction and mountain/canyon wakes over Cascadia trench, Cascade ridge, and Mars Valles Marineris DEMs.
+- **NOAA NEXRAD Radar Replay (`--replay`, `--analyze-pack`, `--query-latlon`):** fixed physical dBZ scaling, `provenance.nml` sidecar, distinct no-coverage `/` hatching, Marshall-Palmer rain rates, and FIPS 180-4 SHA-256 verification (`--sha256`).
+
+### OLED/CRT Renderer, Adaptive Live Visuals, and 3-Line Fortran Embedding API
+- **True OLED Pixel-Off Black OKLab Phosphor Pipeline:** all 6 sequential phosphor themes (`amber`, `green`, `p31`, `p39`, `ice`, `thermal`) start at exact `[0, 0, 0]` (`idx256 = 16`) with `max_jnd = 0.0049`, symmetric diverging phosphor persistence for `anomaly`, per-tube CRT afterglow constants (`130 ms` P31 to `550 ms` P39 radar), phosphor-etched HUD with clean hide clearing, DEC 2026 synchronized frames, and native Windows Terminal (`WT_SESSION`) 24-bit truecolor detection.
+- **Physics-Adaptive Continuous Live Visuals:** live interactive terminal sessions run indefinitely (`--art` 12-act gallery and standalone solvers), while transient instabilities (`rt`, `kh`, `fujiwhara`, `tsunami`) monitor live domain activity and automatically re-seed or perform a smooth zero-jump transition after climax, while non-TTY/Windows/batch invocations stay strictly finite.
+- **Tactile Controls & Zero-Dependency Media:** pure-Fortran SGR 1006 mouse stirring and obstacle painting, live keys (`1-9/0/-/=`, `m`, `o`, `v`, `s`, `h`, `?`, `t`, `p`, `.`, `q`), zero-dependency PNG & looping APNG encoder + CRC-32 verifier (`--screenshot`, `--record-apng`, `--verify-png`), and screen-reader-friendly `--plain` / `NO_COLOR=1` output.
+- **3-Line External Fortran Library Facade (`swirltran_viz`, `swirltran_live`):** generic `real32`/`real64` PNG, APNG, and SSH/Slurm-safe live terminal monitoring with runnable `example/embed_heat_demo.f90`.
+
+### Multi-Compiler, Multi-OS, and Security Verification
+- Verified across **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`) under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN trap profiles.
+- Three full-codebase security and numerical audits hardened path validation, global CWE-150 printable-ASCII error/HUD sanitization, strict non-list-directed parsers, anti-DoS line caps, `i64` chunk/buffer bounds, NaN/Inf safety, and standalone static release binaries with verified `SHA256SUMS.txt`.

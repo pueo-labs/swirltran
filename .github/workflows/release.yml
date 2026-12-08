@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-linux:
@@ -32,10 +32,17 @@ jobs:
           fpm test --profile release
           mkdir -p dist/swirltran-${TAG}-linux-x86_64
           fpm install --profile release --prefix dist/swirltran-${TAG}-linux-x86_64
-          cp LICENSE README.md dist/swirltran-${TAG}-linux-x86_64/
+          cp LICENSE README.md CHANGELOG.md dist/swirltran-${TAG}-linux-x86_64/
           cp -r scenarios dist/swirltran-${TAG}-linux-x86_64/
           tar -C dist -czf swirltran-${TAG}-linux-x86_64.tar.gz swirltran-${TAG}-linux-x86_64
           sha256sum swirltran-${TAG}-linux-x86_64.tar.gz > swirltran-${TAG}-linux-x86_64.sha256
+          sha256sum -c swirltran-${TAG}-linux-x86_64.sha256
+          mkdir -p smoke_unpack
+          tar -xzf swirltran-${TAG}-linux-x86_64.tar.gz -C smoke_unpack
+          "smoke_unpack/swirltran-${TAG}-linux-x86_64/bin/swirltran" --version
+          "smoke_unpack/swirltran-${TAG}-linux-x86_64/bin/swirltran" \
+            --scenario "smoke_unpack/swirltran-${TAG}-linux-x86_64/scenarios/jupiter.nml" \
+            --headless --size 64x32 --frames 5
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -68,10 +75,17 @@ jobs:
           fpm test --compiler "${FC}" --profile release
           mkdir -p dist/swirltran-${TAG}-macos-arm64
           fpm install --compiler "${FC}" --profile release --prefix dist/swirltran-${TAG}-macos-arm64
-          cp LICENSE README.md dist/swirltran-${TAG}-macos-arm64/
+          cp LICENSE README.md CHANGELOG.md dist/swirltran-${TAG}-macos-arm64/
           cp -r scenarios dist/swirltran-${TAG}-macos-arm64/
           tar -C dist -czf swirltran-${TAG}-macos-arm64.tar.gz swirltran-${TAG}-macos-arm64
           shasum -a 256 swirltran-${TAG}-macos-arm64.tar.gz > swirltran-${TAG}-macos-arm64.sha256
+          shasum -a 256 -c swirltran-${TAG}-macos-arm64.sha256
+          mkdir -p smoke_unpack
+          tar -xzf swirltran-${TAG}-macos-arm64.tar.gz -C smoke_unpack
+          "smoke_unpack/swirltran-${TAG}-macos-arm64/bin/swirltran" --version
+          "smoke_unpack/swirltran-${TAG}-macos-arm64/bin/swirltran" \
+            --scenario "smoke_unpack/swirltran-${TAG}-macos-arm64/scenarios/jupiter.nml" \
+            --headless --size 64x32 --frames 5
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -103,16 +117,30 @@ jobs:
         run: |
           $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'dev' }
           $stage = "dist/swirltran-$tag-windows-x86_64"
-          fpm build --profile release
-          fpm test --profile release
+          fpm build --profile release --link-flag "-static"
+          fpm test --profile release --link-flag "-static"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          fpm install --profile release --prefix $stage
-          Copy-Item LICENSE, README.md $stage
+          fpm install --profile release --link-flag "-static" --prefix $stage
+          Copy-Item LICENSE, README.md, CHANGELOG.md $stage
           Copy-Item -Recurse scenarios $stage
           $zip = "swirltran-$tag-windows-x86_64.zip"
           Compress-Archive -Path $stage -DestinationPath $zip -Force
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          "$hash  $zip" | Out-File -FilePath "swirltran-$tag-windows-x86_64.sha256" -Encoding ascii
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) "swirltran-$tag-windows-x86_64.sha256"),
+            "$hash  $zip`n",
+            (New-Object System.Text.ASCIIEncoding)
+          )
+          Expand-Archive -Path $zip -DestinationPath smoke_unpack -Force
+          $savedPath = $env:PATH
+          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64' }) -join ';'
+          & "smoke_unpack/swirltran-$tag-windows-x86_64/bin/swirltran.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "smoke_unpack/swirltran-$tag-windows-x86_64/bin/swirltran.exe" `
+            --scenario "smoke_unpack/swirltran-$tag-windows-x86_64/scenarios/jupiter.nml" `
+            --headless --size 64x32 --frames 5
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PATH = $savedPath
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -126,13 +154,15 @@ jobs:
     needs: [build-linux, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 
-      - name: Combine checksums and publish tag release
+      - name: Combine checksums, verify, and publish tag release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -140,7 +170,13 @@ jobs:
           cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
           cp artifacts/release-macos-arm64/*.tar.gz release_assets/
           cp artifacts/release-windows-x86_64/*.zip release_assets/
-          cat artifacts/release-linux-x86_64/*.sha256 artifacts/release-macos-arm64/*.sha256 artifacts/release-windows-x86_64/*.sha256 > release_assets/SHA256SUMS.txt
+          cat artifacts/release-linux-x86_64/*.sha256 \
+              artifacts/release-macos-arm64/*.sha256 \
+              artifacts/release-windows-x86_64/*.sha256 \
+            | tr -d '\r' > release_assets/SHA256SUMS.txt
+          (cd release_assets && sha256sum -c SHA256SUMS.txt)
           gh release create "${GITHUB_REF_NAME}" release_assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
             --title "swirltran ${GITHUB_REF_NAME}" \
             --generate-notes

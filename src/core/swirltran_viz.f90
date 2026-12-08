@@ -118,6 +118,7 @@ contains
       return
     end if
 
+    norm = real(neutral, sp)
     inv_span = 1.0_dp / (hi - lo)
     do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
@@ -193,6 +194,7 @@ contains
       return
     end if
 
+    norm = real(neutral, sp)
     inv_span = 1.0_dp / (hi - lo)
     do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
@@ -286,7 +288,7 @@ contains
 
   !> Open a streaming zero-dependency Animated PNG (APNG) recorder for a Fortran time loop.
   subroutine swirl_movie_open(mov, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y)
-    type(swirl_movie_t), intent(out) :: mov
+    type(swirl_movie_t), intent(inout) :: mov
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
@@ -294,12 +296,17 @@ contains
     integer, intent(in), optional :: scale, fps
     real(dp), intent(in), optional :: vmin, vmax
     logical, intent(in), optional :: flip_y
+    type(status_t) :: close_st
     integer :: tid, sc, rate
 
+    if (mov%active) call swirl_movie_close(mov, close_st)
     mov%active = .false.
     mov%nx = nx; mov%ny = ny
     if (nx < 1 .or. ny < 1) then
       st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: invalid dimensions'); return
+    end if
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_movie_open: vmin and vmax must be passed together'); return
     end if
     tid = THEME_AMBER
     if (present(theme)) then

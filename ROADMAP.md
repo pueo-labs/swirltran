@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: Waves 0 through 18 implemented and verified in CI on green `main` (24 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: Waves 0 through 22 implemented and verified in CI (32 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -27,6 +27,10 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 16 | Pure-Fortran ESRI `.asc` ingest, Marshall-Palmer radar analytics, tsunami shoaling, Ghia `Re=400`, `--verify-png` (done) | - | Linux / macOS / Windows |
 | 17 | Zero-Ruby repo polish, `.gitattributes`, pure-Fortran/sh CI checks, Windows release `.zip`, `CITATION.cff`, doc sync (done) | #41 (prep) | Linux / macOS / Windows |
 | 18 | Real-terrain `--terrain .asc` flow, pure-Fortran APNG gallery capture, LLVM Flang 22.1.8 2nd-compiler CI, 4-terminal 60s renderer proof (#5), doc & README refresh (done) | #5 (closed), #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
+| 19 | Gulf Stream double-gyre (Stommel 1948 WBC), RK2 Lagrangian drifters (`p=2.00`), embedding guide, PhD audit (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 20 | NOAA HURDAT2 cyclone lab (Patricia/Katrina/Andrew), NDBC ocean buoy wave power, Mars MOLA canyon, mouse stirring (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 21 | 3-line Fortran embedding API (`swirltran_viz`/`swirltran_live`), Rayleigh-Taylor plumes (Chandrasekhar 1961), HiDPI scaling, live-motion README (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 22 | Jupiter Rhines zonal jets & Great Red Spot, NOAA SWPC space weather & aurora (`--solar`), 12-act adaptive OLED/CRT gallery, 3-round security/UX hardening (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -212,9 +216,18 @@ Implemented and verified in CI (30 pure-Fortran test suites across Linux GCC 16.
 - 2D Boussinesq Rayleigh-Taylor instability solver (`src/core/swirltran_rt.f90`, `test/check_rt.f90` #30, `--preset rt`, `--atwood A`, `scenarios/rt.nml`, Act IV of 11-act `--art`): heavy-over-light MAC DCT solver with exact hydrostatic-mean subtraction in `real64` and iterative refinement (`div_sf <= 1e-6`), verified against Chandrasekhar (1961) viscous linear growth (`rel_err = 4.84%`, `dmass = 2.9e-9`), mushroom plume mixing-width growth, and bit-exact determinism.
 - HiDPI/OLED/CRT visual polish: added `--scale ultra` (`320x192`), raised `--scale auto` cap to `640x384`, added `hurdat_overlay_track` radar breadcrumb trail + north-up framing to `--hurdat2`, visually verified `swirltran-smoke-anim.png`, `swirltran-rt.png`, `swirltran-rt-anim.png`, and `swirltran-patricia-anim.png`, and upgraded [README.md](README.md) with a 2x2 live looping pure-Fortran APNG hero gallery.
 
+## Wave 22: Jupiter Great Red Spot, NOAA SWPC space weather, adaptive OLED/CRT gallery, and multi-round security/UX hardening (done)
+
+Implemented and verified in CI (32 pure-Fortran test suites across Linux GCC 16.2.0, Linux LLVM Flang 22.1.8, macOS arm64 GCC 16.2.0, and Windows x86_64 MSYS2 UCRT64 GCC 16.2.0):
+- Jovian banded zonal jets & Great Red Spot solver (`src/core/swirltran_jupiter.f90`, `test/check_jupiter.f90` #31, `--preset jupiter`, `scenarios/jupiter.nml`, Act X of 12-act `--art`): barotropic beta-plane QG vorticity with biharmonic hyperviscosity (`-nu4 nabla^4 zeta`), verified against exact biharmonic damping (`1.55e-13`), odd-`n` DFT orthonormality (`1.91e-15`), exact Rossby wave phase speed (`1.43e-7`), spontaneous Rhines (1975) zonostrophic jet emergence (`0.719` vs `0.421`), and Marcus (1988) matching-sign shear-band anticyclonic GRS + Oval BA placement, with pure-Fortran captures `docs/media/swirltran-jupiter.png` and looping `docs/media/swirltran-jupiter-anim.png`.
+- Pure-Fortran NOAA SWPC space weather & auroral oval analyzer (`src/core/swirltran_space.f90`, `test/check_space.f90` #32, `--solar FILE.txt`, `scenarios/swpc_geomag_sample.txt`): fixed-column non-list-directed parser handling packed `(8i2)` partial-day rows, NOAA G1-G5 geomagnetic storm scale, and Starkov (1994) equatorward auroral oval latitude (`30` real days parsed, `peak_Kp = 5.00`, `55.5 deg` oval).
+- Physics-adaptive continuous live visuals (`activity_tracker_t`, `art_act_frames`, `art_early_fade_frames` in `src/core/swirltran_modes.f90`): interactive live sessions run indefinitely with automatic re-seeding or smooth zero-jump early fade after transient instability climax (`kh`, `rt`, `fujiwhara`, `tsunami`), while non-TTY/Windows/batch/capture runs stay strictly finite.
+- OLED/CRT visual & UX polish: exact `[0, 0, 0]` (`idx256 = 16`) pixel-off OLED black across all 6 sequential OKLab themes, symmetric diverging persistence for `anomaly`, per-tube CRT afterglow constants (`130 ms` P31 to `550 ms` P39 radar), phosphor-etched HUD with clean hide clearing, native Windows Terminal `WT_SESSION` truecolor detection, `?` live help overlay, and 5-section grouped `--help`.
+- Three full-codebase bug-hunt & security audits: global printable-ASCII sanitization in `status_fail` (CWE-150), split non-short-circuit bounds/NaN guards, unified path-traversal checks across all file I/O modules, `i64` chunk/buffer overflow guards, anti-DoS line caps, hardened least-privilege `.github/workflows/release.yml` with standalone static Windows builds and verified `SHA256SUMS.txt`, and `CHANGELOG.md`.
+
 ## Path to `v1.0.0` (Issue #41)
 
-All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-21) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
+All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-22) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
 1. Bump `version = "1.0.0"` in `fpm.toml` and `CITATION.cff`, tag `v1.0.0`, and let [.github/workflows/release.yml](.github/workflows/release.yml) publish verified Linux x86_64, macOS arm64, and Windows x86_64 archives + `SHA256SUMS.txt`.
 2. Submit `swirltran` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the ready-to-submit templates in [docs/packaging.md](docs/packaging.md).
 

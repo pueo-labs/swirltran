@@ -267,7 +267,7 @@ contains
     character(len=8) :: magic, got_ck
     integer(i32) :: hdr(8)
     integer(i64) :: fsize, expected_size
-    integer :: u, ios, cios, i, j, f, t
+    integer :: u, ios, i, j, f, t
 
     integer :: format_version, seed, nx, ny, nt, nfields
     character(len=16) :: scene_kind, payload_checksum

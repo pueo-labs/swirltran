@@ -34,7 +34,7 @@ Standard Fortran namelist input needs no parser library. Comments start with `!`
   scene_kind     = 'truth'        ! 'truth', 'showcase', or 'archive'
   scene_id       = 'taylor_green_64'
   title          = 'Periodic Taylor-Green vortex truth pack'
-  generator_rev  = 'swirltran-0.1.0'
+  generator_rev  = 'swirltran-0.9.0'
   seed           = 42
 /
 
@@ -112,7 +112,7 @@ Before any replay or rendering starts, `swirltran_scene` verifies:
 
 ## 3. Pure-Fortran synthetic scene generator
 
-An offline `fpm` executable (`app/scene_gen.f90`) generates versioned scene packs from a named case, seed, grid, and step count using 100% standard Fortran 2018 (no Python or GIS tools).
+The CLI (`app/main.f90 --gen-scene CASE --out DIR`, backed by `src/core/swirltran_scene_gen.f90`) generates versioned scene packs from a named case, seed, grid, and step count using 100% standard Fortran 2018 (no Python or GIS tools).
 
 ### Truth set (analytical, solver-independent)
 - `uniform_shift`: constant velocity translating a scalar blob across the grid (exact conservation oracle).
@@ -126,7 +126,7 @@ An offline `fpm` executable (`app/scene_gen.f90`) generates versioned scene pack
 - `corrupt_missing`: controlled negative fixtures with missing time slices, terrain NoData regions, truncated payload, and bad checksums to prove the reader fails cleanly or displays gaps honestly without inventing weather.
 
 ### Hand-calculated oracle check
-Unit tests include one tiny hand-calculated 4x4 scene pack whose manifest, binary header, byte size, and checksum are verified independently of `scene_gen.f90`, preventing a shared bug in both generator and reader from hiding.
+Unit tests include one tiny hand-calculated 4x4 scene pack whose manifest, binary header, byte size, and checksum are verified independently of `swirltran_scene_gen.f90`, preventing a shared bug in both generator and reader from hiding.
 
 ## 4. Real place, real sky: Puget Sound archive replay
 

@@ -26,8 +26,8 @@ module swirltran_modes
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
-  public :: scale_resolve_dims, art_get_act, art_act_frames, art_fade_envelope
-  public :: art_act_seed, art_format_placard
+  public :: scale_resolve_dims, art_get_act, art_act_frames, art_early_fade_frames
+  public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
   integer, parameter :: ART_NUM_ACTS      = 12
@@ -247,6 +247,15 @@ contains
     scaled_sec = max(3, nint(real(act%ideal_sec, dp) * real(max(2, base_sec), dp) / 14.0_dp))
     nframes = max(12, max(1, fps) * scaled_sec)
   end function art_act_frames
+
+  !> C1-smooth early transition frame target so art_fade_envelope starts tangentially
+  !> from gain = 1.0 (zero jump) when a transient act finishes its climax early.
+  pure function art_early_fade_frames(f_act) result(target_frames)
+    integer, intent(in) :: f_act
+    integer :: target_frames
+    ! breath_n <= 6, fade_n <= 14 -> 22 frames guarantees rem >= fade_n at f_act.
+    target_frames = max(24, f_act + 22)
+  end function art_early_fade_frames
 
   !> Reset physics activity tracker at the start of an act or cycle.
   pure subroutine activity_reset(tr)

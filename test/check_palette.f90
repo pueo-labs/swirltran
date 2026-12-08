@@ -8,10 +8,12 @@ program check_palette
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
-  use swirltran_palette, only: NUM_THEMES, LUT_SIZE, THEME_AMBER, THEME_THERMAL, &
-       THEME_ANOMALY, palette_lut_t, palette_init, palette_theme_from_name, &
-       cbrt_dp, srgb_to_linear, linear_to_srgb, linear_to_oklab, &
-       oklab_to_linear, rgb_to_256_xterm, xterm_256_rgb, tonemap_optical, apply_persistence
+  use swirltran_palette, only: NUM_THEMES, LUT_SIZE, THEME_AMBER, THEME_P31, &
+       THEME_P39, THEME_THERMAL, THEME_ANOMALY, palette_lut_t, palette_init, &
+       palette_theme_from_name, palette_default_afterglow_ms, cbrt_dp, &
+       srgb_to_linear, linear_to_srgb, linear_to_oklab, oklab_to_linear, &
+       rgb_to_256_xterm, xterm_256_rgb, tonemap_optical, apply_persistence, &
+       apply_persistence_diverging
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -116,6 +118,8 @@ program check_palette
 
     distinct_256 = count(seen)
     if (.not. lut%is_diverging) then
+      call expect(all(lut%rgb(:, 0) == 0) .and. lut%idx256(0) == 16, &
+           'sequential theme k=0 is true OLED pixel-off black [0,0,0]')
       call expect(lut%idx256(0) /= lut%idx256(LUT_SIZE - 1), '256 endpoint contrast')
       ! Check mapped 256-color OKLab lightness is non-decreasing (within small rounding slack).
       l256_prev = -1.0_dp
@@ -165,6 +169,11 @@ program check_palette
        'persistence decay')
   call expect(abs(apply_persistence(0.2_sp, 0.9_sp, 0.8_sp) - 0.9_sp) < 1.0e-6_sp, &
        'persistence max')
+  call expect(abs(apply_persistence_diverging(0.9_sp, 0.5_sp, 0.8_sp) - 0.82_sp) < 1.0e-6_sp .and. &
+       abs(apply_persistence_diverging(0.1_sp, 0.5_sp, 0.8_sp) - 0.18_sp) < 1.0e-6_sp, &
+       'diverging persistence preserves symmetric amber & cyan trails')
+  call expect(palette_default_afterglow_ms(THEME_P39) > palette_default_afterglow_ms(THEME_P31), &
+       'P39 radar phosphor has longer physical afterglow than fast P31 oscilloscope')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_palette: ', failures, ' failed'

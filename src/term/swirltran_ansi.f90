@@ -82,6 +82,13 @@ contains
       end if
     end if
 
+    ! Windows Terminal natively supports 24-bit RGB truecolor via WT_SESSION.
+    call get_environment_variable('WT_SESSION', val, length=n, status=stat)
+    if ((stat == 0 .or. stat == -1) .and. n > 0) then
+      mode = MODE_TRUE
+      return
+    end if
+
     call get_environment_variable('TERM', val, length=n, status=stat)
     if (stat == 0 .and. n > 0) then
       if (index(val(1:min(n, len(val))), '256color') > 0) mode = MODE_256

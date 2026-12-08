@@ -12,7 +12,7 @@ module swirltran_render
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
-       apply_persistence
+       apply_persistence, apply_persistence_diverging
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
        ansi_lut_t, ansi_lut_init, verify_half_block_bytes, sync_start, &
        sync_end, reset_seq
@@ -21,8 +21,9 @@ module swirltran_render
 
   public :: MAX_RENDER_W, MAX_RENDER_H
   public :: renderer_t, canvas_t
-  public :: renderer_init, renderer_destroy, renderer_set_theme
-  public :: renderer_invalidate, renderer_clear_persist, renderer_build_frame, renderer_write_frame
+  public :: renderer_init, renderer_destroy, renderer_set_theme, renderer_set_decay
+  public :: renderer_invalidate, renderer_clear_persist, renderer_attenuate_persist
+  public :: renderer_build_frame, renderer_write_frame
   public :: renderer_frame_bytes, renderer_frame_slice
   public :: canvas_init, canvas_destroy, canvas_apply_frame
 
@@ -44,6 +45,7 @@ module swirltran_render
     integer :: quant_step = 1
     real(sp) :: decay_lambda = 0.0_sp
     logical :: has_prev = .false.
+    logical :: had_hud = .false.
     logical :: half_block_ok = .false.
     type(palette_lut_t) :: plut
     type(ansi_lut_t) :: alut
@@ -145,6 +147,7 @@ contains
     r%nx = 0; r%ny = 0; r%nrows = 0
     r%buf_cap = 0; r%buf_len = 0
     r%has_prev = .false.
+    r%had_hud = .false.
   end subroutine renderer_destroy
 
   !> Switch palette theme and invalidate previous frame so next draw repaints.
@@ -159,6 +162,17 @@ contains
     call renderer_invalidate(r)
   end subroutine renderer_set_theme
 
+  !> Update phosphor afterglow decay factor in [0, 0.99] dynamically (e.g. per CRT tube).
+  pure subroutine renderer_set_decay(r, decay_lambda)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: decay_lambda
+    if (ieee_is_finite(decay_lambda)) then
+      r%decay_lambda = max(0.0_sp, min(0.99_sp, decay_lambda))
+    else
+      r%decay_lambda = 0.0_sp
+    end if
+  end subroutine renderer_set_decay
+
   !> Mark previous frame invalid so the next frame performs a full repaint.
   pure subroutine renderer_invalidate(r)
     type(renderer_t), intent(inout) :: r
@@ -169,9 +183,30 @@ contains
   !> Reset phosphor afterglow buffer and invalidate diff state between exhibit acts.
   pure subroutine renderer_clear_persist(r)
     type(renderer_t), intent(inout) :: r
-    if (allocated(r%persist)) r%persist = 0.0_sp
+    if (allocated(r%persist)) then
+      if (r%plut%is_diverging) then
+        r%persist = 0.5_sp
+      else
+        r%persist = 0.0_sp
+      end if
+    end if
     call renderer_invalidate(r)
   end subroutine renderer_clear_persist
+
+  !> Gently cool phosphor persistence toward dark/neutral during smoothstep tail breaths.
+  pure subroutine renderer_attenuate_persist(r, factor)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: factor
+    real(sp) :: f_c
+    if (.not. allocated(r%persist)) return
+    f_c = 0.0_sp
+    if (ieee_is_finite(factor)) f_c = max(0.0_sp, min(1.0_sp, factor))
+    if (r%plut%is_diverging) then
+      r%persist = 0.5_sp + f_c * (r%persist - 0.5_sp)
+    else
+      r%persist = f_c * r%persist
+    end if
+  end subroutine renderer_attenuate_persist
 
   !> Assemble the next frame into the preallocated buffer (zero heap allocations).
   !> In MODE_PLAIN emits pure ASCII rows separated by newlines with zero ESC bytes (#27).
@@ -205,7 +240,11 @@ contains
           cycle
         end if
         if (r%decay_lambda > 0.0_sp) then
-          val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
+          if (r%plut%is_diverging) then
+            val = apply_persistence_diverging(r%persist(i, j), field(i, j), r%decay_lambda)
+          else
+            val = apply_persistence(r%persist(i, j), field(i, j), r%decay_lambda)
+          end if
           r%persist(i, j) = val
         else
           val = field(i, j)
@@ -365,19 +404,34 @@ contains
       end do
     end do
 
-    ! Step 3: optional restrained bottom instrument telemetry strip.
+    ! Step 3: phosphor-etched bottom instrument strip (and clean clear-on-hide).
+    use_hud = .false.
+    hlen = 0
     if (present(hud_line)) then
       hlen = len_trim(hud_line)
       use_hud = (hlen > 0)
-      if (use_hud) then
-        if (emitted_color) then
-          call append_str(r%buf, pos, reset_seq(r%mode), ovf)
-          emitted_color = .false.
-        end if
-        call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
-        call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
-        call append_str(r%buf, pos, ESC // '[K', ovf)
+    end if
+    if (use_hud) then
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      fg = merge(210, 148, r%plut%is_diverging)
+      bg = merge(127, 0, r%plut%is_diverging)
+      call append_str(r%buf, pos, ESC // '[', ovf)
+      call append_str(r%buf, pos, r%alut%fg_params(fg)(1:r%alut%fg_plen(fg)), ovf)
+      call append_char(r%buf, pos, ';', ovf)
+      call append_str(r%buf, pos, r%alut%bg_params(bg)(1:r%alut%bg_plen(bg)), ovf)
+      call append_char(r%buf, pos, 'm', ovf)
+      emitted_color = .true.
+      call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .true.
+    else if (r%had_hud) then
+      if (emitted_color) then
+        call append_str(r%buf, pos, reset_seq(r%mode), ovf)
+        emitted_color = .false.
       end if
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .false.
     end if
 
     if (emitted_color) then

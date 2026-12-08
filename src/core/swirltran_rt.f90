@@ -14,6 +14,7 @@ module swirltran_rt
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_sp
+  use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   use swirltran_grid, only: mac_grid_t, BC_WALL, grid_init, grid_destroy, grid_zero, &
        apply_velocity_bc, compute_divergence, subtract_pressure_grad, &
        scale_free_divergence, max_velocity, kinetic_energy_dp
@@ -165,16 +166,29 @@ contains
 
   !> Initialize rich multi-mode heavy-over-light interface producing iconic
   !> mushroom spikes, rising buoyant bubbles, and secondary KH crown curls.
-  subroutine rt_init_multimode(sim)
+  !> Optional seed varies modal phases so repeated continuous cycles stay fresh.
+  subroutine rt_init_multimode(sim, seed)
     type(rt_sim_t), intent(inout) :: sim
+    integer(i64), intent(in), optional :: seed
+    type(rng_t) :: rng
     integer :: i, j, nx, ny
-    real(dp) :: h, lx, ly, x, y, y_int, w0
+    real(dp) :: h, lx, ly, x, y, y_int, w0, p1, p2, p3, p4, r1
 
     nx = sim%grid%nx; ny = sim%grid%ny
     h = real(sim%grid%h, dp)
     lx = real(nx, dp) * h
     ly = real(ny, dp) * h
     w0 = max(0.014_dp, 1.35_dp * h)
+
+    if (present(seed)) then
+      call rng_seed(rng, seed)
+      call rng_uniform64(rng, r1); p1 = 2.0_dp * PI_DP * r1
+      call rng_uniform64(rng, r1); p2 = 2.0_dp * PI_DP * r1
+      call rng_uniform64(rng, r1); p3 = 2.0_dp * PI_DP * r1
+      call rng_uniform64(rng, r1); p4 = 2.0_dp * PI_DP * r1
+    else
+      p1 = 0.0_dp; p2 = 0.7_dp; p3 = -0.4_dp; p4 = 1.2_dp
+    end if
 
     call grid_zero(sim%grid)
     sim%step_count = 0
@@ -186,10 +200,10 @@ contains
       do i = 1, nx
         x = (real(i, dp) - 0.5_dp) * h
         y_int = 0.54_dp * ly + &
-             0.022_dp * ly * cos(4.0_dp * PI_DP * x / lx) + &
-             0.015_dp * ly * cos(6.0_dp * PI_DP * x / lx + 0.7_dp) + &
-             0.010_dp * ly * cos(10.0_dp * PI_DP * x / lx - 0.4_dp) + &
-             0.006_dp * ly * cos(14.0_dp * PI_DP * x / lx + 1.2_dp)
+             0.022_dp * ly * cos(4.0_dp * PI_DP * x / lx + p1) + &
+             0.015_dp * ly * cos(6.0_dp * PI_DP * x / lx + p2) + &
+             0.010_dp * ly * cos(10.0_dp * PI_DP * x / lx + p3) + &
+             0.006_dp * ly * cos(14.0_dp * PI_DP * x / lx + p4)
         sim%grid%dye(i, j) = real(0.5_dp * (1.0_dp + tanh((y - y_int) / w0)), sp)
       end do
     end do

@@ -187,6 +187,7 @@ contains
     integer :: os_len
 
     st = status_ok()
+    if (tty%raw_active) return
     os_val = ''
     call get_environment_variable('OS', os_val, length=os_len)
     if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
