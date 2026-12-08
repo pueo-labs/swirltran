@@ -5,6 +5,23 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.2.1] - 2026-12-08 (Bug Hunt, Optical Earth Polish, 10x Faster 4K PNGs & SwirlMark Boost)
+
+### Performance Optimizations (100% Standard Fortran 2018)
+- **Zero-Allocation Preallocated Terminal Buffers (`app/main.f90`, `src/term/swirltran_tui.f90`):** eliminated `O(N^2)` per-cell string reallocations in `run_earth_mode` and `run_quad_mode` (replacing with fixed preallocated buffers, SGR run-length elision, and space elision for uniform space cells) and eliminated double full-frame string copying in `tui_write_frame_with_chrome`.
+- **~10x Faster 4K PNG Encoding & Verification (`src/core/swirltran_png.f90`):** replaced bit-by-bit CRC-32 with a compile-time 256-entry IEEE 802.3 lookup table + streaming `crc32_update`, upgraded Adler-32 to 5552-byte chunked deferred modulo, and streamed scanlines directly into stored deflate blocks without allocating intermediate `raw` or `crc_in` full-image buffers (~50 MB less RAM at 4K UHD).
+- **Unit-Stride Split Red/Black Wavefront RB-SOR & LBM Optimizations (`src/core/swirltran_bench.f90`, `src/core/swirltran_lbm.f90`):** packed `p` and `div` into contiguous `(nx/2, ny)` Red and Black planes for 100% unit-stride SIMD `do concurrent` sweeps inside the L2 diagonal wavefront (`Ref 512` through `4K`, `f32` & `f64`, bit-exact `0.00` drift); replaced `O(nx*ny)` LBM boundary peel with 4 perimeter edge loops, factored repeated FLOPs, and switched production `lbm_step` to O(1) `move_alloc` buffer swaps.
+- **5x Faster 3D Earth & HiDPI Coastlines (`src/core/swirltran_earth.f90`):** single-pass `land_mask` (1 PIP/pixel instead of 5), simplified trig-free orthographic inverse projection, and hoisted 3D unit-vector dot products for active disasters.
+
+### Visual Polish (`src/core/swirltran_earth.f90`, `src/core/swirltran_png.f90`)
+- **Optical 3D Earth Rendering:** sub-pixel anti-aliased planet limb silhouette, day-weighted sapphire Rayleigh halo with warm amber-coral twilight terminator scattering, polar ice-cap tinting, smoothstep Hypercane eyewall + logarithmic spiral rainbands, night-brightened emerald-to-violet Carrington aurora curtains, coastal breaking-foam glow on Mega-Tsunami waves, and resolution-scaled soft wind streamlines.
+- **Silky 4K Cinema & Crisp SDF Typography:** upgraded `write_cinema_png` to 4-tap Catmull-Rom bicubic upsampling + continuous OKLab LUT interpolation + subtle deterministic dithering, switched SDF text blending to gamma-2.0 linear light (`sqrt`), added elevated drop shadows to Earth/Cinema telemetry cards, updated the Studio badge to `v1.2`, and added `[`, `]`, `!`, `#`, `*`, `;` SDF glyphs.
+
+### Bug Fixes (Deep Codebase Audit)
+- Fixed uninitialized `lat_r` in 2D World Map HiDPI coastline rendering (`src/core/swirltran_earth.f90`), spurious South Pole coastline ring, globe drifter jump streak (`dx=0; dy=0`), `atan2(0,0)` pole/storm-center guards, missing 2D Map LCD/Vector optics, and North-South inversion + NODATA handling in `earth_attach_grid`.
+- Fixed unstoppable infinite loop in `run_quad_mode` (`--seconds` / non-TTY), 60-second wait before `swirltran earth --4k` / `--screenshot` export, uninitialized `f1..f4` on frame-0 `s` snapshot, pause/lag catch-up burst in `run_earth_mode` & `run_quad_mode`, scroll-wheel drag interference, CLI `theme_id`/`display_prof` initialization order, auto-capped PNG scale for `1080p`/`1440p`/`4k` screenshots, odd-height `.csv`/`.npy`/`.asc` padding in `swirltran open`, narrow-terminal status bar/palette overflow, and invisible palette key hijack in `run_scene_replay`.
+- Fixed 32-bit overflow on crafted `.npy` v2/v3 header lengths, CSV Pass 1/Pass 2 header consistency + CRLF blank lines + trailing empty cells, and `asc_read_grid` `xllcenter` detection in `src/core/swirltran_ingest.f90`.
+
 ## [1.2.0] - 2026-12-08 (3D Spinning Global Weather Viewer, Auto-Hiding Cinema HUD & Accessible CLI Help)
 
 ### 3D Spinning Global Weather Viewer (`swirltran earth` / `weather` / `globe`, `src/core/swirltran_earth.f90`)

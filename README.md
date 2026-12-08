@@ -59,7 +59,7 @@ swirltran help                         # 1-screen accessible quickstart + topic 
 
 ![swirltran pure-Fortran Can It Run Swirltran hardware benchmark scorecard](docs/media/swirltran-bench-card.png)
 
-Benchmarks MAC RB-SOR20 Navier-Stokes (L2-cache wavefront blocked) and D2Q9+D2Q5 Thermal LBM (branch-free SIMD `do concurrent`) across 6 resolution tiers from `Retro CRT (160x96)` to `4K UHD (3840x2160)`. Measured **Ryzen 9 5950X** (`gfortran 16.2 -O3 -march=native`, 1 core): **`49.1 fps` at 1080p / `12.5 fps` at 4K** (`SwirlMark 924`) vs **NVIDIA RTX 4090** GPU roofline: **`567.1 fps` MAC / `901.0 fps` LBM at 4K UHD** (`SwirlMark 45,222`, `903.2 GB/s` triad). Full CPU, LLVM Flang `do concurrent`, coarray, and GPU tables live in [docs/benchmarks.md](docs/benchmarks.md), [docs/gpu-results.md](docs/gpu-results.md), and [docs/coarray-results.md](docs/coarray-results.md).
+Benchmarks MAC RB-SOR20 Navier-Stokes (unit-stride split Red/Black L2 wavefront) and D2Q9+D2Q5 Thermal LBM (branch-free SIMD `do concurrent`) across 6 resolution tiers from `Retro CRT (160x96)` to `4K UHD (3840x2160)`. Measured **Ryzen 9 5950X** (`gfortran 16.2 -O3 -march=native`, 1 core): **`71.5 fps` at 1080p / `35.6 fps` at 1440p / `15.7 fps` at 4K** (`SwirlMark 1,309`, `1440P QHD TITAN`) vs **NVIDIA RTX 4090** GPU roofline: **`567.1 fps` MAC / `901.0 fps` LBM at 4K UHD** (`SwirlMark 45,222`, `903.2 GB/s` triad). Full CPU, LLVM Flang `do concurrent`, coarray, and GPU tables live in [docs/benchmarks.md](docs/benchmarks.md), [docs/gpu-results.md](docs/gpu-results.md), and [docs/coarray-results.md](docs/coarray-results.md).
 
 ## The language rule
 

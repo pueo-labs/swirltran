@@ -283,6 +283,7 @@ contains
             close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad xll'); return
           end if
           if (trim(key) == 'xllcenter') grid%x_is_center = .true.
+          grid%is_center = (grid%x_is_center .or. grid%y_is_center)
           has_x = .true.; hdr_lines = hdr_lines + 1
         case ('yllcorner', 'yllcenter')
           if (has_y) then
@@ -913,8 +914,10 @@ contains
       if (ios /= 0) then
         close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated v2/v3 header'); return
       end if
-      hdr_len = iachar(hl4(1)) + 256 * iachar(hl4(2)) + 65536 * iachar(hl4(3)) + &
-                16777216 * iachar(hl4(4))
+      if (iachar(hl4(3)) /= 0 .or. iachar(hl4(4)) /= 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid .npy header length'); return
+      end if
+      hdr_len = iachar(hl4(1)) + 256 * iachar(hl4(2))
     else
       close(u)
       st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: unsupported .npy version')
@@ -1030,7 +1033,7 @@ contains
     end if
 
     if (nx < 2 .or. ny < 2 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nf < 1 .or. nf > SCENE_MAX_FIELDS .or. nt < 1 .or. nt > 2000) then
+        nf < 1 .or. nf > SCENE_MAX_FIELDS .or. nt < 1 .or. nt > 1000) then
       close(u)
       st = status_fail(STAT_INVALID_ARG, 'npy_read_to_scene_pack: tensor dimensions exceed safety bounds')
       return
@@ -1199,25 +1202,41 @@ contains
     call scene_destroy(sc)
   end subroutine npy_import_to_scene_pack
 
-  pure subroutine next_csv_cell(line, pos, sep, tok, found)
+  pure subroutine next_csv_cell(line, pos, sep, tok, found, trailing_empty)
     character(len=*), intent(in) :: line
     character(len=1), intent(in) :: sep
     integer, intent(inout) :: pos
     character(len=*), intent(out) :: tok
     logical, intent(out) :: found
+    logical, intent(inout) :: trailing_empty
     integer :: n, i0, i1, k
 
     tok = ''; found = .false.
     n = len_trim(line)
-    if (pos > n) return
+    do while (n > 0)
+      if (iachar(line(n:n)) /= 13 .and. line(n:n) /= ' ') exit
+      n = n - 1
+    end do
+    if (pos > n) then
+      if (trailing_empty) then
+        trailing_empty = .false.
+        found = .true.
+      end if
+      return
+    end if
     i0 = pos
     do while (pos <= n)
       if (line(pos:pos) == sep) exit
       pos = pos + 1
     end do
     i1 = pos - 1
-    if (pos <= n .and. line(pos:pos) == sep) pos = pos + 1
-    ! Trim leading/trailing spaces and CR.
+    if (pos <= n .and. line(pos:pos) == sep) then
+      pos = pos + 1
+      trailing_empty = (pos > n)
+    else
+      trailing_empty = .false.
+    end if
+    ! Trim leading/trailing spaces, tabs, and CR.
     do while (i0 <= i1)
       if (line(i0:i0) /= ' ' .and. iachar(line(i0:i0)) /= 9 .and. iachar(line(i0:i0)) /= 13) exit
       i0 = i0 + 1
@@ -1254,7 +1273,7 @@ contains
     character(len=16384) :: line
     character(len=64) :: tok
     character(len=1) :: sep
-    logical :: found, ok_num, has_sep, first_v, is_hdr
+    logical :: found, ok_num, has_sep, first_v, is_hdr, has_header, trail_empty, p2_hdr_done
     real(dp) :: vdp
     real(sp) :: vsp, vmin, vmax
 
@@ -1274,6 +1293,7 @@ contains
     ! Pass 1: detect delimiter, skip # comments and optional text header, count rows & cols.
     sep = ','
     has_sep = .false.
+    has_header = .false.
     nrows = 0
     ncols = 0
     do
@@ -1286,11 +1306,12 @@ contains
       else if (ios /= iostat_eor .and. ios /= iostat_end) then
         close(u); st = status_fail(STAT_IO_ERROR, 'csv_read_to_scene_pack: read error'); return
       end if
-      if (len_trim(line) == 0) cycle
       pos = 1
-      do while (pos <= len_trim(line) .and. line(pos:pos) == ' ')
+      do while (pos <= len_trim(line))
+        if (line(pos:pos) /= ' ' .and. iachar(line(pos:pos)) /= 9 .and. iachar(line(pos:pos)) /= 13) exit
         pos = pos + 1
       end do
+      if (pos > len_trim(line)) cycle
       if (line(pos:pos) == '#') cycle
 
       if (.not. has_sep) then
@@ -1306,24 +1327,28 @@ contains
         has_sep = .true.
       end if
 
-      ! Count cells and check if first line is a non-numeric column header.
+      ! Count cells and check if first non-comment line is a non-numeric column header.
       row_cols = 0
       is_hdr = .false.
+      trail_empty = .false.
       pos = 1
       do
         if (sep == ' ') then
           call next_ws_token(line, pos, tok, found)
         else
-          call next_csv_cell(line, pos, sep, tok, found)
+          call next_csv_cell(line, pos, sep, tok, found, trail_empty)
         end if
         if (.not. found) exit
         row_cols = row_cols + 1
-        if (nrows == 0 .and. (.not. is_missing_token(tok))) then
+        if (nrows == 0 .and. (.not. has_header) .and. (.not. is_missing_token(tok))) then
           call parse_strict_dp(tok, vdp, ok_num)
           if (.not. ok_num) is_hdr = .true.
         end if
       end do
-      if (nrows == 0 .and. is_hdr) cycle
+      if (nrows == 0 .and. (.not. has_header) .and. is_hdr) then
+        has_header = .true.
+        cycle
+      end if
       if (row_cols < 2 .or. row_cols > SCENE_MAX_DIM) then
         close(u); st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: invalid column count'); return
       end if
@@ -1352,40 +1377,35 @@ contains
     ! Pass 2: parse exact values into south-to-north scene grid.
     rewind(u)
     j = 0
+    p2_hdr_done = (.not. has_header)
     vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.; n_valid = 0
     do
       line = ''
       read(u, '(a)', advance='no', iostat=ios) line
       if (ios == iostat_end .and. len_trim(line) == 0) exit
-      if (len_trim(line) == 0) cycle
       pos = 1
-      do while (pos <= len_trim(line) .and. line(pos:pos) == ' ')
+      do while (pos <= len_trim(line))
+        if (line(pos:pos) /= ' ' .and. iachar(line(pos:pos)) /= 9 .and. iachar(line(pos:pos)) /= 13) exit
         pos = pos + 1
       end do
+      if (pos > len_trim(line)) cycle
       if (line(pos:pos) == '#') cycle
 
-      ! Skip optional non-numeric header row.
-      if (j == 0) then
-        pos = 1
-        if (sep == ' ') then
-          call next_ws_token(line, pos, tok, found)
-        else
-          call next_csv_cell(line, pos, sep, tok, found)
-        end if
-        if (found .and. (.not. is_missing_token(tok))) then
-          call parse_strict_dp(tok, vdp, ok_num)
-          if (.not. ok_num) cycle
-        end if
+      ! Skip the exact header row detected in Pass 1.
+      if (.not. p2_hdr_done) then
+        p2_hdr_done = .true.
+        cycle
       end if
 
       j = j + 1
       if (j > nrows) exit
       pos = 1
+      trail_empty = .false.
       do i = 1, ncols
         if (sep == ' ') then
           call next_ws_token(line, pos, tok, found)
         else
-          call next_csv_cell(line, pos, sep, tok, found)
+          call next_csv_cell(line, pos, sep, tok, found, trail_empty)
         end if
         if (.not. found .or. is_missing_token(tok)) then
           sc%data(i, nrows - j + 1, 1, 1) = sc%nodata_value

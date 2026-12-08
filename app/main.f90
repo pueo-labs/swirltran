@@ -133,7 +133,7 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '1.2.0'
+  character(len=*), parameter :: APP_VERSION = '1.2.1'
   type(tui_palette_state_t) :: solo_pstate
   character(len=64) :: solo_toast
   character(len=24) :: help_topic
@@ -353,13 +353,23 @@ program swirltran_main
     size_set = .true.
   end if
 
+  call palette_theme_from_name(theme_arg, theme_id, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message)
+    error stop 2
+  end if
+
+  call display_profile_from_name(display_arg, display_prof, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message)
+    error stop 2
+  end if
+
   if (.not. afterglow_explicit) then
     if (art_mode) then
       afterglow_ms = palette_default_afterglow_ms(THEME_AMBER)
-    else if (trim(display_arg) == 'crt' .or. trim(display_arg) == 'tube' .or. &
-             trim(display_arg) == 'phosphor') then
-      call palette_theme_from_name(theme_arg, theme_id, st)
-      if (status_is_ok(st)) afterglow_ms = palette_default_afterglow_ms(theme_id)
+    else if (display_prof == DISPLAY_CRT) then
+      afterglow_ms = palette_default_afterglow_ms(theme_id)
     end if
   end if
 
@@ -494,18 +504,6 @@ program swirltran_main
         decay_lambda = min(0.99_sp, exp(-1000.0_sp / (real(fps, sp) * afterglow_ms)))
       end if
     end if
-  end if
-
-  call palette_theme_from_name(theme_arg, theme_id, st)
-  if (.not. status_is_ok(st)) then
-    write(error_unit, '(a)') trim(st%message)
-    error stop 2
-  end if
-
-  call display_profile_from_name(display_arg, display_prof, st)
-  if (.not. status_is_ok(st)) then
-    write(error_unit, '(a)') trim(st%message)
-    error stop 2
   end if
 
   if (len_trim(hurdat_path) > 0) then
@@ -4390,9 +4388,9 @@ contains
       return
     end if
 
-    w = sc%nx; h = sc%ny
+    w = sc%nx; h = sc%ny + mod(sc%ny, 2)
     allocate(disp(w, h), nd_mask(w, h))
-    disp = 0.0_sp; nd_mask = .false.
+    disp = 0.0_sp; nd_mask = .true.
     cur_tid = tid
     ! Always keep scale/units, UTC timestamp, and data-kind visible in ordinary replay.
     cur_hud = .true.
@@ -4424,10 +4422,10 @@ contains
     do while (f <= sc%nt .and. (.not. quit_now))
       k = k + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now)
+           cur_hud, cur_tid, quit_now, allow_palette=.false.)
       if (quit_now) exit
 
-      call scene_map_frame(sc, prov, f, fld, disp, nd_mask, fstats)
+      call scene_map_frame(sc, prov, f, fld, disp(1:sc%nx, 1:sc%ny), nd_mask(1:sc%nx, 1:sc%ny), fstats)
       if (is_headless) then
         pline = scene_format_plain_line(sc, prov, f, fld, fstats)
         write(output_unit, '(a)') trim(pline)
@@ -5536,7 +5534,8 @@ contains
       call write_cinema_png(trim(path), fld, w, h, tid, cinema_w, cinema_h, &
            trim(label), trim(sub), rst)
     else
-      call write_field_png(trim(path), fld, w, h, tid, 3, rst, display_profile=display_prof)
+      call write_field_png(trim(path), fld, w, h, tid, &
+           max(1, min(3, (4096 - 20) / max(1, max(w, h)))), rst, display_profile=display_prof)
     end if
   end subroutine save_scene_png
 
@@ -5648,16 +5647,23 @@ contains
     type(status_t) :: rst, tty_st
     real(sp), allocatable :: f1(:, :), f2(:, :), f3(:, :), f4(:, :)
     character(len=:), allocatable :: frame_buf
-    character(len=96) :: footer_s
+    character(len=128) :: footer_s
     character(len=16) :: mcups_s
-    integer(i64) :: c_rate, c_t0, c_now, c_target
+    integer(i64) :: c_rate, c_t0, c_now, c_target, dt_ticks
     real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s, h_j, dt_j, nu4_j
-    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin
-    integer :: q_hud_awake
+    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin, tfound
+    integer :: q_hud_awake, term_c, term_r, fpos, fcap, last_t(3), last_b(3)
 
-    ! Per-panel resolution (compact & silky in live 2x2 terminal, or high-detail for PNG).
-    pw = max(64, min(160, (req_w / 2) - mod(req_w / 2, 2)))
-    ph = max(36, min(96, (req_h / 2) - mod(req_h / 2, 2)))
+    ! Per-panel resolution (auto-fitted to live terminal width/height without wrapping).
+    pw = max(32, min(160, (req_w / 2) - mod(req_w / 2, 2)))
+    ph = max(24, min(96, (req_h / 2) - mod(req_h / 2, 2)))
+    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN .and. (.not. size_set)) then
+      call tty_query_size(term_c, term_r, tfound)
+      if (tfound .and. term_c >= 65 .and. term_r >= 20) then
+        pw = max(32, min(160, ((term_c - 1) / 2) - mod((term_c - 1) / 2, 2)))
+        ph = max(24, min(96, (term_r - 3) - mod(term_r - 3, 2)))
+      end if
+    end if
     if (len_trim(cap_path) > 0 .and. (is_headless .or. nframes_opt > 0)) then
       pw = 160; ph = 96
     end if
@@ -5701,8 +5707,15 @@ contains
       call rt_step(rts)
     end do
 
-    is_cont = (.not. is_headless) .and. (nframes_opt <= 0) .and. (len_trim(cap_path) == 0) .and. &
-              (color_mode /= MODE_PLAIN)
+    call jupiter_display_field(jup, f1, signed_mode=.false.)
+    call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
+    call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
+    call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
+    call rt_display_field(rts, f3)
+    call kh_display_field(khs, f4)
+
+    is_cont = (.not. is_headless) .and. (.not. seconds_set) .and. (nframes_opt <= 0) .and. &
+              (len_trim(cap_path) == 0) .and. (color_mode /= MODE_PLAIN)
     if (nframes_opt > 0) then
       nsteps = nframes_opt
     else if (len_trim(cap_path) > 0 .or. is_headless) then
@@ -5714,11 +5727,18 @@ contains
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
       if (live_keys) call tty_enter_raw(tty, tty_st)
+      if (is_cont .and. (.not. tty%raw_active)) is_cont = .false.
     end if
+
+    ! Preallocate fixed frame buffer once (eliminates O(N^2) per-cell string reallocations).
+    fcap = max(4096, (2 * pw + 4) * (ph + 4) * 44 + 4096)
+    allocate(character(len=fcap) :: frame_buf)
 
     call system_clock(c_t0, c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
+    dt_ticks = max(1_i64, int(target_dt_s * real(c_rate, dp), i64))
+    c_target = c_t0
     div_col = [48, 54, 68]
     paused = .false.; quit_now = .false.; f = 0
     q_hud_auto = .not. hud_set
@@ -5735,7 +5755,8 @@ contains
           if (ev%key_code == iachar('q') .or. ev%key_code == iachar('Q') .or. &
               ev%key_code == 3 .or. ev%key_code == KEY_ESC) then
             quit_now = .true.
-          else if (ev%key_code == KEY_SPACE .or. ev%key_code == iachar('p')) then
+          else if (ev%key_code == KEY_SPACE .or. ev%key_code == iachar('p') .or. &
+                   ev%key_code == iachar('P')) then
             paused = .not. paused
           else if (ev%key_code == iachar('.')) then
             paused = .true.; do_step = .true.
@@ -5774,79 +5795,114 @@ contains
           call rt_init_multimode(rts)
           call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
         end if
+        call jupiter_display_field(jup, f1, signed_mode=.false.)
+        call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
+        call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
+        call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
+        call rt_display_field(rts, f3)
+        call kh_display_field(khs, f4)
       end if
 
-      call jupiter_display_field(jup, f1, signed_mode=.false.)
-      call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
-      call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
-      call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
-      call rt_display_field(rts, f3)
-      call kh_display_field(khs, f4)
-
       if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-        frame_buf = ''
-        if (sync_on) frame_buf = sync_start()
-        frame_buf = frame_buf // cursor_home()
-        ! Render top pair (Jupiter Amber | Gulf Stream Thermal).
+        fpos = 0
+        if (sync_on) call buf_append(frame_buf, fpos, sync_start())
+        call buf_append(frame_buf, fpos, cursor_home())
         do row_c = 1, ph / 2
           j = 2 * row_c - 1
+          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
           do i = 1, pw
-            idx_t = quantize_level(f1(i, j))
-            idx_b = quantize_level(f1(i, j + 1))
-            frame_buf = frame_buf // fg_bg_seq(color_mode, lut1%rgb(:, idx_t), lut1%rgb(:, idx_b)) // HALF_BLOCK
+            idx_t = quantize_level(f1(i, j)); idx_b = quantize_level(f1(i, j + 1))
+            c_top = lut1%rgb(:, idx_t); c_bot = lut1%rgb(:, idx_b)
+            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
+              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
+              last_t = c_top; last_b = c_bot
+            end if
+            if (idx_t == idx_b) then
+              call buf_append(frame_buf, fpos, ' ')
+            else
+              call buf_append(frame_buf, fpos, HALF_BLOCK)
+            end if
           end do
-          frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V
+          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V)
+          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
           do i = 1, pw
-            idx_t = quantize_level(f2(i, j))
-            idx_b = quantize_level(f2(i, j + 1))
-            frame_buf = frame_buf // fg_bg_seq(color_mode, lut2%rgb(:, idx_t), lut2%rgb(:, idx_b)) // HALF_BLOCK
+            idx_t = quantize_level(f2(i, j)); idx_b = quantize_level(f2(i, j + 1))
+            c_top = lut2%rgb(:, idx_t); c_bot = lut2%rgb(:, idx_b)
+            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
+              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
+              last_t = c_top; last_b = c_bot
+            end if
+            if (idx_t == idx_b) then
+              call buf_append(frame_buf, fpos, ' ')
+            else
+              call buf_append(frame_buf, fpos, HALF_BLOCK)
+            end if
           end do
-          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
         end do
-        ! Horizontal separator.
         col_c = 2 * pw + 1
-        frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // &
-             repeat(BOX_H, col_c) // reset_seq(color_mode) // achar(10)
-        ! Render bottom pair (Rayleigh-Taylor P31 Green | Kelvin-Helmholtz Ice).
+        call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // &
+             repeat(BOX_H, col_c) // reset_seq(color_mode) // achar(10))
         do row_c = 1, ph / 2
           j = 2 * row_c - 1
+          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
           do i = 1, pw
-            idx_t = quantize_level(f3(i, j))
-            idx_b = quantize_level(f3(i, j + 1))
-            frame_buf = frame_buf // fg_bg_seq(color_mode, lut3%rgb(:, idx_t), lut3%rgb(:, idx_b)) // HALF_BLOCK
+            idx_t = quantize_level(f3(i, j)); idx_b = quantize_level(f3(i, j + 1))
+            c_top = lut3%rgb(:, idx_t); c_bot = lut3%rgb(:, idx_b)
+            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
+              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
+              last_t = c_top; last_b = c_bot
+            end if
+            if (idx_t == idx_b) then
+              call buf_append(frame_buf, fpos, ' ')
+            else
+              call buf_append(frame_buf, fpos, HALF_BLOCK)
+            end if
           end do
-          frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V
+          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V)
+          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
           do i = 1, pw
-            idx_t = quantize_level(f4(i, j))
-            idx_b = quantize_level(f4(i, j + 1))
-            frame_buf = frame_buf // fg_bg_seq(color_mode, lut4%rgb(:, idx_t), lut4%rgb(:, idx_b)) // HALF_BLOCK
+            idx_t = quantize_level(f4(i, j)); idx_b = quantize_level(f4(i, j + 1))
+            c_top = lut4%rgb(:, idx_t); c_bot = lut4%rgb(:, idx_b)
+            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
+              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
+              last_t = c_top; last_b = c_bot
+            end if
+            if (idx_t == idx_b) then
+              call buf_append(frame_buf, fpos, ' ')
+            else
+              call buf_append(frame_buf, fpos, HALF_BLOCK)
+            end if
           end do
-          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
         end do
         call system_clock(c_now)
         elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-        fps_now = real(f, dp) / elapsed_s
+        fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
         if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
         if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
-          write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL  (', pw, 'x', ph, &
-               ' x4)  ', fps_now, ' fps   h:HUD  Space:pause  r:reset  s:snap  q:quit'
+          write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL (', pw, 'x', ph, &
+               ' x4) ', fps_now, 'fps  h:HUD Space:pause r:reset s:snap q:quit'
           c_top = [246, 178, 66]; c_bot = [10, 12, 18]
-          frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
-               trim(footer_s) // clear_eol_seq(color_mode) // reset_seq(color_mode)
+          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
+               trim(footer_s(1:min(len_trim(footer_s), max(20, col_c - 2)))) // &
+               clear_eol_seq(color_mode) // reset_seq(color_mode))
         else
-          frame_buf = frame_buf // reset_seq(color_mode) // clear_eol_seq(color_mode)
+          call buf_append(frame_buf, fpos, reset_seq(color_mode) // clear_eol_seq(color_mode))
         end if
-        if (sync_on) frame_buf = frame_buf // sync_end()
-        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf
+        if (sync_on) call buf_append(frame_buf, fpos, sync_end())
+        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf(1:fpos)
         flush(output_unit)
 
-        c_target = c_t0 + int(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        c_target = c_target + dt_ticks
         do
           call system_clock(c_now)
           if (c_now >= c_target) exit
         end do
+        if (c_now > c_target + dt_ticks) c_target = c_now
       end if
     end do
+    deallocate(frame_buf)
 
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call tty_restore(tty, output_unit)
@@ -5909,20 +5965,21 @@ contains
     character(len=:), allocatable :: frame_buf
     character(len=220) :: footer_s, sub_s
     character(len=80) :: title_s
+    character(len=16) :: p_low, l_low, d_low
     integer :: vw, vh, term_c, term_r, nframes, f, row_c, i, j, ios, ev_i, kc, dk, rand_d
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h, c_top(3), c_bot(3)
-    integer :: last_top(3), last_bot(3), prev_mc, prev_mr
-    integer(i64) :: c_rate, c_t0, c_now, c_target
+    integer :: last_top(3), last_bot(3), prev_mc, prev_mr, fpos, fcap
+    integer(i64) :: c_rate, c_t0, c_now, c_target, dt_ticks
     real(dp) :: target_dt_s, elapsed_s, fps_now
-    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m
+    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, is_cont_e
 
-    vw = max(80, min(260, req_w - mod(req_w, 2)))
-    vh = max(44, min(140, req_h - mod(req_h, 2)))
-    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
+    vw = max(40, min(260, req_w - mod(req_w, 2)))
+    vh = max(24, min(140, req_h - mod(req_h, 2)))
+    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN .and. (.not. size_set)) then
       call tty_query_size(term_c, term_r, tfound)
-      if (tfound .and. term_c >= 60 .and. term_r >= 20) then
-        vw = max(80, min(260, term_c - mod(term_c, 2)))
-        vh = max(40, min(156, 2 * (term_r - 2)))
+      if (tfound .and. term_c >= 40 .and. term_r >= 14) then
+        vw = max(40, min(260, term_c - mod(term_c, 2)))
+        vh = max(24, min(156, 2 * (term_r - 2)))
       end if
     end if
 
@@ -5931,13 +5988,15 @@ contains
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
 
-    if (trim(proj_arg) == 'map' .or. trim(proj_arg) == 'flat' .or. trim(proj_arg) == '2d') then
+    p_low = to_lower_str(trim(proj_arg))
+    if (trim(p_low) == 'map' .or. trim(p_low) == 'flat' .or. trim(p_low) == '2d') then
       sim%proj = EARTH_PROJ_MAP
     else
       sim%proj = EARTH_PROJ_GLOBE
     end if
 
-    select case (trim(layer_arg))
+    l_low = to_lower_str(trim(layer_arg))
+    select case (trim(l_low))
     case ('clouds', 'ir', 'cloud')
       sim%layer = EARTH_LAYER_CLOUDS
     case ('temp', 'temperature', 't2m')
@@ -5949,15 +6008,16 @@ contains
     end select
 
     ! Optional SimCity-style planetary disaster(s) requested from CLI.
-    if (len_trim(disaster_arg) > 0) then
-      if (trim(disaster_arg) == 'all' .or. trim(disaster_arg) == 'chaos') then
+    d_low = to_lower_str(trim(disaster_arg))
+    if (len_trim(d_low) > 0) then
+      if (trim(d_low) == 'all' .or. trim(d_low) == 'chaos') then
         call earth_trigger_disaster(sim, EARTH_DIS_METEOR, -44.0_dp, 26.0_dp)
         call earth_trigger_disaster(sim, EARTH_DIS_HURRICANE, -66.0_dp, 22.0_dp)
         call earth_trigger_disaster(sim, EARTH_DIS_VOLCANO, -18.0_dp, 64.0_dp)
         call earth_trigger_disaster(sim, EARTH_DIS_SOLAR, -40.0_dp, 62.0_dp)
         call earth_trigger_disaster(sim, EARTH_DIS_TSUNAMI, -30.0_dp, -12.0_dp)
       else
-        dk = earth_disaster_from_name(trim(disaster_arg))
+        dk = earth_disaster_from_name(trim(d_low))
         if (dk /= EARTH_DIS_NONE) then
           call earth_trigger_disaster(sim, dk, sim%cam_lon_deg, sim%cam_lat_deg)
         end if
@@ -5969,25 +6029,29 @@ contains
       if (ends_with_ci(trim(data_path), '.npy')) then
         call npy_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
         if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
+               nodata=spk%nodata_value, south_to_north=.true.)
           call scene_destroy(spk)
         end if
       else if (ends_with_ci(trim(data_path), '.csv') .or. ends_with_ci(trim(data_path), '.tsv')) then
         call csv_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
         if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
+               nodata=spk%nodata_value, south_to_north=.true.)
           call scene_destroy(spk)
         end if
       else if (ends_with_ci(trim(data_path), '.asc')) then
         call asc_read_grid(trim(data_path), ag, rst)
         if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, ag%vals, trim(data_path), rst)
+          call earth_attach_grid(sim, ag%vals, trim(data_path), rst, &
+               nodata=real(ag%nodata, sp), south_to_north=.true.)
           call asc_destroy(ag)
         end if
       else
         call scene_read(spk, trim(data_path), rst)
         if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
+               nodata=spk%nodata_value, south_to_north=.true.)
           call scene_destroy(spk)
         end if
       end if
@@ -6005,8 +6069,13 @@ contains
     end if
 
     allocate(rgb(3, vw, vh), sc_fld(vw, vh))
+    fcap = max(4096, (vw + 4) * (vh / 2 + 4) * 44 + 4096)
+    allocate(character(len=fcap) :: frame_buf)
+
     nframes = merge(nframes_opt, max(1, target_fps * dur_sec), nframes_opt > 0)
-    if (is_headless .and. nframes_opt <= 0) nframes = 12
+    if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
+      nframes = 12
+    end if
     paused = .false.; quit_now = .false.; have_prev_m = .false.
     prev_mc = 0; prev_mr = 0
     e_hud_auto = (.not. hud_set)
@@ -6021,12 +6090,17 @@ contains
       end if
     end if
 
+    is_cont_e = live_keys .and. tty%raw_active .and. (nframes_opt <= 0) .and. &
+                (.not. seconds_set) .and. (len_trim(cap_path) == 0)
+
     call system_clock(c_t0, c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
+    dt_ticks = max(1_i64, int(target_dt_s * real(c_rate, dp), i64))
+    c_target = c_t0
     f = 0
 
-    do while ((.not. quit_now) .and. ((live_keys .and. tty%raw_active .and. nframes_opt <= 0) .or. f < nframes))
+    do while ((.not. quit_now) .and. (is_cont_e .or. f < nframes))
       do_step = .false.
       if (live_keys .and. tty%raw_active) then
         do ev_i = 1, 24
@@ -6097,7 +6171,7 @@ contains
             end if
           else if (ev%kind == EV_MOUSE) then
             e_hud_awake = max(60, 4 * max(1, target_fps))
-            if (ev%mouse_press .and. iand(ev%mouse_btn, 3) == 0) then
+            if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. iand(ev%mouse_btn, 3) == 0) then
               if (have_prev_m) then
                 sim%auto_spin = .false.
                 sim%cam_lon_deg = modulo(sim%cam_lon_deg - real(ev%mouse_col - prev_mc, dp) * 2.2_dp + &
@@ -6121,58 +6195,67 @@ contains
       end if
 
       if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-        ! Terminal half-block pixel is approximately square (~1.0 width:height aspect).
         call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
-        frame_buf = ''
-        if (sync_on) frame_buf = sync_start()
-        frame_buf = frame_buf // cursor_home()
+        fpos = 0
+        if (sync_on) call buf_append(frame_buf, fpos, sync_start())
+        call buf_append(frame_buf, fpos, cursor_home())
         do row_c = 1, vh / 2
           j = 2 * row_c - 1
           last_top = [-1, -1, -1]; last_bot = [-1, -1, -1]
           do i = 1, vw
             c_top = rgb(:, i, j)
             c_bot = rgb(:, i, j + 1)
-            if (any(c_top /= last_top) .or. any(c_bot /= last_bot)) then
-              frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot)
-              last_top = c_top; last_bot = c_bot
+            if (all(c_top == c_bot)) then
+              if (any(c_bot /= last_bot)) then
+                call buf_append(frame_buf, fpos, bg_seq(color_mode, c_bot))
+                last_bot = c_bot
+              end if
+              call buf_append(frame_buf, fpos, ' ')
+            else
+              if (any(c_top /= last_top) .or. any(c_bot /= last_bot)) then
+                call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
+                last_top = c_top; last_bot = c_bot
+              end if
+              call buf_append(frame_buf, fpos, HALF_BLOCK)
             end if
-            frame_buf = frame_buf // HALF_BLOCK
           end do
-          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
         end do
 
         call system_clock(c_now)
         elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-        fps_now = real(max(1, f), dp) / elapsed_s
+        fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
         if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
         if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
           if (sim%alert_frames > 0) then
             footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
             c_top = [255, 118, 86]; c_bot = [22, 10, 14]
           else
-            write(footer_s, '(a,a,a,a,a,a,a,f4.1,a)') &
+            write(footer_s, '(a,a,a,a,a,a,a,f5.1,a)') &
                  ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
                  ' | ', trim(palette_theme_name(cur_tid)), ' ', fps_now, &
                  'fps  1-6:Disasters x:Rand c:Clear p:Map l:Layer t:Theme h:HUD q:Quit'
             c_top = lut%rgb(:, 225); c_bot = [10, 12, 18]
           end if
-          frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
+          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
                trim(footer_s(1:min(len_trim(footer_s), max(20, vw - 2)))) // &
-               clear_eol_seq(color_mode) // reset_seq(color_mode)
+               clear_eol_seq(color_mode) // reset_seq(color_mode))
         else
-          frame_buf = frame_buf // reset_seq(color_mode) // clear_eol_seq(color_mode)
+          call buf_append(frame_buf, fpos, reset_seq(color_mode) // clear_eol_seq(color_mode))
         end if
-        if (sync_on) frame_buf = frame_buf // sync_end()
-        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf
+        if (sync_on) call buf_append(frame_buf, fpos, sync_end())
+        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf(1:fpos)
         flush(output_unit)
 
-        c_target = c_t0 + int(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        c_target = c_target + dt_ticks
         do
           call system_clock(c_now)
           if (c_now >= c_target) exit
         end do
+        if (c_now > c_target + dt_ticks) c_target = c_now
       end if
     end do
+    deallocate(frame_buf)
 
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call tty_restore(tty, output_unit)
@@ -6205,15 +6288,44 @@ contains
 
     if (is_headless .or. color_mode == MODE_PLAIN) then
       call earth_render_scalar(sim, sc_fld, vw, vh)
-      write(output_unit, '(a,a,a,a,a,i0,a,f5.1,a,f5.1,a)') &
+      write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
            'earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
            trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
-           maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), ' C]'
+           maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), '..', &
+           maxval(sim%temp_c), ' C]'
     end if
 
     deallocate(rgb, sc_fld)
     call earth_destroy(sim)
   end subroutine run_earth_mode
+
+  pure subroutine buf_append(buf, pos, s)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    character(len=*), intent(in) :: s
+    integer :: ns
+    ns = len(s)
+    if (ns <= 0) return
+    if (pos + ns <= len(buf)) then
+      buf(pos + 1:pos + ns) = s
+      pos = pos + ns
+    end if
+  end subroutine buf_append
+
+  pure function to_lower_str(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=16) :: out
+    integer :: i, ic
+    out = ''
+    do i = 1, min(len_trim(s), len(out))
+      ic = iachar(s(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        out(i:i) = achar(ic + 32)
+      else
+        out(i:i) = s(i:i)
+      end if
+    end do
+  end function to_lower_str
 
   !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
   subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &
@@ -6736,7 +6848,7 @@ contains
   !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
        cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
-       mouse_gx, mouse_gy, mouse_btn, part_toggle)
+       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
@@ -6748,9 +6860,13 @@ contains
     real(sp), intent(out), optional :: mouse_gx, mouse_gy
     integer, intent(out), optional :: mouse_btn
     logical, intent(inout), optional :: part_toggle
+    logical, intent(in), optional :: allow_palette
     type(tty_event_t) :: ev
     integer :: key_code, ev_i, wg, hg, tui_act, tui_val
-    logical :: got_key, was_open
+    logical :: got_key, was_open, can_pal
+
+    can_pal = (r%nx >= 46 .and. r%nrows >= 12)
+    if (present(allow_palette)) can_pal = can_pal .and. allow_palette
 
     do_step = .not. paused
     quit_now = .false.
@@ -6773,6 +6889,7 @@ contains
         got_key = .true.; key_code = ev%key_code
         exit
       else if (ev%kind == EV_MOUSE) then
+        solo_hud_awake = max(60, 4 * fps)
         if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
             iand(ev%mouse_btn, 3) /= 3) then
           if (solo_pstate%open) then
@@ -6809,9 +6926,9 @@ contains
         key_code = normalize_key_lower(key_code)
         if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
           quit_now = .true.
-        else if (key_code == KEY_TAB .or. key_code == iachar('/')) then
+        else if ((key_code == KEY_TAB .or. key_code == iachar('/')) .and. can_pal) then
           call tui_palette_open(solo_pstate, TUI_TAB_LOOK, 1, .false.)
-        else if (key_code == iachar('?')) then
+        else if (key_code == iachar('?') .and. can_pal) then
           call tui_palette_open(solo_pstate, TUI_TAB_HELP, 1, .false.)
         else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
           paused = .not. paused

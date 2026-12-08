@@ -93,7 +93,7 @@ contains
     if (nx < 1 .or. ny < 2 .or. mod(ny, 2) /= 0 .or. &
         nx > MAX_RENDER_W .or. ny > MAX_RENDER_H) then
       st = status_fail(STAT_INVALID_ARG, &
-           'renderer_init requires 1 <= nx <= 2048 and even 2 <= ny <= 2048')
+           'renderer_init requires 1 <= nx <= 4096 and even 2 <= ny <= 4096')
       return
     end if
 
