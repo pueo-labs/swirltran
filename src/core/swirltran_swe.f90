@@ -22,6 +22,7 @@ module swirltran_swe
   public :: swe_init, swe_destroy, swe_step
   public :: swe_init_poincare_wave, swe_init_geostrophic_bump, swe_init_preset
   public :: swe_init_tsunami_preset, swe_init_shoaling_test
+  public :: swe_set_bathymetry_rest, swe_init_terrain_tsunami
   public :: swe_inject_drop, swe_stir, swe_diagnostics, swe_display_field, swe_checksum
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -377,6 +378,50 @@ contains
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine swe_init_shoaling_test
+
+  !> Set custom variable seafloor bathymetry b_field and exact lake-at-rest state
+  !> (h + b = h0, u = v = 0).
+  subroutine swe_set_bathymetry_rest(sim, b_field)
+    type(swe_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: b_field(sim%nx, sim%ny)
+    integer :: i, j
+
+    do j = 1, sim%ny
+      do i = 1, sim%nx
+        sim%b(i, j) = min(0.75_dp * sim%h0, max(0.0_dp, b_field(i, j)))
+        sim%h(i, j) = sim%h0 - sim%b(i, j)
+      end do
+    end do
+    sim%u = 0.0_dp
+    sim%v = 0.0_dp
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+  end subroutine swe_set_bathymetry_rest
+
+  !> Initialize a real-terrain tsunami propagation over user-imported bathymetry
+  !> b_field with an eastward seismic uplift wave launched from the western trench.
+  subroutine swe_init_terrain_tsunami(sim, b_field)
+    type(swe_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: b_field(sim%nx, sim%ny)
+    integer :: i, j
+    real(dp) :: x, y, dx, dy, rs, eta0, c_loc, h_loc
+
+    call swe_set_bathymetry_rest(sim, b_field)
+    do j = 1, sim%ny
+      y = (real(j, dp) - 0.5_dp) * sim%dx
+      do i = 1, sim%nx
+        x = (real(i, dp) - 0.5_dp) * sim%dx
+        dx = (x - 0.16_dp * sim%lx) / (0.055_dp * sim%lx)
+        dy = (y - 0.50_dp * sim%ly) / (0.30_dp * sim%ly)
+        rs = dx * dx + dy * dy
+        eta0 = 0.22_dp * exp(-rs)
+        h_loc = max(0.20_dp * sim%h0, sim%h0 - sim%b(i, j))
+        c_loc = sqrt(sim%g * h_loc)
+        sim%h(i, j) = h_loc + eta0
+        sim%u(i, j) = (c_loc / h_loc) * eta0
+      end do
+    end do
+  end subroutine swe_init_terrain_tsunami
 
   !> Drop a live Gaussian splash dome into the shallow ocean (interactive 'v' key).
   subroutine swe_inject_drop(sim)

@@ -25,7 +25,8 @@ program swirltran_main
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
        smoke_init_plume, smoke_step, smoke_checksum, smoke_stir, &
-       smoke_display_field, smoke_view_name, SMOKE_VIEW_DYE, SMOKE_VIEW_PRES
+       smoke_set_obstacles, smoke_display_field, smoke_view_name, &
+       SMOKE_VIEW_DYE, SMOKE_VIEW_PRES
   use swirltran_convect, only: convect_sim_t, convect_diag_t, convect_init, &
        convect_destroy, convect_init_thermal_preset, convect_step, &
        convect_diagnostics, convect_temperature_field, convect_checksum
@@ -41,7 +42,8 @@ program swirltran_main
        kh_init_shear, kh_step, kh_inject_pulse, kh_stir, kh_diagnostics, &
        kh_display_field, kh_checksum
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
-       swe_step, swe_init_preset, swe_init_tsunami_preset, swe_inject_drop, &
+       swe_step, swe_init_preset, swe_init_tsunami_preset, &
+       swe_init_terrain_tsunami, swe_inject_drop, &
        swe_stir, swe_diagnostics, swe_display_field, swe_checksum
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
@@ -59,8 +61,9 @@ program swirltran_main
        scene_sanitize_ascii
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
-  use swirltran_ingest, only: radar_stats_t, asc_import_to_scene_pack, &
-       analyze_scene_pack, write_radar_analysis
+  use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
+       asc_destroy, asc_import_to_scene_pack, asc_to_bathymetry, &
+       asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
@@ -80,6 +83,7 @@ program swirltran_main
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
+  character(len=256) :: terrain_path
   character(len=64) :: sha_digest
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
@@ -117,6 +121,7 @@ program swirltran_main
   import_asc_path = ''
   analyze_dir = ''
   verify_png_path = ''
+  terrain_path = ''
   show_help = .false.
   show_version = .false.
   show_list = .false.
@@ -352,12 +357,14 @@ program swirltran_main
     else if (trim(preset_name) == 'shallow-water' .or. trim(preset_name) == 'swe') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
-           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), .false.)
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           .false., trim(terrain_path))
       stop
     else if (trim(preset_name) == 'tsunami') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
-           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), .true.)
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           .true., trim(terrain_path))
       stop
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', trim(preset_name)
@@ -398,7 +405,8 @@ program swirltran_main
     call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
          want_stats, interactive_on, hysteresis, decay_lambda, &
-         trim(screenshot_path), trim(apng_path), trim(record_input_path), trim(replay_input_path))
+         trim(screenshot_path), trim(apng_path), trim(record_input_path), &
+         trim(replay_input_path), trim(terrain_path))
     stop
   else if (trim(demo_name) == 'clouds') then
     call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -687,6 +695,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, import_asc_path)
+      case ('--terrain')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--terrain requires a local ESRI ASCII Grid (.asc) path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, terrain_path)
       case ('--analyze-pack')
         i = i + 1
         if (i > argc) then
@@ -917,6 +932,7 @@ contains
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
     write(output_unit, '(a)') '  --import-asc FILE.asc   Compile local ESRI ASCII Grid (.asc) into SWRLPK01 pack (--out DIR)'
+    write(output_unit, '(a)') '  --terrain FILE.asc      Load real ESRI .asc topography into --preset tsunami or --demo smoke'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
     write(output_unit, '(a)') '  --query-latlon LAT,LON  Query raw field values & coverage at (LAT,LON) during --replay'
     write(output_unit, '(a)') '  --field F / --frame K   Select field index (default 1) or query frame (default 1)'
@@ -973,13 +989,13 @@ contains
     write(output_unit, '(a)') '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,shallow_water}.nml'
     write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
     write(output_unit, '(a)') &
-         '  Data (pure F18):   --import-asc FILE.asc --out DIR | --analyze-pack DIR | --verify-png FILE'
+         '  Data (pure F18):   --import-asc FILE.asc --out DIR | --terrain FILE.asc | --analyze-pack DIR'
     write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --sha256 FILE'
   end subroutine print_catalog
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 16: pure-Fortran .asc ingest, radar analytics, tsunami shoaling, Re=400 Ghia)'
+         'swirltran 0.9.0 (Wave 18: real-terrain .asc flow, multi-compiler + 3-terminal verified, pure APNG)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1158,11 +1174,50 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 18 pure-Fortran Animated PNG (APNG) Kelvin-Helmholtz billow roll-up showcase.
+    call capture_kh_apng_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,swe,palettes}.png'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,swe,palettes,kh-anim}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_kh_apng_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(kh_sim_t) :: ksim
+    type(apng_writer_t) :: aw
+    real(sp), allocatable :: kdisp(:, :)
+    integer :: step, f
+
+    call kh_init(ksim, 128, 80, 0.04_dp, 0.008_sp, cst, nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call kh_init_shear(ksim, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
+    call apng_begin(aw, 'docs/media/swirltran-kh-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call kh_destroy(ksim); return
+    end if
+    allocate(kdisp(128, 80))
+    ! Advance to shear wave inflection, then record 18 frames across full cat's-eye roll-up.
+    do step = 1, 120
+      call kh_step(ksim)
+    end do
+    do f = 1, 18
+      do step = 1, 8
+        call kh_step(ksim)
+      end do
+      call kh_display_field(ksim, kdisp)
+      call apng_add_field_frame(aw, kdisp, THEME_THERMAL, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    if (status_is_ok(cst)) call apng_finish(aw, cst)
+    deallocate(kdisp)
+    call kh_destroy(ksim)
+  end subroutine capture_kh_apng_readme
 
   subroutine capture_swe_readme(cst)
     type(status_t), intent(out) :: cst
@@ -1591,17 +1646,19 @@ contains
     call convect_destroy(sim)
   end subroutine run_thermal_preset
 
-  !> Run the Wave 2/7/15 2D MAC smoke simulation with live mouse/keys, views, and APNG export.
+  !> Run the Wave 2/7/15/18 2D MAC smoke simulation with live mouse/keys, views, APNG, and --terrain.
   subroutine run_smoke_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, adv_s, pres_m, sync_on, hud_on, skip_alt, is_headless, &
-       print_stats, live_keys, hyst, decay, cap_path, apng_out, rec_path, rep_path)
+       print_stats, live_keys, hyst, decay, cap_path, apng_out, rec_path, &
+       rep_path, terr_path)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt
     integer, intent(in) :: adv_s, pres_m, hyst
-    character(len=*), intent(in) :: cap_path, apng_out, rec_path, rep_path
+    character(len=*), intent(in) :: cap_path, apng_out, rec_path, rep_path, terr_path
     logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
     real(sp), intent(in) :: decay
 
     type(smoke_sim_t) :: sim
+    type(asc_grid_t) :: ag
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
@@ -1610,6 +1667,7 @@ contains
     type(run_summary_t) :: srec
     type(input_log_t) :: rec_log, rep_log
     real(sp), allocatable :: disp(:, :)
+    integer, allocatable :: terr_mask(:, :)
     character(len=160) :: hud
     integer :: nframes, f, plain_stride, cur_tid, key_code, steps_done, view_mode
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
@@ -1643,13 +1701,29 @@ contains
       end if
     end if
 
-    call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
-         adv_s, pres_m, rst, seed=42_i64)
+    if (len_trim(terr_path) > 0 .and. pres_m /= PRES_RB_SOR) then
+      call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
+           adv_s, PRES_MG_V22, rst, seed=42_i64)
+    else
+      call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
+           adv_s, pres_m, rst, seed=42_i64)
+    end if
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
       error stop 1
     end if
     call smoke_init_plume(sim, 42_i64)
+    if (len_trim(terr_path) > 0) then
+      call asc_read_grid(trim(terr_path), ag, rst)
+      if (.not. status_is_ok(rst)) then
+        call smoke_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      allocate(terr_mask(w, h))
+      call asc_to_obstacle_mask(ag, w, h, 0.52_dp, terr_mask)
+      call smoke_set_obstacles(sim, terr_mask)
+      deallocate(terr_mask)
+      call asc_destroy(ag)
+    end if
     allocate(disp(w, h))
 
     if (.not. is_headless) then
@@ -2302,22 +2376,24 @@ contains
     call vort_destroy(sim)
   end subroutine run_fujiwhara_preset
 
-  !> Run Wave 14/16 rotating shallow-water or variable-bathymetry tsunami preset.
+  !> Run Wave 14/16/18 rotating shallow-water or variable-bathymetry tsunami preset.
   subroutine run_swe_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
-       live_keys, hyst, decay, cap_path, is_tsunami)
+       live_keys, hyst, decay, cap_path, is_tsunami, terr_path)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
     logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, is_tsunami
     real(sp), intent(in) :: decay
-    character(len=*), intent(in) :: cap_path
+    character(len=*), intent(in) :: cap_path, terr_path
 
     type(swe_sim_t) :: sim
+    type(asc_grid_t) :: ag
     type(swe_diag_t) :: dg
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
+    real(dp), allocatable :: b_terr(:, :)
     character(len=160) :: hud
     integer :: nframes, f, plain_stride, cur_tid, steps_done
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
@@ -2338,7 +2414,17 @@ contains
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    if (is_tsunami) then
+    if (len_trim(terr_path) > 0) then
+      call asc_read_grid(trim(terr_path), ag, rst)
+      if (.not. status_is_ok(rst)) then
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      allocate(b_terr(w, h))
+      call asc_to_bathymetry(ag, w, h, sim%h0, b_terr)
+      call swe_init_terrain_tsunami(sim, b_terr)
+      deallocate(b_terr)
+      call asc_destroy(ag)
+    else if (is_tsunami) then
       call swe_init_tsunami_preset(sim)
     else
       call swe_init_preset(sim)
@@ -3378,6 +3464,9 @@ contains
         call system_clock(c2)
         if (c2 >= c_target) exit
       end do
+      if (nframes_opt <= 0) then
+        if (real(c2 - c_run0, dp) >= real(dur_sec, dp) * real(c_rate, dp)) exit
+      end if
     end do
 
     call system_clock(c_run1)
@@ -3406,19 +3495,20 @@ contains
       mean_bytes = sum(fbytes(steady_start:stats_n)) / real(steady_n, dp)
       call percentiles(fbytes(steady_start:stats_n), steady_n, p50_bytes, p99_bytes)
       write(output_unit, '(a)') '--- swirltran Wave 1 noise demo stats ---'
-      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0)') &
+      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0,a,f6.2)') &
            'mode=', trim(dmode), ' grid=', w, 'x', h, &
-           ' frames=', nframes, ' target_fps=', target_fps
+           ' frames=', stats_n, ' target_fps=', target_fps, &
+           ' achieved_fps=', real(stats_n, dp) / wall_s
       write(output_unit, '(a,a,a,i0,a,f4.2,a,l1)') &
            'theme=', trim(palette_theme_name(tid)), ' hysteresis=', hyst, &
            ' decay=', decay, ' sync=', sync_on
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'field_gen_ms:    p50=', p50_g, '  p99=', p99_g, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_build_ms:  p50=', p50_b, '  p99=', p99_b, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_write_ms:  p50=', p50_w, '  p99=', p99_w, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_total_ms:  p50=', p50_t, '  p99=', p99_t, ' ms'
       write(output_unit, '(a,f8.1,a)') &
            'frame1_bytes:    ', fbytes(1), ' B (initial full paint)'

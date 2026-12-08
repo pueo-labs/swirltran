@@ -1,46 +1,57 @@
 # Architecture, code quality, and toolchain guide
 
-Status: design contract for waves 1 to 7. Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 18, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
 The solver, diagnostics, colour pipeline, random source, and scene-pack I/O form a reusable, terminal-free Fortran library under `src/`. The terminal renderer and optional interactive controller are thin clients on top of it. An outside test harness or research script can `use` any core module and reproduce a run without a terminal, without ANSI escape codes, and without `stty`.
 
-### Planned module layout
+### Module layout
 
 ```text
 src/
   core/
-    swirltran_kinds.f90        ! Single source of truth for wp, sp, dp, i32, i64
-    swirltran_status.f90       ! Status codes and fixed-length error messages
-    swirltran_reduce.f90       ! Fixed-tree pairwise real64 sum, norms, bit checksum
-    swirltran_rng.f90          ! xoshiro128** in int64 + stateless counter hash (K1)
-    swirltran_palette.f90      ! OKLab transforms, gamut bisection, 256-entry LUT (K2)
-    swirltran_png.f90          ! Zero-dependency PNG screenshot encoder (CRC-32, Adler-32)
-    swirltran_grid.f90         ! MAC grid state, masks, boundary conditions, D and G (K4)
-    swirltran_advect.f90       ! Bilinear and clamped MacCormack advection (K5)
-    swirltran_pressure.f90     ! Exact DCT (loop + matmul), red-black SOR, FFT-DCT, MG (K6)
-    swirltran_forcing.f90      ! Diffusion, vorticity confinement, buoyancy (K7, K8, K10)
-    swirltran_smoke.f90        ! Wave 2 incompressible smoke stepper and reference oracle
-    swirltran_convect.f90      ! Wave 4 Boussinesq convection stepper and budgets
-    swirltran_moist.f90        ! Wave 5 moist thermodynamics and saturation adjustment (K11)
-    swirltran_lbm.f90          ! Wave 6 D2Q9 + D2Q5 lattice Boltzmann solver (K12)
-    swirltran_vorticity.f90    ! Wave 7 barotropic vorticity with Arakawa Jacobian (K14)
-    swirltran_scene.f90        ! Versioned offline scene-pack reader/writer + validator
-    swirltran_summary.f90      ! Plain-text run summary, JSON-lines bench emitter
+    swirltran_kinds.f90          ! Single source of truth for wp, sp, dp, i32, i64
+    swirltran_status.f90         ! Status codes and fixed-length error messages
+    swirltran_reduce.f90         ! Fixed-tree pairwise real64 sum, norms, bit checksum
+    swirltran_rng.f90            ! xoshiro128** in int64 + stateless counter hash (K1)
+    swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes (K2)
+    swirltran_png.f90            ! Zero-dependency PNG/APNG encoder & CRC-32 verifier
+    swirltran_sha256.f90         ! Pure-Fortran FIPS 180-4 SHA-256 (--sha256)
+    swirltran_grid.f90           ! MAC grid state, masks, boundary conditions, D and G (K4)
+    swirltran_advect.f90         ! Bilinear and clamped MacCormack advection (K5)
+    swirltran_pressure.f90       ! Exact DCT (loop + matmul), RB-SOR, FFT-DCT, MG V(2,2) (K6)
+    swirltran_forcing.f90        ! Diffusion, vorticity confinement, buoyancy (K7, K8, K10)
+    swirltran_smoke.f90          ! 2D MAC smoke solver, mouse stir, real-terrain masks
+    swirltran_convect.f90        ! Boussinesq Rayleigh-Benard convection & budgets (K10)
+    swirltran_moist.f90          ! Bolton e_s, Newton sat-adjust, Kessler clouds (K11)
+    swirltran_lbm.f90            ! Pull-fused SoA D2Q9 + D2Q5 Lattice Boltzmann (K12)
+    swirltran_karman.f90         ! Masked cylinder von Karman vortex street (--preset karman)
+    swirltran_vorticity.f90      ! Barotropic beta-plane cyclone & Fujiwhara merger (K14)
+    swirltran_kh.f90             ! Stratified double-shear Kelvin-Helmholtz billows (--preset kh)
+    swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
+    swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + triad BW + JSONL
+    swirltran_modes.f90          ! --scale presets and 9-act museum --art choreography
+    swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
+    swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
+    swirltran_scene_display.f90  ! Fixed physical scales, provenance.nml, no-cov, cell query
+    swirltran_scene_gen.f90      ! Offline pure-Fortran synthetic scene-pack generators (8 cases)
+    swirltran_ingest.f90         ! Pure-Fortran ESRI .asc ingest, terrain mapping, radar analytics
+    swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
-    swirltran_ansi.f90         ! Escape sequences, NO_COLOR/COLORTERM/TERM detection
-    swirltran_render.f90       ! Preallocated frame buffer, half-block pack, diff, sync (K3)
-    swirltran_plain.f90        ! Screen-reader-friendly append-only text mode
-    swirltran_tty.f90          ! Isolated stty -g save/restore, /dev/tty poll, size query
-  extras/                      ! Compiled ONLY when the opt-in extras feature is enabled
-    swirltran_extras_c.f90     ! Optional C-interop fallback if Wave 1 #4 requires it
+    swirltran_ansi.f90           ! Escape sequences, NO_COLOR/COLORTERM/TERM detection
+    swirltran_render.f90         ! Preallocated frame buffer, half-block pack, diff, sync (K3)
+    swirltran_plain.f90          ! Screen-reader-friendly append-only text mode
+    swirltran_tty.f90            ! Isolated stty -g save/restore, /dev/tty poll, SGR 1006 mouse
+  extras/                        ! Compiled ONLY when --profile extras is enabled
+    swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
-  main.f90                     ! CLI dispatch, terminal lifecycle guard, demo/sim/bench
-  scene_gen.f90                ! Offline pure-Fortran synthetic scene-pack generator
+  main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, bench
+  scene_gen.f90                  ! Standalone offline pure-Fortran scene-pack generator
+scenarios/                       ! Versioned .nml presets + sample cascade_ridge.asc terrain
 test/
-  check_*.f90                  ! Unit, oracle, convergence, determinism, and hygiene checks
-experiments/                   ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
+  check_*.f90                    ! 24 pure-Fortran unit, oracle, convergence & hygiene suites
+experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 
 ### Dependency rule

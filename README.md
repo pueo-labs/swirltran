@@ -1,6 +1,6 @@
 # swirltran
 
-A real fluid and weather simulation that runs and draws itself in your terminal, written in 100% standard Fortran 2018, in luminous green and amber phosphor colors.
+**Where 1957 atmospheric physics meets luminous CRT phosphor art.** A real fluid and weather simulation, geophysical data analyzer, and numerical benchmark that runs and draws itself in your terminal, written in **100% standard Fortran 2018** with zero external dependencies.
 
 | Amber phosphor smoke (`--demo smoke`) | Rayleigh-Benard plumes (`--preset thermal`) |
 |---|---|
@@ -10,7 +10,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 |---|---|
 | ![swirltran moist cumulus clouds](docs/media/swirltran-clouds.png) | ![swirltran von Karman vortex street](docs/media/swirltran-karman.png) |
 
-*Real solver captures rendered through swirltran's perceptual OKLab phosphor themes and written directly by its zero-dependency Fortran 2018 PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). See [docs/gallery.md](docs/gallery.md) for P1 green smoke, Kelvin-Helmholtz cat's-eye billows (`--preset kh`), Fujiwhara twin-cyclone merger (`--preset fujiwhara`), barotropic beta-plane vorticity (`--preset cyclone`), rotating shallow-water waves (`--preset shallow-water`), and the full 7-theme OKLab palette sheet.*
+*Real PDE solver captures colored through swirltran's perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`) and written directly by its zero-dependency Fortran 2018 PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). Open [docs/gallery.md](docs/gallery.md) to watch the **live looping pure-Fortran Kelvin-Helmholtz Animated PNG**, plus P1 green smoke, Fujiwhara twin-cyclone merger, barotropic beta-plane vorticity, rotating shallow-water interference, and the full 7-theme OKLab palette sheet.*
 
 ```
 > be me
@@ -19,18 +19,23 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Waves 0 through 17 complete and CI-verified on Linux x86_64, macOS arm64, and Windows x86_64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes **24 pure-Fortran test suites** (exact MAC projection, Ghia-Ghia-Shin 1982 lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`, Miles-Howard KH billow threshold `72.3x` vs `1.00x`, Fujiwhara critical merger, Sadourny shallow-water Poincare dispersion `5.94e-10` & Green's Law shoaling `1.434x` & lake-at-rest `0.00`, FIPS 180-4 SHA-256, pure-Fortran APNG/PNG CRC verification, ESRI `.asc` GIS ingest, and Marshall-Palmer radar + orography analytics), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
+## Where art and science come together
+
+- **Museum-grade CRT art driven by real PDEs:** launch `--art` for an endless 9-act phosphor exhibition (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, and P39 `lbm`) with smoothstep analog fades, dark phosphor breaths, pure-Fortran **SGR 1006 mouse stirring** (left-drag stirs fluid and vortices; right-drag paints obstacles in `smoke`), live observable views (`m`: `dye -> vorticity -> speed -> pressure`), direct `1`-`9` act hotkeys, instant vortex/splash pulses (`v`), PNG snapshots (`s`), and looping Animated PNG export (`--record-apng`).
+- **24 verified physics and numerical oracles:** exact MAC projection (`1e-7`), Ghia-Ghia-Shin (1982) lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat (`0.058 K`), von Karman shedding (`St = 0.1737`), Arakawa Jacobian conservation (`<= 7.6e-18`), Rossby dispersion (`5.14e-10`), Miles-Howard KH billow threshold (`72.3x` vs `1.00x`), Fujiwhara critical merger, Sadourny shallow-water Poincare dispersion (`5.94e-10`) and Green's Law tsunami shoaling (`1.434x` vs `4^(1/4)`), and FIPS 180-4 SHA-256.
+- **Real geophysical data, 100% Fortran:** load any USGS/NOAA/ETOPO ESRI `.asc` elevation or bathymetry grid straight into live tsunami refraction or smoke mountain wakes (`--terrain scenarios/cascade_ridge.asc`), compile rasters to `SWRLPK01` (`--import-asc`), and run quantitative Marshall-Palmer (`Z = 200 R^1.6`) radar and orography analysis (`--analyze-pack`, verified in CI on archived Seattle `KATX` 2025-04-21 05:25Z volume: peak `49.0 dBZ / 42.11 mm/hr`, mountain `+4.60 dBZ` over lowland).
+- **Two independent compilers, three operating systems, four real terminals:** CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps on **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus bit-exact 2/4-image Fortran coarrays (`0.000E+00` drift) and 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; see [docs/renderer-results.md](docs/renderer-results.md)).
 
 ## Install and run
 
 ### Prebuilt binaries and packaging
 
-- **GitHub Releases (Linux x86_64, macOS arm64, and Windows x86_64):** tagged `v*` releases publish self-contained archives with `SHA256SUMS.txt` and `scenarios/` via [.github/workflows/release.yml](.github/workflows/release.yml).
-- **Packaging & Homebrew tap guide:** see [docs/packaging.md](docs/packaging.md) (`fpm install --profile release` and the tap formula template for `v1.0.0`).
+- **GitHub Releases (Linux x86_64, macOS arm64, Windows x86_64):** tagged `v*` releases publish self-contained archives with `SHA256SUMS.txt` and `scenarios/` via [.github/workflows/release.yml](.github/workflows/release.yml).
+- **Packaging guide (`v1.0.0` registries):** see [docs/packaging.md](docs/packaging.md) for `fpm install`, `fortran-lang.org/packages`, `fpm-registry`, Homebrew tap, and `conda-forge` v1 `recipe.yaml`.
 
 ### Build from source
 
-Requires a Fortran 2018 compiler (**gfortran 15 or newer** for Fortran 2018 `do concurrent ... local(...)`; GCC 16.2 is the CI reference) and [fpm](https://fpm.fortran-lang.org/).
+Requires a Fortran 2018 compiler (**gfortran 15+** or **LLVM Flang 21+** for `do concurrent ... local(...)`) and [fpm](https://fpm.fortran-lang.org/):
 
 ```sh
 fpm build
@@ -38,56 +43,68 @@ fpm test
 fpm run
 ```
 
-Try the live solvers, presets, and offline replay (set `COLORTERM=truecolor` for 24-bit OKLab output, or `NO_COLOR=1` / `--plain` for screen-reader text):
+### Experience it live
+
+Set `COLORTERM=truecolor` for 24-bit OKLab phosphor output, or `NO_COLOR=1` / `--plain` for zero-ESC screen-reader prose:
 
 ```sh
+# Endless 9-act CRT phosphor museum gallery (mouse stirring + keys 1-9, m, t, v, s, h, q)
 COLORTERM=truecolor fpm run --profile release -- --art --scale auto
+
+# Interactive individual solvers
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset kh --theme thermal --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset fujiwhara --theme p31 --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset shallow-water --theme ice --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --preset tsunami --theme p39 --interactive --hud
+
+# Real-terrain tsunami shoaling & mountain-wake smoke directly over ESRI .asc topography
+COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --theme p39
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --theme amber
+
+# Export looping pure-Fortran Animated PNG, inspect catalog, or run full MAC + LBM benchmark
+fpm run --profile release -- --demo smoke --headless --size 128x80 --frames 24 --record-apng smoke.png
 fpm run --profile release -- --list
 fpm run --profile release -- --bench-all --jsonl bench.jsonl
 ```
 
-Use `--art` for an endless museum-grade CRT phosphor exhibition cycling all **9** verified real-physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, and P39 `lbm`) with smoothstep analog fades, dark phosphor breaths, pure-Fortran **SGR 1006 mouse stirring** (left-drag stirs fluid/vortices, right-drag paints obstacles in `smoke`), live observable views (`m`: `dye -> vorticity -> speed -> pressure`), direct act hotkeys (`1`-`9`), live swirl/splash pulses (`v`), instant pure-Fortran PNG snapshots (`s`), and a 3-way equation placard toggle (`h`). Export looping 24-bit Animated PNGs directly in Fortran with `--record-apng anim.png`, compile local USGS/NOAA/ETOPO ESRI `.asc` rasters with `--import-asc FILE.asc --out DIR`, and run quantitative Marshall-Palmer radar + orography storm analysis on offline scene packs with `--analyze-pack DIR`. Full usage lives in [docs/users-guide.md](docs/users-guide.md).
+Full CLI, interactive controls, and offline radar replay commands live in [docs/users-guide.md](docs/users-guide.md).
 
-## Benchmark summary (GCC 16.2.0 `-std=f2018 -O3`)
+## Benchmark summary (`512x512`, zero `!$omp` in source)
 
-Measured in CI on GitHub-hosted Linux x86_64 (`44.25 GB/s` own real64 triad BW; every row passes its numerical equivalence receipt before timing counts):
+Measured in CI on GitHub-hosted Linux x86_64 (every row must pass its numerical equivalence receipt before timing counts):
 
-| Solver | Grid | Precision | Best Fortran 2018 variant | Throughput | Key takeaway |
-|---|---|---|---|---:|---|
-| MAC (`mac_rbsor20`) | `512x512` | `f32` / `f64` | `do_concurrent` / `explicit_loop` | `77.7` / `46.5 MCUPS` | Matches `explicit_loop` (`dc_vs_loop = 0.00`), 59% triad BW |
-| LBM (`lbm_d2q9_d2q5`) | `256x256` | `f32` | `whole_array` (`cshift`) | `116.4 MLUPS` | **5.3x faster** than `explicit_loop` in cache (branch-free SIMD) |
-| LBM (`lbm_d2q9_d2q5`) | `512x512` | `f64` | `do_concurrent` | `45.5 MLUPS` | **2.75x faster** than `explicit_loop`, **4.4x** over L3-spilling `whole_array` |
-| Coarray MAC (`libcaf_shmem`) | `512x512` | `f64` | 2 images (`GFORTRAN_NUM_IMAGES=2`) | `37.5 MCUPS` (`6.99 ms/step`) | **1.40x speedup** over single-image `do_concurrent`, `0.000E+00` drift |
+| Solver | Compiler & flags | Precision | Best Fortran 2018 variant | Throughput | Key takeaway |
+|---|---|---|---:|---:|---|
+| MAC (`mac_rbsor20`) | GCC 16.2 `-std=f2018 -O3` | `f32` / `f64` | `do_concurrent` / `explicit_loop` | `77.7` / `46.5 MCUPS` | Matches `explicit_loop` (`dc_vs_loop = 0.00`), 59% triad BW |
+| MAC (`mac_rbsor20`) | LLVM Flang 22.1.8 `-fdo-concurrent-to-openmp=host` | `f32` / `f64` | `do_concurrent` (multi-core) | **`81.5` / `66.3 MCUPS`** | **1.60x / 1.42x multi-core speedup** (82% triad BW), zero `!$omp` in source, `0.00` drift |
+| LBM (`lbm_d2q9_d2q5`) | GCC 16.2 `-std=f2018 -O3` | `f32` (`256x256`) / `f64` (`512x512`) | `whole_array` / `do_concurrent` | `116.4` / `45.5 MLUPS` | **5.3x** in cache (`whole_array`); **4.4x** over L3 spill (`do_concurrent`) |
+| LBM (`lbm_d2q9_d2q5`) | LLVM Flang 22.1.8 `-fdo-concurrent-to-openmp=host` | `f32` / `f64` | `whole_array` / `do_concurrent` | `75.9` / `43.2 MLUPS` | **2.02x multi-core `do_concurrent` scaling** in `f64`; `dc_vs_loop = 0.00` |
+| Coarray MAC (`libcaf_shmem`) | GCC 16.2 `-fcoarray=lib` | `f64` | 2 images (`GFORTRAN_NUM_IMAGES=2`) | `37.5 MCUPS` (`6.99 ms/step`) | **1.40x speedup** over single-image `do_concurrent`, `0.000E+00` drift |
 
-Full tables, `[min..max]` spreads, Float32/Float64 drift, `-fopt-info-vec` audit, and GPU offload notes live in [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), and [docs/gpu-results.md](docs/gpu-results.md).
+Full tables (including `gfortran -O3 -ftree-parallelize-loops=4`, LLVM Flang 22.1.8, Float32/Float64 drift, `-fopt-info-vec` audit, and GPU notes) live in [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), and [docs/gpu-results.md](docs/gpu-results.md).
 
 ## The language rule
 
 > Standard Fortran 2018 only. No C, no OpenMP, no libraries. Optional extras live in one module, off by default.
 
-- **Default build:** zero `iso_c_binding`, zero `!$omp` directives, zero third-party dependencies, zero network calls, zero telemetry. `fpm build` is all it takes.
-- **Parallelism:** standard `do concurrent` (Fortran 2018 `local(...)`, no Fortran 2023 `reduce`) and standard Fortran 2018 coarrays (`libcaf_shmem`). Compile-only flags that parallelize or offload `do concurrent` belong only on documented benchmark rows, never in the default build.
-- **Terminal:** thin ANSI client over reusable headless Fortran core (`src/core/`). Live keys use `/dev/tty` stream polling and exact `stty -g` save/restore isolated in `src/term/swirltran_tty.f90` (verified inside real Linux x86_64 and macOS arm64 PTYs; see [docs/keyboard-results.md](docs/keyboard-results.md)). Optional C-interop lives strictly behind `fpm build --profile extras` (`src/extras/swirltran_extras.F90`).
+- **Default build:** zero `iso_c_binding`, zero `!$omp` directives, zero third-party dependencies, zero network calls, zero telemetry, enforced permanently by `test/check_hygiene.f90`.
+- **Parallelism:** standard `do concurrent` (Fortran 2018 `local(...)`, no Fortran 2023 `reduce`) and standard Fortran 2018 coarrays (`libcaf_shmem`). Compile-only parallel flags belong strictly on documented benchmark rows, never in the default build.
+- **Terminal:** thin ANSI client (`src/term/`) over a reusable headless Fortran library (`src/core/`). Live keyboard and SGR 1006 mouse tracking use `/dev/tty` stream polling and exact `stty -g` save/restore isolated in `src/term/swirltran_tty.f90` (verified in real Linux and macOS PTYs; see [docs/keyboard-results.md](docs/keyboard-results.md)). Optional C-interop lives strictly behind `fpm build --profile extras` (`src/extras/swirltran_extras.F90`).
 
 ## Why Fortran
 
-In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. `swirltran` brings that craft into a modern take: each solver reads like the equations it solves, runs end-to-end with zero dependencies, and finishes headless runs with a plain 80-column printed summary you can verify. See [docs/heritage.md](docs/heritage.md).
+In 1954 John Backus's group at IBM set out to let a scientist write a numerical procedure in "a concise language like that of mathematics" and still get a program as fast as one coded by hand. `swirltran` brings that craft into a modern terminal: each solver reads like the equations it solves, draws luminous phosphor beauty directly from conserved fields, and finishes headless runs with a plain 80-column printed receipt you can verify. See [docs/heritage.md](docs/heritage.md).
 
 ## Docs
 
-- [docs/users-guide.md](docs/users-guide.md): what `swirltran` computes, verification error table, interactive/replay commands, and unsupported regimes.
-- [docs/gallery.md](docs/gallery.md): all solver captures and the 7-theme OKLab phosphor palette sheet.
-- [ROADMAP.md](ROADMAP.md): complete wave-by-wave record and exit criteria.
+- [docs/gallery.md](docs/gallery.md): live pure-Fortran APNG animation, all 9 solver captures, and the 7-theme OKLab phosphor palette sheet.
+- [docs/users-guide.md](docs/users-guide.md): physics solvers, 24 verification oracles, `--terrain` & interactive controls, and unsupported regimes.
+- [ROADMAP.md](ROADMAP.md): complete wave-by-wave record (Waves 0-18) and path to `v1.0.0`.
 - [docs/architecture.md](docs/architecture.md): module seams, Fortran 2018 code quality contract, `fpm` profiles, and toolchain guide.
-- [docs/math.md](docs/math.md): kernel equations, derivations, stability analysis, and verified Fortran oracles.
-- [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), [docs/gpu-results.md](docs/gpu-results.md): MAC, LBM, coarray, and GPU measurements.
-- [docs/scene-pack.md](docs/scene-pack.md) and [docs/puget-sound-recipe.md](docs/puget-sound-recipe.md): versioned offline scene-pack format and Puget Sound Convergence Zone replay recipe.
-- [docs/research.md](docs/research.md), [docs/wave2-validation.md](docs/wave2-validation.md), [docs/keyboard-results.md](docs/keyboard-results.md), [docs/heritage.md](docs/heritage.md): prior art, default-solver rationale, validation receipts, and Fortran history.
+- [docs/math.md](docs/math.md): kernel equations, derivations, stability analysis, verified oracles, and primary citations.
+- [docs/benchmarks.md](docs/benchmarks.md), [docs/renderer-results.md](docs/renderer-results.md), [docs/coarray-results.md](docs/coarray-results.md), [docs/gpu-results.md](docs/gpu-results.md): MAC, LBM, multi-compiler, 4-terminal 60s renderer, coarray, and GPU measurements.
+- [docs/scene-pack.md](docs/scene-pack.md) and [docs/puget-sound-recipe.md](docs/puget-sound-recipe.md): offline `SWRLPK01` scene-pack format and verified Seattle `KATX` radar replay recipe.
+- [docs/packaging.md](docs/packaging.md), [docs/research.md](docs/research.md), [docs/wave2-validation.md](docs/wave2-validation.md), [docs/keyboard-results.md](docs/keyboard-results.md), [docs/heritage.md](docs/heritage.md): distribution templates, prior art, validation receipts, PTY keyboard matrix, and Fortran heritage.
 
 ## License
 

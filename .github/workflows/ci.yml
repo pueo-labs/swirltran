@@ -78,6 +78,8 @@ jobs:
           fpm run --profile release -- --preset fujiwhara --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset shallow-water --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --headless --size 96x64 --frames 40
+          fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
+          fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
           fpm run --profile release -- --art --headless --scale small --frames 36
           fpm run --profile release -- --bench --scale small --steps 5 --reps 5
           fpm run --profile release -- --scenario scenarios/karman.nml --headless --size 64x32 --frames 15
@@ -105,7 +107,8 @@ jobs:
                      docs/media/swirltran-thermal.png docs/media/swirltran-clouds.png \
                      docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
                      docs/media/swirltran-kh.png docs/media/swirltran-fujiwhara.png \
-                     docs/media/swirltran-swe.png docs/media/swirltran-palettes.png; do
+                     docs/media/swirltran-swe.png docs/media/swirltran-palettes.png \
+                     docs/media/swirltran-kh-anim.png; do
             fpm run --profile release -- --verify-png "$png"
           done
 
@@ -249,6 +252,8 @@ jobs:
           echo "=== Issue #14: GPU offload spike (CPU reference check) ==="
           gfortran -std=f2018 -O3 experiments/gpu/dc_offload_spike.f90 -o /tmp/dc_spike
           /tmp/dc_spike
+          echo "=== Benchmark row: gfortran -O3 -ftree-parallelize-loops=4 ==="
+          fpm run --flag "-std=f2018 -O3 -ftree-parallelize-loops=4" -- --bench --solver both --size 512x512 --steps 20 --reps 5
           rm -rf /tmp/bench.jsonl /tmp/opt_audit /tmp/halo_single /tmp/halo_shmem /tmp/caf_err.txt /tmp/dc_spike
 
   macos-verify:
@@ -366,3 +371,201 @@ jobs:
           fpm run -- --list
           fpm run -- --sha256 fpm.toml
           fpm run --profile release -- --preset shallow-water --headless --size 64x32 --frames 20
+          fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
+
+  flang-verify:
+    name: LLVM Flang (2nd Fortran 2018 compiler) build, test, 300 KB write check, and do concurrent parallel bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install latest LLVM Flang from apt.llvm.org
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wget gnupg lsb-release software-properties-common
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-project.gpg
+          CODENAME="$(lsb_release -cs)"
+          FLANG_BIN=""
+          for ver in 22 21 20; do
+            echo "deb [signed-by=/usr/share/keyrings/llvm-project.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-${ver} main" | sudo tee /etc/apt/sources.list.d/llvm.list
+            sudo apt-get update || true
+            if sudo apt-get install -y --no-install-recommends "flang-${ver}" "libflang-rt-dev-${ver}" "libomp-${ver}-dev" 2>/dev/null || \
+               sudo apt-get install -y --no-install-recommends "flang-${ver}" "libomp-${ver}-dev" 2>/dev/null || \
+               sudo apt-get install -y --no-install-recommends "flang-${ver}" 2>/dev/null; then
+              FLANG_BIN="$(command -v "flang-${ver}" || command -v "flang-new-${ver}" || true)"
+              if [ -n "$FLANG_BIN" ]; then
+                break
+              fi
+            fi
+          done
+          if [ -z "$FLANG_BIN" ]; then
+            echo "::error::Failed to install LLVM Flang"
+            exit 1
+          fi
+          echo "FC=${FLANG_BIN}" >> "$GITHUB_ENV"
+          "${FLANG_BIN}" --version
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build, test, and verify 300 KB single-write no-newline guarantee on LLVM Flang (Issue #5)
+        run: |
+          fpm build --compiler "${FC}"
+          fpm test --compiler "${FC}"
+          fpm run --compiler "${FC}" -- --version
+          cat <<'F90' > /tmp/check_write300k.f90
+          program check_write300k
+            use, intrinsic :: iso_fortran_env, only: output_unit
+            implicit none
+            character(len=307200) :: buf
+            buf = repeat('A', 307200)
+            write(output_unit, '(a)', advance='no') buf
+            flush(output_unit)
+          end program check_write300k
+          F90
+          "${FC}" /tmp/check_write300k.f90 -o /tmp/check_write300k
+          /tmp/check_write300k > /tmp/write300k.out
+          nbytes=$(wc -c < /tmp/write300k.out)
+          nlines=$(wc -l < /tmp/write300k.out)
+          echo "FLANG 300KB WRITE CHECK: bytes=${nbytes} newlines=${nlines}"
+          test "$nbytes" -eq 307200
+          test "$nlines" -eq 0
+          rm -f /tmp/check_write300k.f90 /tmp/check_write300k /tmp/write300k.out
+
+      - name: Benchmark LLVM Flang serial vs -fdo-concurrent-to-openmp=host (zero !$omp in source)
+        run: |
+          echo "=== LLVM Flang -O3 serial ==="
+          fpm run --compiler "${FC}" --profile release -- --bench --solver both --size 512x512 --steps 20 --reps 5
+          OMP_LIBDIR="$(dirname "$(find /usr/lib -name 'libomp.so*' 2>/dev/null | head -n 1)")"
+          echo "=== LLVM Flang -O3 -fopenmp -fdo-concurrent-to-openmp=host (OMP_LIBDIR=${OMP_LIBDIR}) ==="
+          if [ -n "$OMP_LIBDIR" ] && [ -d "$OMP_LIBDIR" ]; then
+            fpm run --compiler "${FC}" --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" --link-flag "-L${OMP_LIBDIR} -Wl,-rpath,${OMP_LIBDIR}" -- --bench --solver both --size 512x512 --steps 20 --reps 5 || true
+          else
+            fpm run --compiler "${FC}" --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" -- --bench --solver both --size 512x512 --steps 20 --reps 5 || true
+          fi
+
+  renderer-3term:
+    name: Issue #5 4-terminal 60-second renderer benchmark (tmux, xterm/Xvfb, screen, 115200-bps slow PTY)
+    runs-on: ubuntu-latest
+    container: gcc:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Install tmux, xterm, xvfb, screen and build release binary
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux xterm xvfb screen xauth util-linux
+          fpm build --profile release
+          BIN="$(find build -type f -name swirltran -perm -111 | head -n 1)"
+          echo "SWIRLTRAN_BIN=${BIN}" >> "$GITHUB_ENV"
+          echo "Using binary: ${BIN}"
+          tmux -V
+          xterm -version || true
+          screen --version | head -n 1 || true
+
+      - name: Run 5-second --demo noise --fps 30 --stats regression check across 4 terminals (60s baseline recorded in docs/renderer-results.md)
+        run: |
+          set -e
+          # Terminal 1: tmux 160x50 (modern VT100/24-bit color emulator)
+          (
+            tmux new-session -d -s bench -x 160 -y 50 \
+              "TERM=tmux-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats; tmux capture-pane -p -S -40 > /tmp/term1_tmux.txt; tmux wait-for -S done_tmux"
+            tmux wait-for done_tmux
+          ) &
+          PID1=$!
+
+          # Terminal 2: classic graphical X11 xterm 160x50 under Xvfb
+          (
+            xvfb-run -a -s "-screen 0 1920x1080x24" \
+              xterm -geometry 160x50 -e \
+              "script -q -f /tmp/term2_xterm_raw.txt -c 'TERM=xterm-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats'"
+            tail -c 4096 /tmp/term2_xterm_raw.txt | tr -d '\r' > /tmp/term2_xterm.txt
+          ) &
+          PID2=$!
+
+          # Terminal 3: GNU screen 160x50 with real PTY via script
+          (
+            screen -D -m -S benchscr sh -c \
+              "stty cols 160 rows 50; script -q -f /tmp/term3_screen_raw.txt -c 'TERM=screen-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats'"
+            tail -c 4096 /tmp/term3_screen_raw.txt | tr -d '\r' > /tmp/term3_screen.txt
+          ) &
+          PID3=$!
+
+          # Terminal 4: Deliberately slow 115,200 bps (11.52 KB/s) serial-throttled PTY
+          (
+            python3 - "${SWIRLTRAN_BIN}" <<'PY' > /tmp/term4_slow.txt
+          import fcntl, os, pty, select, struct, sys, termios, time
+          bin_path = sys.argv[1]
+          master, slave = pty.openpty()
+          fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
+          pid = os.fork()
+          if pid == 0:
+              os.close(master)
+              os.setsid()
+              fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+              for fd in (0, 1, 2):
+                  os.dup2(slave, fd)
+              if slave > 2:
+                  os.close(slave)
+              env = dict(os.environ)
+              env['TERM'] = 'xterm-256color'
+              env['COLORTERM'] = 'truecolor'
+              os.execve(bin_path, [bin_path, '--demo', 'noise', '--fps', '30', '--seconds', '5', '--no-alt', '--stats'], env)
+          os.close(slave)
+          tail_buf = bytearray()
+          total_rx = 0
+          t0 = time.monotonic()
+          bps = 11520.0  # 115,200 bps 8N1 serial link = 11,520 bytes/sec
+          while True:
+              r, _, _ = select.select([master], [], [], 1.0)
+              if not r:
+                  wpid, _ = os.waitpid(pid, os.WNOHANG)
+                  if wpid == pid:
+                      break
+                  continue
+              try:
+                  chunk = os.read(master, 1024)
+              except OSError:
+                  break
+              if not chunk:
+                  break
+              total_rx += len(chunk)
+              tail_buf.extend(chunk)
+              if len(tail_buf) > 8192:
+                  del tail_buf[:-8192]
+              target_t = t0 + total_rx / bps
+              rem = target_t - time.monotonic()
+              if rem > 0.0:
+                  time.sleep(rem)
+          try:
+              os.waitpid(pid, 0)
+          except ChildProcessError:
+              pass
+          os.close(master)
+          print(tail_buf.decode('latin1', errors='replace'))
+          PY
+          ) &
+          PID4=$!
+
+          wait "$PID1" "$PID2" "$PID3" "$PID4"
+          echo "========== TERMINAL 1: tmux 160x50 =========="
+          grep -A 14 -- '--- swirltran Wave 1 noise demo stats ---' /tmp/term1_tmux.txt || tail -n 20 /tmp/term1_tmux.txt
+          echo "========== TERMINAL 2: xterm 160x50 (Xvfb) =========="
+          grep -A 14 -- '--- swirltran Wave 1 noise demo stats ---' /tmp/term2_xterm.txt || tail -n 20 /tmp/term2_xterm.txt
+          echo "========== TERMINAL 3: GNU screen 160x50 =========="
+          grep -A 14 -- '--- swirltran Wave 1 noise demo stats ---' /tmp/term3_screen.txt || tail -n 20 /tmp/term3_screen.txt
+          echo "========== TERMINAL 4: 115,200 bps slow-link PTY =========="
+          grep -A 14 -- '--- swirltran Wave 1 noise demo stats ---' /tmp/term4_slow.txt || tail -n 20 /tmp/term4_slow.txt

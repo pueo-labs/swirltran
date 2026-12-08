@@ -23,6 +23,7 @@ strict.ifx.flags = "-stand f18 -warn all"
 
 debug_checks.gfortran.flags = "-std=f2018 -g -O0 -Wall -Wextra -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan"
 release_opt.gfortran.flags = "-std=f2018 -O3"
+release_opt.flang.flags = "-O3"
 determinism.gfortran.flags = "-std=f2018 -O2 -ffp-contract=off -fprotect-parens"
 extras.preprocess.cpp.macros = ["SWIRLTRAN_EXTRAS"]
 

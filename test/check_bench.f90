@@ -3,7 +3,7 @@ program check_bench
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_bench, only: bench_row_t, measure_triad_gbs, run_bench_case, &
-       write_bench_jsonl
+       run_lbm_bench_case, write_bench_jsonl
   implicit none
 
   integer :: failures, k, u, ios
@@ -37,6 +37,13 @@ program check_bench
   call expect(rows(3)%rel_l2_vs_loop <= 1.0e-5_dp, 'f32 do_concurrent matches explicit_loop')
   call expect(rows(5)%rel_l2_vs_loop <= 1.0e-12_dp, 'f64 whole_array matches explicit_loop')
   call expect(rows(6)%rel_l2_vs_loop <= 1.0e-12_dp, 'f64 do_concurrent matches explicit_loop')
+
+  ! 2b. Multi-variant equivalence for LBM (explicit_loop, whole_array, do_concurrent).
+  call run_lbm_bench_case(32, 32, 5, 5, triad_med, rows, st)
+  call expect(status_is_ok(st), 'run_lbm_bench_case 32x32 succeeded')
+  do k = 1, 6
+    call expect(rows(k)%valid, 'LBM variant passes correctness receipt: ' // trim(rows(k)%variant))
+  end do
 
   ! 3. Invalid grid rejected cleanly.
   call run_bench_case(33, 32, 5, 10, 5, triad_med, rows, st)

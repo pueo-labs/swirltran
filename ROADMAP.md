@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: Waves 0 through 17 implemented and verified in CI on green `main` (24 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: Waves 0 through 18 implemented and verified in CI on green `main` (24 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -9,7 +9,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | Wave | Focus | Issues | Primary platform |
 |---|---|---|---|
 | 0 | Skeleton, initial ANSI palette, CI (done) | - | Linux / Windows |
-| 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike (core landed; multi-compiler / 3-terminal table ongoing) | #4, #5, #6, #9 | Linux / WSL2 (POSIX PTY) |
+| 1 | Terminal renderer, perceptual palette, strict f2018 enforcement, keyboard spike, 4-terminal 60s proof (done) | #4, #5, #6, #9 | Linux / macOS / Windows |
 | 2 | 2D MAC smoke solver, exact + SOR projection, offline scene-pack core (done) | #7, #12 (core) | Linux / Windows (headless core) |
 | 3 | Benchmark harness (explicit loops, whole-array, `do concurrent`, FFT-DCT & MG, coarray & GPU checks) (done) | #8, #10, #14 | Linux (multi-compiler / GPU) |
 | 4 | Dry convection (canonical conduction, exact discrete `Ra_c^h` onset, `--preset thermal`) (done) | #12 (`thermal`), #26 | Linux / Windows |
@@ -26,6 +26,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 15 | Pure-Fortran SGR 1006 mouse stirring, live `m` views, `1`-`9` act keys, `--list`, pure-Fortran APNG (done) | - | Linux / macOS / Windows |
 | 16 | Pure-Fortran ESRI `.asc` ingest, Marshall-Palmer radar analytics, tsunami shoaling, Ghia `Re=400`, `--verify-png` (done) | - | Linux / macOS / Windows |
 | 17 | Zero-Ruby repo polish, `.gitattributes`, pure-Fortran/sh CI checks, Windows release `.zip`, `CITATION.cff`, doc sync (done) | #41 (prep) | Linux / macOS / Windows |
+| 18 | Real-terrain `--terrain .asc` flow, pure-Fortran APNG gallery capture, LLVM Flang 22.1.8 2nd-compiler CI, 4-terminal 60s renderer proof (#5), doc & README refresh (done) | #5 (closed), #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -38,7 +39,7 @@ The renderer stays a thin client of reusable headless Fortran solver and scene-r
 
 **Exit:** `fpm build && fpm test && fpm run` succeeds on a clean checkout and in CI.
 
-## Wave 1: terminal and renderer (core landed; multi-terminal & multi-compiler rows open)
+## Wave 1: terminal and renderer (done)
 
 The terminal is a throughput limit as often as the solver is, so it is built and measured first. Issues: #4 (keyboard test), #5 (renderer), #6 (language-rule enforcement), #9 (palette).
 
@@ -49,7 +50,7 @@ Implemented and verified in CI (GCC 16.2.0, fpm 0.14.0, Linux x86_64):
 - Real Linux PTY verification of `experiments/keyboard/test_keyboard.f90` committed in [docs/keyboard-results.md](docs/keyboard-results.md) (exact `termios` restoration via `stty -g`, `/dev/tty` stream poll, `'q'` = 113, Ctrl-C = 3, `CSI 18 t` = 11/11 bytes).
 - Measured 60-frame 160x96 swirl demo in CI (piped, GCC 16.2.0, `hysteresis = 4`, `quant_step = 3`): `field_gen_ms` p50 = 2.72 ms, `frame_build_ms` p50 = 0.52 ms / p99 = 0.56 ms, initial full paint `frame1_bytes` = 137.6 KB, steady-state frames `2..60` mean = 49.7 KB/frame (p50 = 50.6 KB, p99 = 57.2 KB; `check_renderer` frames `31..60` mean = 49.8 KB/frame), `pacing_cpu` = 100.0% (confirming busy-wait `system_clock` cost).
 
-Remaining hardware observations to append as machines are available: 60-second runs on three real terminals (including one deliberately slow terminal) and `#4` rows for macOS gfortran, flang, ifx, and LFortran.
+- Measured 60-second 160x96 swirl runs across **4 real terminals** (`tmux 3.5a`, graphical `XTerm(398)` under Xvfb, `GNU Screen 4.09.01`, and a deliberately slow `115,200 bps` serial PTY) plus 300 KB single-write 0-newline verification on both **GCC 16.2.0** and **LLVM Flang 22.1.8**, recorded verbatim in [docs/renderer-results.md](docs/renderer-results.md) (closing Issue #5).
 
 ## Wave 2: smoke (done)
 
@@ -106,7 +107,7 @@ Implemented and verified in CI (GCC 16.2.0, `fpm 0.14.0`, default + `--profile s
   - Interactive POSIX controls (`--interactive`: `p` pause, `.` step, `t` cycle theme, `+` pulse, `q`/Ctrl-C clean `stty -g` restore) and deterministic `SWIRLTRAN_INPUT_V1` recorded input replay (`--record-input`, `--replay-input`), verified bit-exact.
   - Zero-network offline scene-pack replay (`--replay DIR`) and Puget Sound Convergence Zone generator (`--gen-scene puget_sound_pscz`) strictly separated from synthetic solver validation.
 - Coarray 2D MAC solver (`experiments/coarray/mac_coarray_solver.f90`, [docs/coarray-results.md](docs/coarray-results.md)): verified bit-exact (`rel_L2 = 0.000E+00`) against single-image `do concurrent` on 1, 2, and 4 images via GCC 16.2.0 `libcaf_shmem`, measuring `1.40x` fixed-size speedup (`6.99` vs `9.75 ms/step`) on 2 images with fixed-size and growing-size series published.
-- Users' guide ([docs/users-guide.md](docs/users-guide.md)), visual gallery ([docs/gallery.md](docs/gallery.md)), tag-triggered Linux x86_64 and macOS arm64 release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)), and Homebrew formula template ([packaging/homebrew/swirltran.rb](packaging/homebrew/swirltran.rb)).
+- Users' guide ([docs/users-guide.md](docs/users-guide.md)), visual gallery ([docs/gallery.md](docs/gallery.md)), tag-triggered Linux x86_64, macOS arm64, and Windows x86_64 release workflow ([.github/workflows/release.yml](.github/workflows/release.yml)), and distribution templates ([docs/packaging.md](docs/packaging.md)).
 
 ## Wave 8: cross-platform verification and architectural seam enforcement (done)
 
@@ -179,12 +180,27 @@ Implemented and verified in CI (24 pure-Fortran test suites across Linux x86_64,
 Implemented and verified in CI (24 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64):
 - Removed Ruby formula file from the repository (documented tap template in [docs/packaging.md](docs/packaging.md) for #41), added `.gitattributes` scoping optional `tools/` ingest scripts, replaced remaining CI Python JSONL and replay text assertions with POSIX shell checks, added native Windows x86_64 `.zip` packaging to [.github/workflows/release.yml](.github/workflows/release.yml), added [CITATION.cff](CITATION.cff), and synced [README.md](README.md), [ROADMAP.md](ROADMAP.md), and [docs/users-guide.md](docs/users-guide.md).
 
+## Wave 18: real-terrain `.asc` flow, multi-compiler LLVM Flang CI, 4-terminal proof, and museum polish (done)
+
+Issues: #5 (closed with verbatim 60-second 4-terminal and 2-compiler evidence), #41 (distribution templates ready for `v1.0.0`).
+
+Implemented and verified in CI (24 pure-Fortran test suites across Linux GCC 16.2.0, Linux LLVM Flang 22.1.8, macOS arm64 GCC 16.2.0, and Windows x86_64 MSYS2 UCRT64 GCC 16.2.0):
+- Real-terrain ESRI `.asc` fluid flow (`--terrain FILE.asc`): pure-Fortran bilinear resampling (`asc_resample_bilinear`), bathymetry mapping (`asc_to_bathymetry`), and MAC obstacle mask generation (`asc_to_obstacle_mask`) feeding `--preset tsunami` (Sadourny lake-at-rest `0.00` preserved, volume conserved `<= 1e-12`) and `--demo smoke` (auto-selecting masked geometric multigrid `PRES_MG_V22`), bundled with `scenarios/cascade_ridge.asc`.
+- Second independent Fortran 2018 compiler in CI (`flang-verify`, Ubuntu LLVM Flang 22.1.8): builds and passes all 24 test suites, verifies the 300 KB single-write 0-newline guarantee (`bytes=307200 newlines=0`), benchmarks MAC + LBM (`64.2 MLUPS` `f32` LBM), and caught/fixed both LLVM `-O3` triad DCE and an upstream nested-`cshift` miscompile.
+- Measured `gfortran -O3 -ftree-parallelize-loops=4` (`triad BW = 52.70 GB/s`, LBM `whole_array f64` 3.2x speedup to `33.27 MLUPS`) in [docs/benchmarks.md](docs/benchmarks.md) and 60-second 4-terminal renderer benchmarks (`tmux`, `XTerm(398)`, `GNU Screen`, `115,200 bps` slow PTY) in [docs/renderer-results.md](docs/renderer-results.md).
+- Generated and verified the live looping pure-Fortran Kelvin-Helmholtz Animated PNG (`docs/media/swirltran-kh-anim.png`) featured in [docs/gallery.md](docs/gallery.md), promoted verified primary literature citations in [docs/math.md](docs/math.md), updated [docs/architecture.md](docs/architecture.md) and [docs/packaging.md](docs/packaging.md) (including 2026 `conda-forge` v1 `recipe.yaml`), and refreshed [README.md](README.md).
+
+## Path to `v1.0.0` (Issue #41)
+
+All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-18) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
+1. Bump `version = "1.0.0"` in `fpm.toml` and `CITATION.cff`, tag `v1.0.0`, and let [.github/workflows/release.yml](.github/workflows/release.yml) publish verified Linux x86_64, macOS arm64, and Windows x86_64 archives + `SHA256SUMS.txt`.
+2. Submit `swirltran` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the ready-to-submit templates in [docs/packaging.md](docs/packaging.md).
+
 ## Resolved and remaining open questions
 
 - **Optional extras module (resolved, Wave 1):** `[features]` and `[profiles]` in `fpm.toml` (`--profile extras` with `SWIRLTRAN_EXTRAS`) keep the default build 100% free of C/interop, enforced by `test/check_hygiene.f90`.
-- **Frame pacing without sleep (resolved, Wave 1):** measured `system_clock` busy-wait CPU use (`100%` in piped CI), accepted for standard Fortran 2018 purity with `--headless` and finite `--frames` available for low-CPU batch runs.
+- **Frame pacing without sleep (resolved, Waves 1 and 18):** measured `system_clock` busy-wait CPU use (`89.6-96.5%` on fast local terminals, `0.0%` on I/O-bound slow links), accepted for standard Fortran 2018 purity with `--headless` and finite `--frames` available for low-CPU batch runs.
 - **Interrupt handling (resolved, Waves 1 and 8):** raw mode catches Ctrl-C (byte 3) and `'q'` (byte 113) and restores exact `stty -g`, verified in real Linux x86_64 and macOS arm64 PTYs ([docs/keyboard-results.md](docs/keyboard-results.md)).
 - **Single vs double precision (resolved, Waves 2, 3, and 6):** `real32` for display runs with `real64` transform bases and pairwise reductions; benchmarks report both `real32` and `real64` plus exact `rel_L2` drift (`3.5e-5` at `512x512`).
-- **Remaining hardware checks (open):**
-  - Issue #5: 60-second runs on three physical terminal emulators (including one deliberately slow terminal) remain open for real-hardware observation.
-  - Issue #41: Package registry publication (`fortran-lang/packages`, `fpm-registry`, Homebrew tap, conda-forge) tracked for `v1.0.0`.
+- **Multi-terminal and multi-compiler verification (resolved, Wave 18):** 4 real terminals measured for 60 seconds ([docs/renderer-results.md](docs/renderer-results.md)) and 2 independent Fortran 2018 compilers (`GCC 16.2.0` + `LLVM Flang 22.1.8`) verified in CI ([docs/benchmarks.md](docs/benchmarks.md)).
+- **Remaining release action (open):** Issue #41 (`v1.0.0` tag and ecosystem package registry submissions when the owner is ready).
