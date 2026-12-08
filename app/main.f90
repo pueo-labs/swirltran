@@ -72,6 +72,11 @@ program swirltran_main
   use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
        asc_destroy, asc_import_to_scene_pack, asc_to_bathymetry, &
        asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
+  use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
+       hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
+       hurdat_synthesize_frame, hurdat_export_scene_pack, hurdat_write_catalog, &
+       hurdat_write_report
+  use swirltran_buoy, only: buoy_stats_t, buoy_analyze_file, buoy_write_report
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
@@ -82,7 +87,7 @@ program swirltran_main
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_enter_display, tty_enter_raw, &
-       tty_enable_mouse, tty_poll_byte, tty_poll_event, tty_restore
+       tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_extras, only: extras_enabled
   implicit none
 
@@ -91,12 +96,12 @@ program swirltran_main
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
-  character(len=256) :: terrain_path
-  character(len=64) :: sha_digest
+  character(len=256) :: terrain_path, hurdat_path, buoy_path
+  character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
-  logical :: has_query_ij, has_query_ll, particles_on, beta_set
+  logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   integer :: bench_steps, bench_reps, act_seconds
   integer :: query_ix, query_iy, replay_field, query_frame
@@ -130,6 +135,9 @@ program swirltran_main
   analyze_dir = ''
   verify_png_path = ''
   terrain_path = ''
+  hurdat_path = ''
+  buoy_path = ''
+  storm_arg = ''
   show_help = .false.
   show_version = .false.
   show_list = .false.
@@ -151,6 +159,7 @@ program swirltran_main
   has_query_ll = .false.
   particles_on = .false.
   beta_set = .false.
+  out_dir_set = .false.
   fps = 30
   seconds = 60
   act_seconds = 12
@@ -274,6 +283,11 @@ program swirltran_main
     stop
   end if
 
+  if (len_trim(buoy_path) > 0) then
+    call run_buoy_cli(trim(buoy_path))
+    stop
+  end if
+
   mode = detect_color_mode()
   if (force_plain) mode = MODE_PLAIN
 
@@ -281,6 +295,12 @@ program swirltran_main
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
     error stop 2
+  end if
+
+  if (len_trim(hurdat_path) > 0) then
+    call run_hurdat2_cli(trim(hurdat_path), trim(storm_arg), out_dir_set, &
+         trim(out_dir), nx, ny, theme_id, trim(screenshot_path), trim(apng_path))
+    stop
   end if
 
   if (run_bench .or. bench_sweep) then
@@ -693,6 +713,28 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, out_dir)
+        out_dir_set = .true.
+      case ('--hurdat2')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--hurdat2 requires a local NOAA HURDAT2 CSV file path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, hurdat_path)
+      case ('--storm')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--storm requires a HURDAT2 storm ID (AL122005) or name (KATRINA)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, storm_arg)
+      case ('--buoy')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--buoy requires a local NOAA NDBC standard meteorological text file'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, buoy_path)
       case ('--sha256')
         i = i + 1
         if (i > argc) then
@@ -954,6 +996,9 @@ contains
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
+    write(output_unit, '(a)') &
+         '  --hurdat2 FILE.txt      Analyze NOAA HURDAT2 cyclones (--storm ID|NAME, --out, --screenshot, --record-apng)'
+    write(output_unit, '(a)') '  --buoy FILE.txt         Analyze NOAA NDBC ocean buoy telemetry and deep-water wave power (kW/m)'
     write(output_unit, '(a)') '  --import-asc FILE.asc   Compile local ESRI ASCII Grid (.asc) into SWRLPK01 pack (--out DIR)'
     write(output_unit, '(a)') '  --terrain FILE.asc      Load real ESRI .asc topography into --preset tsunami or --demo smoke'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
@@ -1011,16 +1056,18 @@ contains
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
     write(output_unit, '(a)') &
          '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,gyre,shallow_water}.nml'
-    write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench}.asc (--terrain FILE.asc)'
+    write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
+    write(output_unit, '(a)') &
+         '  NOAA Archives:     scenarios/hurdat2_legends.txt (--hurdat2) | scenarios/ndbc_46041_sample.txt (--buoy)'
     write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
     write(output_unit, '(a)') &
-         '  Data (pure F18):   --import-asc FILE.asc --out DIR | --terrain FILE.asc | --analyze-pack DIR'
+         '  Data (pure F18):   --hurdat2 FILE | --buoy FILE | --import-asc FILE | --terrain FILE | --analyze-pack DIR'
     write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --sha256 FILE'
   end subroutine print_catalog
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 19: Stommel/Munk ocean double-gyre, RK2 drifters, 10-act CRT gallery)'
+         'swirltran 0.9.0 (Wave 20: NOAA HURDAT2/NDBC data lab, Mars MOLA terrain, 10-act CRT gallery)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -2153,10 +2200,11 @@ contains
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2179,7 +2227,10 @@ contains
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) call tty_enter_raw(tty, tty_st)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
       end if
     end if
 
@@ -2190,8 +2241,10 @@ contains
 
     do f = 1, nframes
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
       if (quit_now) exit
+      if (m_hit) call vort_stir(sim, m_gx, m_gy, merge(-1.0_sp, 1.0_sp, iand(m_btn, 3) == 2))
       if (pulse_req) call vort_inject_pulse(sim)
       if (do_step) then
         call vort_step(sim)
@@ -2270,10 +2323,11 @@ contains
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, max_div
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2297,7 +2351,10 @@ contains
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) call tty_enter_raw(tty, tty_st)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
       end if
     end if
 
@@ -2309,8 +2366,10 @@ contains
 
     do f = 1, nframes
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
       if (quit_now) exit
+      if (m_hit) call kh_stir(sim, m_gx, m_gy, 0.0_sp, merge(1.4_sp, -1.4_sp, iand(m_btn, 3) == 2))
       if (pulse_req) call kh_inject_pulse(sim)
       if (do_step) then
         call kh_step(sim)
@@ -2390,10 +2449,11 @@ contains
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2416,7 +2476,10 @@ contains
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) call tty_enter_raw(tty, tty_st)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
       end if
     end if
 
@@ -2428,8 +2491,10 @@ contains
 
     do f = 1, nframes
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
       if (quit_now) exit
+      if (m_hit) call vort_stir(sim, m_gx, m_gy, merge(-1.0_sp, 1.0_sp, iand(m_btn, 3) == 2))
       if (pulse_req) call vort_inject_pulse(sim)
       if (do_step) then
         call vort_step(sim)
@@ -2722,10 +2787,11 @@ contains
     real(sp), allocatable :: disp(:, :)
     real(dp), allocatable :: b_terr(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, dx_swe, dt_swe
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2769,7 +2835,10 @@ contains
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) call tty_enter_raw(tty, tty_st)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
       end if
     end if
 
@@ -2781,8 +2850,10 @@ contains
 
     do f = 1, nframes
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-           cur_hud, cur_tid, quit_now, pulse_req=pulse_req)
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
       if (quit_now) exit
+      if (m_hit) call swe_stir(sim, m_gx, m_gy, merge(-1.0_sp, 1.0_sp, iand(m_btn, 3) == 2))
       if (pulse_req) call swe_inject_drop(sim)
       if (do_step) then
         call swe_step(sim)
@@ -2880,6 +2951,113 @@ contains
     call write_radar_analysis(output_unit, sc, prov, rs)
     call scene_destroy(sc)
   end subroutine run_analyze_pack_cli
+
+  subroutine run_buoy_cli(path)
+    character(len=*), intent(in) :: path
+    type(buoy_stats_t) :: bs
+    type(status_t) :: bst
+
+    call buoy_analyze_file(trim(path), bs, bst)
+    if (.not. status_is_ok(bst)) then
+      write(error_unit, '(a)') trim(bst%message); error stop 1
+    end if
+    call buoy_write_report(output_unit, trim(path), bs)
+  end subroutine run_buoy_cli
+
+  subroutine run_hurdat2_cli(path, storm_q, export_pack, odir, w, h, tid, cap_path, apng_out)
+    character(len=*), intent(in) :: path, storm_q, odir, cap_path, apng_out
+    logical, intent(in) :: export_pack
+    integer, intent(in) :: w, h, tid
+    type(hurdat_archive_t) :: arch
+    type(hurdat_stats_t) :: hs
+    type(apng_writer_t) :: aw
+    type(status_t) :: hst, fst
+    real(sp), allocatable :: wkt(:, :), mslp(:, :), disp(:, :)
+    real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s, lat0, lon0
+    integer :: idx, f, nt
+
+    call hurdat_read_file(trim(path), arch, hst)
+    if (.not. status_is_ok(hst)) then
+      write(error_unit, '(a)') trim(hst%message); error stop 1
+    end if
+
+    if (len_trim(storm_q) == 0) then
+      call hurdat_write_catalog(output_unit, arch)
+      call hurdat_destroy(arch)
+      return
+    end if
+
+    idx = hurdat_find_storm(arch, trim(storm_q))
+    if (idx <= 0) then
+      call hurdat_destroy(arch)
+      write(error_unit, '(a,a)') 'HURDAT2 storm not found: ', trim(storm_q)
+      error stop 2
+    end if
+
+    call hurdat_write_report(output_unit, arch%storms(idx))
+    call hurdat_analyze_storm(arch%storms(idx), hs)
+
+    if (export_pack) then
+      call hurdat_export_scene_pack(arch%storms(idx), trim(odir), w, h, trim(path), hst)
+      if (.not. status_is_ok(hst)) then
+        call hurdat_destroy(arch)
+        write(error_unit, '(a)') trim(hst%message); error stop 1
+      end if
+      write(output_unit, '(a,a,a,a)') 'exported HURDAT2 SWRLPK01 scene pack (', &
+           trim(arch%storms(idx)%storm_id), ') -> ', trim(odir)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      allocate(wkt(w, h), mslp(w, h), disp(w, h))
+      lat0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lat
+      lon0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lon
+      call hurdat_synthesize_frame(arch%storms(idx), hs%peak_wind_idx, w, h, &
+           lon0 - 4.5_dp, lon0 + 4.5_dp, lat0 - 3.0_dp, lat0 + 3.0_dp, wkt, mslp)
+      vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
+      disp = max(0.0_sp, min(1.0_sp, wkt / real(vmax_s, sp)))
+      call write_field_png(trim(cap_path), disp, w, h, tid, 3, hst)
+      deallocate(wkt, mslp, disp)
+      if (.not. status_is_ok(hst)) then
+        call hurdat_destroy(arch)
+        write(error_unit, '(a)') trim(hst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved HURDAT2 Holland eyewall screenshot: ', trim(cap_path)
+    end if
+
+    if (len_trim(apng_out) > 0) then
+      nt = arch%storms(idx)%npts
+      lon_min = max(-179.5_dp, hs%lon_min - 4.5_dp)
+      lon_max = min( 179.5_dp, hs%lon_max + 4.5_dp)
+      lat_min = max( -89.0_dp, hs%lat_min - 4.5_dp)
+      lat_max = min(  89.0_dp, hs%lat_max + 4.5_dp)
+      vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
+      allocate(wkt(w, h), mslp(w, h), disp(w, h))
+      call apng_begin(aw, trim(apng_out), w, h, 2, 6, hst)
+      if (.not. status_is_ok(hst)) then
+        deallocate(wkt, mslp, disp); call hurdat_destroy(arch)
+        write(error_unit, '(a)') trim(hst%message); error stop 1
+      end if
+      do f = 1, nt
+        call hurdat_synthesize_frame(arch%storms(idx), f, w, h, &
+             lon_min, lon_max, lat_min, lat_max, wkt, mslp)
+        disp = max(0.0_sp, min(1.0_sp, wkt / real(vmax_s, sp)))
+        call apng_add_field_frame(aw, disp, tid, hst)
+        if (.not. status_is_ok(hst)) exit
+      end do
+      call apng_finish(aw, fst)
+      deallocate(wkt, mslp, disp)
+      if (.not. status_is_ok(hst)) then
+        call hurdat_destroy(arch); write(error_unit, '(a)') trim(hst%message); error stop 1
+      end if
+      if (.not. status_is_ok(fst)) then
+        call hurdat_destroy(arch); write(error_unit, '(a)') trim(fst%message); error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved HURDAT2 animated track PNG (', &
+           aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+
+    call hurdat_destroy(arch)
+  end subroutine run_hurdat2_cli
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
@@ -3096,7 +3274,7 @@ contains
     type(tty_event_t) :: ev
     type(apng_writer_t) :: aw
     type(status_t) :: rst, tty_st, snap_st, ast
-    real(sp), allocatable :: disp(:, :)
+    real(sp), allocatable :: disp(:, :), disp_raw(:, :)
     character(len=180) :: hud
     character(len=64) :: snap_name
     integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws, s
@@ -3125,8 +3303,8 @@ contains
       total_frames = 0
     end if
 
-    allocate(disp(w, h))
-    disp = 0.0_sp
+    allocate(disp(w, h), disp_raw(w, h))
+    disp = 0.0_sp; disp_raw = 0.0_sp
     caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_PLACARD, hud_on)
     paused = .false.
     quit_now = .false.
@@ -3147,7 +3325,7 @@ contains
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
       if (.not. status_is_ok(rst)) then
-        deallocate(disp); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -3366,7 +3544,7 @@ contains
           else if (key_code == iachar('s')) then
             snap_count = min(9999, snap_count + 1)
             write(snap_name, '(a,i4.4,a)') 'swirltran_snap_', snap_count, '.png'
-            call write_field_png(trim(snap_name), disp, w, h, cur_tid, 3, snap_st)
+            call write_field_png(trim(snap_name), disp_raw, w, h, cur_tid, 3, snap_st)
             if (.not. status_is_ok(snap_st)) snap_count = max(0, snap_count - 1)
           end if
         end if
@@ -3431,6 +3609,7 @@ contains
           call lbm_display_field(s_lbm, disp)
         end select
 
+        disp_raw = disp
         fade_g = art_fade_envelope(f_act, act_frames)
         if (cur_tid == THEME_ANOMALY) then
           disp = 0.5_sp + fade_g * (disp - 0.5_sp)
@@ -3488,14 +3667,14 @@ contains
       call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, ast)
-        deallocate(disp); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
     if (do_apng) then
       call apng_finish(aw, ast)
       if (.not. status_is_ok(ast)) then
-        deallocate(disp); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -3505,7 +3684,7 @@ contains
            'art_mode completed: acts=', acts_shown, ' frames=', f, ' grid=', w, 'x', h, &
            ' wall=', wall_ms, ' ms'
     end if
-    deallocate(disp)
+    deallocate(disp, disp_raw)
     call particles_destroy(pc)
   end subroutine run_art_mode
 
@@ -4004,26 +4183,56 @@ contains
     if (.not. ieee_is_finite(val)) ok = .false.
   end subroutine parse_cli_sp
 
-  !> Uniform live POSIX keyboard handler shared across interactive demos & presets.
+  !> Uniform live POSIX keyboard + SGR 1006 mouse handler shared across interactive presets.
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
-       cur_hud, cur_tid, quit_now, pulse_req)
+       cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
+       mouse_gx, mouse_gy, mouse_btn)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
     logical, intent(inout) :: paused, cur_hud
     logical, intent(out) :: do_step, quit_now
     integer, intent(inout) :: cur_tid
-    logical, intent(out), optional :: pulse_req
+    logical, intent(out), optional :: pulse_req, mouse_hit
+    integer, intent(in), optional :: w_grid, h_grid
+    real(sp), intent(out), optional :: mouse_gx, mouse_gy
+    integer, intent(out), optional :: mouse_btn
+    type(tty_event_t) :: ev
     type(status_t) :: tst
-    integer :: key_code
+    integer :: key_code, ev_i, wg, hg
     logical :: got_key
 
     do_step = .not. paused
     quit_now = .false.
     if (present(pulse_req)) pulse_req = .false.
+    if (present(mouse_hit)) mouse_hit = .false.
+    if (present(mouse_gx)) mouse_gx = 0.5_sp
+    if (present(mouse_gy)) mouse_gy = 0.5_sp
+    if (present(mouse_btn)) mouse_btn = 0
     if (.not. (live_keys .and. (.not. is_headless) .and. tty%raw_active)) return
 
-    call tty_poll_byte(tty, key_code, got_key)
+    wg = 160; hg = 96
+    if (present(w_grid)) wg = max(2, w_grid)
+    if (present(h_grid)) hg = max(2, h_grid)
+
+    got_key = .false.; key_code = 0
+    do ev_i = 1, 32
+      call tty_poll_event(tty, ev)
+      if (ev%kind == EV_KEY) then
+        got_key = .true.; key_code = ev%key_code
+        if (key_code == iachar('q') .or. key_code == 3) exit
+      else if (ev%kind == EV_MOUSE) then
+        if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
+            iand(ev%mouse_btn, 3) /= 3 .and. present(mouse_hit)) then
+          mouse_hit = .true.
+          if (present(mouse_gx)) mouse_gx = real(ev%mouse_col - 1, sp) / real(wg - 1, sp)
+          if (present(mouse_gy)) mouse_gy = real(2 * (ev%mouse_row - 1), sp) / real(hg - 1, sp)
+          if (present(mouse_btn)) mouse_btn = ev%mouse_btn
+        end if
+      else
+        exit
+      end if
+    end do
     if (.not. got_key) return
 
     if (key_code == iachar('q') .or. key_code == 3) then
