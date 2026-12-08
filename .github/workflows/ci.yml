@@ -136,6 +136,7 @@ jobs:
                      docs/media/swirltran-fujiwhara.png \
                      docs/media/swirltran-gyre.png docs/media/swirltran-jupiter.png \
                      docs/media/swirltran-jupiter-crt.png docs/media/swirltran-jupiter-vector.png \
+                     docs/media/swirltran-studio-tui.png \
                      docs/media/swirltran-swe.png \
                      docs/media/swirltran-palettes.png docs/media/swirltran-smoke-anim.png \
                      docs/media/swirltran-kh-anim.png \

@@ -6,6 +6,10 @@ solvers and public-data engines, colored through its perceptual OKLab phosphor p
 directly by its zero-dependency Fortran PNG/APNG encoder
 (`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
 
+## 2026+ Pure-Fortran TUI Studio (`swirltran play`)
+
+![swirltran 1.0 pure-Fortran Studio Command Palette and status bar](media/swirltran-studio-tui.png)
+
 ## Live Motion in 100% Pure Fortran (24-bit Animated PNG)
 
 | P3 Amber phosphor smoke (`--demo smoke --theme amber`) | Kelvin-Helmholtz billows (`--preset kh --theme thermal`) |
