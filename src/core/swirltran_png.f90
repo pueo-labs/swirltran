@@ -17,7 +17,8 @@ module swirltran_png
   public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
-  public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png
+  public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png, &
+            write_earth_showcase_png
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
 
@@ -1350,6 +1351,65 @@ contains
     call write_rgb_png(path, img, IMG_W, IMG_H, st)
     deallocate(img)
   end subroutine write_quad_showcase_png
+
+  !> Render a pure-Fortran Global Weather Earth Showcase PNG (supports HiDPI & 4K UHD)
+  !> with a translucent obsidian SDF corner telemetry card over the rendered RGB globe/map.
+  subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st)
+    character(len=*), intent(in) :: path, title, subtitle, footer_txt
+    integer, intent(in) :: w, h
+    integer, intent(in) :: rgb_in(3, w, h)
+    type(status_t), intent(out) :: st
+    integer, allocatable :: img(:, :, :)
+    real(sp) :: sc, pad, card_w, card_h, adv_x, tw, fs1, fs2
+    integer :: acc_hi(3), glow_c(3), mid(3), txt_hi(3), txt_dim(3), card_c(3)
+
+    st = status_ok()
+    if (w < 64 .or. h < 64 .or. w > MAX_PNG_DIM .or. h > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'write_earth_showcase_png: invalid dimensions')
+      return
+    end if
+
+    allocate(img(3, w, h))
+    img = rgb_in
+
+    acc_hi  = [255, 214, 130]
+    glow_c  = [232, 134,  34]
+    mid     = [184, 146,  86]
+    txt_hi  = [238, 241, 248]
+    txt_dim = [154, 166, 184]
+    card_c  = [ 10,  14,  22]
+
+    sc = max(0.75_sp, real(h, sp) / 640.0_sp)
+    pad = 22.0_sp * sc
+    fs1 = 15.0_sp * sc
+    fs2 = 10.2_sp * sc
+    tw = max(measure_sdf_text(trim(title), fs1), measure_sdf_text(trim(subtitle), fs2))
+    card_w = min(real(w, sp) - 2.0_sp * pad, tw + 56.0_sp * sc)
+    card_h = 58.0_sp * sc
+
+    ! Top-left museum telemetry card.
+    call draw_sdf_rrect(img, w, h, pad, pad, card_w, card_h, 11.0_sp * sc, &
+         card_c, 0.78_sp, mid, 0.55_sp)
+    call draw_glow_dot(img, w, h, pad + 20.0_sp * sc, pad + 21.0_sp * sc, &
+         4.0_sp * sc, 11.0_sp * sc, acc_hi, glow_c)
+    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 13.0_sp * sc, fs1, 0.088_sp, &
+         trim(title), txt_hi, adv_x)
+    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 36.0_sp * sc, fs2, 0.068_sp, &
+         trim(subtitle), txt_dim, adv_x)
+
+    ! Subtle bottom-right signature pill.
+    if (len_trim(footer_txt) > 0) then
+      tw = measure_sdf_text(trim(footer_txt), fs2)
+      call draw_sdf_rrect(img, w, h, real(w, sp) - pad - tw - 24.0_sp * sc, &
+           real(h, sp) - pad - 28.0_sp * sc, tw + 24.0_sp * sc, 28.0_sp * sc, &
+           8.0_sp * sc, card_c, 0.72_sp, mid, 0.42_sp)
+      call draw_sdf_text(img, w, h, real(w, sp) - pad - tw - 12.0_sp * sc, &
+           real(h, sp) - pad - 19.0_sp * sc, fs2, 0.072_sp, trim(footer_txt), acc_hi, adv_x)
+    end if
+
+    call write_rgb_png(path, img, w, h, st)
+    deallocate(img)
+  end subroutine write_earth_showcase_png
 
   subroutine draw_quad_panel(img, img_w, img_h, x0, y0, pw, ph, fld, nx, ny, theme_id, lbl, eq, st)
     integer, intent(in) :: img_w, img_h, x0, y0, pw, ph, nx, ny, theme_id

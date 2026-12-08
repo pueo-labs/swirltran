@@ -20,7 +20,7 @@ program swirltran_main
        display_profile_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, write_cinema_png, write_bench_card_png, &
-       write_quad_showcase_png, &
+       write_quad_showcase_png, write_earth_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -66,6 +66,16 @@ program swirltran_main
        jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
+  use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
+       EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
+       EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
+       EARTH_DIS_NONE, EARTH_DIS_HURRICANE, EARTH_DIS_METEOR, &
+       EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, &
+       EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, &
+       earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
+       earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
+       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_render_rgb, &
+       earth_render_scalar
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -109,7 +119,7 @@ program swirltran_main
        renderer_build_frame, renderer_write_frame, renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
-       KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
+       KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
        tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
@@ -119,14 +129,16 @@ program swirltran_main
        tui_palette_state_t, tui_palette_open, tui_palette_close, &
        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
        tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
-       tui_write_welcome, tui_write_catalog, tui_write_help
+       tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '1.1.0'
+  character(len=*), parameter :: APP_VERSION = '1.2.0'
   type(tui_palette_state_t) :: solo_pstate
   character(len=64) :: solo_toast
-  integer :: solo_toast_frames
+  character(len=24) :: help_topic
+  integer :: solo_toast_frames, solo_hud_awake
+  logical :: solo_hud_auto
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
@@ -137,7 +149,9 @@ program swirltran_main
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, run_crysis, run_quad, cinema_mode
+  logical :: run_bench, bench_sweep, run_crysis, run_quad, run_earth, cinema_mode
+  character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg
+  character(len=256) :: earth_data_path
   logical :: size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
@@ -156,6 +170,9 @@ program swirltran_main
 
   solo_toast = ''
   solo_toast_frames = 0
+  solo_hud_auto = .true.
+  solo_hud_awake = 120
+  help_topic = ''
   demo_name = ''
   demo_mode = 'swirl'
   theme_arg = 'amber'
@@ -204,6 +221,11 @@ program swirltran_main
   bench_sweep = .false.
   run_crysis = .false.
   run_quad = .false.
+  run_earth = .false.
+  earth_proj_arg = 'globe'
+  earth_layer_arg = 'wind'
+  earth_disaster_arg = ''
+  earth_data_path = ''
   cinema_mode = .false.
   cinema_w = 1920
   cinema_h = 1080
@@ -332,13 +354,7 @@ program swirltran_main
   end if
 
   if (.not. afterglow_explicit) then
-    if (run_quad) then
-    call run_quad_mode(mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
-         headless, interactive_on, trim(screenshot_path))
-    stop
-  end if
-
-  if (art_mode) then
+    if (art_mode) then
       afterglow_ms = palette_default_afterglow_ms(THEME_AMBER)
     else if (trim(display_arg) == 'crt' .or. trim(display_arg) == 'tube' .or. &
              trim(display_arg) == 'phosphor') then
@@ -354,6 +370,13 @@ program swirltran_main
   if (hysteresis > 0 .and. hysteresis < 3) then
     write(error_unit, '(a,i0,a)') 'warning: --hysteresis ', hysteresis, &
          ' is below quant_step=3 and acts identically to 0 (use >= 3 or 0)'
+  end if
+
+  if (hud_set) then
+    solo_hud_auto = .false.
+  else
+    solo_hud_auto = .true.
+    solo_hud_awake = max(60, 4 * fps)
   end if
 
   if (len_trim(sha256_path) > 0) then
@@ -545,6 +568,14 @@ program swirltran_main
     stop
   end if
 
+  if (run_earth) then
+    call run_earth_mode(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, &
+         fps, seconds, max_frames, use_sync, no_alt, headless, interactive_on, &
+         trim(earth_proj_arg), trim(earth_layer_arg), trim(earth_disaster_arg), &
+         trim(earth_data_path), trim(screenshot_path))
+    stop
+  end if
+
   if (run_quad) then
     call run_quad_mode(mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
          headless, interactive_on, trim(screenshot_path))
@@ -702,6 +733,9 @@ contains
       select case (trim(arg))
       case ('-h', '--help')
         show_help = .true.
+      case ('--help-all')
+        show_help = .true.
+        help_topic = 'all'
       case ('-v', '--version')
         show_version = .true.
       case ('--list')
@@ -858,6 +892,37 @@ contains
         run_crysis = .true.
       case ('--quad', '--showcase')
         run_quad = .true.
+      case ('--earth', '--weather', '--globe')
+        run_earth = .true.
+      case ('--proj', '--projection')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--proj requires globe|map'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_proj_arg)
+      case ('--layer')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--layer requires wind|clouds|temp|vorticity'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_layer_arg)
+      case ('--disaster', '--disasters')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--disaster requires hurricane|meteor|volcano|polar|solar|tsunami|all'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_disaster_arg)
+        run_earth = .true.
+      case ('--open', '--data')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--open requires a local .npy, .csv, .asc, or scene-pack path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_data_path)
       case ('--max-tier')
         i = i + 1
         if (i > argc) then
@@ -1356,6 +1421,17 @@ contains
       run_crysis = .true.
     case ('quad', 'showcase', 'wall')
       run_quad = .true.
+    case ('earth', 'weather', 'globe', 'world')
+      run_earth = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0) then
+          if (nxt(1:1) /= '-') then
+            earth_data_path = trim(nxt)
+            arg_i = arg_i + 1
+          end if
+        end if
+      end if
     case ('open', 'view', 'replay')
       if (arg_i >= argc) then
         write(error_unit, '(a)') 'open requires a file (.npy, .csv, .asc, NOAA .txt) or scene-pack directory'
@@ -1386,6 +1462,15 @@ contains
       show_palette = .true.
     case ('help')
       show_help = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0) then
+          if (nxt(1:1) /= '-') then
+            help_topic = trim(nxt)
+            arg_i = arg_i + 1
+          end if
+        end if
+      end if
     case ('version')
       show_version = .true.
     case ('hurdat2', 'hurricanes', 'hurricane')
@@ -1422,15 +1507,21 @@ contains
         end if
       end if
     case default
-      write(error_unit, '(a,a,a)') 'Unknown command or scene: ', scene_sanitize_ascii(tok), &
-           ' (try: swirltran play, swirltran jupiter, swirltran list, or --help)'
+      nxt = tui_suggest_command(trim(tok))
+      if (len_trim(nxt) > 0) then
+        write(error_unit, '(a,a,a,a,a)') 'Unknown command or scene: ', scene_sanitize_ascii(tok), &
+             '  (did you mean: swirltran ', trim(nxt), ' ?  or run: swirltran help)'
+      else
+        write(error_unit, '(a,a,a)') 'Unknown command or scene: ', scene_sanitize_ascii(tok), &
+             '  (try: swirltran play, swirltran quad, swirltran list, or swirltran help)'
+      end if
       parsed_ok = .false.
     end select
   end subroutine parse_positional_cmd
 
   subroutine print_help(color_mode)
     integer, intent(in) :: color_mode
-    call tui_write_help(output_unit, color_mode, APP_VERSION)
+    call tui_write_help(output_unit, color_mode, APP_VERSION, trim(help_topic))
   end subroutine print_help
 
   subroutine print_catalog(color_mode)
@@ -4436,7 +4527,8 @@ contains
     character(len=:), allocatable :: status_ansi, modal_ansi
     character(len=64) :: snap_name, toast_msg
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
-    integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
+    integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode, hud_awake, eff_cap
+    logical :: hud_auto_hide
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames
     integer :: tui_act, tui_val, active_scene_num, cur_fps
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
@@ -4467,6 +4559,8 @@ contains
     allocate(disp(w, h), disp_raw(w, h))
     disp = 0.0_sp; disp_raw = 0.0_sp
     caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
+    hud_auto_hide = (.not. hud_set) .and. hud_on
+    hud_awake = max(60, 4 * target_fps)
     paused = .false.
     single_step = .false.
     snap_req = .false.
@@ -4686,6 +4780,7 @@ contains
       act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE) .or. &
                  (act%solver_kind == ART_ACT_JUPITER)
       f_act = 0
+      hud_awake = max(60, 4 * target_fps)
       do while (f_act < eff_act_frames .or. &
                 (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)))
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
@@ -4699,8 +4794,10 @@ contains
             call tty_poll_event(tty, ev)
             if (ev%kind == EV_KEY) then
               got_key = .true.; key_code = ev%key_code
+              hud_awake = max(60, 4 * target_fps)
               exit
             else if (ev%kind == EV_MOUSE) then
+              hud_awake = max(60, 4 * target_fps)
               if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
                   iand(ev%mouse_btn, 3) /= 3) then
                 if (pstate%open) then
@@ -4827,7 +4924,23 @@ contains
               toast_msg = merge('drifters: on ', 'drifters: off', act_part)
               toast_frames = 45
             else if (key_code == iachar('h')) then
-              caption_mode = mod(caption_mode + 1, 3)
+              if (hud_auto_hide) then
+                hud_auto_hide = .false.
+                caption_mode = ART_CAPTION_CONTROLS
+                toast_msg = 'hud: pinned studio bar'
+              else if (caption_mode == ART_CAPTION_CONTROLS) then
+                caption_mode = ART_CAPTION_PLACARD
+                toast_msg = 'hud: equation placard'
+              else if (caption_mode == ART_CAPTION_PLACARD) then
+                caption_mode = ART_CAPTION_OFF
+                toast_msg = 'hud: zen hidden (h/Tab to show)'
+              else
+                hud_auto_hide = .true.
+                caption_mode = ART_CAPTION_CONTROLS
+                hud_awake = max(60, 4 * target_fps)
+                toast_msg = 'hud: auto-hide (4s)'
+              end if
+              toast_frames = 55
             else if (key_code == iachar('t') .and. (.not. is_headless)) then
               cur_tid = mod(cur_tid, NUM_THEMES) + 1
               call apply_live_theme_decay(r, cur_tid, target_fps)
@@ -5017,17 +5130,26 @@ contains
             end if
           else
             prog_frac = min(1.0_sp, real(max(0, f_act), sp) / real(max(1, eff_act_frames), sp))
+            if (hud_auto_hide .and. hud_awake > 0 .and. (.not. paused) .and. (.not. pstate%open)) then
+              hud_awake = hud_awake - 1
+            end if
+            if (hud_auto_hide .and. hud_awake <= 0 .and. (.not. paused) .and. &
+                (.not. pstate%open) .and. toast_frames <= 0) then
+              eff_cap = ART_CAPTION_OFF
+            else
+              eff_cap = caption_mode
+            end if
             if (toast_frames > 0) then
               status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
                    trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
                    trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
-                   paused, act_part, caption_mode, trim(toast_msg))
+                   paused, act_part, eff_cap, trim(toast_msg))
               toast_frames = toast_frames - 1
             else
               status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
                    trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
                    trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
-                   paused, act_part, caption_mode, '')
+                   paused, act_part, eff_cap, '')
             end if
             if (pstate%open) then
               modal_ansi = tui_build_palette_overlay(pstate, color_mode, r%plut, w, r%nrows, &
@@ -5530,7 +5652,8 @@ contains
     character(len=16) :: mcups_s
     integer(i64) :: c_rate, c_t0, c_now, c_target
     real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s, h_j, dt_j, nu4_j
-    logical :: paused, do_step, quit_now, is_cont
+    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin
+    integer :: q_hud_awake
 
     ! Per-panel resolution (compact & silky in live 2x2 terminal, or high-detail for PNG).
     pw = max(64, min(160, (req_w / 2) - mod(req_w / 2, 2)))
@@ -5598,6 +5721,9 @@ contains
     target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
     div_col = [48, 54, 68]
     paused = .false.; quit_now = .false.; f = 0
+    q_hud_auto = .not. hud_set
+    q_hud_pin = hud_set .and. show_hud
+    q_hud_awake = max(60, 4 * target_fps)
 
     do while ((is_cont .or. f < nsteps) .and. (.not. quit_now))
       do_step = .false.
@@ -5605,6 +5731,7 @@ contains
         do
           call tty_poll_event(tty, ev)
           if (ev%kind /= EV_KEY) exit
+          q_hud_awake = max(60, 4 * target_fps)
           if (ev%key_code == iachar('q') .or. ev%key_code == iachar('Q') .or. &
               ev%key_code == 3 .or. ev%key_code == KEY_ESC) then
             quit_now = .true.
@@ -5612,6 +5739,22 @@ contains
             paused = .not. paused
           else if (ev%key_code == iachar('.')) then
             paused = .true.; do_step = .true.
+          else if (ev%key_code == iachar('h') .or. ev%key_code == iachar('H')) then
+            if (q_hud_auto) then
+              q_hud_auto = .false.; q_hud_pin = .true.
+            else if (q_hud_pin) then
+              q_hud_pin = .false.
+            else
+              q_hud_auto = .true.; q_hud_awake = max(60, 4 * target_fps)
+            end if
+          else if (ev%key_code == iachar('s') .or. ev%key_code == iachar('S')) then
+            call write_quad_showcase_png('quad_snap.png', pw, ph, f1, f2, f3, f4, &
+                 THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
+                 'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
+                 'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
+                 'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
+                 'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
+                 '4 live PDEs ~ 4 OKLab palettes ~ 100% Fortran 2018', rst)
           else if (ev%key_code == iachar('r') .or. ev%key_code == iachar('R')) then
             call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
             call gyre_init_double_gyre(gyr)
@@ -5683,11 +5826,16 @@ contains
         call system_clock(c_now)
         elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
         fps_now = real(f, dp) / elapsed_s
-        write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL  (', pw, 'x', ph, &
-             ' x4)  ', fps_now, ' fps   Space:pause  r:reset  q:quit'
-        c_top = [246, 178, 66]; c_bot = [10, 12, 18]
-        frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
-             trim(footer_s) // clear_eol_seq(color_mode) // reset_seq(color_mode)
+        if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
+        if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
+          write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL  (', pw, 'x', ph, &
+               ' x4)  ', fps_now, ' fps   h:HUD  Space:pause  r:reset  s:snap  q:quit'
+          c_top = [246, 178, 66]; c_bot = [10, 12, 18]
+          frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
+               trim(footer_s) // clear_eol_seq(color_mode) // reset_seq(color_mode)
+        else
+          frame_buf = frame_buf // reset_seq(color_mode) // clear_eol_seq(color_mode)
+        end if
         if (sync_on) frame_buf = frame_buf // sync_end()
         write(output_unit, '(a)', advance='no', iostat=ios) frame_buf
         flush(output_unit)
@@ -5736,6 +5884,336 @@ contains
     call jupiter_destroy(jup); call gyre_destroy(gyr)
     call rt_destroy(rts); call kh_destroy(khs)
   end subroutine run_quad_mode
+
+  !> Run Global Weather Viewer (`swirltran earth` / `weather` / `globe`):
+  !> 3D Orthographic Spinning Earth + 2D Equirectangular World Map with exact
+  !> Rossby-Haurwitz planetary jets, hemispheric cyclones, coastlines, wind
+  !> streamlines, auto-hiding Cinema HUD, and optional external global dataset draping.
+  subroutine run_earth_mode(color_mode, tid_in, req_w, req_h, target_fps, dur_sec, &
+       nframes_opt, sync_on, skip_alt, is_headless, live_keys, proj_arg, &
+       layer_arg, disaster_arg, data_path, cap_path)
+    integer, intent(in) :: color_mode, tid_in, req_w, req_h, target_fps, dur_sec, nframes_opt
+    logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
+    character(len=*), intent(in) :: proj_arg, layer_arg, disaster_arg, data_path, cap_path
+
+    type(earth_sim_t) :: sim
+    type(palette_lut_t) :: lut
+    type(tty_state_t) :: tty
+    type(tty_event_t) :: ev
+    type(scene_pack_t) :: spk
+    type(scene_prov_t) :: eprov
+    type(asc_grid_t) :: ag
+    type(status_t) :: rst
+    integer, allocatable :: rgb(:, :, :), png_rgb(:, :, :)
+    real(sp), allocatable :: sc_fld(:, :)
+    character(len=:), allocatable :: frame_buf
+    character(len=220) :: footer_s, sub_s
+    character(len=80) :: title_s
+    integer :: vw, vh, term_c, term_r, nframes, f, row_c, i, j, ios, ev_i, kc, dk, rand_d
+    integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h, c_top(3), c_bot(3)
+    integer :: last_top(3), last_bot(3), prev_mc, prev_mr
+    integer(i64) :: c_rate, c_t0, c_now, c_target
+    real(dp) :: target_dt_s, elapsed_s, fps_now
+    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m
+
+    vw = max(80, min(260, req_w - mod(req_w, 2)))
+    vh = max(44, min(140, req_h - mod(req_h, 2)))
+    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
+      call tty_query_size(term_c, term_r, tfound)
+      if (tfound .and. term_c >= 60 .and. term_r >= 20) then
+        vw = max(80, min(260, term_c - mod(term_c, 2)))
+        vh = max(40, min(156, 2 * (term_r - 2)))
+      end if
+    end if
+
+    call earth_init(sim, 240, 120, 2026_i64, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+
+    if (trim(proj_arg) == 'map' .or. trim(proj_arg) == 'flat' .or. trim(proj_arg) == '2d') then
+      sim%proj = EARTH_PROJ_MAP
+    else
+      sim%proj = EARTH_PROJ_GLOBE
+    end if
+
+    select case (trim(layer_arg))
+    case ('clouds', 'ir', 'cloud')
+      sim%layer = EARTH_LAYER_CLOUDS
+    case ('temp', 'temperature', 't2m')
+      sim%layer = EARTH_LAYER_TEMP
+    case ('vort', 'vorticity', 'zeta')
+      sim%layer = EARTH_LAYER_VORT
+    case default
+      sim%layer = EARTH_LAYER_WIND
+    end select
+
+    ! Optional SimCity-style planetary disaster(s) requested from CLI.
+    if (len_trim(disaster_arg) > 0) then
+      if (trim(disaster_arg) == 'all' .or. trim(disaster_arg) == 'chaos') then
+        call earth_trigger_disaster(sim, EARTH_DIS_METEOR, -44.0_dp, 26.0_dp)
+        call earth_trigger_disaster(sim, EARTH_DIS_HURRICANE, -66.0_dp, 22.0_dp)
+        call earth_trigger_disaster(sim, EARTH_DIS_VOLCANO, -18.0_dp, 64.0_dp)
+        call earth_trigger_disaster(sim, EARTH_DIS_SOLAR, -40.0_dp, 62.0_dp)
+        call earth_trigger_disaster(sim, EARTH_DIS_TSUNAMI, -30.0_dp, -12.0_dp)
+      else
+        dk = earth_disaster_from_name(trim(disaster_arg))
+        if (dk /= EARTH_DIS_NONE) then
+          call earth_trigger_disaster(sim, dk, sim%cam_lon_deg, sim%cam_lat_deg)
+        end if
+      end if
+    end if
+
+    ! Optional external global dataset (.npy, .csv/.tsv, .asc, or SWRLPK01 pack).
+    if (len_trim(data_path) > 0) then
+      if (ends_with_ci(trim(data_path), '.npy')) then
+        call npy_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
+        if (status_is_ok(rst)) then
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call scene_destroy(spk)
+        end if
+      else if (ends_with_ci(trim(data_path), '.csv') .or. ends_with_ci(trim(data_path), '.tsv')) then
+        call csv_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
+        if (status_is_ok(rst)) then
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call scene_destroy(spk)
+        end if
+      else if (ends_with_ci(trim(data_path), '.asc')) then
+        call asc_read_grid(trim(data_path), ag, rst)
+        if (status_is_ok(rst)) then
+          call earth_attach_grid(sim, ag%vals, trim(data_path), rst)
+          call asc_destroy(ag)
+        end if
+      else
+        call scene_read(spk, trim(data_path), rst)
+        if (status_is_ok(rst)) then
+          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst)
+          call scene_destroy(spk)
+        end if
+      end if
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        call earth_destroy(sim); error stop 1
+      end if
+    end if
+
+    cur_tid = tid_in
+    cur_disp = display_prof
+    call palette_init(lut, cur_tid, rst)
+    if (.not. status_is_ok(rst)) then
+      call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+
+    allocate(rgb(3, vw, vh), sc_fld(vw, vh))
+    nframes = merge(nframes_opt, max(1, target_fps * dur_sec), nframes_opt > 0)
+    if (is_headless .and. nframes_opt <= 0) nframes = 12
+    paused = .false.; quit_now = .false.; have_prev_m = .false.
+    prev_mc = 0; prev_mr = 0
+    e_hud_auto = (.not. hud_set)
+    e_hud_pin  = (hud_set .and. show_hud)
+    e_hud_awake = max(60, 4 * max(1, target_fps))
+
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      if (live_keys) then
+        call tty_enter_raw(tty, rst)
+        if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+      end if
+    end if
+
+    call system_clock(c_t0, c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
+    f = 0
+
+    do while ((.not. quit_now) .and. ((live_keys .and. tty%raw_active .and. nframes_opt <= 0) .or. f < nframes))
+      do_step = .false.
+      if (live_keys .and. tty%raw_active) then
+        do ev_i = 1, 24
+          call tty_poll_event(tty, ev)
+          if (ev%kind == EV_KEY) then
+            e_hud_awake = max(60, 4 * max(1, target_fps))
+            kc = normalize_key_lower(ev%key_code)
+            if (kc == iachar('q') .or. kc == 3 .or. kc == KEY_ESC) then
+              quit_now = .true.; exit
+            else if (kc == KEY_SPACE) then
+              paused = .not. paused
+            else if (kc == iachar('.')) then
+              do_step = .true.
+            else if (kc == iachar('p')) then
+              sim%proj = merge(EARTH_PROJ_MAP, EARTH_PROJ_GLOBE, sim%proj == EARTH_PROJ_GLOBE)
+            else if (kc == iachar('l')) then
+              if (sim%has_ext_data) then
+                sim%layer = mod(sim%layer, EARTH_NUM_LAYERS + 1) + 1
+              else
+                sim%layer = mod(sim%layer, EARTH_NUM_LAYERS) + 1
+              end if
+            else if (kc == iachar('t')) then
+              cur_tid = mod(cur_tid, NUM_THEMES) + 1
+              call palette_init(lut, cur_tid, rst)
+            else if (kc == iachar('d')) then
+              cur_disp = mod(cur_disp, NUM_DISPLAY_PROFILES) + 1
+            else if (kc == iachar('o')) then
+              sim%show_drifters = .not. sim%show_drifters
+            else if (kc == iachar('g')) then
+              sim%show_grid = .not. sim%show_grid
+            else if (kc == iachar('a')) then
+              sim%auto_spin = .not. sim%auto_spin
+            else if (kc >= iachar('1') .and. kc <= iachar('6')) then
+              dk = kc - iachar('0')
+              call earth_trigger_disaster(sim, dk, sim%cam_lon_deg, sim%cam_lat_deg)
+            else if (kc == iachar('x')) then
+              rand_d = mod(f + sim%n_disasters * 3 + 1, EARTH_NUM_DISASTERS) + 1
+              call earth_trigger_disaster(sim, rand_d, sim%cam_lon_deg, sim%cam_lat_deg)
+            else if (kc == iachar('c')) then
+              call earth_clear_disasters(sim)
+            else if (kc == KEY_LEFT) then
+              sim%auto_spin = .false.
+              sim%cam_lon_deg = modulo(sim%cam_lon_deg - 10.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+            else if (kc == KEY_RIGHT) then
+              sim%auto_spin = .false.
+              sim%cam_lon_deg = modulo(sim%cam_lon_deg + 10.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+            else if (kc == KEY_UP) then
+              sim%cam_lat_deg = min(75.0_dp, sim%cam_lat_deg + 8.0_dp)
+            else if (kc == KEY_DOWN) then
+              sim%cam_lat_deg = max(-75.0_dp, sim%cam_lat_deg - 8.0_dp)
+            else if (kc == iachar('h')) then
+              if (e_hud_auto) then
+                e_hud_auto = .false.; e_hud_pin = .true.
+              else if (e_hud_pin) then
+                e_hud_pin = .false.
+              else
+                e_hud_auto = .true.; e_hud_awake = max(60, 4 * max(1, target_fps))
+              end if
+            else if (kc == iachar('s')) then
+              allocate(png_rgb(3, 1120, 640))
+              call earth_render_rgb(sim, lut, cur_disp, png_rgb, 1120, 640, 1.0_dp)
+              write(title_s, '(a,a,a,a)') 'SWIRLTRAN EARTH ~ ', trim(earth_proj_name(sim%proj)), &
+                   ' ~ ', trim(earth_layer_name(sim%layer))
+              call write_earth_showcase_png('earth_snap.png', png_rgb, 1120, 640, trim(title_s), &
+                   'Rossby-Haurwitz R=4 Planetary Jets ~ Hemispheric Coriolis Cyclones', &
+                   'swirltran earth ~ 100% Fortran 2018', rst)
+              deallocate(png_rgb)
+            end if
+          else if (ev%kind == EV_MOUSE) then
+            e_hud_awake = max(60, 4 * max(1, target_fps))
+            if (ev%mouse_press .and. iand(ev%mouse_btn, 3) == 0) then
+              if (have_prev_m) then
+                sim%auto_spin = .false.
+                sim%cam_lon_deg = modulo(sim%cam_lon_deg - real(ev%mouse_col - prev_mc, dp) * 2.2_dp + &
+                                         180.0_dp, 360.0_dp) - 180.0_dp
+                sim%cam_lat_deg = max(-75.0_dp, min(75.0_dp, &
+                                      sim%cam_lat_deg + real(ev%mouse_row - prev_mr, dp) * 2.0_dp))
+              end if
+              prev_mc = ev%mouse_col; prev_mr = ev%mouse_row; have_prev_m = .true.
+            else
+              have_prev_m = .false.
+            end if
+          else
+            exit
+          end if
+        end do
+      end if
+
+      if ((.not. paused) .or. do_step) then
+        f = f + 1
+        call earth_step(sim)
+      end if
+
+      if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+        ! Terminal half-block pixel is approximately square (~1.0 width:height aspect).
+        call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
+        frame_buf = ''
+        if (sync_on) frame_buf = sync_start()
+        frame_buf = frame_buf // cursor_home()
+        do row_c = 1, vh / 2
+          j = 2 * row_c - 1
+          last_top = [-1, -1, -1]; last_bot = [-1, -1, -1]
+          do i = 1, vw
+            c_top = rgb(:, i, j)
+            c_bot = rgb(:, i, j + 1)
+            if (any(c_top /= last_top) .or. any(c_bot /= last_bot)) then
+              frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot)
+              last_top = c_top; last_bot = c_bot
+            end if
+            frame_buf = frame_buf // HALF_BLOCK
+          end do
+          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+        end do
+
+        call system_clock(c_now)
+        elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
+        fps_now = real(max(1, f), dp) / elapsed_s
+        if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
+        if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
+          if (sim%alert_frames > 0) then
+            footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
+            c_top = [255, 118, 86]; c_bot = [22, 10, 14]
+          else
+            write(footer_s, '(a,a,a,a,a,a,a,f4.1,a)') &
+                 ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
+                 ' | ', trim(palette_theme_name(cur_tid)), ' ', fps_now, &
+                 'fps  1-6:Disasters x:Rand c:Clear p:Map l:Layer t:Theme h:HUD q:Quit'
+            c_top = lut%rgb(:, 225); c_bot = [10, 12, 18]
+          end if
+          frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
+               trim(footer_s(1:min(len_trim(footer_s), max(20, vw - 2)))) // &
+               clear_eol_seq(color_mode) // reset_seq(color_mode)
+        else
+          frame_buf = frame_buf // reset_seq(color_mode) // clear_eol_seq(color_mode)
+        end if
+        if (sync_on) frame_buf = frame_buf // sync_end()
+        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf
+        flush(output_unit)
+
+        c_target = c_t0 + int(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call tty_restore(tty, output_unit)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      png_w = merge(cinema_w, 1120, cinema_mode)
+      png_h = merge(cinema_h, 640, cinema_mode)
+      allocate(png_rgb(3, png_w, png_h))
+      call earth_render_rgb(sim, lut, cur_disp, png_rgb, png_w, png_h, 1.0_dp)
+      write(title_s, '(a,a,a,a)') 'SWIRLTRAN EARTH ~ ', trim(earth_proj_name(sim%proj)), &
+           ' ~ ', trim(earth_layer_name(sim%layer))
+      if (sim%has_ext_data) then
+        sub_s = 'External Global Dataset: ' // trim(sim%ext_label)
+      else if (sim%n_disasters > 0) then
+        write(sub_s, '(a,i0,a,a)') 'Active Disasters (', sim%n_disasters, '): ', &
+             trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
+      else
+        sub_s = 'Williamson Rossby-Haurwitz R=4 Jets ~ Hemispheric Coriolis Cyclones'
+      end if
+      call write_earth_showcase_png(trim(cap_path), png_rgb, png_w, png_h, trim(title_s), &
+           trim(sub_s), 'swirltran earth ~ 100% Fortran 2018', rst)
+      deallocate(png_rgb)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); call earth_destroy(sim); error stop 1
+      end if
+      write(output_unit, '(a,a,a,i0,a,i0,a)') 'saved earth PNG: ', trim(cap_path), &
+           ' (', png_w, 'x', png_h, ')'
+    end if
+
+    if (is_headless .or. color_mode == MODE_PLAIN) then
+      call earth_render_scalar(sim, sc_fld, vw, vh)
+      write(output_unit, '(a,a,a,a,a,i0,a,f5.1,a,f5.1,a)') &
+           'earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
+           trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
+           maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), ' C]'
+    end if
+
+    deallocate(rgb, sc_fld)
+    call earth_destroy(sim)
+  end subroutine run_earth_mode
 
   !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
   subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &
@@ -6229,7 +6707,15 @@ contains
       toast_now = trim(solo_toast)
       solo_toast_frames = solo_toast_frames - 1
     end if
-    cmode_cap = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
+    if (solo_hud_auto .and. solo_hud_awake > 0 .and. (.not. paused) .and. (.not. solo_pstate%open)) then
+      solo_hud_awake = solo_hud_awake - 1
+    end if
+    if (hud_on .and. ((.not. solo_hud_auto) .or. solo_hud_awake > 0 .or. paused .or. &
+                      solo_pstate%open .or. len_trim(toast_now) > 0)) then
+      cmode_cap = ART_CAPTION_CONTROLS
+    else
+      cmode_cap = ART_CAPTION_OFF
+    end if
     status_ansi = tui_build_status_bar(r%mode, r%plut, r%nrows + 1, r%nx, &
          trim(title), trim(hud_detail), trim(palette_theme_name(cur_tid)), &
          trim(display_profile_name(display_prof)), 0.0_sp, .false., .false., &
@@ -6311,6 +6797,7 @@ contains
     end do
 
     if (got_key) then
+      solo_hud_awake = max(60, 4 * fps)
       if (solo_pstate%open) then
         if (key_code == 3) then
           quit_now = .true.
@@ -6338,7 +6825,18 @@ contains
             solo_toast_frames = 45
           end if
         else if (key_code == iachar('h')) then
-          cur_hud = .not. cur_hud
+          if (solo_hud_auto .and. cur_hud) then
+            solo_hud_auto = .false.; cur_hud = .true.
+            solo_toast = 'hud: pinned bar'
+          else if (cur_hud) then
+            cur_hud = .false.
+            solo_toast = 'hud: zen hidden (h/Tab)'
+          else
+            solo_hud_auto = .true.; cur_hud = .true.
+            solo_hud_awake = max(60, 4 * fps)
+            solo_toast = 'hud: auto-hide (4s)'
+          end if
+          solo_toast_frames = 55
         else if (key_code == iachar('t')) then
           cur_tid = mod(cur_tid, NUM_THEMES) + 1
           call apply_live_theme_decay(r, cur_tid, fps)

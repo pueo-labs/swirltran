@@ -65,6 +65,14 @@ jobs:
         run: |
           fpm run
           fpm run -- --version
+          fpm run -- --help
+          NO_COLOR=1 fpm run -- help
+          fpm run -- help scenes
+          fpm run -- help studio
+          fpm run -- help optics
+          fpm run -- help bench
+          fpm run -- help data
+          fpm run -- --help-all
           fpm run -- --list
           fpm run -- list
           fpm run -- --sha256 fpm.toml
@@ -81,12 +89,19 @@ jobs:
           fpm run --profile release -- quad --headless --frames 5 --screenshot /tmp/quad_wall.png
           fpm run --profile release -- --verify-png /tmp/quad_wall.png
           rm -f /tmp/quad_wall.png
+          fpm run --profile release -- earth --headless --frames 5 --screenshot /tmp/earth_globe.png
+          fpm run --profile release -- --verify-png /tmp/earth_globe.png
+          fpm run --profile release -- earth --disaster all --headless --frames 8 --screenshot /tmp/earth_dis.png
+          fpm run --profile release -- --verify-png /tmp/earth_dis.png
+          rm -f /tmp/earth_globe.png /tmp/earth_dis.png
           fpm run --profile release -- open scenarios/ndbc_46041_sample.txt
           fpm run --profile release -- open scenarios/swpc_geomag_sample.txt
           fpm run --profile release -- open scenarios/hurdat2_legends.txt
           fpm run --profile release -- --verify-png docs/media/swirltran-studio-tui.png
           fpm run --profile release -- --verify-png docs/media/swirltran-bench-card.png
           fpm run --profile release -- --verify-png docs/media/swirltran-quad-showcase.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-globe.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-disasters.png
           python3 tools/swirltran_fetch.py list
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
@@ -415,6 +430,14 @@ jobs:
           fpm test --profile strict
           fpm run
           fpm run -- --version
+          fpm run -- --help
+          fpm run -- help --plain
+          fpm run -- help scenes
+          fpm run -- help studio
+          fpm run -- help optics
+          fpm run -- help bench
+          fpm run -- help data
+          fpm run -- --help-all
           fpm run -- --list
           fpm run -- list
           fpm run -- --sha256 fpm.toml

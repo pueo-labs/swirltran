@@ -5,6 +5,23 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.2.0] - 2026-12-08 (3D Spinning Global Weather Viewer, Auto-Hiding Cinema HUD & Accessible CLI Help)
+
+### 3D Spinning Global Weather Viewer (`swirltran earth` / `weather` / `globe`, `src/core/swirltran_earth.f90`)
+- **Dual-Projection Planetary Weather Lab:** launches a live spinning **3D Orthographic Earth Globe** with atmospheric Rayleigh limb glow, day/night solar terminator shading, 30-degree lat/lon graticule, and built-in pure-Fortran world continental coastlines (`p` toggles seamlessly between **3D Globe** and **2D Equirectangular World Map**; Left/Right/Up/Down or Mouse Drag spins Earth anywhere).
+- **Verified Spherical Atmospheric Physics (`test/check_earth.f90`, 34th test suite):** implements the exact **Williamson et al. (1992) Test Case 6 Rossby-Haurwitz (1940)** non-divergent spherical planetary jet stream (`div_S(u,v) = 0`, exact analytical vorticity `zeta = lap_S(psi)`), exact antisymmetric spherical Coriolis `f(phi) = 2 * Omega * sin(phi)`, hemispheric-signed synoptic cyclones (counter-clockwise in NH, clockwise in SH), equatorial ITCZ + advected cloud/moisture deck, 2m temperature, relative vorticity, and 560 RK2 spherical wind-stream drifters (`l` cycles Wind Jets -> IR Clouds -> Temp 2m -> Vorticity; `o` toggles streamlines).
+- **Real Global Dataset Draping & Live Fetcher (Zero Network in Fortran):** `swirltran earth <file|pack>` drapes any local equirectangular `.npy`, `.csv`/`.tsv`, `.asc`, or `SWRLPK01` dataset (ERA5 / WeatherBench 2 / NOAA GFS / Open-Meteo) straight onto the spinning 3D globe; optional `tools/swirltran_fetch.py fetch open-meteo-global` fetches free zero-key live global weather snapshots outside Fortran.
+- **SimCity-Style Planetary Disasters (`1..6`, `x` random, `c` clear, `--disaster`):** unleash 6 physically modeled disasters live on the spinning 3D globe or 2D world map: `1` **Cat-5 Hypercane** (`95 m/s` hemispheric-signed eyewall vortex), `2` **Asteroid Impact** (spherical Lamb acoustic-gravity shockwave expanding at `310 m/s` to the antipode + superheated ejecta dome), `3` **Supervolcano Eruption** (caldera + downwind stratospheric ash ribbon + volcanic winter cooling), `4` **Polar Vortex Collapse** (SSW jet amplification + Arctic outbreak lobes), `5` **Carrington X45 Solar Storm** (shimmering emerald-violet auroral curtains down to `35 deg` latitude), and `6` **Mega-Tsunami Ring** (deep-ocean gravity wave trains racing across open ocean and stopped at land coastlines).
+- **HiDPI & 4K UHD Earth Export (`docs/media/swirltran-earth-globe.png`, `docs/media/swirltran-earth-disasters.png`):** `write_earth_showcase_png` in `src/core/swirltran_png.f90` exports crisp pure-Fortran 3D Earth globe PNGs with SDF telemetry cards at `1120x640` or `3840x2160` (`--4k`).
+
+### Auto-Hiding Cinema HUD Everywhere (`app/main.f90`, `src/term/swirltran_tui.f90`)
+- **Pure Borderless OLED Viewing by Default:** across Studio (`swirltran play`), all 12 standalone physics solvers, the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Global Weather Viewer (`swirltran earth`), the bottom status bar appears for 4 seconds on launch, scene switch, or input and then vanishes cleanly into borderless full-screen fluid art.
+- **Instant HUD Toggle (`h`):** cycles `Auto-Hide (4s) -> Pinned -> Equation Placard -> Zen Hidden` live; `--hud` pins the HUD permanently and `--no-hud` starts hidden.
+
+### Accessible Topic-Focused CLI Help & Typo Suggestions (`src/term/swirltran_tui.f90`, `app/main.f90`)
+- **Breathable 1-Screen Quickstart (`swirltran --help` / `swirltran help`):** scannable overview grouped by intent with focused topic guides (`swirltran help scenes|studio|optics|bench|data|all` and `--help-all`) and zero-ESC screen-reader prose under `NO_COLOR=1` or `--plain`.
+- **Pure-Fortran "Did You Mean?" Hints (`tui_suggest_command`):** Levenshtein distance (`<= 2`) suggestion on mistyped commands and scenes, verified in `test/check_tui.f90`.
+
 ## [1.1.0] - 2026-12-08 (Can It Run Swirltran? 4K Benchmarks, SDF Typography & Universal Data Hub)
 
 ### Pure-Fortran Anti-Aliased SDF Typography & Frosted-Glass Showcase (`src/core/swirltran_png.f90`)

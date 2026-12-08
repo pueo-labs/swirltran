@@ -716,6 +716,62 @@ class NoaaHurdat2Adapter(DatasetAdapter):
         return f"Fetched {fname} -> {out_path} ({len(data)} bytes, sha256={sha[:16]}...)"
 
 
+@register_adapter
+class OpenMeteoGlobalAdapter(DatasetAdapter):
+    name = "open-meteo-global"
+    category = "Live Global Weather"
+    summary = "Free zero-key global weather snapshot (wind_speed_10m, temperature_2m, cloud_cover) for swirltran earth"
+    homepage = "https://open-meteo.com/"
+    scale_note = "Fetches real-time global equirectangular grid into SWRLPK01; open with `swirltran earth <dir>`"
+    example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-global --field wind_speed_10m --out data/earth_live"
+
+    def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
+        field = (args.field or "wind_speed_10m").strip()
+        units_map = {
+            "wind_speed_10m": "km/h",
+            "temperature_2m": "C",
+            "cloud_cover": "%",
+            "pressure_msl": "hPa",
+        }
+        units = args.units if (args.units and args.units != "1") else units_map.get(field, "1")
+        nlon, nlat = 24, 12
+        lons = [-172.5 + i * (360.0 / nlon) for i in range(nlon)]
+        lats = [82.5 - j * (165.0 / (nlat - 1)) for j in range(nlat)]
+        slab = [0.0] * (nlon * nlat)
+        for j, lat in enumerate(lats):
+            lat_s = ",".join(f"{lat:.2f}" for _ in lons)
+            lon_s = ",".join(f"{lo:.2f}" for lo in lons)
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?"
+                f"latitude={lat_s}&longitude={lon_s}&current={urllib.parse.quote(field)}"
+            )
+            raw, _ = http_fetch_bytes(url, timeout=30)
+            parsed = json.loads(raw.decode("utf-8"))
+            items = parsed if isinstance(parsed, list) else [parsed]
+            j_out = nlat - 1 - j
+            for i, rec in enumerate(items[:nlon]):
+                val = rec.get("current", {}).get(field, NODATA)
+                slab[j_out * nlon + i] = float(val) if val is not None else NODATA
+        ck = write_scene_pack(
+            out_dir,
+            f"Open-Meteo Global {field}",
+            nlon,
+            nlat,
+            1,
+            1,
+            [slab],
+            field_names=[field],
+            field_units=[units],
+            source_kind="observed_archive",
+            source_label="Open-Meteo Global Forecast API (zero-key public weather)",
+            source_url=self.homepage,
+        )
+        return (
+            f"Fetched live global {field} ({nlon}x{nlat}) -> {out_dir} (checksum=0x{ck})\n"
+            f"View on 3D spinning Earth: swirltran earth {out_dir}"
+        )
+
+
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
     """Load a user-supplied Python adapter file defining convert(src, out_dir, args) -> str."""
     spec = importlib.util.spec_from_file_location("swirltran_user_adapter", plugin_path)

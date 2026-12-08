@@ -18,17 +18,20 @@ program check_tui
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
        TUI_ACT_NEXT_SCENE, TUI_ACT_OPEN_MENU, TUI_ACT_OPEN_HELP, &
        tui_palette_state_t, tui_sanitize_ascii, tui_palette_open, tui_palette_close, &
-       tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
-       tui_build_status_bar, tui_build_palette_overlay
+        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
+        tui_build_status_bar, tui_build_palette_overlay, tui_write_help, &
+        tui_suggest_command
   implicit none
 
-  integer :: failures, cm, act_out, val_out
+  integer :: failures, cm, act_out, val_out, hu, ios
   type(status_t) :: st
   type(palette_lut_t) :: plut, plut_div
   type(tty_event_t) :: ev
   type(tui_palette_state_t) :: ps
   character(len=:), allocatable :: s_bar, s_mod
   character(len=16) :: kseq
+  character(len=256) :: hline
+  logical :: saw_esc, saw_topic, saw_all_flag
 
   failures = 0
 
@@ -184,6 +187,58 @@ program check_tui
   call expect(.not. ps%open, 'tui_palette_close clears open flag')
   call expect(tui_sanitize_ascii('a' // achar(27) // 'b' // achar(127)) == 'a b ', &
        'tui_sanitize_ascii strips ESC and DEL')
+
+  ! 7. Pure-Fortran Levenshtein command/scene typo suggestions.
+  call expect(trim(tui_suggest_command('jupter')) == 'jupiter', 'typo jupter -> jupiter')
+  call expect(trim(tui_suggest_command('cysis')) == 'crysis', 'typo cysis -> crysis')
+  call expect(trim(tui_suggest_command('qaud')) == 'quad', 'typo qaud -> quad')
+  call expect(trim(tui_suggest_command('GYR')) == 'gyre', 'case-insensitive typo GYR -> gyre')
+  call expect(len_trim(tui_suggest_command('zzzzzz')) == 0, 'unrelated token gives empty suggestion')
+
+  ! 8. Accessible topic help: MODE_PLAIN emits zero ESC bytes and covers all guides.
+  open(newunit=hu, status='scratch', action='readwrite', iostat=ios)
+  call expect(ios == 0, 'scratch unit opened for MODE_PLAIN help verification')
+  if (ios == 0) then
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'scenes')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'studio')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'optics')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'bench')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'data')
+    call tui_write_help(hu, MODE_PLAIN, '1.1.1', 'all')
+    rewind(hu)
+    saw_esc = .false.
+    saw_topic = .false.
+    saw_all_flag = .false.
+    do
+      read(hu, '(a)', iostat=ios) hline
+      if (ios /= 0) exit
+      if (index(hline, achar(27)) > 0) saw_esc = .true.
+      if (index(hline, 'swirltran help studio') > 0) saw_topic = .true.
+      if (index(hline, '--afterglow') > 0) saw_all_flag = .true.
+    end do
+    close(hu)
+    call expect(.not. saw_esc, 'MODE_PLAIN tui_write_help emits zero ESC bytes across all topics')
+    call expect(saw_topic, 'default tui_write_help lists topic help guides')
+    call expect(saw_all_flag, 'topic all tui_write_help includes complete CLI reference')
+  end if
+
+  ! Verify truecolor help includes ANSI styling sequences cleanly.
+  open(newunit=hu, status='scratch', action='readwrite', iostat=ios)
+  if (ios == 0) then
+    call tui_write_help(hu, MODE_TRUE, '1.1.1', 'studio')
+    rewind(hu)
+    saw_esc = .false.
+    saw_topic = .false.
+    do
+      read(hu, '(a)', iostat=ios) hline
+      if (ios /= 0) exit
+      if (index(hline, achar(27)) > 0) saw_esc = .true.
+      if (index(hline, 'Auto-Hide') > 0) saw_topic = .true.
+    end do
+    close(hu)
+    call expect(saw_esc .and. saw_topic, 'MODE_TRUE studio help emits styled Auto-Hide HUD docs')
+  end if
 
   if (failures > 0) then
     write(output_unit, '(a,i0,a)') 'check_tui: ', failures, ' failed'
