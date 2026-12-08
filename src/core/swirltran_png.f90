@@ -435,14 +435,14 @@ contains
     integer :: sc, img_w, img_h, ios, cios
     character(len=1) :: sig(8), ihdr(13), actl(8)
 
-    if (aw%is_open) then
+    if (aw%active) then
       close(aw%unit_no, iostat=cios)
-      aw%is_open = .false.
+      aw%active = .false.
     end if
-    aw%unit_no = -1; aw%nx = 0; aw%ny = 0; aw%scale = 1
-    aw%img_w = 0; aw%img_h = 0; aw%fps = 12
+    aw%unit_no = -1; aw%nx = 0; aw%ny = 0; aw%scale = 2
+    aw%img_w = 0; aw%img_h = 0; aw%fps = 20
     aw%frame_count = 0; aw%seq_num = 0; aw%actl_pos = 0_i64
-    if (allocated(aw%rgb)) deallocate(aw%rgb)
+    aw%path = ''
     st = status_ok()
     if (.not. is_safe_png_path(path)) then
       st = status_fail(STAT_INVALID_ARG, 'apng_begin: unsafe or empty output path')
