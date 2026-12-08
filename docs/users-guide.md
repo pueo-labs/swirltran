@@ -73,43 +73,47 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 ## 3. Running Scenarios, Replay, and Interactive Controls
 
 ```sh
-# Run the CRT phosphor art / gallery exhibition (auto-fitted to your terminal, live keys on)
-COLORTERM=truecolor fpm run --profile release -- --art --scale auto --hud
+# Install `swirltran` onto PATH (or prefix commands with `fpm run --profile release -- `)
+fpm install --profile release
+
+# Launch the 2026+ interactive 12-scene Phosphor Studio (auto-truecolor, auto-fitted)
+# Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, s snap, ? help, q quit
+swirltran play
+
+# Jump directly into live solvers (locked in Studio with Tab menu always live)
+swirltran jupiter
+swirltran gyre --theme thermal
+swirltran kh --theme p31 --display vector
+swirltran rt --theme p31 --display crt
 
 # Quick ergonomic benchmark presets (small=160x96, medium=256x256, large=512x512, or all)
-fpm run --profile release -- --bench --scale small
-fpm run --profile release -- --bench-all --jsonl bench.jsonl
+swirltran bench --scale small
+swirltran bench all --jsonl bench.jsonl
 
-# Load a versioned Fortran namelist preset
-COLORTERM=truecolor fpm run --profile release -- --scenario scenarios/karman.nml --hud
+# Bundled NOAA hurricane, ocean buoy, and space-weather archives (zero API keys)
+swirltran hurdat2 --storm PATRICIA
+swirltran buoy
+swirltran solar
 
-# Run any demo or preset with live POSIX keys (p pause, . step, t theme, h hud, + burst, q quit)
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --interactive --record-input session.log --hud
+# Load a versioned Fortran namelist preset or real ESRI .asc topography
+swirltran --scenario scenarios/karman.nml
+swirltran tsunami --terrain scenarios/cascadia_trench.asc --theme p39
+swirltran smoke --terrain scenarios/mars_valles_marineris.asc --theme amber
 
-# Deterministically replay a recorded session (identical checksum even headlessly)
-fpm run --profile release -- --demo smoke --headless --replay-input session.log
+# Record and deterministically replay a session (identical checksum even headlessly)
+swirltran smoke --interactive --record-input session.log
+swirltran smoke --headless --replay-input session.log
 
 # Generate and replay the built-in synthetic schematic demo (zero network, no archived data)
 mkdir -p data/puget_sound_pscz
-fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
-COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8
-
-# Run real-topography tsunami shoaling, Jupiter Great Red Spot (with CRT/Vector optics), Gulf Stream, or NOAA SWPC space weather
-COLORTERM=truecolor fpm run --profile release -- --preset jupiter --display crt --particles --hud
-COLORTERM=truecolor fpm run --profile release -- --preset kh --theme p31 --display vector --hud
-COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --theme p39
-COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/mars_valles_marineris.asc --theme amber
-fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
+swirltran --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
+swirltran --replay data/puget_sound_pscz --theme ice --fps 8
 
 # Or reproduce, analyze, and query one verified archived Seattle KATX radar + terrain frame (docs/puget-sound-recipe.md)
 python3 tools/build_seattle_pscz_pack.py --out data/seattle_katx_20250421
-fpm run --profile release -- --analyze-pack data/seattle_katx_20250421
-COLORTERM=truecolor fpm run --profile release -- --replay data/seattle_katx_20250421 --theme ice --interactive
-fpm run --profile release -- --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
-
-# Run the full MAC + LBM multi-variant benchmark sweep
-fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl bench.jsonl
+swirltran --analyze-pack data/seattle_katx_20250421
+swirltran --replay data/seattle_katx_20250421 --theme ice --interactive
+swirltran --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
 ```
 
 ## 4. Expected Use and Unsupported Regimes

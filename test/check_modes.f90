@@ -8,8 +8,8 @@ program check_modes
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
-       art_act_frames, art_early_fade_frames, art_fade_envelope, art_act_seed, &
-       art_format_placard, activity_reset, activity_update
+       art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
+       art_fade_envelope, art_act_seed, art_format_placard, activity_reset, activity_update
   implicit none
 
   integer :: failures, nx, ny, k, f_rt, f_jup
@@ -59,8 +59,13 @@ program check_modes
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
     call expect(len_trim(act%label) > 0 .and. len_trim(act%equation) > 0 .and. &
+         len_trim(act%slug) > 0 .and. len_trim(act%category) > 0 .and. &
          act%theme_id >= 1 .and. act%warmup_steps >= 10, &
-         'art act has valid label, equation, theme, and warmup')
+         'art act has valid slug, category, label, equation, theme, and warmup')
+    if (k <= ART_NUM_ACTS) then
+      call expect(art_find_act_by_slug(trim(act%slug)) == k, &
+           'art_find_act_by_slug round-trips act slug')
+    end if
     call expect(act%theme_id /= prev_act%theme_id, 'consecutive art acts alternate phosphor themes')
     prev_act = act
   end do

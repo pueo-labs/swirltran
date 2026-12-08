@@ -74,8 +74,8 @@ models in pure Fortran 2018:
     and Rossby wave crests ignite like high-voltage phosphor filaments on pitch-black
     glass, wrapped in a tight 3-tap `[1, 2, 1]/4` beam focus halo and `e^0.82` core
     incandescence.
-  - Try `COLORTERM=truecolor fpm run --profile release -- --preset kh --theme p31 --display vector --hud`
-    or `--preset jupiter --theme p39 --display vector --particles`.
+  - Try `swirltran kh --theme p31 --display vector`
+    or `swirltran jupiter --theme p39 --display vector`.
 
 ## 4. Matte IPS / VA Laptop LCDs in Daylight (`--display lcd`)
 

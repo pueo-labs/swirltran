@@ -26,7 +26,8 @@ module swirltran_modes
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
-  public :: scale_resolve_dims, art_get_act, art_act_frames, art_early_fade_frames
+  public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
+  public :: art_act_frames, art_early_fade_frames
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
@@ -54,6 +55,8 @@ module swirltran_modes
     integer :: warmup_steps = 40
     integer :: ideal_sec = 14
     logical :: is_transient = .false.
+    character(len=16) :: slug = ''
+    character(len=16) :: category = ''
     character(len=44) :: label = ''
     character(len=64) :: equation = ''
   end type art_act_t
@@ -156,6 +159,8 @@ contains
       act%warmup_steps = 50
       act%ideal_sec = 16
       act%is_transient = .false.
+      act%slug = 'smoke'
+      act%category = 'CFD'
       act%label = 'I. P3 Amber Plume'
       act%equation = 'Du/Dt = -grad p + nu lap u  |  Fortran 2018'
     case (2)
@@ -164,6 +169,8 @@ contains
       act%warmup_steps = 110
       act%ideal_sec = 11
       act%is_transient = .true.
+      act%slug = 'kh'
+      act%category = 'Shear'
       act%label = 'II. Kelvin-Helmholtz Billows (1868)'
       act%equation = 'Ri = 0.04 < 1/4 (Miles-Howard)  |  OKLab Thermal'
     case (3)
@@ -172,6 +179,8 @@ contains
       act%warmup_steps = 90
       act%ideal_sec = 16
       act%is_transient = .false.
+      act%slug = 'clouds'
+      act%category = 'Weather'
       act%label = 'III. Cumulus Towers'
       act%equation = 'Bolton (1980) + Kessler Rain  |  Ice'
     case (4)
@@ -180,6 +189,8 @@ contains
       act%warmup_steps = 95
       act%ideal_sec = 10
       act%is_transient = .true.
+      act%slug = 'rt'
+      act%category = 'Instability'
       act%label = 'IV. Rayleigh-Taylor Plumes (1883)'
       act%equation = 'sigma = sqrt(At g k + nu^2 k^4) - nu k^2  |  P31'
     case (5)
@@ -188,6 +199,8 @@ contains
       act%warmup_steps = 80
       act%ideal_sec = 16
       act%is_transient = .false.
+      act%slug = 'thermal'
+      act%category = 'Convection'
       act%label = 'V. Rayleigh-Benard (1900)'
       act%equation = 'Ra = 1.2e5, Pr = 0.7  |  P3 Amber'
     case (6)
@@ -196,6 +209,8 @@ contains
       act%warmup_steps = 35
       act%ideal_sec = 12
       act%is_transient = .true.
+      act%slug = 'fujiwhara'
+      act%category = 'Vortex'
       act%label = 'VI. Fujiwhara Cyclone Merger (1921)'
       act%equation = 'd/R0 = 2.5 < 3.3  |  P31 Phosphor'
     case (7)
@@ -204,6 +219,8 @@ contains
       act%warmup_steps = 160
       act%ideal_sec = 16
       act%is_transient = .false.
+      act%slug = 'karman'
+      act%category = 'Wake'
       act%label = 'VII. von Karman Street (1911)'
       act%equation = 'Re = 100, St = 0.17  |  P3 Amber'
     case (8)
@@ -212,6 +229,8 @@ contains
       act%warmup_steps = 40
       act%ideal_sec = 13
       act%is_transient = .true.
+      act%slug = 'cyclone'
+      act%category = 'Geophysical'
       act%label = 'VIII. Rossby Beta-Plane (1939)'
       act%equation = 'dq/dt + J(psi,q) = 0  |  Anomaly'
     case (9)
@@ -220,6 +239,8 @@ contains
       act%warmup_steps = 85
       act%ideal_sec = 18
       act%is_transient = .false.
+      act%slug = 'gyre'
+      act%category = 'Ocean'
       act%label = 'IX. Gulf Stream Double-Gyre (1948)'
       act%equation = 'r lap psi + beta psi_x = curl tau  |  Thermal'
     case (10)
@@ -228,6 +249,8 @@ contains
       act%warmup_steps = 45
       act%ideal_sec = 18
       act%is_transient = .false.
+      act%slug = 'jupiter'
+      act%category = 'Planetary'
       act%label = 'X. Jupiter Zonal Jets (1975)'
       act%equation = 'k_beta = sqrt(beta / 2U)  |  P3 Amber'
     case (11)
@@ -236,6 +259,8 @@ contains
       act%warmup_steps = 25
       act%ideal_sec = 11
       act%is_transient = .true.
+      act%slug = 'shallow-water'
+      act%category = 'Waves'
       act%label = 'XI. Rotating Shallow Water (1938)'
       act%equation = 'omega^2 = f^2 + g H k^2 (Sadourny)  |  Ice'
     case default
@@ -244,10 +269,42 @@ contains
       act%warmup_steps = 45
       act%ideal_sec = 16
       act%is_transient = .false.
+      act%slug = 'lbm'
+      act%category = 'Kinetic'
       act%label = 'XII. Lattice Boltzmann D2Q9'
       act%equation = 'f_i(x+c_i,t+1) = f_i + Omega_i  |  P39 Radar'
     end select
   end function art_get_act
+
+  !> Look up 1-based studio act index by short CLI slug (returns 0 if not found).
+  pure function art_find_act_by_slug(slug) result(idx)
+    character(len=*), intent(in) :: slug
+    integer :: idx, k, i, ic
+    character(len=24) :: low
+    type(art_act_t) :: act
+
+    idx = 0
+    low = ''
+    do i = 1, min(len_trim(slug), len(low))
+      ic = iachar(slug(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else
+        low(i:i) = slug(i:i)
+      end if
+    end do
+
+    if (trim(low) == 'swe') low = 'shallow-water'
+    if (trim(low) == 'rayleigh-taylor') low = 'rt'
+
+    do k = 1, ART_NUM_ACTS
+      act = art_get_act(k)
+      if (trim(act%slug) == trim(low)) then
+        idx = k
+        return
+      end if
+    end do
+  end function art_find_act_by_slug
 
   !> Physics-adaptive frame budget for an exhibit act: scales each act's natural
   !> dwell time (shorter for transient climax acts, longer for self-sustaining

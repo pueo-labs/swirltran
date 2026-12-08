@@ -5,6 +5,19 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [0.10.0] - 2026-12-08 (Wave 23: 2026+ Modern TUI Studio & Zero-Flag CLI)
+
+### 2026+ Pure-Fortran TUI Studio (`src/term/swirltran_tui.f90`)
+- **Floating Command Palette (`Tab` or `/`):** centered rounded-corner (`╭─╮│╰─╯`) modal overlay rendered in 100% standard Fortran 2018 over the live fluid canvas inside a single atomic DEC 2026 synchronized burst, with 3 tabs (**Scenes**, **Look & Optics**, **Controls**), arrow/`j`/`k`/`Enter`/`Esc` keyboard control, and SGR 1006 mouse click selection & outside-click dismiss.
+- **Modern Studio Status Bar:** phosphor-styled bottom bar with live status indicator, OKLab theme/optics/drifter/lock badges, gallery progress bar (`━━━╸───`), clickable quick-action hitboxes, transient diamond toast pills, and 3-way `h` cycling (*Studio Bar -> Equation Placard -> Zen Full-Bleed*). Enabled by default on live interactive color terminals (`--no-hud` to hide).
+- **Rounded-Box CLI Welcome Dashboard & Catalog:** running `swirltran` with no arguments, `swirltran list`, or `swirltran --help` displays a crisp OKLab rounded-box card in color terminals and spotless zero-ESC ASCII in `--plain` / `NO_COLOR=1` mode.
+
+### Zero-Flag CLI Ergonomics & 2026 Terminal Auto-Detection
+- **1-Word Commands & Scene Shortcuts:** `swirltran play`, `swirltran jupiter`, `swirltran gyre --theme thermal`, `swirltran rt --display crt`, `swirltran hurdat2`, `swirltran buoy`, `swirltran solar`, `swirltran bench`, `swirltran list`, `swirltran themes`, and `swirltran menu` work out of the box with zero environment-variable prefixes and bundled NOAA archive defaults. All classic `--preset`, `--demo`, and `--art` flags remain 100% backward compatible.
+- **Seamless Unified Studio:** launching any standard live simulation directly (e.g. `swirltran jupiter`) enters the interactive Studio locked on that scene (with drifters active on `jupiter` and `gyre`), so you can switch scenes, themes, optics, or enable gallery auto-cycle (`a`) live via `Tab` without restarting.
+- **2026+ Truecolor & Real Terminal Size Auto-Detection:** auto-enables 24-bit OKLab truecolor across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal (`WT_SESSION`), adds `--color auto|truecolor|256|plain`, decodes ANSI CSI/SS3 arrow/Home/End/PgUp/PgDn keys (`parse_ansi_key_seq`), and auto-fits live sessions via `COLUMNS`/`LINES` + hardened POSIX `stty size < /dev/tty` (`tty_query_size`).
+- **Verification (33 Pure-Fortran Test Suites):** added `test/check_tui.f90` covering terminal color detection, ANSI navigation key parsing, Command Palette keyboard/mouse state machines, status-bar hit-testing, rounded-box rendering, zero-ESC plain safety, and CWE-150 control-byte sanitization, plus `swirltran_tui` seam enforcement in `test/check_hygiene.f90`.
+
 ## [0.9.0] - 2026-12-08 (Waves 0 through 22)
 
 ### Physics Solvers and Verified Analytical Oracles (32 Pure-Fortran Test Suites)

@@ -7,11 +7,11 @@
 
 **Where 1957 atmospheric physics meets luminous CRT and OLED phosphor art.** A verified fluid and geophysical simulator, public-data weather lab, reusable `fpm` visualization library, and multi-compiler numerical benchmark running directly in your terminal, written in **100% standard Fortran 2018** with zero external dependencies.
 
-| Amber phosphor smoke (`--demo smoke`) | Kelvin-Helmholtz billows (`--preset kh`) | Rayleigh-Taylor plumes (`--preset rt`) |
+| Amber phosphor smoke (`swirltran smoke`) | Kelvin-Helmholtz billows (`swirltran kh`) | Rayleigh-Taylor plumes (`swirltran rt`) |
 |---|---|---|
 | ![swirltran P3 amber phosphor smoke animation](docs/media/swirltran-smoke-anim.png) | ![swirltran Kelvin-Helmholtz animated billow roll-up](docs/media/swirltran-kh-anim.png) | ![swirltran Rayleigh-Taylor animated mushroom plumes](docs/media/swirltran-rt-anim.png) |
 
-| Gulf Stream double-gyre (`--preset gyre`) | Jupiter Great Red Spot (`--preset jupiter`) | NOAA Hurricane Patricia (`--hurdat2`) |
+| Gulf Stream double-gyre (`swirltran gyre`) | Jupiter Great Red Spot (`swirltran jupiter`) | NOAA Hurricane Patricia (`swirltran hurdat2`) |
 |---|---|---|
 | ![swirltran Gulf Stream double-gyre animated jet and drifters](docs/media/swirltran-gyre-anim.png) | ![swirltran Jupiter Great Red Spot and Rhines zonal jets animation](docs/media/swirltran-jupiter-anim.png) | ![swirltran NOAA HURDAT2 Hurricane Patricia animated Holland 1980 track](docs/media/swirltran-patricia-anim.png) |
 
@@ -26,31 +26,38 @@
 
 ## Quickstart
 
-Requires a Fortran 2018 compiler (**gfortran 15+** or **LLVM Flang 21+**) and [fpm](https://fpm.fortran-lang.org/):
+Download a clean-host-verified prebuilt binary from [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) (static Linux x86_64, bundled macOS arm64, static Windows x86_64 with `SHA256SUMS.txt`), or install from source with **gfortran 15+** (or **LLVM Flang 21+**) and [fpm](https://fpm.fortran-lang.org/):
 
 ```sh
-fpm build && fpm test
+fpm install --profile release   # installs `swirltran` to ~/.local/bin (or run via `fpm run --profile release -- ...`)
 
-# Endless 12-act CRT/OLED phosphor gallery (mouse stirring + keys 1-9, 0, -, =, d, p, ., m, o, t, v, s, h, ?, q)
-COLORTERM=truecolor fpm run --profile release -- --art --scale auto
+# Launch the 2026+ interactive 12-scene Phosphor Studio
+# Auto-detects 24-bit truecolor & fits your terminal (Tab = Command Palette, arrows = switch, mouse = stir)
+swirltran play
 
-# Individual live solvers (continuous in interactive terminals; scales from 80x24 up to 4K/OLED via --scale ultra/auto)
-COLORTERM=truecolor fpm run --profile release -- --preset jupiter --particles --hud
-COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --hud
-COLORTERM=truecolor fpm run --profile release -- --preset rt --theme p31 --particles --hud
+# Or jump straight into any live simulation (zero env vars, Tab menu + drifters + modern status bar)
+swirltran jupiter
+swirltran gyre --theme thermal
+swirltran rt --theme p31 --display crt
+
+# Real NOAA hurricane, ocean buoy & space-weather lab (bundled archives, zero API keys)
+swirltran hurdat2 --storm PATRICIA
+swirltran buoy
+swirltran solar
 ```
 
-Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose. Native Windows Terminal (`WT_SESSION`) auto-enables 24-bit truecolor. Prebuilt clean-host-verified static Linux x86_64, bundled macOS arm64, and static Windows x86_64 archives with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
+Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `swirltran list` to browse all 12 solvers and bundled datasets, or `swirltran bench` for the Fortran 2018 benchmark. Every classic `--preset`, `--demo`, and `--art` flag remains 100% supported for scripts and CI. Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
-## Built for OLED, CRT, and HiDPI terminals
+## 2026+ Modern Terminal Studio, Built for OLED & CRT
 
 | OLED true `[0,0,0]` black (`--display oled`) | CRT halation + scanlines (`--display crt`) | Tektronix storage scope (`--display vector`) |
 |---|---|---|
 | ![swirltran Jupiter OLED true-black phosphor render](docs/media/swirltran-jupiter.png) | ![swirltran Jupiter CRT halation and scanlines render](docs/media/swirltran-jupiter-crt.png) | ![swirltran Jupiter Tektronix vector storage-tube render](docs/media/swirltran-jupiter-vector.png) |
 
-- **True pixel-off OLED black and physical display optics (`--display oled|crt|vector|lcd`, live `d` key):** all 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`) start at exact `[0, 0, 0]` (`idx256 = 16`, pixels completely off on OLED), while `--display crt` adds 2D Gaussian electron-beam halation, physical current-modulated scanlines, and off-axis tube vignette; `--display vector` renders Tektronix 4010 storage-tube glowing filaments; and `--display lcd` applies a BT.1886 shadow-toe lift for daylight matte panels. Each phosphor tube carries its authentic afterglow time constant (`P31 = 130 ms` to `P39 = 550 ms`) with DEC 2026 synchronized frames ([docs/display-optics.md](docs/display-optics.md)).
-- **Physics-adaptive continuous live visuals:** live interactive runs never stop after a short fixed loop. Driven flows (`smoke`, `thermal`, `clouds`, `karman`, `cyclone`, `gyre`, `jupiter`, `lbm`) run indefinitely, while transient instabilities (`kh`, `rt`, `fujiwhara`, `tsunami`) monitor live domain activity and smoothly re-seed or perform a zero-jump transition right after climax (batch/headless/non-TTY runs remain strictly finite).
-- **80x24 to 4K scaling and tactile controls:** UTF-8 half-blocks (`▀`) scale from `--scale small` (`80x48`) through `medium` (`160x96`), `large` (`240x120`), `ultra` (`320x192`), terminal-fitted `auto` (up to `640x384`), and `--size WxH` up to `2048x2048`. SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside live display optics cycling (`d`), pause/single-step (`p`, `.`), observable cycling (`m`), fluorescent RK2 Lagrangian drifters (`o`), pulses (`v`), WYSIWYG PNG snaps (`s`), streaming APNG capture (`--record-apng`), and live help (`?`).
+- **Floating Command Palette & modern TUI chrome (100% pure Fortran 2018):** press **`Tab`** (or `/`) inside any live studio session to open a centered rounded-corner (`╭─╮│╰─╯`) **Command Palette** with three tabs (**Scenes**, **Look & Optics**, **Controls**), full arrow/`j`/`k` navigation, and mouse click selection. A phosphor-styled bottom status bar shows the active scene, theme/optics pills, gallery progress bar, clickable quick actions, and transient toast badges (`h` cycles Studio Bar -> Equation Placard -> pure borderless Zen mode; `?` opens the Controls card).
+- **Zero-config terminal ergonomics:** 24-bit truecolor auto-detects across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal (`WT_SESSION`), and live sessions auto-fit your actual terminal dimensions (`COLUMNS`/`LINES` and POSIX `stty size`) from 80x24 up to 4K/OLED (`--scale small|medium|large|ultra|auto`, `--size WxH` up to `2048x2048`).
+- **True pixel-off OLED black and physical display optics (`--display oled|crt|vector|lcd`, live `d` key):** all 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`) start at exact `[0, 0, 0]` (`idx256 = 16`, pixels completely off on OLED), while `--display crt` adds 2D Gaussian electron-beam halation, physical current-modulated scanlines, and off-axis tube vignette; `--display vector` renders Tektronix 4010 storage-tube glowing filaments; and `--display lcd` applies a BT.1886 shadow-toe lift for daylight matte panels. Each phosphor tube carries its authentic afterglow time constant (`P31 = 130 ms` to `P39 = 550 ms`) with atomic DEC 2026 synchronized frames ([docs/display-optics.md](docs/display-optics.md)).
+- **Physics-adaptive continuous visuals & tactile controls:** interactive sessions run indefinitely (driven flows run continuously; transient instabilities like `kh`, `rt`, `fujiwhara`, `tsunami` smoothly re-seed or transition after climax; batch/headless/non-TTY runs stay strictly finite). SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside `←`/`→` scene switching, `Space` pause (`.` single-step), `a` auto-cycle lock, `t` theme, `d` optics, `o` RK2 drifters, `v` vortex/plume pulse, `s` WYSIWYG PNG snapshot, and streaming APNG capture (`--record-apng`).
 
 ## Embed in your own Fortran project (3 lines, zero dependencies)
 
@@ -67,22 +74,22 @@ call swirl_live_open(view, nx, ny, st, theme='p39')   ! auto-falls back to zero-
 
 Run the included external-user example directly: `fpm run --profile release --example embed_heat_demo`.
 
-## Verified Physics & Public Data Lab (32 Pure-Fortran Oracles)
+## Verified Physics & Public Data Lab (33 Pure-Fortran Test Suites)
 
 | Domain | Commands | Verified Oracles & Real Public Datasets (Zero API Keys) |
 |---|---|---|
-| Incompressible CFD | `--demo smoke`, `--preset karman`, `--demo lbm` | Ghia-Ghia-Shin (1982) cavity `Re=100` (`0.15%` L2) & `Re=400` (`0.71%` L2); `St = 0.1737`; LBM vs MAC onset (`0.25%`) |
-| Convection & Clouds | `--preset thermal`, `--demo clouds` | Exact discrete MAC `Ra_c^h` onset (`0.24%`); Bolton/Newton moist adiabat (`0.058 K`, `q_t` drift `7.8e-17`) |
-| Stratified Instabilities | `--preset kh`, `--preset rt` | Miles-Howard `Ri_c = 1/4` (`72.3x` vs `1.00x`); Chandrasekhar (1961) viscous RT growth (`4.84%`, `dmass = 2.9e-9`) |
-| Geophysical & Planetary | `--preset cyclone`, `fujiwhara`, `gyre`, `jupiter` | Arakawa invariants (`<= 7.6e-18`); Stommel (1948) WBC (`0.298%` L2, `11.0x`); Rhines (1975) Jovian jets (`0.719` vs `0.421`) & Great Red Spot; RK2 drifters (`p = 2.00`) |
-| Waves & Real Terrain | `--preset shallow-water`, `tsunami --terrain` | Sadourny Poincare dispersion (`5.94e-10`), exact lake-at-rest (`0.00`), Green's Law (`1.434x`); Cascadia, Cascades & Mars Valles Marineris `.asc` DEMs |
-| NOAA Weather & Space | `--hurdat2`, `--buoy`, `--solar`, `--analyze-pack` | Verbatim NOAA HURDAT2 (Patricia `185 kt / 872 hPa / +105 kt` RI), NDBC `46041` (`128.14 kW/m`), SWPC `DGD.txt` (`Kp=5`, `55.5 deg` aurora), `KATX` NEXRAD radar & FIPS 180-4 SHA-256 |
+| Incompressible CFD | `swirltran smoke`, `karman`, `lbm` | Ghia-Ghia-Shin (1982) cavity `Re=100` (`0.15%` L2) & `Re=400` (`0.71%` L2); `St = 0.1737`; LBM vs MAC onset (`0.25%`) |
+| Convection & Clouds | `swirltran thermal`, `clouds` | Exact discrete MAC `Ra_c^h` onset (`0.24%`); Bolton/Newton moist adiabat (`0.058 K`, `q_t` drift `7.8e-17`) |
+| Stratified Instabilities | `swirltran kh`, `rt` | Miles-Howard `Ri_c = 1/4` (`72.3x` vs `1.00x`); Chandrasekhar (1961) viscous RT growth (`4.84%`, `dmass = 2.9e-9`) |
+| Geophysical & Planetary | `swirltran cyclone`, `fujiwhara`, `gyre`, `jupiter` | Arakawa invariants (`<= 7.6e-18`); Stommel (1948) WBC (`0.298%` L2, `11.0x`); Rhines (1975) Jovian jets (`0.719` vs `0.421`) & Great Red Spot; RK2 drifters (`p = 2.00`) |
+| Waves & Real Terrain | `swirltran shallow-water`, `tsunami --terrain` | Sadourny Poincare dispersion (`5.94e-10`), exact lake-at-rest (`0.00`), Green's Law (`1.434x`); Cascadia, Cascades & Mars Valles Marineris `.asc` DEMs |
+| NOAA Weather & Space | `swirltran hurdat2`, `buoy`, `solar`, `--analyze-pack` | Verbatim NOAA HURDAT2 (Patricia `185 kt / 872 hPa / +105 kt` RI), NDBC `46041` (`128.14 kW/m`), SWPC `DGD.txt` (`Kp=5`, `55.5 deg` aurora), `KATX` NEXRAD radar & FIPS 180-4 SHA-256 |
 
 CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps across **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; [docs/renderer-results.md](docs/renderer-results.md)).
 
 ## CPU, coarray, and GPU-ready benchmarks (`512x512`, zero `!$omp` in source)
 
-Run `--bench` or `--bench-all --jsonl bench.jsonl` to reproduce locally. Measured in CI on GitHub-hosted Linux x86_64 (every row gated on numerical equivalence):
+Run `swirltran bench` or `swirltran bench all --jsonl bench.jsonl` to reproduce locally. Measured in CI on GitHub-hosted Linux x86_64 (every row gated on numerical equivalence):
 
 | Solver | Compiler & compile-only flags | Precision | Best Fortran 2018 variant | Throughput | Key takeaway |
 |---|---|---|---:|---:|---|

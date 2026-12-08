@@ -192,6 +192,7 @@ contains
     bad = .false.
     if (index(c, 'swirltran_ansi') > 0 .or. index(c, 'swirltran_render') > 0 .or. &
         index(c, 'swirltran_plain') > 0 .or. index(c, 'swirltran_tty') > 0 .or. &
+        index(c, 'swirltran_tui') > 0 .or. &
         index(c, 'swirltran_live') > 0 .or. index(c, 'swirltran_extras') > 0) bad = .true.
     if (index(c, 'execute_command_line') > 0) bad = .true.
     if (index(c, 'get_environment_variable') > 0) bad = .true.

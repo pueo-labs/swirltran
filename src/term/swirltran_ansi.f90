@@ -14,9 +14,11 @@ module swirltran_ansi
 
   public :: MODE_PLAIN, MODE_256, MODE_TRUE
   public :: PHOSPHOR_GREEN, PHOSPHOR_AMBER
-  public :: HALF_BLOCK, ansi_lut_t
-  public :: detect_color_mode, phosphor_rgb, rgb_to_256
-  public :: fg_seq, bg_seq, fg_bg_seq, reset_seq, density_char
+  public :: HALF_BLOCK, BOX_TL, BOX_TR, BOX_BL, BOX_BR, BOX_H, BOX_V, BOX_ML, BOX_MR
+  public :: BAR_FULL, BAR_TIP, GLYPH_DOT, GLYPH_RING, GLYPH_ARROW, GLYPH_DIAMOND, GLYPH_MIDDOT
+  public :: ansi_lut_t
+  public :: detect_color_mode, detect_color_mode_from_env, phosphor_rgb, rgb_to_256
+  public :: fg_seq, bg_seq, fg_bg_seq, reset_seq, bold_seq, dim_seq, clear_eol_seq, density_char
   public :: alt_screen_on, alt_screen_off, cursor_hide, cursor_show
   public :: sync_start, sync_end, cursor_home, cursor_move_seq
   public :: verify_half_block_bytes, ansi_lut_init
@@ -29,7 +31,23 @@ module swirltran_ansi
 
   character(len=1), parameter :: ESC = achar(27)
   ! UTF-8 upper half block U+2580 (E2 96 80): foreground = top, background = bottom.
-  character(len=3), parameter :: HALF_BLOCK = achar(226) // achar(150) // achar(128)
+  character(len=3), parameter :: HALF_BLOCK    = achar(226) // achar(150) // achar(128)
+  ! UTF-8 rounded box-drawing and geometric UI glyphs (1-column monospace, zero emoji).
+  character(len=3), parameter :: BOX_TL        = achar(226) // achar(149) // achar(173)
+  character(len=3), parameter :: BOX_TR        = achar(226) // achar(149) // achar(174)
+  character(len=3), parameter :: BOX_BR        = achar(226) // achar(149) // achar(175)
+  character(len=3), parameter :: BOX_BL        = achar(226) // achar(149) // achar(176)
+  character(len=3), parameter :: BOX_H         = achar(226) // achar(148) // achar(128)
+  character(len=3), parameter :: BOX_V         = achar(226) // achar(148) // achar(130)
+  character(len=3), parameter :: BOX_ML        = achar(226) // achar(148) // achar(156)
+  character(len=3), parameter :: BOX_MR        = achar(226) // achar(148) // achar(164)
+  character(len=3), parameter :: BAR_FULL      = achar(226) // achar(148) // achar(129)
+  character(len=3), parameter :: BAR_TIP       = achar(226) // achar(149) // achar(184)
+  character(len=3), parameter :: GLYPH_DOT     = achar(226) // achar(151) // achar(143)
+  character(len=3), parameter :: GLYPH_RING    = achar(226) // achar(151) // achar(139)
+  character(len=3), parameter :: GLYPH_ARROW   = achar(226) // achar(150) // achar(184)
+  character(len=3), parameter :: GLYPH_DIAMOND = achar(226) // achar(151) // achar(134)
+  character(len=2), parameter :: GLYPH_MIDDOT  = achar(194) // achar(183)
   character(len=*), parameter :: DENSITY_RAMP = ' .:-=+*#%@'
 
   type :: ansi_lut_t
@@ -56,69 +74,123 @@ contains
          (iachar(HALF_BLOCK(3:3)) == 128)
   end function verify_half_block_bytes
 
-  !> Pick color mode from environment: NO_COLOR or TERM=dumb wins as plain,
-  !> then COLORTERM (truecolor / 24bit, case-insensitive), WT_SESSION,
-  !> TERM containing -direct, known truecolor TERM_PROGRAM, then 256color.
-  function detect_color_mode() result(mode)
+  !> Pure color-mode resolver from terminal environment values (unit-testable).
+  !> NO_COLOR or TERM=dumb always wins as MODE_PLAIN; otherwise auto-detects
+  !> 24-bit truecolor across 2026+ GPU/OLED emulators before falling back to 256.
+  pure function detect_color_mode_from_env(has_no_color, term_val, colorterm_val, &
+       term_program_val, has_truecolor_hint) result(mode)
+    logical, intent(in) :: has_no_color, has_truecolor_hint
+    character(len=*), intent(in) :: term_val, colorterm_val, term_program_val
     integer :: mode
-    character(len=64) :: val, low
-    integer :: n, stat, k, ic
+    character(len=64) :: t_low, ct_low, tp_low
 
     mode = MODE_PLAIN
+    if (has_no_color) return
 
-    call get_environment_variable('NO_COLOR', val, length=n, status=stat)
-    if ((stat == 0 .or. stat == -1) .and. n > 0) return
+    t_low  = ascii_lower(term_val)
+    ct_low = ascii_lower(colorterm_val)
+    tp_low = ascii_lower(term_program_val)
 
-    call get_environment_variable('TERM', val, length=n, status=stat)
-    if (stat == 0 .and. n > 0) then
-      if (trim(val(1:min(n, len(val)))) == 'dumb') return
-    end if
+    if (trim(t_low) == 'dumb') return
 
-    call get_environment_variable('COLORTERM', val, length=n, status=stat)
-    if (stat == 0 .and. n > 0) then
-      low = ''
-      do k = 1, min(n, len(low))
-        ic = iachar(val(k:k))
-        if (ic >= iachar('A') .and. ic <= iachar('Z')) then
-          low(k:k) = achar(ic + 32)
-        else
-          low(k:k) = val(k:k)
-        end if
-      end do
-      if (trim(low) == 'truecolor' .or. trim(low) == '24bit') then
-        mode = MODE_TRUE
-        return
-      end if
-    end if
-
-    ! Windows Terminal natively supports 24-bit RGB truecolor via WT_SESSION.
-    call get_environment_variable('WT_SESSION', val, length=n, status=stat)
-    if ((stat == 0 .or. stat == -1) .and. n > 0) then
+    if (trim(ct_low) == 'truecolor' .or. trim(ct_low) == '24bit') then
       mode = MODE_TRUE
       return
     end if
 
-    ! Well-known modern GPU/OLED terminal emulators supporting 24-bit RGB.
-    call get_environment_variable('TERM_PROGRAM', val, length=n, status=stat)
-    if (stat == 0 .and. n > 0) then
-      if (trim(val(1:min(n, len(val)))) == 'WezTerm' .or. &
-          trim(val(1:min(n, len(val)))) == 'iTerm.app' .or. &
-          trim(val(1:min(n, len(val)))) == 'ghostty' .or. &
-          trim(val(1:min(n, len(val)))) == 'vscode') then
-        mode = MODE_TRUE
-        return
-      end if
+    if (has_truecolor_hint) then
+      mode = MODE_TRUE
+      return
     end if
 
-    call get_environment_variable('TERM', val, length=n, status=stat)
-    if (stat == 0 .and. n > 0) then
-      if (index(val(1:min(n, len(val))), '-direct') > 0) then
+    select case (trim(tp_low))
+    case ('wezterm', 'iterm.app', 'ghostty', 'vscode', 'warpterminal', 'rio', &
+          'tabby', 'hyper', 'alacritty', 'kitty', 'zed', 'cursor', 'windsurf', &
+          'contour', 'mintty', 'blackbox', 'foot')
+      mode = MODE_TRUE
+      return
+    end select
+
+    if (len_trim(t_low) > 0) then
+      if (index(trim(t_low), '-direct') > 0 .or. &
+          trim(t_low) == 'xterm-kitty' .or. &
+          trim(t_low) == 'xterm-ghostty' .or. &
+          trim(t_low) == 'alacritty' .or. &
+          trim(t_low) == 'foot' .or. &
+          trim(t_low) == 'foot-extra' .or. &
+          trim(t_low) == 'rio' .or. &
+          trim(t_low) == 'wezterm' .or. &
+          trim(t_low) == 'contour') then
         mode = MODE_TRUE
-      else if (index(val(1:min(n, len(val))), '256color') > 0) then
+      else if (index(trim(t_low), '256color') > 0) then
         mode = MODE_256
       end if
     end if
+  end function detect_color_mode_from_env
+
+  !> Pick color mode from environment: NO_COLOR or TERM=dumb wins as plain,
+  !> then COLORTERM (truecolor / 24bit), modern GPU/OLED terminal markers
+  !> (WT_SESSION, KITTY_WINDOW_ID, GHOSTTY_RESOURCES_DIR, WEZTERM_PANE,
+  !> ALACRITTY_SOCKET, KONSOLE_VERSION, VTE_VERSION, TERM_PROGRAM), then TERM.
+  function detect_color_mode() result(mode)
+    integer :: mode
+    character(len=64) :: term_v, ct_v, tp_v, tmp_v
+    integer :: n, stat
+    logical :: has_nc, has_hint
+
+    has_nc = .false.
+    call get_environment_variable('NO_COLOR', tmp_v, length=n, status=stat)
+    if ((stat == 0 .or. stat == -1) .and. n > 0) has_nc = .true.
+
+    term_v = ''
+    call get_environment_variable('TERM', tmp_v, length=n, status=stat)
+    if (stat == 0 .and. n > 0) term_v = tmp_v(1:min(n, len(term_v)))
+
+    ct_v = ''
+    call get_environment_variable('COLORTERM', tmp_v, length=n, status=stat)
+    if (stat == 0 .and. n > 0) ct_v = tmp_v(1:min(n, len(ct_v)))
+
+    tp_v = ''
+    call get_environment_variable('TERM_PROGRAM', tmp_v, length=n, status=stat)
+    if (stat == 0 .and. n > 0) tp_v = tmp_v(1:min(n, len(tp_v)))
+
+    has_hint = .false.
+    call check_env_present('WT_SESSION', has_hint)
+    call check_env_present('KITTY_WINDOW_ID', has_hint)
+    call check_env_present('GHOSTTY_RESOURCES_DIR', has_hint)
+    call check_env_present('WEZTERM_PANE', has_hint)
+    call check_env_present('ALACRITTY_SOCKET', has_hint)
+    call check_env_present('ALACRITTY_WINDOW_ID', has_hint)
+    call check_env_present('KONSOLE_VERSION', has_hint)
+    call check_env_present('VTE_VERSION', has_hint)
+
+    mode = detect_color_mode_from_env(has_nc, term_v, ct_v, tp_v, has_hint)
   end function detect_color_mode
+
+  subroutine check_env_present(name, flag)
+    character(len=*), intent(in) :: name
+    logical, intent(inout) :: flag
+    character(len=16) :: tmp
+    integer :: n, stat
+    if (flag) return
+    call get_environment_variable(name, tmp, length=n, status=stat)
+    if ((stat == 0 .or. stat == -1) .and. n > 0) flag = .true.
+  end subroutine check_env_present
+
+  pure function ascii_lower(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=64) :: out
+    integer :: k, ic
+    out = ''
+    do k = 1, min(len_trim(s), len(out))
+      ic = iachar(s(k:k))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        out(k:k) = achar(ic + 32)
+      else
+        out(k:k) = s(k:k)
+      end if
+    end do
+  end function ascii_lower
 
   !> Map a brightness level in [0, 1] to an RGB triple using the OKLab LUT
   !> for green or amber phosphor defaults.
@@ -199,6 +271,39 @@ contains
       s = ESC // '[0m'
     end if
   end function reset_seq
+
+  !> SGR bold ('' in plain mode).
+  pure function bold_seq(mode) result(s)
+    integer, intent(in) :: mode
+    character(len=:), allocatable :: s
+    if (mode == MODE_PLAIN) then
+      s = ''
+    else
+      s = ESC // '[1m'
+    end if
+  end function bold_seq
+
+  !> SGR dim/faint ('' in plain mode).
+  pure function dim_seq(mode) result(s)
+    integer, intent(in) :: mode
+    character(len=:), allocatable :: s
+    if (mode == MODE_PLAIN) then
+      s = ''
+    else
+      s = ESC // '[2m'
+    end if
+  end function dim_seq
+
+  !> Clear to end of line CSI K ('' in plain mode).
+  pure function clear_eol_seq(mode) result(s)
+    integer, intent(in) :: mode
+    character(len=:), allocatable :: s
+    if (mode == MODE_PLAIN) then
+      s = ''
+    else
+      s = ESC // '[K'
+    end if
+  end function clear_eol_seq
 
   !> One character of a 10-step ASCII density ramp for level in [0, 1] (NaN-safe).
   pure function density_char(level) result(ch)
