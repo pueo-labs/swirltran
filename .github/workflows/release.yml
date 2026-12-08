@@ -266,9 +266,10 @@ jobs:
           Expand-Archive -Path $zip -DestinationPath unpack -Force
           $bundle = (Get-ChildItem unpack -Directory | Select-Object -First 1).FullName
           $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'msys64|mingw' }) -join ';'
-          & "$bundle\bin\swirltran.exe" --version
+          Set-Location $bundle
+          & ".\bin\swirltran.exe" --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$bundle\bin\swirltran.exe" --scenario "$bundle\scenarios\jupiter.nml" `
+          & ".\bin\swirltran.exe" --scenario "scenarios/jupiter.nml" `
             --display crt --headless --size 64x32 --frames 5
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

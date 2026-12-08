@@ -2,7 +2,7 @@
 !> offline scene-pack round-trip verification (ROADMAP Wave 7, issue #12).
 program check_scenario
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
