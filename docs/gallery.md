@@ -7,11 +7,11 @@ written directly by its zero-dependency Fortran PNG/APNG encoder
 
 ## Live Motion in 100% Pure Fortran (Animated PNG)
 
-| Kelvin-Helmholtz billow roll-up (`--preset kh --theme thermal`, 18-frame looping APNG) |
-|---|
-| ![swirltran Kelvin-Helmholtz animated billow roll-up](media/swirltran-kh-anim.png) |
+| Kelvin-Helmholtz billow roll-up (`--preset kh --theme thermal`, 18-frame APNG) | Gulf Stream double-gyre + drifters (`--preset gyre --particles --theme thermal`, 18-frame APNG) |
+|---|---|
+| ![swirltran Kelvin-Helmholtz animated billow roll-up](media/swirltran-kh-anim.png) | ![swirltran Gulf Stream double-gyre animated jet and drifters](media/swirltran-gyre-anim.png) |
 
-*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `src/core/swirltran_kh.f90` (`Ri = 0.04 < 1/4`, Miles-Howard instability).*
+*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `src/core/swirltran_kh.f90` (`Ri = 0.04 < 1/4`, Miles-Howard instability) and `src/core/swirltran_gyre.f90` + `src/core/swirltran_particles.f90` (Stommel 1948 / Munk 1950 barotropic ocean gyre + RK2 Lagrangian drifters).*
 
 ## Solver and Preset Captures
 
@@ -31,9 +31,9 @@ written directly by its zero-dependency Fortran PNG/APNG encoder
 |---|---|
 | ![swirltran Kelvin-Helmholtz cat's-eye billows](media/swirltran-kh.png) | ![swirltran Fujiwhara twin-cyclone spiral merger](media/swirltran-fujiwhara.png) |
 
-| Rotating shallow-water interference (`--preset shallow-water --theme ice`) |
-|---|
-| ![swirltran rotating shallow-water waves](media/swirltran-swe.png) |
+| Rotating shallow-water interference (`--preset shallow-water --theme ice`) | Gulf Stream ocean double-gyre + drifters (`--preset gyre --particles --theme thermal`) |
+|---|---|
+| ![swirltran rotating shallow-water waves](media/swirltran-swe.png) | ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 
@@ -49,5 +49,5 @@ Top to bottom:
 7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`)
 
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
-terminal with `fpm run -- --palette-test`, or launch the endless 9-act CRT museum
+terminal with `fpm run -- --palette-test`, or launch the endless 10-act CRT museum
 exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

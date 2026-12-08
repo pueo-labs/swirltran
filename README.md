@@ -10,7 +10,7 @@
 |---|---|
 | ![swirltran moist cumulus clouds](docs/media/swirltran-clouds.png) | ![swirltran von Karman vortex street](docs/media/swirltran-karman.png) |
 
-*Real PDE solver captures colored through swirltran's perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`) and written directly by its zero-dependency Fortran 2018 PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). Open [docs/gallery.md](docs/gallery.md) to watch the **live looping pure-Fortran Kelvin-Helmholtz Animated PNG**, plus P1 green smoke, Fujiwhara twin-cyclone merger, barotropic beta-plane vorticity, rotating shallow-water interference, and the full 7-theme OKLab palette sheet.*
+*Real PDE solver captures colored through swirltran's perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`) and written directly by its zero-dependency Fortran 2018 PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). Open [docs/gallery.md](docs/gallery.md) to watch the **live looping pure-Fortran Kelvin-Helmholtz and Gulf Stream Double-Gyre Animated PNGs**, plus P1 green smoke, Fujiwhara twin-cyclone merger, barotropic beta-plane vorticity, rotating shallow-water interference, and the full 7-theme OKLab palette sheet.*
 
 ```
 > be me
@@ -21,9 +21,9 @@
 
 ## Where art and science come together
 
-- **Museum-grade CRT art driven by real PDEs:** launch `--art` for an endless 9-act phosphor exhibition (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, and P39 `lbm`) with smoothstep analog fades, dark phosphor breaths, pure-Fortran **SGR 1006 mouse stirring** (left-drag stirs fluid and vortices; right-drag paints obstacles in `smoke`), live observable views (`m`: `dye -> vorticity -> speed -> pressure`), direct `1`-`9` act hotkeys, instant vortex/splash pulses (`v`), PNG snapshots (`s`), and looping Animated PNG export (`--record-apng`).
-- **24 verified physics and numerical oracles:** exact MAC projection (`1e-7`), Ghia-Ghia-Shin (1982) lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat (`0.058 K`), von Karman shedding (`St = 0.1737`), Arakawa Jacobian conservation (`<= 7.6e-18`), Rossby dispersion (`5.14e-10`), Miles-Howard KH billow threshold (`72.3x` vs `1.00x`), Fujiwhara critical merger, Sadourny shallow-water Poincare dispersion (`5.94e-10`) and Green's Law tsunami shoaling (`1.434x` vs `4^(1/4)`), and FIPS 180-4 SHA-256.
-- **Real geophysical data, 100% Fortran:** load any USGS/NOAA/ETOPO ESRI `.asc` elevation or bathymetry grid straight into live tsunami refraction or smoke mountain wakes (`--terrain scenarios/cascade_ridge.asc`), compile rasters to `SWRLPK01` (`--import-asc`), and run quantitative Marshall-Palmer (`Z = 200 R^1.6`) radar and orography analysis (`--analyze-pack`, verified in CI on archived Seattle `KATX` 2025-04-21 05:25Z volume: peak `49.0 dBZ / 42.11 mm/hr`, mountain `+4.60 dBZ` over lowland).
+- **Museum-grade CRT art driven by real PDEs:** launch `--art` for an endless 10-act phosphor exhibition (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, Gulf Stream `gyre` with glowing Lagrangian drifters, `shallow-water`, and P39 `lbm`) with smoothstep analog fades, dark phosphor breaths, pure-Fortran **SGR 1006 mouse stirring** (left-drag stirs fluid and vortices; right-drag paints obstacles in `smoke`), live observable views (`m`: `dye -> vorticity -> speed -> pressure` or `jet -> vorticity -> streamfunction`), fluorescent RK2 Lagrangian particle drifters (`--particles` / `o`), direct `0`-`9` act hotkeys, instant vortex/eddy pulses (`v`), PNG snapshots (`s`), and looping Animated PNG export (`--record-apng`).
+- **26 verified physics and numerical oracles:** exact MAC projection (`1e-7`), Ghia-Ghia-Shin (1982) lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat (`0.058 K`), von Karman shedding (`St = 0.1737`), Arakawa Jacobian conservation (`<= 7.6e-18`), Rossby dispersion (`5.14e-10`), Stommel (1948) exact western boundary current (`0.298%` L2, `11.0x` westward intensification), RK2 Lagrangian solid-body advection (`p = 2.00`), Miles-Howard KH billow threshold (`72.3x` vs `1.00x`), Fujiwhara critical merger, Sadourny shallow-water Poincare dispersion (`5.94e-10`) and Green's Law tsunami shoaling (`1.434x` vs `4^(1/4)`), and FIPS 180-4 SHA-256.
+- **Real geophysical data, 100% Fortran:** load any USGS/NOAA/ETOPO ESRI `.asc` elevation or bathymetry grid straight into live tsunami refraction or smoke mountain wakes (`--terrain scenarios/cascadia_trench.asc` or `scenarios/cascade_ridge.asc`), compile rasters to `SWRLPK01` (`--import-asc`), and run quantitative Marshall-Palmer (`Z = 200 R^1.6`) radar and orography analysis (`--analyze-pack`, verified in CI on archived Seattle `KATX` 2025-04-21 05:25Z volume: peak `49.0 dBZ / 42.11 mm/hr`, mountain `+4.60 dBZ` over lowland).
 - **Two independent compilers, three operating systems, four real terminals:** CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps on **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus bit-exact 2/4-image Fortran coarrays (`0.000E+00` drift) and 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; see [docs/renderer-results.md](docs/renderer-results.md)).
 
 ## Install and run
@@ -48,17 +48,18 @@ fpm run
 Set `COLORTERM=truecolor` for 24-bit OKLab phosphor output, or `NO_COLOR=1` / `--plain` for zero-ESC screen-reader prose:
 
 ```sh
-# Endless 9-act CRT phosphor museum gallery (mouse stirring + keys 1-9, m, t, v, s, h, q)
+# Endless 10-act CRT phosphor museum gallery (mouse stirring + keys 0-9, m, o, t, v, s, h, q)
 COLORTERM=truecolor fpm run --profile release -- --art --scale auto
 
-# Interactive individual solvers
-COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --interactive --hud
+# Interactive individual solvers (+ optional glowing Lagrangian drifters with --particles)
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --particles --interactive --hud
+COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset kh --theme thermal --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset fujiwhara --theme p31 --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --preset shallow-water --theme ice --interactive --hud
 
 # Real-terrain tsunami shoaling & mountain-wake smoke directly over ESRI .asc topography
-COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --theme p39
+COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --theme p39
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --theme amber
 
 # Export looping pure-Fortran Animated PNG, inspect catalog, or run full MAC + LBM benchmark
@@ -97,9 +98,10 @@ In 1954 John Backus's group at IBM set out to let a scientist write a numerical 
 
 ## Docs
 
-- [docs/gallery.md](docs/gallery.md): live pure-Fortran APNG animation, all 9 solver captures, and the 7-theme OKLab phosphor palette sheet.
-- [docs/users-guide.md](docs/users-guide.md): physics solvers, 24 verification oracles, `--terrain` & interactive controls, and unsupported regimes.
-- [ROADMAP.md](ROADMAP.md): complete wave-by-wave record (Waves 0-18) and path to `v1.0.0`.
+- [docs/gallery.md](docs/gallery.md): live pure-Fortran APNG animations (KH billows + Gulf Stream gyre), all 10 solver captures, and the 7-theme OKLab phosphor palette sheet.
+- [docs/embedding-and-vision.md](docs/embedding-and-vision.md): embedding `swirltran` as a zero-dependency `fpm` library in other Fortran/HPC projects, creative public dataset frontiers (NOAA HURDAT2, NDBC, NASA Mars MOLA, ETOPO, Hugging Face SciML), and long-term Fortran vision.
+- [docs/users-guide.md](docs/users-guide.md): physics solvers, 26 verification oracles, `--terrain` & interactive controls, and unsupported regimes.
+- [ROADMAP.md](ROADMAP.md): complete wave-by-wave record (Waves 0-19) and path to `v1.0.0`.
 - [docs/architecture.md](docs/architecture.md): module seams, Fortran 2018 code quality contract, `fpm` profiles, and toolchain guide.
 - [docs/math.md](docs/math.md): kernel equations, derivations, stability analysis, verified oracles, and primary citations.
 - [docs/benchmarks.md](docs/benchmarks.md), [docs/renderer-results.md](docs/renderer-results.md), [docs/coarray-results.md](docs/coarray-results.md), [docs/gpu-results.md](docs/gpu-results.md): MAC, LBM, multi-compiler, 4-terminal 60s renderer, coarray, and GPU measurements.
