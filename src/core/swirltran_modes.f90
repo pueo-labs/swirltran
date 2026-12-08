@@ -125,7 +125,7 @@ contains
       end if
     case default
       st = status_fail(STAT_INVALID_ARG, &
-           'Unknown --scale: ' // trim(scale_name) // ' (valid: small, medium, large, ultra, auto)')
+           'Unknown --scale: ' // trim(low) // ' (valid: small, medium, large, ultra, auto)')
     end select
   end subroutine scale_resolve_dims
 
@@ -353,20 +353,54 @@ contains
   end function art_fade_envelope
 
   !> Format restrained bottom strip for museum placard, controls, or pure full-bleed.
-  pure function art_format_placard(act, theme_name, caption_mode) result(line)
+  pure function art_format_placard(act, theme_name, caption_mode, display_name, &
+       paused, toast) result(line)
     type(art_act_t), intent(in) :: act
     character(len=*), intent(in) :: theme_name
     integer, intent(in) :: caption_mode
+    character(len=*), intent(in), optional :: display_name, toast
+    logical, intent(in), optional :: paused
     character(len=180) :: line
+    character(len=48) :: badge
+    logical :: is_paused
+
+    is_paused = .false.
+    if (present(paused)) is_paused = paused
+
+    if (present(display_name)) then
+      if (len_trim(display_name) > 0) then
+        badge = trim(theme_name) // '/' // trim(display_name)
+      else
+        badge = trim(theme_name)
+      end if
+    else
+      badge = trim(theme_name)
+    end if
+    if (is_paused) badge = trim(badge) // ' PAUSED'
+
+    if (present(toast)) then
+      if (len_trim(toast) > 0) then
+        line = ' ' // trim(act%label) // ' [' // trim(badge) // ']  ' // trim(toast)
+        return
+      end if
+    end if
 
     select case (caption_mode)
     case (ART_CAPTION_PLACARD)
-      line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
+      if (is_paused) then
+        line = ' ' // trim(act%label) // ' [PAUSED]  |  ' // trim(act%equation)
+      else
+        line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
+      end if
     case (ART_CAPTION_CONTROLS)
-      line = ' ' // trim(act%label) // ' [' // trim(theme_name) // &
-           ']  1-9/0/-/=:act n:next m:view o:drifters t:theme v:pulse s:snap h/?:help q:quit'
+      line = ' [' // trim(badge) // &
+           '] 1-9/0/-/=:act n:next d:optics t:theme o:drifters p/.:pause v:pulse s:snap h/? q:quit'
     case default
-      line = ''
+      if (is_paused) then
+        line = ' ' // trim(act%label) // ' [PAUSED]  (p resume, . step, q quit)'
+      else
+        line = ''
+      end if
     end select
   end function art_format_placard
 

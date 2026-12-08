@@ -446,9 +446,10 @@ contains
 
     p_safe = 0.0_sp
     c_safe = 0.0_sp
+    lam = 0.0_sp
     if (ieee_is_finite(prev)) p_safe = prev
     if (ieee_is_finite(curr)) c_safe = curr
-    lam = max(0.0_sp, min(1.0_sp, decay_lambda))
+    if (ieee_is_finite(decay_lambda)) lam = max(0.0_sp, min(1.0_sp, decay_lambda))
     out_val = max(c_safe, lam * p_safe)
   end function apply_persistence
 
@@ -479,9 +480,10 @@ contains
 
     dp_s = 0.0_sp
     dc_s = 0.0_sp
+    lam = 0.0_sp
     if (ieee_is_finite(prev)) dp_s = prev - 0.5_sp
     if (ieee_is_finite(curr)) dc_s = curr - 0.5_sp
-    lam = max(0.0_sp, min(1.0_sp, decay_lambda))
+    if (ieee_is_finite(decay_lambda)) lam = max(0.0_sp, min(1.0_sp, decay_lambda))
     dp_s = lam * dp_s
     out_val = 0.5_sp + merge(dc_s, dp_s, abs(dc_s) >= abs(dp_s))
     out_val = max(0.0_sp, min(1.0_sp, out_val))
@@ -561,14 +563,16 @@ contains
     real(sp), intent(out) :: field_out(nx, ny), tmp_work(nx, ny)
     integer :: i, j, im2, im1, ip1, ip2, jm2, jm1, jp1, jp2
     real(sp) :: v, e, sgn, bloom, scan, rx, ry, vig, gx, gy, grad_m, edge_g, lift
+    real(sp) :: neutral, amp, v_p, v_m
 
     if (nx < 1 .or. ny < 1) return
+    neutral = merge(0.5_sp, 0.0_sp, is_diverging)
 
     select case (profile_id)
     case (DISPLAY_OLED)
       do j = 1, ny
         do i = 1, nx
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           field_out(i, j) = v
           tmp_work(i, j) = v
@@ -579,7 +583,7 @@ contains
       ! BT.1886-inspired lifted shadow toe compensating for 1000:1 transmissive LCD backlight.
       do j = 1, ny
         do i = 1, nx
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           if (is_diverging) then
             e = abs(2.0_sp * v - 1.0_sp)
@@ -603,17 +607,19 @@ contains
       end do
 
     case (DISPLAY_CRT)
-      ! Step 1: extract highlight excess energy for Gaussian electron-beam halation.
+      ! Step 1: extract highlight excess energy (signed for diverging so cyan casts cyan halo).
       do j = 1, ny
         do i = 1, nx
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           if (is_diverging) then
-            e = abs(2.0_sp * v - 1.0_sp)
+            amp = 2.0_sp * v - 1.0_sp
+            e = abs(amp)
+            sgn = merge(1.0_sp, -1.0_sp, amp >= 0.0_sp)
+            field_out(i, j) = sgn * (max(0.0_sp, e - 0.42_sp) / 0.58_sp)
           else
-            e = v
+            field_out(i, j) = max(0.0_sp, v - 0.42_sp) / 0.58_sp
           end if
-          field_out(i, j) = max(0.0_sp, e - 0.42_sp) / 0.58_sp
         end do
       end do
       ! Step 2: 5-tap horizontal Gaussian [1, 4, 6, 4, 1]/16 into tmp_work.
@@ -642,17 +648,16 @@ contains
           end if
           bloom = 0.0625_sp * (tmp_work(i, jm2) + 4.0_sp * tmp_work(i, jm1) + &
                6.0_sp * tmp_work(i, j) + 4.0_sp * tmp_work(i, jp1) + tmp_work(i, jp2))
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           if (is_diverging) then
-            e = abs(2.0_sp * v - 1.0_sp)
-            sgn = merge(1.0_sp, -1.0_sp, v >= 0.5_sp)
+            amp = max(-1.0_sp, min(1.0_sp, (2.0_sp * v - 1.0_sp) + 0.34_sp * bloom))
+            e = abs(amp)
+            sgn = merge(1.0_sp, -1.0_sp, amp >= 0.0_sp)
           else
-            e = v
+            e = min(1.0_sp, v + 0.34_sp * bloom)
             sgn = 1.0_sp
           end if
-          ! Halation halo from internal faceplate glass TIR + space-charge spot widening.
-          e = min(1.0_sp, e + 0.34_sp * bloom)
           ! Physical beam-width scanline modulation: bright currents swell and bridge gaps.
           scan = 1.0_sp
           if (mod(j, 2) == 0) then
@@ -674,29 +679,41 @@ contains
 
     case (DISPLAY_VECTOR)
       ! Tektronix 4010 / storage-tube oscilloscope: high-gradient luminous filaments + tight bloom.
+      ! For diverging fields, store signed filament amplitude so negative cyan edges stay cyan.
       do j = 1, ny
         jm1 = max(1, j - 1); jp1 = min(ny, j + 1)
         do i = 1, nx
           im1 = max(1, i - 1); ip1 = min(nx, i + 1)
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
-          gx = 0.0_sp; gy = 0.0_sp
-          if (ieee_is_finite(field_in(ip1, j)) .and. ieee_is_finite(field_in(im1, j))) then
-            gx = 0.5_sp * (max(0.0_sp, min(1.0_sp, field_in(ip1, j))) - &
-                 max(0.0_sp, min(1.0_sp, field_in(im1, j))))
-          end if
-          if (ieee_is_finite(field_in(i, jp1)) .and. ieee_is_finite(field_in(i, jm1))) then
-            gy = 0.5_sp * (max(0.0_sp, min(1.0_sp, field_in(i, jp1))) - &
-                 max(0.0_sp, min(1.0_sp, field_in(i, jm1))))
-          end if
+          v_p = neutral; v_m = neutral
+          if (ieee_is_finite(field_in(ip1, j))) v_p = max(0.0_sp, min(1.0_sp, field_in(ip1, j)))
+          if (ieee_is_finite(field_in(im1, j))) v_m = max(0.0_sp, min(1.0_sp, field_in(im1, j)))
+          gx = 0.5_sp * (v_p - v_m)
+          v_p = neutral; v_m = neutral
+          if (ieee_is_finite(field_in(i, jp1))) v_p = max(0.0_sp, min(1.0_sp, field_in(i, jp1)))
+          if (ieee_is_finite(field_in(i, jm1))) v_m = max(0.0_sp, min(1.0_sp, field_in(i, jm1)))
+          gy = 0.5_sp * (v_p - v_m)
           grad_m = sqrt(gx * gx + gy * gy)
           edge_g = 1.0_sp - exp(-5.0_sp * grad_m)
           if (is_diverging) then
-            e = abs(2.0_sp * v - 1.0_sp)
+            amp = 2.0_sp * v - 1.0_sp
+            e = min(1.0_sp, 0.50_sp * abs(amp) + 0.62_sp * edge_g)
+            ! Pick local signed polarity from center or strongest neighbor when center is neutral.
+            if (abs(amp) < 1.0e-5_sp) then
+              v_p = 0.0_sp
+              if (ieee_is_finite(field_in(ip1, j))) v_p = v_p + (max(0.0_sp, min(1.0_sp, field_in(ip1, j))) - 0.5_sp)
+              if (ieee_is_finite(field_in(im1, j))) v_p = v_p + (max(0.0_sp, min(1.0_sp, field_in(im1, j))) - 0.5_sp)
+              if (ieee_is_finite(field_in(i, jp1))) v_p = v_p + (max(0.0_sp, min(1.0_sp, field_in(i, jp1))) - 0.5_sp)
+              if (ieee_is_finite(field_in(i, jm1))) v_p = v_p + (max(0.0_sp, min(1.0_sp, field_in(i, jm1))) - 0.5_sp)
+              sgn = merge(1.0_sp, -1.0_sp, v_p >= 0.0_sp)
+            else
+              sgn = merge(1.0_sp, -1.0_sp, amp >= 0.0_sp)
+            end if
+            field_out(i, j) = sgn * e
           else
-            e = v
+            field_out(i, j) = min(1.0_sp, 0.50_sp * v + 0.62_sp * edge_g)
           end if
-          field_out(i, j) = min(1.0_sp, 0.50_sp * e + 0.62_sp * edge_g)
         end do
       end do
       ! Tight 3-tap separable Gaussian focus glow [1, 2, 1]/4.
@@ -711,14 +728,15 @@ contains
         jm1 = max(1, j - 1); jp1 = min(ny, j + 1)
         do i = 1, nx
           bloom = 0.25_sp * (tmp_work(i, jm1) + 2.0_sp * tmp_work(i, j) + tmp_work(i, jp1))
-          e = min(1.0_sp, 0.78_sp * field_out(i, j) + 0.34_sp * bloom)
-          if (e > 0.0_sp) e = min(1.0_sp, e**0.82_sp)
           if (is_diverging) then
-            v = 0.5_sp
-            if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
-            sgn = merge(1.0_sp, -1.0_sp, v >= 0.5_sp)
+            amp = max(-1.0_sp, min(1.0_sp, 0.78_sp * field_out(i, j) + 0.34_sp * bloom))
+            e = abs(amp)
+            if (e > 0.0_sp) e = min(1.0_sp, e**0.82_sp)
+            sgn = merge(1.0_sp, -1.0_sp, amp >= 0.0_sp)
             field_out(i, j) = max(0.0_sp, min(1.0_sp, 0.5_sp + 0.5_sp * sgn * e))
           else
+            e = min(1.0_sp, max(0.0_sp, 0.78_sp * field_out(i, j) + 0.34_sp * bloom))
+            if (e > 0.0_sp) e = min(1.0_sp, e**0.82_sp)
             field_out(i, j) = max(0.0_sp, min(1.0_sp, e))
           end if
         end do
@@ -727,7 +745,7 @@ contains
     case default
       do j = 1, ny
         do i = 1, nx
-          v = 0.0_sp
+          v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           field_out(i, j) = v
           tmp_work(i, j) = v

@@ -218,6 +218,16 @@ program check_palette
        abs(opt_out(16, 16) - 1.0_sp) < 1.0e-5_sp, &
        'LCD BT.1886 optics lifts near-black shadow toe while preserving [0, 1] endpoints')
 
+  ! Diverging optics: cyan peak (0.0) casts cyan halo (<0.5) on neutral (0.5) neighbors, never amber.
+  opt_in = 0.5_sp
+  opt_in(8, 8) = 0.0_sp
+  call display_apply_optics(DISPLAY_CRT, .true., 16, 16, opt_in, opt_crt, opt_tmp)
+  call expect(opt_crt(9, 8) < 0.49_sp, &
+       'diverging CRT cyan peak casts negative cyan halo onto neutral neighbor')
+  call display_apply_optics(DISPLAY_VECTOR, .true., 16, 16, opt_in, opt_out, opt_tmp)
+  call expect(opt_out(9, 8) < 0.49_sp, &
+       'diverging Vector cyan peak preserves cyan filament polarity on neutral neighbor')
+
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_palette: ', failures, ' failed'
     error stop 1

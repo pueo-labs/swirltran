@@ -1,11 +1,15 @@
+! swirltran scenario: Boussinesq Rayleigh-Taylor mushroom plumes (At = 0.25)
 &swirltran_scenario
   format_version = 1
-  mode = 'rt'
-  theme = 'amber'
-  nx = 160
-  ny = 96
-  fps = 30
-  frames = 180
-  hysteresis = 4
-  afterglow_ms = 220.0
+  mode           = 'rt'
+  theme          = 'amber'
+  display        = 'oled'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 180
+  hysteresis     = 4
+  seed           = 42
+  atwood         = 0.25
+  afterglow_ms   = 220.0
 /

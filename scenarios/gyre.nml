@@ -1,10 +1,14 @@
+! swirltran scenario: Gulf Stream wind-driven ocean double-gyre (Stommel/Munk)
 &swirltran_scenario
   format_version = 1
-  mode = 'gyre'
-  theme = 'thermal'
-  nx = 160
-  ny = 96
-  fps = 24
-  frames = 180
-  beta = 18.0
+  mode           = 'gyre'
+  theme          = 'thermal'
+  display        = 'oled'
+  nx             = 160
+  ny             = 96
+  fps            = 24
+  frames         = 180
+  hysteresis     = 4
+  seed           = 42
+  beta           = 18.0
 /

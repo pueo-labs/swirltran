@@ -94,8 +94,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'gyre_init: parameters must be finite')
       return
     end if
-    if (ly <= 0.0_dp .or. r_drag < 0.0_dp .or. nu < 0.0_dp .or. dt <= 0.0_dp) then
-      st = status_fail(STAT_INVALID_ARG, 'gyre_init: invalid ly, r_drag, nu, or dt')
+    if (ly < 1.0e-3_dp .or. ly > 1.0e6_dp .or. abs(beta) > 1.0e5_dp .or. &
+        r_drag < 0.0_dp .or. r_drag > 1.0e4_dp .or. nu < 0.0_dp .or. nu > 1.0e4_dp .or. &
+        abs(f_amp) > 1.0e6_dp .or. dt <= 0.0_dp .or. dt > 10.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'gyre_init: invalid ly, beta, r_drag, nu, f_amp, or dt')
       return
     end if
 

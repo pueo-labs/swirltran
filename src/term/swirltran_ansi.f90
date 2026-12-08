@@ -57,11 +57,12 @@ contains
   end function verify_half_block_bytes
 
   !> Pick color mode from environment: NO_COLOR or TERM=dumb wins as plain,
-  !> then COLORTERM (truecolor / 24bit), then TERM containing 256color.
+  !> then COLORTERM (truecolor / 24bit, case-insensitive), WT_SESSION,
+  !> TERM containing -direct, known truecolor TERM_PROGRAM, then 256color.
   function detect_color_mode() result(mode)
     integer :: mode
-    character(len=64) :: val
-    integer :: n, stat
+    character(len=64) :: val, low
+    integer :: n, stat, k, ic
 
     mode = MODE_PLAIN
 
@@ -75,8 +76,16 @@ contains
 
     call get_environment_variable('COLORTERM', val, length=n, status=stat)
     if (stat == 0 .and. n > 0) then
-      if (trim(val(1:min(n, len(val)))) == 'truecolor' .or. &
-          trim(val(1:min(n, len(val)))) == '24bit') then
+      low = ''
+      do k = 1, min(n, len(low))
+        ic = iachar(val(k:k))
+        if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+          low(k:k) = achar(ic + 32)
+        else
+          low(k:k) = val(k:k)
+        end if
+      end do
+      if (trim(low) == 'truecolor' .or. trim(low) == '24bit') then
         mode = MODE_TRUE
         return
       end if
@@ -89,9 +98,25 @@ contains
       return
     end if
 
+    ! Well-known modern GPU/OLED terminal emulators supporting 24-bit RGB.
+    call get_environment_variable('TERM_PROGRAM', val, length=n, status=stat)
+    if (stat == 0 .and. n > 0) then
+      if (trim(val(1:min(n, len(val)))) == 'WezTerm' .or. &
+          trim(val(1:min(n, len(val)))) == 'iTerm.app' .or. &
+          trim(val(1:min(n, len(val)))) == 'ghostty' .or. &
+          trim(val(1:min(n, len(val)))) == 'vscode') then
+        mode = MODE_TRUE
+        return
+      end if
+    end if
+
     call get_environment_variable('TERM', val, length=n, status=stat)
     if (stat == 0 .and. n > 0) then
-      if (index(val(1:min(n, len(val))), '256color') > 0) mode = MODE_256
+      if (index(val(1:min(n, len(val))), '-direct') > 0) then
+        mode = MODE_TRUE
+      else if (index(val(1:min(n, len(val))), '256color') > 0) then
+        mode = MODE_256
+      end if
     end if
   end function detect_color_mode
 

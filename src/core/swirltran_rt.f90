@@ -61,6 +61,11 @@ contains
     real(dp), intent(in) :: atwood, grav, nu, k_wave, ly
     real(dp) :: sig, s0_sq, visc_k2, denom
 
+    if (.not. (ieee_is_finite(atwood) .and. ieee_is_finite(grav) .and. &
+               ieee_is_finite(nu) .and. ieee_is_finite(k_wave) .and. &
+               ieee_is_finite(ly))) then
+      sig = 0.0_dp; return
+    end if
     if (atwood <= 0.0_dp .or. grav <= 0.0_dp .or. k_wave <= 0.0_dp .or. ly <= 0.0_dp) then
       sig = 0.0_dp; return
     end if
@@ -89,7 +94,8 @@ contains
       return
     end if
     if (nx < 16 .or. ny < 16 .or. atwood <= 0.0_dp .or. atwood > 1.0_dp .or. &
-        grav <= 0.0_dp .or. nu < 0.0_dp .or. dt <= 0.0_dp) then
+        grav <= 0.0_dp .or. grav > 1.0e6_dp .or. nu < 0.0_dp .or. nu > 1.0e6_dp .or. &
+        dt <= 0.0_dp .or. dt > 1.0e4_dp) then
       st = status_fail(STAT_INVALID_ARG, 'rt_init: invalid grid, Atwood, gravity, nu, or dt')
       return
     end if
@@ -99,8 +105,8 @@ contains
       if (.not. ieee_is_finite(kappa)) then
         st = status_fail(STAT_INVALID_ARG, 'rt_init: non-finite kappa'); return
       end if
-      if (kappa < 0.0_dp) then
-        st = status_fail(STAT_INVALID_ARG, 'rt_init: kappa must be >= 0')
+      if (kappa < 0.0_dp .or. kappa > 1.0e6_dp) then
+        st = status_fail(STAT_INVALID_ARG, 'rt_init: kappa must be in [0, 1e6]')
         return
       end if
       kap_use = real(kappa, sp)

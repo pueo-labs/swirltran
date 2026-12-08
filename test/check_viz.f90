@@ -73,17 +73,22 @@ contains
       end do
     end do
 
-    call swirl_save_png(PNG_FILE, field_dp, st, theme='thermal', scale=2, vmin=-1.0_dp, vmax=1.0_dp)
-    call expect(status_is_ok(st), 'swirl_save_png(dp) writes OKLab PNG cleanly')
+    call swirl_save_png(PNG_FILE, field_dp, st, theme='thermal', scale=2, &
+         vmin=-1.0_dp, vmax=1.0_dp, display='crt')
+    call expect(status_is_ok(st), 'swirl_save_png(dp, display=crt) writes OKLab PNG cleanly')
     if (status_is_ok(st)) then
       call verify_png_file(PNG_FILE, vw, vh, vframes, st)
       ! write_field_png adds 10-pixel CRT bezel padding per side: (24*2+20)x(16*2+20) = 68x52.
       call expect(status_is_ok(st) .and. vw == 68 .and. vh == 52 .and. vframes == 1, &
            'swirl_save_png output passes pure-Fortran PNG CRC-32 verifier')
     end if
+    call swirl_save_png(PNG_FILE, field_dp, st, theme='thermal', display='bogus')
+    call expect(.not. status_is_ok(st), 'swirl_save_png rejects unknown display optics profile')
+    call swirl_save_png(PNG_FILE, field_dp, st, theme='thermal', vmin=0.0_dp)
+    call expect(.not. status_is_ok(st), 'swirl_save_png rejects unpaired vmin without vmax')
 
     call swirl_movie_open(mov, APNG_FILE, 24, 16, st, theme='amber', scale=1, fps=10, &
-         vmin=-1.0_dp, vmax=1.0_dp)
+         vmin=-1.0_dp, vmax=1.0_dp, display='vector')
     call expect(status_is_ok(st), 'swirl_movie_open initializes APNG stream')
     if (status_is_ok(st)) then
       do f = 1, 4
@@ -124,10 +129,11 @@ contains
     call expect(ios == 0, 'opened scratch file for swirl_live plain test')
     if (ios /= 0) return
 
-    call swirl_live_open(view, 16, 8, st, theme='p39', force_plain=.true., out_unit=u)
-    call expect(status_is_ok(st), 'swirl_live_open succeeds in plain mode')
+    call swirl_live_open(view, 16, 8, st, theme='p39', force_plain=.true., &
+         out_unit=u, display='crt', afterglow_ms=200.0_sp)
+    call expect(status_is_ok(st), 'swirl_live_open succeeds in plain mode with optics/afterglow')
     if (status_is_ok(st)) then
-      call swirl_live_draw(view, field_dp, st, hud='step=1')
+      call swirl_live_draw(view, field_dp, st, hud='heat_dipole')
       call expect(status_is_ok(st), 'swirl_live_draw(dp) writes plain summary frame')
       call swirl_live_close(view)
     end if

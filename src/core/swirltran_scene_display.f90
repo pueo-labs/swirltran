@@ -278,41 +278,43 @@ contains
       return
     end if
 
-    write(u, '(a)') '! swirltran scene pack provenance sidecar (version 1)'
-    write(u, '(a)') '&archive_provenance'
-    write(u, '(a,i0)') '  provenance_version = ', PROV_FORMAT_VERSION
-    write(u, '(a,a)')  '  product_id         = ', nml_quote_str(prov%product_id)
-    write(u, '(a,a)')  '  archive_object     = ', nml_quote_str(prov%archive_object)
-    write(u, '(a,a)')  '  archive_sha256     = ', nml_quote_str(prov%archive_sha256)
-    write(u, '(a,a)')  '  source_url         = ', nml_quote_str(prov%source_url)
-    write(u, '(a,a)')  '  redistribution     = ', nml_quote_str(prov%redistribution)
-    write(u, '(a,a)')  '  source_geometry    = ', nml_quote_str(prov%source_geometry)
-    write(u, '(a,a)')  '  crop_reprojection  = ', nml_quote_str(prov%crop_reprojection)
-    write(u, '(a,a)')  '  missingness_policy = ', nml_quote_str(prov%missingness_policy)
-    write(u, '(a,a)')  '  terrain_source     = ', nml_quote_str(prov%terrain_source)
-    write(u, '(a,a)')  '  terrain_sha256     = ', nml_quote_str(prov%terrain_sha256)
-    write(u, '(a,a)')  '  has_explicit_scale = .', trim(merge('true. ', 'false.', prov%has_explicit_scale))
-    write(u, '(a,es16.8)') '  scale_min          = ', prov%scale_min
-    write(u, '(a,es16.8)') '  scale_max          = ', prov%scale_max
-    write(u, '(a,a)')  '  scale_units        = ', nml_quote_str(prov%scale_units)
-    write(u, '(a,es16.8)') '  no_echo_threshold  = ', prov%no_echo_threshold
-    write(u, '(a,a)')  '  has_bbox           = .', trim(merge('true. ', 'false.', prov%has_bbox))
-    write(u, '(a,es20.12)') '  lon_min            = ', prov%lon_min
-    write(u, '(a,es20.12)') '  lon_max            = ', prov%lon_max
-    write(u, '(a,es20.12)') '  lat_min            = ', prov%lat_min
-    write(u, '(a,es20.12)') '  lat_max            = ', prov%lat_max
-    write(u, '(a)') '/'
+    write(u, '(a)', iostat=ios) '! swirltran scene pack provenance sidecar (version 1)'
+    if (ios == 0) write(u, '(a)', iostat=ios) '&archive_provenance'
+    if (ios == 0) write(u, '(a,i0)', iostat=ios) '  provenance_version = ', PROV_FORMAT_VERSION
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  product_id         = ', nml_quote_str(prov%product_id)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  archive_object     = ', nml_quote_str(prov%archive_object)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  archive_sha256     = ', nml_quote_str(prov%archive_sha256)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  source_url         = ', nml_quote_str(prov%source_url)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  redistribution     = ', nml_quote_str(prov%redistribution)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  source_geometry    = ', nml_quote_str(prov%source_geometry)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  crop_reprojection  = ', nml_quote_str(prov%crop_reprojection)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  missingness_policy = ', nml_quote_str(prov%missingness_policy)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  terrain_source     = ', nml_quote_str(prov%terrain_source)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  terrain_sha256     = ', nml_quote_str(prov%terrain_sha256)
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  has_explicit_scale = .', &
+         trim(merge('true. ', 'false.', prov%has_explicit_scale))
+    if (ios == 0) write(u, '(a,es16.8)', iostat=ios) '  scale_min          = ', prov%scale_min
+    if (ios == 0) write(u, '(a,es16.8)', iostat=ios) '  scale_max          = ', prov%scale_max
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  scale_units        = ', nml_quote_str(prov%scale_units)
+    if (ios == 0) write(u, '(a,es16.8)', iostat=ios) '  no_echo_threshold  = ', prov%no_echo_threshold
+    if (ios == 0) write(u, '(a,a)', iostat=ios)  '  has_bbox           = .', &
+         trim(merge('true. ', 'false.', prov%has_bbox))
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  lon_min            = ', prov%lon_min
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  lon_max            = ', prov%lon_max
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  lat_min            = ', prov%lat_min
+    if (ios == 0) write(u, '(a,es20.12)', iostat=ios) '  lat_max            = ', prov%lat_max
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
 
     nt = max(0, min(PROV_MAX_FRAMES, prov%n_times))
-    write(u, '(a)') '&frame_times'
-    write(u, '(a,i0)') '  n_times = ', nt
+    if (ios == 0) write(u, '(a)', iostat=ios) '&frame_times'
+    if (ios == 0) write(u, '(a,i0)', iostat=ios) '  n_times = ', nt
     do k = 1, nt
-      write(u, '(a,i0,a,a)') '  valid_utc(', k, ') = ', nml_quote_str(prov%valid_utc(k))
+      if (ios == 0) write(u, '(a,i0,a,a)', iostat=ios) '  valid_utc(', k, ') = ', nml_quote_str(prov%valid_utc(k))
     end do
-    write(u, '(a)') '/'
-    close(u, iostat=ios)
-    if (ios /= 0) then
-      st = status_fail(STAT_IO_ERROR, 'scene_write_provenance: error closing provenance.nml')
+    if (ios == 0) write(u, '(a)', iostat=ios) '/'
+    close(u, iostat=k)
+    if (ios /= 0 .or. k /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'scene_write_provenance: error writing provenance.nml')
     end if
   end subroutine scene_write_provenance
 

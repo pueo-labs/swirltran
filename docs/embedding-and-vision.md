@@ -34,8 +34,8 @@ program monitor_my_solver
   type(status_t) :: st
   integer :: step
 
-  call swirl_live_open(view, NX, NY, st, theme='thermal', vmin=-1.0_real64, vmax=1.0_real64)
-  call swirl_movie_open(mov, 'evolution.png', NX, NY, st, theme='thermal', fps=12, &
+  call swirl_live_open(view, NX, NY, st, theme='thermal', display='crt', vmin=-1.0_real64, vmax=1.0_real64)
+  call swirl_movie_open(mov, 'evolution.png', NX, NY, st, theme='thermal', display='crt', fps=12, &
        vmin=-1.0_real64, vmax=1.0_real64)
   if (.not. status_is_ok(st)) error stop 1
 

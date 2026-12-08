@@ -62,6 +62,10 @@ contains
     real(dp), intent(in) :: hs_m, tp_s
     real(dp) :: p_kwm, te_s, coeff
 
+    if (.not. ieee_is_finite(hs_m) .or. .not. ieee_is_finite(tp_s)) then
+      p_kwm = 0.0_dp
+      return
+    end if
     if (hs_m <= 0.0_dp .or. tp_s <= 0.0_dp) then
       p_kwm = 0.0_dp
       return
@@ -75,7 +79,9 @@ contains
   pure function deep_wavelength_m(tp_s) result(l0_m)
     real(dp), intent(in) :: tp_s
     real(dp) :: l0_m
-    if (tp_s <= 0.0_dp) then
+    if (.not. ieee_is_finite(tp_s)) then
+      l0_m = 0.0_dp
+    else if (tp_s <= 0.0_dp) then
       l0_m = 0.0_dp
     else
       l0_m = G_ACCEL * tp_s * tp_s / (2.0_dp * PI_DP)
@@ -86,7 +92,9 @@ contains
   pure function beaufort_scale(wspd_ms) result(bf)
     real(dp), intent(in) :: wspd_ms
     integer :: bf
-    if (wspd_ms < 0.3_dp) then
+    if (.not. ieee_is_finite(wspd_ms)) then
+      bf = 0
+    else if (wspd_ms < 0.3_dp) then
       bf = 0
     else if (wspd_ms < 1.6_dp) then
       bf = 1

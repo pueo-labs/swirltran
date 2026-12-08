@@ -27,7 +27,7 @@ program embed_heat_demo
   u = 0.0_real64; unew = 0.0_real64
 
   ! 1. Open live terminal monitor (auto-falls back to zero-ESC plain mode in batch logs)
-  call swirl_live_open(view, NX, NY, st, theme='thermal', force_plain=.true., &
+  call swirl_live_open(view, NX, NY, st, theme='thermal', display='crt', &
        vmin=-1.0_real64, vmax=1.0_real64)
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message); error stop 1
@@ -77,7 +77,7 @@ program embed_heat_demo
     write(error_unit, '(a)') trim(st%message); error stop 1
   end if
   call swirl_save_png('embed_heat_final.png', u, st, theme='thermal', scale=3, &
-       vmin=-1.0_real64, vmax=1.0_real64)
+       vmin=-1.0_real64, vmax=1.0_real64, display='crt')
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message); error stop 1
   end if
