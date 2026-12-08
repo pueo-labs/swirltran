@@ -910,7 +910,8 @@ contains
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
     write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | shallow-water'
-    write(output_unit, '(a)') '  Museum (--art):    9-act CRT gallery (keys 1-9 act, n next, m view, t theme, v pulse, s snap, q quit)'
+    write(output_unit, '(a)') &
+         '  Museum (--art):    9-act CRT gallery (1-9 act, n next, m view, t theme, v pulse, s snap, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
     write(output_unit, '(a)') '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,shallow_water}.nml'
