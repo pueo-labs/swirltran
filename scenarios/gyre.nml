@@ -1,0 +1,10 @@
+&swirltran_scenario
+  format_version = 1
+  mode = 'gyre'
+  theme = 'thermal'
+  nx = 160
+  ny = 96
+  fps = 24
+  frames = 180
+  beta = 18.0
+/

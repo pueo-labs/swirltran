@@ -5,14 +5,15 @@ program check_modes
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_ICE, THEME_P31, THEME_P39, THEME_THERMAL
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_FUJIWHARA, &
-       ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_OFF, ART_CAPTION_PLACARD, &
-       ART_CAPTION_CONTROLS, art_act_t, scale_resolve_dims, art_get_act, &
-       art_fade_envelope, art_act_seed, art_format_placard
+       ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_OFF, &
+       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
+       scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
+       art_format_placard
   implicit none
 
   integer :: failures, nx, ny, k
   type(status_t) :: st
-  type(art_act_t) :: act, act2, act5, act8, act9, prev_act
+  type(art_act_t) :: act, act2, act5, act8, act9, act10, prev_act
   real(sp) :: g1, g2, g_mid, g_breath
   integer(i64) :: s1, s2
   character(len=180) :: p_off, p_plac, p_ctrl
@@ -46,9 +47,9 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 9-act playlist metadata, unique solvers (incl. KH, Fujiwhara, SWE, P39 LBM),
+  ! 5. Museum 10-act playlist metadata, unique solvers (incl. KH, Fujiwhara, Gyre, SWE, P39 LBM),
   !    no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 9, 'exhibition playlist has 9 curated physics acts')
+  call expect(ART_NUM_ACTS == 10, 'exhibition playlist has 10 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -58,18 +59,21 @@ program check_modes
     call expect(act%theme_id /= prev_act%theme_id, 'consecutive art acts alternate phosphor themes')
     prev_act = act
   end do
-  act2 = art_get_act(2)
-  act5 = art_get_act(5)
-  act8 = art_get_act(8)
-  act9 = art_get_act(9)
+  act2  = art_get_act(2)
+  act5  = art_get_act(5)
+  act8  = art_get_act(8)
+  act9  = art_get_act(9)
+  act10 = art_get_act(10)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act5%solver_kind == ART_ACT_FUJIWHARA .and. act5%theme_id == THEME_P31, &
        'act V showcases Fujiwhara twin-cyclone merger in P31 phosphor green')
-  call expect(act8%solver_kind == ART_ACT_SWE .and. act8%theme_id == THEME_ICE, &
-       'act VIII showcases rotating shallow-water waves in Ice theme')
-  call expect(act9%solver_kind == ART_ACT_LBM .and. act9%theme_id == THEME_P39, &
-       'act IX showcases LBM D2Q9+D2Q5 in P39 long-persistence radar green')
+  call expect(act8%solver_kind == ART_ACT_GYRE .and. act8%theme_id == THEME_THERMAL, &
+       'act VIII showcases Gulf Stream double-gyre in OKLab thermal')
+  call expect(act9%solver_kind == ART_ACT_SWE .and. act9%theme_id == THEME_ICE, &
+       'act IX showcases rotating shallow-water waves in Ice theme')
+  call expect(act10%solver_kind == ART_ACT_LBM .and. act10%theme_id == THEME_P39, &
+       'act X showcases LBM D2Q9+D2Q5 in P39 long-persistence radar green')
 
   ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
   s1 = art_act_seed(1)
@@ -88,15 +92,15 @@ program check_modes
   call expect(g_breath == 0.0_sp, 'tail dark phosphor breath holds pure black before theme switch')
 
   ! 8. Restrained 3-way museum placard formatter (off / placard / controls).
-  p_off  = art_format_placard(act9, 'p39', ART_CAPTION_OFF)
-  p_plac = art_format_placard(act9, 'p39', ART_CAPTION_PLACARD)
-  p_ctrl = art_format_placard(act9, 'p39', ART_CAPTION_CONTROLS)
+  p_off  = art_format_placard(act10, 'p39', ART_CAPTION_OFF)
+  p_plac = art_format_placard(act10, 'p39', ART_CAPTION_PLACARD)
+  p_ctrl = art_format_placard(act10, 'p39', ART_CAPTION_CONTROLS)
   call expect(len_trim(p_off) == 0, 'ART_CAPTION_OFF emits pure full-bleed (empty strip)')
   call expect(index(p_plac, 'Lattice Boltzmann') > 0 .and. index(p_plac, 'Omega_i') > 0 .and. &
        index(p_plac, 'q:quit') == 0, 'ART_CAPTION_PLACARD shows equation without keybinding clutter')
-  call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'v:vortex') > 0 .and. &
+  call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'o:drifters') > 0 .and. &
        index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h:placard') > 0, &
-       'ART_CAPTION_CONTROLS shows live key legend including vortex pulse & PNG snapshot')
+       'ART_CAPTION_CONTROLS shows live key legend including drifters & PNG snapshot')
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_modes: all passed'
