@@ -1,6 +1,6 @@
 # Research notes
 
-Collected 5 December 2026 and revised 7 December 2026 from the sources linked inline. Status: early idea; these notes pick a direction and list what still has to be measured. Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
+Collected 5 December 2026 and revised 7 December 2026 from the sources linked inline. Status: initial architectural research record (Waves 0 through 22 are now implemented and measured in [benchmarks.md](benchmarks.md), [renderer-results.md](renderer-results.md), [keyboard-results.md](keyboard-results.md), [coarray-results.md](coarray-results.md), [gpu-results.md](gpu-results.md), and [display-optics.md](display-optics.md)). Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
 
 ## 1. Prior art
 

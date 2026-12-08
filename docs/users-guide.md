@@ -23,7 +23,8 @@ dependencies, zero network access, and zero telemetry.
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
 | `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf (or real `--terrain FILE.asc`), Green's Law (`eta ~ H^(-1/4)`) |
 | `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
-| `--art` | Endless 12-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 12 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, per-tube CRT afterglow, SGR 1006 mouse stirring, `1`-`9`/`0`/`-`/`=` act keys, `m` views, `o` drifters, `v` pulse, `s` unfaded PNG snap, `h` placard, and `?` live help |
+| `--art` | Endless 12-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 12 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), SGR 1006 mouse stirring, `1`-`9`/`0`/`-`/`=` act keys, `m` views, `o` drifters, `v` pulse, `s` unfaded PNG snap, `h` placard, and `?` live help |
+| `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--hurdat2` / `--buoy` / `--solar` | Pure-Fortran NOAA HURDAT2, NDBC buoy & SWPC space weather lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG), NDBC ocean buoy telemetry (wave power kW/m, steepness, Beaufort), and SWPC `DGD.txt` geomagnetic indices (G1-G5 storm scale, Starkov auroral oval latitude) |
 | `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
@@ -39,7 +40,7 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
 | Suite | Physical / Numerical Oracle | Measured CI Result |
 |---|---|---|
-| `check_palette` | OKLab perceptual uniformity + xterm-256 + NaN guard | `max_jnd = 0.0049 <= 0.02`, 7 themes exact |
+| `check_palette` | OKLab perceptual uniformity + true `[0,0,0]` black + xterm-256 + 4 display optics profiles (`oled`/`crt`/`vector`/`lcd`) | `max_jnd = 0.0049 <= 0.02`, 7 themes exact, CRT halation/scanlines & Vector/LCD verified |
 | `check_rng` | xoshiro128** 16 reference vectors + 64-bit seed fold + chi2 | `chi2 = 249.91`, 16/16 reference vectors |
 | `check_renderer` | Virtual canvas diff + zero-ESC plain mode + steady byte budget | 160x96 steady mean `49,772 B/frame` (`K=4, s=3`) |
 | `check_operators` | Exact MAC `D`/`G` adjointness + DCT/FFT/MG/SOR projection | 160x96 `div_sf = 8.24e-7 <= 1e-5` |
@@ -93,8 +94,9 @@ mkdir -p data/puget_sound_pscz
 fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
 COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8
 
-# Run real-topography tsunami shoaling, Jupiter Great Red Spot, Gulf Stream, or NOAA SWPC space weather
-COLORTERM=truecolor fpm run --profile release -- --preset jupiter --particles --hud
+# Run real-topography tsunami shoaling, Jupiter Great Red Spot (with CRT/Vector optics), Gulf Stream, or NOAA SWPC space weather
+COLORTERM=truecolor fpm run --profile release -- --preset jupiter --display crt --particles --hud
+COLORTERM=truecolor fpm run --profile release -- --preset kh --theme p31 --display vector --hud
 COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --theme p39
 COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal --particles --interactive --hud
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/mars_valles_marineris.asc --theme amber

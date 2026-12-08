@@ -15,7 +15,7 @@ src/
     swirltran_status.f90         ! Status codes and fixed-length error messages
     swirltran_reduce.f90         ! Fixed-tree pairwise real64 sum, norms, bit checksum
     swirltran_rng.f90            ! xoshiro128** in int64 + stateless counter hash (K1)
-    swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes (K2)
+    swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes, OLED/CRT/Vector/LCD optics (K2)
     swirltran_png.f90            ! Zero-dependency PNG/APNG encoder & CRC-32 verifier
     swirltran_sha256.f90         ! Pure-Fortran FIPS 180-4 SHA-256 (--sha256)
     swirltran_grid.f90           ! MAC grid state, masks, boundary conditions, D and G (K4)
