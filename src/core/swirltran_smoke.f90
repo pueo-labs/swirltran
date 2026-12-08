@@ -22,8 +22,15 @@ module swirltran_smoke
   private
 
   public :: smoke_sim_t
+  public :: SMOKE_VIEW_DYE, SMOKE_VIEW_VORT, SMOKE_VIEW_SPEED, SMOKE_VIEW_PRES
   public :: smoke_init, smoke_destroy, smoke_init_plume, smoke_step
+  public :: smoke_stir, smoke_display_field, smoke_view_name
   public :: smoke_checksum, smoke_dye_mass_dp, smoke_project
+
+  integer, parameter :: SMOKE_VIEW_DYE   = 1
+  integer, parameter :: SMOKE_VIEW_VORT  = 2
+  integer, parameter :: SMOKE_VIEW_SPEED = 3
+  integer, parameter :: SMOKE_VIEW_PRES  = 4
 
   type :: smoke_sim_t
     type(mac_grid_t) :: grid
@@ -231,6 +238,114 @@ contains
            0.55_sp * sim%dt * 0.5_sp * (sim%grid%dye(i, j) + sim%grid%dye(i, j + 1))
     end do
   end subroutine inject_plume_source
+
+  !> Tactile mouse/pointer stir at normalized screen coordinates (gx, gy) in [0,1].
+  !> Left-drag injects luminous dye + momentum; right-drag paints solid obstacles.
+  pure subroutine smoke_stir(sim, gx, gy, vx_in, vy_in, paint_solid)
+    type(smoke_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: gx, gy, vx_in, vy_in
+    logical, intent(in), optional :: paint_solid
+    integer :: nx, ny, cx, cy, rad, i, j
+    real(sp) :: dx, dy, r2, w, vx, vy
+    logical :: do_solid
+
+    do_solid = .false.
+    if (present(paint_solid)) do_solid = paint_solid
+    nx = sim%grid%nx; ny = sim%grid%ny
+    cx = max(2, min(nx - 1, nint(max(0.0_sp, min(1.0_sp, gx)) * real(nx - 1, sp)) + 1))
+    cy = max(2, min(ny - 1, nint(max(0.0_sp, min(1.0_sp, gy)) * real(ny - 1, sp)) + 1))
+    rad = max(2, min(8, nint(0.045_sp * real(min(nx, ny), sp))))
+    vx = max(-3.0_sp, min(3.0_sp, vx_in))
+    vy = max(-3.0_sp, min(3.0_sp, vy_in))
+
+    do j = max(2, cy - rad), min(ny - 1, cy + rad)
+      do i = max(2, cx - rad), min(nx - 1, cx + rad)
+        dx = real(i - cx, sp) / real(rad, sp)
+        dy = real(j - cy, sp) / real(rad, sp)
+        r2 = dx * dx + dy * dy
+        if (r2 <= 1.0_sp) then
+          if (do_solid) then
+            sim%grid%mask(i, j) = 0
+            sim%grid%dye(i, j) = 0.0_sp
+            sim%grid%u(i - 1, j) = 0.0_sp; sim%grid%u(i, j) = 0.0_sp
+            sim%grid%v(i, j - 1) = 0.0_sp; sim%grid%v(i, j) = 0.0_sp
+          else if (sim%grid%mask(i, j) == 1) then
+            w = exp(-2.2_sp * r2)
+            sim%grid%dye(i, j) = min(1.0_sp, sim%grid%dye(i, j) + 0.85_sp * w)
+            sim%grid%u(i, j) = sim%grid%u(i, j) + vx * w
+            sim%grid%v(i, j) = sim%grid%v(i, j) + vy * w
+          end if
+        end if
+      end do
+    end do
+  end subroutine smoke_stir
+
+  !> Human-readable observable name for HUD display.
+  pure function smoke_view_name(view_mode) result(name)
+    integer, intent(in) :: view_mode
+    character(len=10) :: name
+    select case (view_mode)
+    case (SMOKE_VIEW_VORT);  name = 'vorticity'
+    case (SMOKE_VIEW_SPEED); name = 'speed'
+    case (SMOKE_VIEW_PRES);  name = 'pressure'
+    case default;            name = 'dye'
+    end select
+  end function smoke_view_name
+
+  !> Map live smoke solver observable (dye, vorticity, speed, or pressure) to [0,1].
+  pure subroutine smoke_display_field(sim, out_field, view_mode)
+    type(smoke_sim_t), intent(in) :: sim
+    real(sp), intent(out) :: out_field(sim%grid%nx, sim%grid%ny)
+    integer, intent(in), optional :: view_mode
+    integer :: vm, i, j, nx, ny, im, ip, jm, jp
+    real(sp) :: inv2h, omg, uc, vc, spd, p_scale
+
+    vm = SMOKE_VIEW_DYE
+    if (present(view_mode)) vm = view_mode
+    nx = sim%grid%nx; ny = sim%grid%ny
+    inv2h = 0.5_sp / sim%grid%h
+
+    select case (vm)
+    case (SMOKE_VIEW_VORT)
+      do j = 1, ny
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        do i = 1, nx
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          omg = ((sim%grid%v(ip, j) + sim%grid%v(ip, j - 1)) - &
+                 (sim%grid%v(im, j) + sim%grid%v(im, j - 1))) * 0.5_sp * inv2h - &
+                ((sim%grid%u(i, jp) + sim%grid%u(i - 1, jp)) - &
+                 (sim%grid%u(i, jm) + sim%grid%u(i - 1, jm))) * 0.5_sp * inv2h
+          out_field(i, j) = 1.0_sp - exp(-0.085_sp * abs(omg))
+        end do
+      end do
+    case (SMOKE_VIEW_SPEED)
+      do j = 1, ny
+        do i = 1, nx
+          uc = 0.5_sp * (sim%grid%u(i - 1, j) + sim%grid%u(i, j))
+          vc = 0.5_sp * (sim%grid%v(i, j - 1) + sim%grid%v(i, j))
+          spd = sqrt(uc * uc + vc * vc)
+          out_field(i, j) = 1.0_sp - exp(-0.95_sp * spd)
+        end do
+      end do
+    case (SMOKE_VIEW_PRES)
+      p_scale = max(1.0e-3_sp, 0.5_sp * maxval(abs(sim%grid%p)))
+      do j = 1, ny
+        do i = 1, nx
+          out_field(i, j) = 0.5_sp + 0.5_sp * tanh(sim%grid%p(i, j) / p_scale)
+        end do
+      end do
+    case default
+      do j = 1, ny
+        do i = 1, nx
+          if (sim%grid%mask(i, j) == 0) then
+            out_field(i, j) = 0.22_sp
+          else
+            out_field(i, j) = 1.0_sp - exp(-2.4_sp * max(0.0_sp, sim%grid%dye(i, j)))
+          end if
+        end do
+      end do
+    end select
+  end subroutine smoke_display_field
 
   !> Total discrete dye mass h^2 * sum(dye) accumulated in dp.
   pure function smoke_dye_mass_dp(sim) result(mass)

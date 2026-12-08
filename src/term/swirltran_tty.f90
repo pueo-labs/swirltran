@@ -18,15 +18,31 @@ module swirltran_tty
   implicit none
   private
 
-  public :: tty_state_t
+  public :: EV_NONE, EV_KEY, EV_MOUSE
+  public :: tty_state_t, tty_event_t
   public :: tty_query_env_size, tty_enter_display, tty_enter_raw
-  public :: tty_poll_byte, tty_restore
-  public :: is_safe_path_dir, is_valid_stty_g
+  public :: tty_enable_mouse, tty_disable_mouse
+  public :: tty_poll_byte, tty_poll_event, tty_restore
+  public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq
+
+  integer, parameter :: EV_NONE  = 0
+  integer, parameter :: EV_KEY   = 1
+  integer, parameter :: EV_MOUSE = 2
+
+  type :: tty_event_t
+    integer :: kind = EV_NONE
+    integer :: key_code = 0
+    integer :: mouse_btn = 0
+    integer :: mouse_col = 0
+    integer :: mouse_row = 0
+    logical :: mouse_press = .false.
+  end type tty_event_t
 
   type :: tty_state_t
     logical :: alt_screen = .false.
     logical :: cursor_hidden = .false.
     logical :: raw_active = .false.
+    logical :: mouse_enabled = .false.
     logical :: has_saved_stty = .false.
     integer :: tty_unit = -1
     integer :: color_mode = MODE_PLAIN
@@ -229,6 +245,118 @@ contains
     end if
   end subroutine tty_enter_raw
 
+  !> Enable SGR 1006 button-drag mouse tracking (zero C, pure ANSI CSI).
+  subroutine tty_enable_mouse(tty, unit_no)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: unit_no
+    integer :: ios
+    character(len=1), parameter :: ESC = achar(27)
+
+    if (tty%color_mode == MODE_PLAIN .or. (.not. tty%raw_active)) return
+    write(unit_no, '(a)', advance='no', iostat=ios) ESC // '[?1002h' // ESC // '[?1006h'
+    if (ios == 0) tty%mouse_enabled = .true.
+    flush(unit_no, iostat=ios)
+  end subroutine tty_enable_mouse
+
+  !> Disable SGR 1006 mouse tracking cleanly.
+  subroutine tty_disable_mouse(tty, unit_no)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: unit_no
+    integer :: ios
+    character(len=1), parameter :: ESC = achar(27)
+
+    if (.not. tty%mouse_enabled) return
+    write(unit_no, '(a)', advance='no', iostat=ios) ESC // '[?1006l' // ESC // '[?1002l'
+    tty%mouse_enabled = .false.
+    flush(unit_no, iostat=ios)
+  end subroutine tty_disable_mouse
+
+  !> Parse SGR 1006 mouse sequence "ESC[<btn;col;rowM" (press/drag) or "...m" (release).
+  pure subroutine parse_sgr_mouse_seq(seq, nlen, ev)
+    character(len=*), intent(in) :: seq
+    integer, intent(in) :: nlen
+    type(tty_event_t), intent(out) :: ev
+    integer :: i, field_idx, acc, d, vals(3)
+    character(len=1) :: ch, fin
+
+    ev = tty_event_t()
+    if (nlen < 9 .or. nlen > 32 .or. nlen > len(seq)) return
+    if (iachar(seq(1:1)) /= 27 .or. seq(2:2) /= '[' .or. seq(3:3) /= '<') return
+    fin = seq(nlen:nlen)
+    if (fin /= 'M' .and. fin /= 'm') return
+
+    vals = -1
+    field_idx = 1
+    acc = 0
+    do i = 4, nlen - 1
+      ch = seq(i:i)
+      if (ch == ';') then
+        if (field_idx >= 3) return
+        vals(field_idx) = acc
+        field_idx = field_idx + 1
+        acc = 0
+      else
+        d = iachar(ch) - iachar('0')
+        if (d < 0 .or. d > 9) return
+        if (acc > 10000) return
+        acc = acc * 10 + d
+      end if
+    end do
+    if (field_idx /= 3) return
+    vals(3) = acc
+    if (vals(1) < 0 .or. vals(1) > 255) return
+    if (vals(2) < 1 .or. vals(2) > 4096) return
+    if (vals(3) < 1 .or. vals(3) > 4096) return
+
+    ev%kind = EV_MOUSE
+    ev%mouse_btn = vals(1)
+    ev%mouse_col = vals(2)
+    ev%mouse_row = vals(3)
+    ev%mouse_press = (fin == 'M')
+  end subroutine parse_sgr_mouse_seq
+
+  !> Poll one keyboard or SGR 1006 mouse event from /dev/tty in non-blocking raw mode.
+  subroutine tty_poll_event(tty, ev)
+    type(tty_state_t), intent(in) :: tty
+    type(tty_event_t), intent(out) :: ev
+    integer :: b, nbuf, k
+    logical :: got
+    character(len=32) :: buf
+
+    ev = tty_event_t()
+    call tty_poll_byte(tty, b, got)
+    if (.not. got) return
+
+    if (b /= 27) then
+      ev%kind = EV_KEY
+      ev%key_code = b
+      return
+    end if
+
+    ! Start of an escape sequence; drain remaining non-blocking bytes (up to 31).
+    buf = ''
+    buf(1:1) = achar(27)
+    nbuf = 1
+    do k = 2, 32
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+      nbuf = k
+      buf(k:k) = achar(b)
+      if (k >= 3 .and. ((b >= iachar('A') .and. b <= iachar('Z')) .or. &
+                        (b >= iachar('a') .and. b <= iachar('z')) .or. &
+                        b == iachar('~'))) exit
+    end do
+
+    if (nbuf == 1) then
+      ev%kind = EV_KEY
+      ev%key_code = 27
+      return
+    end if
+    if (nbuf >= 9 .and. buf(2:2) == '[' .and. buf(3:3) == '<') then
+      call parse_sgr_mouse_seq(buf, nbuf, ev)
+    end if
+  end subroutine tty_poll_event
+
   !> Poll one byte from /dev/tty in non-blocking raw mode.
   subroutine tty_poll_byte(tty, byte_val, got_byte)
     type(tty_state_t), intent(in) :: tty
@@ -255,6 +383,7 @@ contains
     integer, intent(in) :: unit_no
     integer :: ios
 
+    call tty_disable_mouse(tty, unit_no)
     if (tty%tty_unit >= 0) then
       close(tty%tty_unit, iostat=ios)
       tty%tty_unit = -1

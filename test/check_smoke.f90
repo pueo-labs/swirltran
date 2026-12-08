@@ -16,7 +16,9 @@ program check_smoke
   use swirltran_advect, only: ADV_BILINEAR, ADV_MACCORMACK, advect_scalar
   use swirltran_forcing, only: apply_vorticity_confinement
   use swirltran_smoke, only: smoke_sim_t, smoke_init, smoke_destroy, &
-       smoke_init_plume, smoke_step, smoke_checksum
+       smoke_init_plume, smoke_step, smoke_checksum, smoke_stir, &
+       smoke_display_field, SMOKE_VIEW_DYE, SMOKE_VIEW_VORT, &
+       SMOKE_VIEW_SPEED, SMOKE_VIEW_PRES
   use swirltran_summary, only: run_summary_t, write_run_summary
   implicit none
 
@@ -251,9 +253,10 @@ contains
     type(smoke_sim_t) :: s1, s2
     type(status_t) :: st
     type(run_summary_t) :: sum_rec
-    integer :: step
+    integer :: step, vm
     integer(i64) :: ck1, ck2, c0, c1, crate
     real(dp) :: max_div
+    real(sp) :: disp(NX, NY)
 
     call smoke_init(s1, NX, NY, 1.0_sp / real(NY, sp), 0.025_sp, BC_WALL, &
          ADV_MACCORMACK, PRES_EXACT_DCT, st, seed=42_i64)
@@ -289,6 +292,16 @@ contains
     sum_rec%wall_ms = 1000.0_dp * real(c1 - c0, dp) / real(crate, dp)
     sum_rec%passed = (failures == 0)
     call write_run_summary(output_unit, sum_rec)
+
+    ! Verify Wave 15 tactile stir (dye + momentum + solid mask) and all 4 observable views.
+    call smoke_stir(s1, 0.30_sp, 0.40_sp, 1.2_sp, -0.8_sp, paint_solid=.false.)
+    call smoke_stir(s1, 0.70_sp, 0.50_sp, 0.0_sp, 0.0_sp, paint_solid=.true.)
+    call expect(any(s1%grid%mask == 0), 'smoke_stir paint_solid carves obstacle mask')
+    do vm = SMOKE_VIEW_DYE, SMOKE_VIEW_PRES
+      call smoke_display_field(s1, disp, vm)
+      call expect(minval(disp) >= 0.0_sp .and. maxval(disp) <= 1.0_sp, &
+           'smoke_display_field stays bounded in [0, 1]')
+    end do
 
     call smoke_destroy(s1)
     call smoke_destroy(s2)

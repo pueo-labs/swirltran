@@ -229,7 +229,7 @@ contains
       line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
     case (ART_CAPTION_CONTROLS)
       line = ' ' // trim(act%label) // ' [' // trim(theme_name) // &
-           ']  n:next t:theme v:vortex s:snap p:pause h:placard q:quit'
+           ']  1-9:act n:next m:view t:theme v:vortex s:snap p:pause h:placard q:quit'
     case default
       line = ''
     end select

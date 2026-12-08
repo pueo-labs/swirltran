@@ -21,7 +21,7 @@ module swirltran_swe
   public :: swe_sim_t, swe_diag_t
   public :: swe_init, swe_destroy, swe_step
   public :: swe_init_poincare_wave, swe_init_geostrophic_bump, swe_init_preset
-  public :: swe_inject_drop, swe_diagnostics, swe_display_field, swe_checksum
+  public :: swe_inject_drop, swe_stir, swe_diagnostics, swe_display_field, swe_checksum
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
 
@@ -337,6 +337,32 @@ contains
       end do
     end do
   end subroutine swe_inject_drop
+
+  !> Drop a localized splash dome at normalized top-down screen coordinates (gx, gy).
+  pure subroutine swe_stir(sim, gx, gy, sgn)
+    type(swe_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: gx, gy, sgn
+    integer :: i, j
+    real(dp) :: xc, yc, dx, dy, r0, r2
+
+    r0 = 0.065_dp * sim%ly
+    xc = max(0.0_dp, min(1.0_dp, real(gx, dp))) * sim%lx
+    yc = (1.0_dp - max(0.0_dp, min(1.0_dp, real(gy, dp)))) * sim%ly
+    do j = 1, sim%ny
+      dy = (real(j, dp) - 0.5_dp) * sim%dx - yc
+      if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+      if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
+      do i = 1, sim%nx
+        dx = (real(i, dp) - 0.5_dp) * sim%dx - xc
+        if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
+        if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
+        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        if (r2 < 9.0_dp) then
+          sim%h(i, j) = max(0.2_dp * sim%h0, sim%h(i, j) + real(sgn, dp) * 0.18_dp * exp(-r2))
+        end if
+      end do
+    end do
+  end subroutine swe_stir
 
   !> Compute exact discrete mass, kinetic + potential energy, and geostrophic residual.
   pure function swe_diagnostics(sim) result(d)

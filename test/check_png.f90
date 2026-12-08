@@ -5,10 +5,12 @@ program check_png
   use swirltran_palette, only: THEME_AMBER
   use swirltran_rng, only: swirl_demo_field
   use swirltran_png, only: crc32_bytes, adler32_bytes, write_rgb_png, &
-       write_field_png, write_palette_sheet_png, MAX_PNG_DIM
+       write_field_png, write_palette_sheet_png, MAX_PNG_DIM, &
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   implicit none
 
-  integer :: failures, i, u, ios, fsize
+  integer :: failures, i, u, ios, fsize, vw, vh, vframes
+  type(apng_writer_t) :: aw
   character(len=1) :: v_crc(9), v_adler(9), iend_tag(4)
   character(len=9), parameter :: S_CRC   = '123456789'
   character(len=9), parameter :: S_ADLER = 'Wikipedia'
@@ -78,6 +80,25 @@ program check_png
 
   call write_palette_sheet_png(TMP_PNG, st)
   call expect(status_is_ok(st), 'write_palette_sheet_png succeeded')
+  call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+  call expect(status_is_ok(st) .and. vw == 540 .and. vh == 270 .and. vframes == 1, &
+       'verify_png_file validates palette sheet dimensions and every CRC-32')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  ! 5. Pure-Fortran Animated PNG (APNG) 4-frame stream round-trip & CRC verification.
+  call apng_begin(aw, TMP_PNG, 16, 12, 2, 15, st)
+  call expect(status_is_ok(st), 'apng_begin 16x12 succeeded')
+  do i = 1, 4
+    call swirl_demo_field(field, 16, 12, i * 5, 42_i64)
+    call apng_add_field_frame(aw, field, THEME_AMBER, st)
+    call expect(status_is_ok(st), 'apng_add_field_frame succeeded')
+  end do
+  call apng_finish(aw, st)
+  call expect(status_is_ok(st), 'apng_finish patched acTL and closed cleanly')
+  call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+  call expect(status_is_ok(st) .and. vw == 48 .and. vh == 40 .and. vframes == 4, &
+       'verify_png_file validates 4-frame APNG acTL/fcTL/fdAT sequence and CRCs')
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 
