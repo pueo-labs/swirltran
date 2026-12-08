@@ -77,6 +77,7 @@ jobs:
           fpm run --profile release -- --preset kh --headless --size 96x48 --frames 40
           fpm run --profile release -- --preset fujiwhara --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset gyre --particles --headless --size 96x64 --frames 40
+          fpm run --profile release -- --preset jupiter --particles --headless --size 96x64 --frames 30
           fpm run --profile release -- --preset shallow-water --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
@@ -88,6 +89,7 @@ jobs:
           fpm run --profile release -- --scenario scenarios/kh.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/fujiwhara.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/gyre.nml --headless --size 64x32 --frames 15
+          fpm run --profile release -- --scenario scenarios/jupiter.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/rt.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/shallow_water.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/tsunami.nml --headless --size 64x32 --frames 15
@@ -102,6 +104,7 @@ jobs:
           fpm run --profile release -- --verify-png /tmp/patricia_anim.png
           rm -f /tmp/patricia.png /tmp/patricia_anim.png
           fpm run --profile release -- --buoy scenarios/ndbc_46041_sample.txt
+          fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
           fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
           fpm run --profile release -- --verify-png /tmp/smoke_anim.png
           rm -f /tmp/smoke_anim.png
@@ -123,10 +126,12 @@ jobs:
                      docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
                      docs/media/swirltran-kh.png docs/media/swirltran-rt.png \
                      docs/media/swirltran-fujiwhara.png \
-                     docs/media/swirltran-gyre.png docs/media/swirltran-swe.png \
+                     docs/media/swirltran-gyre.png docs/media/swirltran-jupiter.png \
+                     docs/media/swirltran-swe.png \
                      docs/media/swirltran-palettes.png docs/media/swirltran-smoke-anim.png \
                      docs/media/swirltran-kh-anim.png \
                      docs/media/swirltran-rt-anim.png docs/media/swirltran-gyre-anim.png \
+                     docs/media/swirltran-jupiter-anim.png \
                      docs/media/swirltran-patricia-anim.png; do
             fpm run --profile release -- --verify-png "$png"
           done

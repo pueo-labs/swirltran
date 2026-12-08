@@ -53,6 +53,10 @@ program swirltran_main
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
        gyre_display_field, gyre_view_name, gyre_checksum
+  use swirltran_jupiter, only: jupiter_sim_t, jupiter_diag_t, jupiter_init, &
+       jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
+       jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
+       jupiter_display_field, jupiter_checksum
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -60,10 +64,10 @@ program swirltran_main
        input_log_read, input_log_write, input_log_poll_frame
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
-       ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, &
-       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
-       scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
-       art_format_placard
+       ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
+       ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
+       art_act_seed, art_format_placard
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -80,6 +84,7 @@ program swirltran_main
        hurdat_synthesize_frame, hurdat_overlay_track, hurdat_export_scene_pack, &
        hurdat_write_catalog, hurdat_write_report
   use swirltran_buoy, only: buoy_stats_t, buoy_analyze_file, buoy_write_report
+  use swirltran_space, only: space_stats_t, space_analyze_file, space_write_report
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
        detect_color_mode, bg_seq, reset_seq, density_char, &
@@ -99,7 +104,7 @@ program swirltran_main
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
-  character(len=256) :: terrain_path, hurdat_path, buoy_path
+  character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
@@ -140,6 +145,7 @@ program swirltran_main
   terrain_path = ''
   hurdat_path = ''
   buoy_path = ''
+  solar_path = ''
   storm_arg = ''
   show_help = .false.
   show_version = .false.
@@ -209,7 +215,8 @@ program swirltran_main
     beta_set = .true.
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'shallow-water', 'swe', 'tsunami')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
+          'shallow-water', 'swe', 'tsunami')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -289,6 +296,11 @@ program swirltran_main
 
   if (len_trim(buoy_path) > 0) then
     call run_buoy_cli(trim(buoy_path))
+    stop
+  end if
+
+  if (len_trim(solar_path) > 0) then
+    call run_solar_cli(trim(solar_path))
     stop
   end if
 
@@ -397,6 +409,12 @@ program swirltran_main
       stop
     else if (trim(preset_name) == 'gyre') then
       call run_gyre_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           beta_val, beta_set, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           trim(apng_path), particles_on)
+      stop
+    else if (trim(preset_name) == 'jupiter') then
+      call run_jupiter_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            beta_val, beta_set, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(apng_path), particles_on)
@@ -745,6 +763,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, buoy_path)
+      case ('--solar')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--solar requires a local NOAA SWPC DGD.txt geomagnetic file'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, solar_path)
       case ('--sha256')
         i = i + 1
         if (i > argc) then
@@ -798,7 +823,7 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') &
-               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|shallow-water|tsunami'
+               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|shallow-water|tsunami'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -1008,20 +1033,21 @@ contains
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
     write(output_unit, '(a)') &
-         '  --art                   11-act CRT gallery (0-9:act n:next o:drifters m:view t:theme v:pulse s:snap q:quit)'
+         '  --art                   12-act CRT gallery (1-9/0/-/=:act n:next o:drifters t:theme v:pulse ?:help q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
     write(output_unit, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifter overlay (live toggle: o)'
     write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|ultra|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
     write(output_unit, '(a)') &
-         '  --preset thermal|karman|cyclone|kh|rt|fujiwhara|gyre|shallow-water|tsunami  Physics preset'
+         '  --preset thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|shallow-water|tsunami  Physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
     write(output_unit, '(a)') &
          '  --hurdat2 FILE.txt      Analyze NOAA HURDAT2 cyclones (--storm ID|NAME, --out, --screenshot, --record-apng)'
     write(output_unit, '(a)') '  --buoy FILE.txt         Analyze NOAA NDBC ocean buoy telemetry and deep-water wave power (kW/m)'
+    write(output_unit, '(a)') '  --solar FILE.txt        Analyze NOAA SWPC geomagnetic indices (Kp/Ap, G-scale, auroral oval)'
     write(output_unit, '(a)') '  --import-asc FILE.asc   Compile local ESRI ASCII Grid (.asc) into SWRLPK01 pack (--out DIR)'
     write(output_unit, '(a)') '  --terrain FILE.asc      Load real ESRI .asc topography into --preset tsunami or --demo smoke'
     write(output_unit, '(a)') '  --query IX,IY           Query raw field values & coverage at cell (IX,IY) during --replay'
@@ -1073,25 +1099,25 @@ contains
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
     write(output_unit, '(a)') &
-         '  Presets (--preset): thermal | karman | cyclone | kh | rt | fujiwhara | gyre | shallow-water | tsunami'
+         '  Presets (--preset): thermal | karman | cyclone | kh | rt | fujiwhara | gyre | jupiter | shallow-water | tsunami'
     write(output_unit, '(a)') &
-         '  Museum (--art):    11-act CRT gallery (0-9 act, n next, o drifters, m view, t theme, v pulse, s snap, q quit)'
+         '  Museum (--art):    12-act CRT gallery (1-9/0/-/= act, n next, o drifters, t theme, v pulse, ?:help, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
     write(output_unit, '(a)') &
-         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,shallow_water}.nml'
+         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,shallow_water}.nml'
     write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
     write(output_unit, '(a)') &
-         '  NOAA Archives:     scenarios/hurdat2_legends.txt (--hurdat2) | scenarios/ndbc_46041_sample.txt (--buoy)'
+         '  NOAA Archives:     hurdat2_legends.txt (--hurdat2) | ndbc_46041_sample.txt (--buoy) | swpc_geomag_sample.txt (--solar)'
     write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
     write(output_unit, '(a)') &
-         '  Data (pure F18):   --hurdat2 FILE | --buoy FILE | --import-asc FILE | --terrain FILE | --analyze-pack DIR'
+         '  Data (pure F18):   --hurdat2 | --buoy | --solar | --import-asc | --terrain | --analyze-pack'
     write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --sha256 FILE'
   end subroutine print_catalog
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 21: Rayleigh-Taylor plumes, 3-line Fortran embedding API, NOAA HURDAT2/NDBC)'
+         'swirltran 0.9.0 (Wave 22: Jupiter zonal jets & Great Red Spot, NOAA SWPC space weather & aurora, 12-act CRT art)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1291,11 +1317,92 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 22 Jupiter banded zonal jets & Great Red Spot (PNG & APNG).
+    call capture_jupiter_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,rt,fujiwhara,gyre,swe,palettes}.png + APNGs'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,swe,palettes}.png'
   end subroutine run_capture_readme
+
+  subroutine capture_jupiter_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(jupiter_sim_t) :: jsim
+    type(particle_cloud_t) :: pc
+    type(apng_writer_t) :: aw
+    type(status_t) :: fst
+    real(sp), allocatable :: jdisp(:, :)
+    real(dp) :: h_j, dt_j, nu4_j
+    integer :: step, f
+
+    ! 1. Crisp 160x96 Jovian banded zonal jets + anticyclonic Great Red Spot (P3 Amber phosphor).
+    h_j = 6.283185307179586_dp / 96.0_dp
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    nu4_j = 0.9375_dp * h_j**4
+    call jupiter_init(jsim, 160, 96, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, cst)
+    if (.not. status_is_ok(cst)) return
+    call jupiter_init_great_red_spot(jsim, 42_i64)
+    call particles_init(pc, 140, 160, 96, 99_i64, max_age=200)
+    do step = 1, 95
+      call jupiter_step(jsim)
+      call particles_step_psi(pc, jsim%psi, 160, 96, jsim%h, jsim%dt, periodic=.true.)
+    end do
+    allocate(jdisp(160, 96))
+    call jupiter_display_field(jsim, jdisp, signed_mode=.false.)
+    call particles_splat(pc, jdisp, 160, 96, flip_y=.true., gain=0.20_sp)
+    if (.not. all(ieee_is_finite(jdisp))) then
+      deallocate(jdisp); call particles_destroy(pc); call jupiter_destroy(jsim)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_jupiter_readme: non-finite display field')
+      return
+    end if
+    call write_field_png('docs/media/swirltran-jupiter.png', jdisp, 160, 96, THEME_AMBER, 3, cst)
+    deallocate(jdisp)
+    call particles_destroy(pc)
+    call jupiter_destroy(jsim)
+    if (.not. status_is_ok(cst)) return
+
+    ! 2. 18-frame 128x80 looping APNG of Great Red Spot & Jovian zonal cloud bands.
+    h_j = 6.283185307179586_dp / 80.0_dp
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    nu4_j = 0.9375_dp * h_j**4
+    call jupiter_init(jsim, 128, 80, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, cst)
+    if (.not. status_is_ok(cst)) return
+    call jupiter_init_great_red_spot(jsim, 42_i64)
+    call particles_init(pc, 120, 128, 80, 99_i64, max_age=200)
+    call apng_begin(aw, 'docs/media/swirltran-jupiter-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call particles_destroy(pc); call jupiter_destroy(jsim); return
+    end if
+    allocate(jdisp(128, 80))
+    do step = 1, 55
+      call jupiter_step(jsim)
+      call particles_step_psi(pc, jsim%psi, 128, 80, jsim%h, jsim%dt, periodic=.true.)
+    end do
+    do f = 1, 18
+      do step = 1, 5
+        call jupiter_step(jsim)
+        call particles_step_psi(pc, jsim%psi, 128, 80, jsim%h, jsim%dt, periodic=.true.)
+      end do
+      call jupiter_display_field(jsim, jdisp, signed_mode=.false.)
+      call particles_splat(pc, jdisp, 128, 80, flip_y=.true., gain=0.18_sp)
+      if (.not. all(ieee_is_finite(jdisp))) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_jupiter_readme: non-finite APNG frame')
+        exit
+      end if
+      call apng_add_field_frame(aw, jdisp, THEME_AMBER, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(jdisp)
+    call particles_destroy(pc)
+    call jupiter_destroy(jsim)
+  end subroutine capture_jupiter_readme
 
   subroutine capture_rt_and_patricia_readme(cst)
     type(status_t), intent(out) :: cst
@@ -3083,6 +3190,212 @@ contains
     call gyre_destroy(sim)
   end subroutine run_gyre_preset
 
+  !> Run Wave 22 Jupiter banded zonal jets & Great Red Spot preset (--preset jupiter).
+  subroutine run_jupiter_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, beta_in, beta_explicit, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, live_keys, hyst, decay, cap_path, apng_out, part_init)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: beta_in
+    logical, intent(in) :: beta_explicit, sync_on, hud_on, skip_alt, is_headless
+    logical, intent(in) :: print_stats, live_keys, part_init
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out
+
+    type(jupiter_sim_t) :: sim
+    type(jupiter_diag_t) :: dg
+    type(particle_cloud_t) :: pc
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(tty_event_t) :: ev
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, key_code, ev_i
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, beta_use, h_j, dt_j, nu4_j
+    real(sp) :: gx, gy
+    logical :: paused, do_step, cur_hud, quit_now, got_key, show_part, do_apng
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    show_part = part_init
+    do_apng = (len_trim(apng_out) > 0)
+    steps_done = 0
+    beta_use = merge(beta_in, 28.0_dp, beta_explicit)
+    ast = status_ok()
+
+    h_j = 6.283185307179586_dp / real(h, dp)
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    nu4_j = 0.9375_dp * h_j**4
+    call jupiter_init(sim, w, h, 6.283185307179586_dp, beta_use, 0.0_dp, nu4_j, dt_j, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call jupiter_init_great_red_spot(sim, 42_i64)
+    call particles_init(pc, 180, w, h, 99_i64, max_age=200)
+    allocate(disp(w, h))
+    disp = 0.0_sp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      got_key = .false.; key_code = 0
+      if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
+        do ev_i = 1, 32
+          call tty_poll_event(tty, ev)
+          if (ev%kind == EV_KEY) then
+            got_key = .true.; key_code = ev%key_code
+            if (key_code == iachar('q') .or. key_code == 3) exit
+          else if (ev%kind == EV_MOUSE) then
+            if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
+                iand(ev%mouse_btn, 3) /= 3) then
+              gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+              gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+              call jupiter_stir(sim, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+            end if
+          else
+            exit
+          end if
+        end do
+      end if
+      do_step = .not. paused
+      if (got_key) then
+        if (key_code == iachar('q') .or. key_code == 3) then
+          quit_now = .true.
+        else if (key_code == iachar('p')) then
+          paused = .not. paused; do_step = .not. paused
+        else if (key_code == iachar('.')) then
+          do_step = .true.
+        else if (key_code == iachar('o')) then
+          show_part = .not. show_part
+        else if (key_code == iachar('h') .or. key_code == iachar('?')) then
+          cur_hud = .not. cur_hud
+        else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+          call jupiter_inject_storm(sim)
+        else if (key_code == iachar('t') .and. (.not. is_headless)) then
+          cur_tid = mod(cur_tid, NUM_THEMES) + 1
+          call renderer_set_theme(r, cur_tid, rst)
+        end if
+      end if
+      if (quit_now) exit
+
+      if (do_step) then
+        call jupiter_step(sim)
+        call jupiter_step(sim)
+        if (show_part) call particles_step_psi(pc, sim%psi, w, h, sim%h, 2.0_dp * sim%dt, periodic=.true.)
+        steps_done = steps_done + 2
+      end if
+      call jupiter_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      if (show_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.22_sp)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast)
+        if (.not. status_is_ok(ast)) exit
+      end if
+
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call jupiter_diagnostics(sim, dg)
+            write(hud, '(a,f5.1,a,f4.1,a,f4.2,a,i0)') &
+                 ' jupiter beta=', beta_use, ' zonal=', 100.0_dp * dg%zonal_frac, &
+                 '% k_beta=', dg%k_rhines, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, fst)
+        call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast)) then
+        call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+      if (.not. status_is_ok(fst)) then
+        call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(fst%message); error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    if (is_headless .or. print_stats) then
+      call jupiter_diagnostics(sim, dg)
+      srec%scenario = 'preset_jupiter'
+      srec%advection = 'arakawa_rk4'
+      srec%pressure = 'dft_biharm'
+      srec%nx = w; srec%ny = h; srec%steps = sim%step_count
+      srec%max_div_sf = 0.0_dp
+      srec%ke = dg%ke_total; srec%enstrophy = dg%enstrophy
+      srec%nu_phys = sim%nu4; srec%checksum = jupiter_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (dg%ke_total > 0.0_dp .and. ieee_is_finite(dg%max_abs_zeta))
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call particles_destroy(pc)
+    call jupiter_destroy(sim)
+  end subroutine run_jupiter_preset
+
   !> Run Wave 14/16/18 rotating shallow-water or variable-bathymetry tsunami preset.
   subroutine run_swe_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
@@ -3278,6 +3591,18 @@ contains
     end if
     call buoy_write_report(output_unit, trim(path), bs)
   end subroutine run_buoy_cli
+
+  subroutine run_solar_cli(path)
+    character(len=*), intent(in) :: path
+    type(space_stats_t) :: ss
+    type(status_t) :: sst
+
+    call space_analyze_file(trim(path), ss, sst)
+    if (.not. status_is_ok(sst)) then
+      write(error_unit, '(a)') trim(sst%message); error stop 1
+    end if
+    call space_write_report(output_unit, trim(path), ss)
+  end subroutine run_solar_cli
 
   subroutine run_hurdat2_cli(path, storm_q, export_pack, odir, w, h, tid, cap_path, apng_out)
     character(len=*), intent(in) :: path, storm_q, odir, cap_path, apng_out
@@ -3588,6 +3913,7 @@ contains
     type(karman_sim_t) :: s_karm
     type(vort_sim_t) :: s_vort
     type(gyre_sim_t) :: s_gyre
+    type(jupiter_sim_t) :: s_jup
     type(swe_sim_t) :: s_swe
     type(lbm_sim_t) :: s_lbm
     type(particle_cloud_t) :: pc
@@ -3758,6 +4084,15 @@ contains
           call gyre_init_double_gyre(s_gyre)
           do ws = 1, w_steps; call gyre_step(s_gyre); end do
         end if
+      case (ART_ACT_JUPITER)
+        nu_lbm = 6.283185307179586_dp / real(h, dp)
+        tau_f = min(0.005_dp, 0.30_dp * nu_lbm / 5.0_dp)
+        call jupiter_init(s_jup, w, h, 6.283185307179586_dp, 28.0_dp, 0.0_dp, &
+             0.9375_dp * nu_lbm**4, tau_f, rst)
+        if (status_is_ok(rst)) then
+          call jupiter_init_great_red_spot(s_jup, seed_act)
+          do ws = 1, w_steps; call jupiter_step(s_jup); end do
+        end if
       case (ART_ACT_SWE)
         call swe_init(s_swe, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, &
              4.0e-4_dp, 0.008_dp, rst)
@@ -3823,6 +4158,8 @@ contains
                   call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                 case (ART_ACT_GYRE)
                   call gyre_stir(s_gyre, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                case (ART_ACT_JUPITER)
+                  call jupiter_stir(s_jup, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                 case (ART_ACT_SWE)
                   call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                 end select
@@ -3847,6 +4184,9 @@ contains
             jump_act = min(ART_NUM_ACTS, 10)
             next_act = .true.; exit
           else if (key_code == iachar('-')) then
+            jump_act = min(ART_NUM_ACTS, 11)
+            next_act = .true.; exit
+          else if (key_code == iachar('=')) then
             jump_act = ART_NUM_ACTS
             next_act = .true.; exit
           else if (key_code == iachar('p')) then
@@ -3858,6 +4198,9 @@ contains
             show_part = act_part
           else if (key_code == iachar('h')) then
             caption_mode = mod(caption_mode + 1, 3)
+          else if (key_code == iachar('?')) then
+            caption_mode = merge(ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+                 caption_mode == ART_CAPTION_CONTROLS)
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
             cur_tid = mod(cur_tid, NUM_THEMES) + 1
             call renderer_set_theme(r, cur_tid, rst)
@@ -3875,6 +4218,8 @@ contains
               call vort_inject_pulse(s_vort)
             case (ART_ACT_GYRE)
               call gyre_inject_eddy(s_gyre)
+            case (ART_ACT_JUPITER)
+              call jupiter_inject_storm(s_jup)
             case (ART_ACT_SWE)
               call swe_inject_drop(s_swe)
             end select
@@ -3944,6 +4289,14 @@ contains
           call gyre_display_field(s_gyre, disp, mod(smoke_view - 1, GYRE_VIEW_PSI) + 1, &
                signed_mode=(cur_tid == THEME_ANOMALY))
           if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.30_sp)
+        case (ART_ACT_JUPITER)
+          if (.not. paused) then
+            call jupiter_step(s_jup)
+            call jupiter_step(s_jup)
+            if (act_part) call particles_step_psi(pc, s_jup%psi, w, h, s_jup%h, 2.0_dp * s_jup%dt, periodic=.true.)
+          end if
+          call jupiter_display_field(s_jup, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.22_sp)
         case (ART_ACT_SWE)
           if (.not. paused) call swe_step(s_swe)
           call swe_display_field(s_swe, disp, signed_mode=(cur_tid == THEME_ANOMALY))
@@ -3999,6 +4352,7 @@ contains
       case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
       case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
       case (ART_ACT_GYRE);               call gyre_destroy(s_gyre)
+      case (ART_ACT_JUPITER);            call jupiter_destroy(s_jup)
       case (ART_ACT_SWE);                call swe_destroy(s_swe)
       case default;                      call lbm_destroy(s_lbm)
       end select

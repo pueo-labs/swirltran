@@ -21,13 +21,13 @@ module swirltran_modes
   public :: ART_NUM_ACTS
   public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_RT, &
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM
+            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t
   public :: scale_resolve_dims, art_get_act, art_fade_envelope
   public :: art_act_seed, art_format_placard
 
-  integer, parameter :: ART_NUM_ACTS      = 11
+  integer, parameter :: ART_NUM_ACTS      = 12
   integer, parameter :: ART_ACT_SMOKE     = 1
   integer, parameter :: ART_ACT_KH        = 2
   integer, parameter :: ART_ACT_CLOUDS    = 3
@@ -37,8 +37,9 @@ module swirltran_modes
   integer, parameter :: ART_ACT_KARMAN    = 7
   integer, parameter :: ART_ACT_CYCLONE   = 8
   integer, parameter :: ART_ACT_GYRE      = 9
-  integer, parameter :: ART_ACT_SWE       = 10
-  integer, parameter :: ART_ACT_LBM       = 11
+  integer, parameter :: ART_ACT_JUPITER   = 10
+  integer, parameter :: ART_ACT_SWE       = 11
+  integer, parameter :: ART_ACT_LBM       = 12
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -175,16 +176,22 @@ contains
       act%label = 'IX. Gulf Stream Double-Gyre (1948)'
       act%equation = 'r lap psi + beta psi_x = curl tau  |  Thermal'
     case (10)
+      act%solver_kind = ART_ACT_JUPITER
+      act%theme_id = THEME_AMBER
+      act%warmup_steps = 45
+      act%label = 'X. Jupiter Zonal Jets (1975)'
+      act%equation = 'k_beta = sqrt(beta / 2U)  |  P3 Amber'
+    case (11)
       act%solver_kind = ART_ACT_SWE
       act%theme_id = THEME_ICE
       act%warmup_steps = 25
-      act%label = 'X. Rotating Shallow Water (1938)'
+      act%label = 'XI. Rotating Shallow Water (1938)'
       act%equation = 'omega^2 = f^2 + g H k^2 (Sadourny)  |  Ice'
     case default
       act%solver_kind = ART_ACT_LBM
       act%theme_id = THEME_P39
       act%warmup_steps = 45
-      act%label = 'XI. Lattice Boltzmann D2Q9'
+      act%label = 'XII. Lattice Boltzmann D2Q9'
       act%equation = 'f_i(x+c_i,t+1) = f_i + Omega_i  |  P39 Radar'
     end select
   end function art_get_act
@@ -249,7 +256,7 @@ contains
       line = ' ' // trim(act%label) // '  |  ' // trim(act%equation)
     case (ART_CAPTION_CONTROLS)
       line = ' ' // trim(act%label) // ' [' // trim(theme_name) // &
-           ']  0-9:act n:next m:view o:drifters t:theme v:pulse s:snap h:placard q:quit'
+           ']  1-9/0/-/=:act n:next m:view o:drifters t:theme v:pulse s:snap h/?:help q:quit'
     case default
       line = ''
     end select
