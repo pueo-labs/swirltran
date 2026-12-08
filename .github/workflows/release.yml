@@ -27,8 +27,7 @@ jobs:
 
       - name: Build, test, and package static Linux x86_64
         run: |
-          TAG="${GITHUB_REF_NAME:-dev}"
-          TAG="${TAG//\//-}"
+          TAG="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | tr '/' '-')"
           fpm build --profile release --link-flag "-static"
           fpm test --profile release --link-flag "-static"
           mkdir -p "dist/swirltran-${TAG}-linux-x86_64"
@@ -66,8 +65,7 @@ jobs:
 
       - name: Build, test, bundle runtime dylibs, and package macOS arm64
         run: |
-          TAG="${GITHUB_REF_NAME:-dev}"
-          TAG="${TAG//\//-}"
+          TAG="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | tr '/' '-')"
           STAGE="dist/swirltran-${TAG}-macos-arm64"
           fpm build --compiler "${FC}" --profile release
           fpm test --compiler "${FC}" --profile release

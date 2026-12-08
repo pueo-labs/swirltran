@@ -79,13 +79,26 @@ contains
     integer, intent(in) :: env_cols, env_rows
     integer, intent(out) :: nx, ny
     type(status_t), intent(out) :: st
-    integer :: w_fit, h_fit
+    integer :: w_fit, h_fit, i, ic
+    character(len=32) :: low
 
     st = status_ok()
     nx = 160
     ny = 96
 
-    select case (trim(scale_name))
+    low = ''
+    do i = 1, min(len_trim(scale_name), len(low))
+      ic = iachar(scale_name(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else if (ic >= 32 .and. ic <= 126) then
+        low(i:i) = scale_name(i:i)
+      else
+        low(i:i) = '?'
+      end if
+    end do
+
+    select case (trim(low))
     case ('small', 's')
       if (is_bench) then
         nx = 160; ny = 96
