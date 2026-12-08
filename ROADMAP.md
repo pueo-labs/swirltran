@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: Waves 0 through 10 implemented and verified in CI on green `main`. Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: Waves 0 through 17 implemented and verified in CI on green `main` (24 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -16,6 +16,16 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 5 | Moisture and clouds (saturation adjustment, water budget, diurnal cycle) (done) | - | Linux / Windows |
 | 6 | Second solver: D2Q9 + D2Q5 lattice Boltzmann (done) | - | Linux / Windows |
 | 7 | Coarrays, interactive controls, presets (`karman`, `cyclone`), Puget Sound replay, release (done) | #10, #12, #13 | Linux / macOS |
+| 8 | Apple Silicon macOS CI + BSD PTY contract + `src/core/` seam gate (done) | #4 | Linux / macOS |
+| 9 | `--scale` presets, `--art` gallery, `--bench-all`, uniform interactive keys (done) | - | Linux / macOS |
+| 10 | Honest observed KATX radar replay, fixed physical scale, `provenance.nml`, cell query (done) | #36 | Linux / macOS |
+| 11 | Museum-grade CRT `--art` polish (endless loop, smoothstep fade, P39 LBM, 3-way placard) (done) | - | Linux / macOS |
+| 12 | Deep solver bug-hunt, security hardening, pure-Fortran FIPS 180-4 SHA-256, all 8 generators (done) | - | Linux / macOS |
+| 13 | Kelvin-Helmholtz billows (Miles-Howard), Fujiwhara merger, 8-act gallery, `v`/`s` keys (done) | - | Linux / macOS |
+| 14 | Rotating shallow-water (Sadourny C-grid), Ghia 1982 `Re=100` cavity, native Windows CI (done) | - | Linux / macOS / Windows |
+| 15 | Pure-Fortran SGR 1006 mouse stirring, live `m` views, `1`-`9` act keys, `--list`, pure-Fortran APNG (done) | - | Linux / macOS / Windows |
+| 16 | Pure-Fortran ESRI `.asc` ingest, Marshall-Palmer radar analytics, tsunami shoaling, Ghia `Re=400`, `--verify-png` (done) | - | Linux / macOS / Windows |
+| 17 | Zero-Ruby repo polish, `.gitattributes`, pure-Fortran/sh CI checks, Windows release `.zip`, `CITATION.cff`, doc sync (done) | #41 (prep) | Linux / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -149,6 +159,25 @@ Implemented and verified in CI (23 pure-Fortran test suites across Linux x86_64,
 - Pure terminal-free Fortran 2018 2D rotating shallow-water solver (`src/core/swirltran_swe.f90`, `test/check_swe.f90`, `--preset shallow-water`, `scenarios/shallow_water.nml`): Sadourny (1975) energy-conserving Arakawa C-grid + RK4, verified against exact Poincare inertia-gravity wave dispersion (`omega^2 = f^2 + g H k^2`), inviscid mass (`<= 1e-13`) and energy (`<= 1e-5`) conservation, and Rossby (1938) anticyclonic geostrophic adjustment. Added as Act VIII (`Ice` theme) of the 9-act museum `--art` exhibition with live splash drops (`v`) and showcase capture `docs/media/swirltran-swe.png`.
 - Canonical CFD validation oracle (`test/check_ghia.f90`): validates `swirltran_grid` + `swirltran_pressure` (`PRES_EXACT_DCT`) against all 17 published `u(0.5, y)` and `v(x, 0.5)` centerline reference points from Ghia, Ghia & Shin (1982) for the `Re = 100` lid-driven cavity.
 - Native Windows CI (`windows-verify` on `windows-latest` MSYS2 UCRT64 `gfortran` + `fpm`) and OS-portable test directory/enumeration helpers across `check_hygiene`, `check_scenario`, `check_scene_pack`, and `check_scene_display`.
+
+## Wave 15: tactile SGR 1006 mouse stirring, live field views, and pure-Fortran APNG (done)
+
+Implemented and verified in CI (23 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64):
+- Pure-Fortran SGR 1006 mouse tracking (`tty_enable_mouse`, `parse_sgr_mouse_seq`, `tty_poll_event` in `src/term/swirltran_tty.f90`, unit-tested in `test/check_security.f90`, cleanly disabled in `tty_restore`) plus fixed negative-handle `newunit` guards in both `swirltran_tty` and `swirltran_png`.
+- Tactile fluid stirring (`smoke_stir`, `kh_stir`, `vort_stir`, `swe_stir`), right-drag obstacle painting in `smoke`, live `m` observable cycling (`dye -> vorticity -> speed -> pressure`), direct `1`-`9` museum act keys, and `--list` catalog.
+- Zero-dependency pure-Fortran Animated PNG (APNG) streaming writer (`apng_begin`, `apng_add_field_frame`, `apng_finish`, `--record-apng PATH.png`) and pure-Fortran PNG/APNG CRC-32 & sequence verifier (`verify_png_file`, verified in `test/check_png.f90`).
+
+## Wave 16: pure-Fortran ESRI `.asc` ingest, radar analytics, tsunami shoaling, and Ghia `Re=400` (done)
+
+Implemented and verified in CI (24 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64):
+- Pure-Fortran ESRI ASCII Grid (`.asc`) ingest (`src/core/swirltran_ingest.f90`, `test/check_ingest.f90`, `--import-asc FILE.asc --out DIR`) compiling USGS/NOAA/ETOPO/PRISM rasters directly into `SWRLPK01` + `provenance.nml`.
+- Pure-Fortran quantitative radar & orography storm analytics (`--analyze-pack DIR`): Marshall-Palmer rain rates (`Z = 200 R^1.6`), 95th-percentile reflectivity, storm centroid `(lat, lon)`, and lowland-vs-mountain orographic split; measured on the real archived Seattle `KATX` 2025-04-21 05:25Z volume (`peak = 49.0 dBZ / 42.11 mm/hr`, centroid `47.6617N, -122.2578E`, mountain `11.17 dBZ` vs lowland `6.57 dBZ`).
+- Variable-bathymetry tsunami shoaling (`--preset tsunami`, `scenarios/tsunami.nml`) in `src/core/swirltran_swe.f90` verified against exact lake-at-rest (`0.00E+00`) and Green's Law shoaling (`1.434x` vs `4^(1/4) = 1.414`, mass `1.28e-16`), plus Ghia-Ghia-Shin (1982) `Re = 400` (`u_L2 = 7.11e-3`, `v_L2 = 9.55e-3`, `div_sf = 6.61e-8`) and pure-Fortran `--verify-png` replacing CI's inline Python PNG script.
+
+## Wave 17: 100% Fortran repository polish, 3-OS release packaging, and documentation sync (done)
+
+Implemented and verified in CI (24 pure-Fortran test suites across Linux x86_64, macOS arm64, and Windows x86_64):
+- Removed Ruby formula file from the repository (documented tap template in [docs/packaging.md](docs/packaging.md) for #41), added `.gitattributes` scoping optional `tools/` ingest scripts, replaced remaining CI Python JSONL and replay text assertions with POSIX shell checks, added native Windows x86_64 `.zip` packaging to [.github/workflows/release.yml](.github/workflows/release.yml), added [CITATION.cff](CITATION.cff), and synced [README.md](README.md), [ROADMAP.md](ROADMAP.md), and [docs/users-guide.md](docs/users-guide.md).
 
 ## Resolved and remaining open questions
 

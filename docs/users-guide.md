@@ -17,14 +17,17 @@ dependencies, zero network access, and zero telemetry.
 | `--preset kh` | 2D Boussinesq stratified double shear layer (`--ri R`) | Perturbation buoyancy `b' = b - N^2 y` on doubly periodic MAC grid, exact periodic DFT projection, Miles-Howard (`Ri_c = 1/4`) breaking billows |
 | `--preset fujiwhara` | 2D co-rotating twin-cyclone merger (f-plane, `d/R0 = 2.5`) | Arakawa (1966) Jacobian + RK4 + spectral Poisson, super-Gaussian cores below Melander-Zabusky-McWilliams critical ratio (`3.3`) |
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
-| `--art` | Endless 9-act museum CRT phosphor exhibition | Cycles all 9 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, `lbm`) across 6 phosphor/scientific palettes with smoothstep fades, dark phosphor breaths, `260 ms` afterglow, live swirl/drop pulse (`v`), instant pure-Fortran PNG snapshot (`s`), and 3-way placard toggle (`h`) |
+| `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf, Green's Law (`eta ~ H^(-1/4)`) |
+| `--art` | Endless 9-act museum CRT phosphor exhibition | Cycles all 9 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `1`-`9` act keys, `m` views, `v` pulse, `s` PNG snap, and `h` placard |
+| `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
+| `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
 | `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 23 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
+All 24 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -42,8 +45,10 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
 | `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
 | `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v = 72.3x` billow rollup vs supercritical `1.00x`, `div_sf = 1.23e-7`, bit-exact |
-| `check_swe` | Poincare dispersion (`omega^2 = f^2 + g H k^2`), Sadourny mass/energy conservation, Rossby geostrophic adjustment | Discrete dispersion `5.94e-10` (continuum `0.28%`), mass `1.79e-16`, energy `1.19e-11`, anticyclonic swirl `(-0.039, +0.039)` |
-| `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100`, 17-pt `u(0.5,y)` & `v(x,0.5)`) | `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`, `div_sf = 9.15e-8` on `48x48` MAC grid |
+| `check_swe` | Poincare dispersion, Sadourny mass/energy conservation, Rossby adjustment, lake-at-rest & Green's Law shoaling | Discrete dispersion `5.94e-10`, mass `1.28e-16`, energy `1.19e-11`, lake-at-rest `0.00`, shelf shoaling `1.434x` (`4^(1/4)=1.414`) |
+| `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100` & `Re = 400`, 17-pt profiles) | `Re=100`: `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`; `Re=400`: `u_L2 = 7.11e-3`, `v_L2 = 9.55e-3`, `div_sf = 6.61e-8` |
+| `check_ingest` | Pure-Fortran ESRI `.asc` round-trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
+| `check_png` | RFC CRC-32/Adler-32, static PNG & 4-frame APNG stream round-trip | All CRC-32 vectors, `acTL`/`fcTL`/`fdAT` sequence & dimensions verified in pure Fortran |
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |

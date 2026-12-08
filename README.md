@@ -10,7 +10,7 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 |---|---|
 | ![swirltran moist cumulus clouds](docs/media/swirltran-clouds.png) | ![swirltran von Karman vortex street](docs/media/swirltran-karman.png) |
 
-*Real solver captures rendered through swirltran's perceptual OKLab phosphor themes and written directly by its zero-dependency Fortran 2018 PNG encoder (`fpm run --profile release -- --capture-readme`). See [docs/gallery.md](docs/gallery.md) for P1 green smoke, barotropic beta-plane vorticity (`--preset cyclone`), and the full 7-theme OKLab palette sheet.*
+*Real solver captures rendered through swirltran's perceptual OKLab phosphor themes and written directly by its zero-dependency Fortran 2018 PNG/APNG encoder (`fpm run --profile release -- --capture-readme`). See [docs/gallery.md](docs/gallery.md) for P1 green smoke, Kelvin-Helmholtz cat's-eye billows (`--preset kh`), Fujiwhara twin-cyclone merger (`--preset fujiwhara`), barotropic beta-plane vorticity (`--preset cyclone`), rotating shallow-water waves (`--preset shallow-water`), and the full 7-theme OKLab palette sheet.*
 
 ```
 > be me
@@ -19,14 +19,14 @@ A real fluid and weather simulation that runs and draws itself in your terminal,
 > mfw whole-array math still beats my loops
 ```
 
-**Status: Waves 0 through 10 complete and CI-verified on Linux x86_64 and macOS arm64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes 19 pure-Fortran test suites (exact MAC projection, Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`, fixed-scale/no-coverage/provenance scene replay), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
+**Status: Waves 0 through 17 complete and CI-verified on Linux x86_64, macOS arm64, and Windows x86_64.** Builds with zero dependencies under `-std=f2018 -pedantic -Wall -Wextra -Werror` and runtime debug traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`), passes **24 pure-Fortran test suites** (exact MAC projection, Ghia-Ghia-Shin 1982 lid-driven cavity at `Re=100` (`0.15%` L2) and `Re=400` (`0.71%` L2), Rayleigh-Benard onset within `0.24%` of discrete `Ra_c^h`, LBM vs MAC onset within `0.25%`, moist parcel adiabat within `0.058 K`, von Karman shedding `St = 0.1737`, Arakawa Jacobian conservation `<= 7.6e-18`, Rossby dispersion `5.14e-10`, Miles-Howard KH billow threshold `72.3x` vs `1.00x`, Fujiwhara critical merger, Sadourny shallow-water Poincare dispersion `5.94e-10` & Green's Law shoaling `1.434x` & lake-at-rest `0.00`, FIPS 180-4 SHA-256, pure-Fortran APNG/PNG CRC verification, ESRI `.asc` GIS ingest, and Marshall-Palmer radar + orography analytics), verifies Linux + macOS PTY keyboard controls, and runs bit-exact 2-image and 4-image Fortran coarrays (`libcaf_shmem`, `0.000E+00` drift).
 
 ## Install and run
 
-### Prebuilt binaries and Homebrew
+### Prebuilt binaries and packaging
 
-- **GitHub Releases (Linux x86_64 and macOS arm64):** tagged `v*` releases publish self-contained tarballs with `SHA256SUMS.txt` and `scenarios/` via [.github/workflows/release.yml](.github/workflows/release.yml).
-- **Homebrew formula:** [packaging/homebrew/swirltran.rb](packaging/homebrew/swirltran.rb) provides the formula template (`fpm install --profile release` with `gcc` and `fpm`).
+- **GitHub Releases (Linux x86_64, macOS arm64, and Windows x86_64):** tagged `v*` releases publish self-contained archives with `SHA256SUMS.txt` and `scenarios/` via [.github/workflows/release.yml](.github/workflows/release.yml).
+- **Packaging & Homebrew tap guide:** see [docs/packaging.md](docs/packaging.md) (`fpm install --profile release` and the tap formula template for `v1.0.0`).
 
 ### Build from source
 
@@ -43,14 +43,15 @@ Try the live solvers, presets, and offline replay (set `COLORTERM=truecolor` for
 ```sh
 COLORTERM=truecolor fpm run --profile release -- --art --scale auto
 COLORTERM=truecolor fpm run --profile release -- --demo smoke --scale medium --interactive --hud
-COLORTERM=truecolor fpm run --profile release -- --preset thermal --theme thermal --hud
-COLORTERM=truecolor fpm run --profile release -- --demo clouds --theme ice --hud
-COLORTERM=truecolor fpm run --profile release -- --preset karman --theme amber --hud
-COLORTERM=truecolor fpm run --profile release -- --preset cyclone --theme anomaly --hud
+COLORTERM=truecolor fpm run --profile release -- --preset kh --theme thermal --interactive --hud
+COLORTERM=truecolor fpm run --profile release -- --preset fujiwhara --theme p31 --interactive --hud
+COLORTERM=truecolor fpm run --profile release -- --preset shallow-water --theme ice --interactive --hud
+COLORTERM=truecolor fpm run --profile release -- --preset tsunami --theme p39 --interactive --hud
+fpm run --profile release -- --list
 fpm run --profile release -- --bench-all --jsonl bench.jsonl
 ```
 
-Use `--art` for an endless museum-grade CRT phosphor exhibition cycling all 6 verified real-physics solvers (MAC smoke, Rayleigh-Benard, cumulus clouds, von Karman wake, beta-plane Rossby vortices, and P39 long-persistence LBM) with smoothstep analog fades, dark phosphor breaths between acts, and a quiet equation placard (`h` cycles placard / controls / pure full-bleed, `n`/Space skips acts, `t` cycles OKLab themes, `p` pauses, `q` exits cleanly). Use `--scale small|medium|large|auto` to size visual or benchmark grids ergonomically, and `--bench-all` for a one-flag MAC + LBM sweep. Full usage, namelist presets (`--scenario`), recorded input replay (`--record-input`, `--replay-input`), and verified archived Seattle KATX radar replay (`--replay`, `--query-latlon`) are in [docs/users-guide.md](docs/users-guide.md).
+Use `--art` for an endless museum-grade CRT phosphor exhibition cycling all **9** verified real-physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, and P39 `lbm`) with smoothstep analog fades, dark phosphor breaths, pure-Fortran **SGR 1006 mouse stirring** (left-drag stirs fluid/vortices, right-drag paints obstacles in `smoke`), live observable views (`m`: `dye -> vorticity -> speed -> pressure`), direct act hotkeys (`1`-`9`), live swirl/splash pulses (`v`), instant pure-Fortran PNG snapshots (`s`), and a 3-way equation placard toggle (`h`). Export looping 24-bit Animated PNGs directly in Fortran with `--record-apng anim.png`, compile local USGS/NOAA/ETOPO ESRI `.asc` rasters with `--import-asc FILE.asc --out DIR`, and run quantitative Marshall-Palmer radar + orography storm analysis on offline scene packs with `--analyze-pack DIR`. Full usage lives in [docs/users-guide.md](docs/users-guide.md).
 
 ## Benchmark summary (GCC 16.2.0 `-std=f2018 -O3`)
 

@@ -1,0 +1,3 @@
+# Mark external optional offline-archive fetcher as documentation so GitHub
+# language statistics reflect the 100% standard Fortran 2018 codebase.
+tools/** linguist-documentation
