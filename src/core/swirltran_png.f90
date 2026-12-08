@@ -507,7 +507,7 @@ contains
     integer :: z_len, ios
 
     st = status_ok()
-    if (.not. aw%active .or. aw%unit_no < 0) then
+    if (.not. aw%active) then
       st = status_fail(STAT_INVALID_ARG, 'apng_add_field_frame: writer not active')
       return
     end if
@@ -565,7 +565,7 @@ contains
     integer :: ios, cios, i
 
     st = status_ok()
-    if (.not. aw%active .or. aw%unit_no < 0) return
+    if (.not. aw%active) return
 
     ios = 0
     empty_buf(1) = achar(0)

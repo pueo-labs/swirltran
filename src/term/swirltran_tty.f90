@@ -42,6 +42,7 @@ module swirltran_tty
     logical :: alt_screen = .false.
     logical :: cursor_hidden = .false.
     logical :: raw_active = .false.
+    logical :: tty_open = .false.
     logical :: mouse_enabled = .false.
     logical :: has_saved_stty = .false.
     integer :: tty_unit = -1
@@ -240,8 +241,11 @@ contains
          form='unformatted', action='read', status='old', iostat=ios)
     if (ios /= 0) then
       tty%tty_unit = -1
+      tty%tty_open = .false.
       call restore_saved_stty(tty)
       st = status_fail(STAT_IO_ERROR, 'Failed to open /dev/tty for stream read')
+    else
+      tty%tty_open = .true.
     end if
   end subroutine tty_enter_raw
 
@@ -367,7 +371,7 @@ contains
 
     byte_val = -1
     got_byte = .false.
-    if (.not. tty%raw_active .or. tty%tty_unit < 0) return
+    if (.not. tty%raw_active .or. (.not. tty%tty_open)) return
 
     read(tty%tty_unit, iostat=ios) ch
     if (ios == 0) then
@@ -384,9 +388,10 @@ contains
     integer :: ios
 
     call tty_disable_mouse(tty, unit_no)
-    if (tty%tty_unit >= 0) then
+    if (tty%tty_open) then
       close(tty%tty_unit, iostat=ios)
       tty%tty_unit = -1
+      tty%tty_open = .false.
     end if
     if (tty%raw_active .or. tty%has_saved_stty) then
       call restore_saved_stty(tty)
