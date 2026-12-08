@@ -4,7 +4,7 @@
 !> Terminal-free standard Fortran 2018 core module (zero external dependencies).
 module swirltran_particles
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
+  use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   implicit none
   private
 
@@ -45,8 +45,8 @@ contains
 
     allocate(pc%x(pc%n), pc%y(pc%n), pc%x_prev(pc%n), pc%y_prev(pc%n), pc%age(pc%n))
     do k = 1, pc%n
-      rx = real(rng_uniform32(pc%rng), dp)
-      ry = real(rng_uniform32(pc%rng), dp)
+      call rng_uniform64(pc%rng, rx)
+      call rng_uniform64(pc%rng, ry)
       pc%x(k) = 1.5_dp + rx * real(pc%nx - 2, dp)
       pc%y(k) = 1.5_dp + ry * real(pc%ny - 2, dp)
       pc%x_prev(k) = pc%x(k)
@@ -136,8 +136,8 @@ contains
       pc%age(k) = pc%age(k) + 1
 
       if (respawn .and. pc%max_age > 0 .and. pc%age(k) > pc%max_age) then
-        rx = real(rng_uniform32(pc%rng), dp)
-        ry = real(rng_uniform32(pc%rng), dp)
+        call rng_uniform64(pc%rng, rx)
+        call rng_uniform64(pc%rng, ry)
         pc%x(k) = 1.5_dp + rx * real(nx - 2, dp)
         pc%y(k) = 1.5_dp + ry * real(ny - 2, dp)
         pc%x_prev(k) = pc%x(k)
