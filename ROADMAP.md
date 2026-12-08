@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: Waves 0 through 23 implemented and verified in CI (33 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: `v1.0.0` released (Waves 0 through 24 implemented and verified in CI; 33 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -32,6 +32,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 21 | 3-line Fortran embedding API (`swirltran_viz`/`swirltran_live`), Rayleigh-Taylor plumes (Chandrasekhar 1961), HiDPI scaling, live-motion README (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 22 | Jupiter Rhines zonal jets & Great Red Spot, NOAA SWPC space weather & aurora (`--solar`), 12-act adaptive OLED/CRT gallery, 3-round security/UX hardening (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 | 23 | 2026+ Pure-Fortran TUI Studio (`swirltran_tui`), floating Command Palette (`Tab`), zero-flag 1-word CLI (`swirltran play`, `jupiter`, `hurdat2`), 2026 terminal auto-detection & real terminal auto-fit (`v0.10.0`) (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
+| 24 | Unified 2026+ TUI across all 12 standalone/specialized solvers, live `r` reset & `[`/`]` FPS speed, pure-Fortran Studio TUI showcase PNG (`swirltran-studio-tui.png`), and `v1.0.0` release (done) | #41 (`v1.0.0`) | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -236,11 +237,18 @@ Implemented and verified in CI (33 pure-Fortran test suites across Linux GCC 16.
 - Ergonomic 1-word subcommands & scene shortcuts (`swirltran play`, `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `thermal`, `karman`, `cyclone`, `fujiwhara`, `shallow-water`, `tsunami`, `lbm`, `hurdat2`, `buoy`, `solar`, `bench`, `list`, `themes`, `menu`) with 100% backward compatibility for all `--preset`/`--demo`/`--art` flags and seamless locked-scene Studio entry on live interactive terminals (`--lock`, `--menu`, `--no-hud`, `--color`).
 - Full ANSI CSI/SS3 arrow/Home/End/PgUp/PgDn key decoding (`parse_ansi_key_seq`) and hardened POSIX `stty size < /dev/tty` terminal size detection (`tty_query_size`) in `src/term/swirltran_tty.f90`, plus 2026+ terminal truecolor auto-detection across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal in `src/term/swirltran_ansi.f90`.
 
-## Path to `v1.0.0` (Issue #41)
+## Wave 24: unified 2026+ TUI across all solvers, pure-Fortran Studio PNG, and `v1.0.0` release (done)
 
-All technical, numerical, UX, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-23) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
-1. Bump `version = "1.0.0"` in `fpm.toml` and `CITATION.cff`, tag `v1.0.0`, and let [.github/workflows/release.yml](.github/workflows/release.yml) publish verified Linux x86_64, macOS arm64, and Windows x86_64 archives + `SHA256SUMS.txt`.
-2. Submit `swirltran` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the ready-to-submit templates in [docs/packaging.md](docs/packaging.md).
+Implemented and verified in CI (33 pure-Fortran test suites across Linux GCC 16.2.0, Linux LLVM Flang 22.1.8, macOS arm64 GCC 16.2.0, and Windows x86_64 MSYS2 UCRT64 GCC 16.2.0):
+- Unified the 2026+ Studio Status Bar, transient toast pills, and floating `Tab`/`?` Look & Optics / Controls Command Palette (with keyboard & SGR 1006 mouse clicks) across all 12 standalone specialized solver loops (`smoke`, `clouds`, `thermal`, `karman`, `cyclone`, `kh`, `rt`, `fujiwhara`, `gyre`, `jupiter`, `shallow-water`/`tsunami`, `lbm`) via `write_modern_frame` and upgraded `poll_live_controls`.
+- Added live `r` (reset & re-seed active scene) and `[` / `]` (live playback speed steps `10..60 fps`) controls in Studio mode.
+- Added `write_studio_tui_png` in `src/core/swirltran_png.f90` (pure-Fortran rounded translucent glass compositing + 5x7 bitmap pixel font) generating and CRC-32 verifying `docs/media/swirltran-studio-tui.png` in `--capture-readme` and CI.
+- Promoted `fpm.toml`, `CITATION.cff`, `app/main.f90`, and `CHANGELOG.md` to `1.0.0` and published `v1.0.0` clean-host-verified 3-OS archives + `SHA256SUMS.txt`.
+
+## Post-`v1.0.0` External Ecosystem Submissions (Issue #41)
+
+All technical, numerical, UX, cross-OS, multi-compiler, clean-host portability, and `v1.0.0` release gates (Waves 0-24) are complete on green `main`. Remaining external registry submissions are tracked in Issue #41:
+1. Submit `swirltran` `v1.0.0` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the verified `v1.0.0` archive SHA-256 and templates in [docs/packaging.md](docs/packaging.md).
 
 ## Resolved and remaining open questions
 

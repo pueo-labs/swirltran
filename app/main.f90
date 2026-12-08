@@ -19,6 +19,7 @@ program swirltran_main
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
+       write_studio_tui_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -104,7 +105,7 @@ program swirltran_main
        KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
        tty_enable_mouse, tty_poll_event, tty_restore
-  use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_HELP, &
+  use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
        TUI_ACT_NEXT_SCENE, TUI_ACT_OPEN_MENU, TUI_ACT_OPEN_HELP, &
@@ -115,7 +116,10 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '0.10.0'
+  character(len=*), parameter :: APP_VERSION = '1.0.0'
+  type(tui_palette_state_t) :: solo_pstate
+  character(len=64) :: solo_toast
+  integer :: solo_toast_frames
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
@@ -141,6 +145,8 @@ program swirltran_main
   type(status_t) :: st
   character(len=8) :: gen_ck
 
+  solo_toast = ''
+  solo_toast_frames = 0
   demo_name = ''
   demo_mode = 'swirl'
   theme_arg = 'amber'
@@ -1302,7 +1308,7 @@ contains
   subroutine print_version()
     write(output_unit, '(a)') &
          'swirltran ' // APP_VERSION // &
-         ' (Wave 23: 2026+ TUI Studio, Command Palette, zero-flag CLI, 12-act OLED/CRT gallery)'
+         ' (100% standard Fortran 2018 fluid & weather simulator, 2026+ TUI Studio, 33 verified oracles)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1533,6 +1539,10 @@ contains
     if (status_is_ok(cst)) then
       call write_field_png('docs/media/swirltran-jupiter-vector.png', jdisp, 160, 96, &
            THEME_P31, 3, cst, display_profile=DISPLAY_VECTOR)
+    end if
+    if (status_is_ok(cst)) then
+      call write_studio_tui_png('docs/media/swirltran-studio-tui.png', jdisp, 160, 96, &
+           THEME_AMBER, cst)
     end if
     deallocate(jdisp)
     call particles_destroy(pc)
@@ -2028,8 +2038,8 @@ contains
                  100.0_dp * dg%cloud_frac, '%  qc_max=', 1000.0_dp * dg%max_qc, &
                  ' g/kg  step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'III. Cumulus Towers', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) then
             call tty_restore(tty, output_unit)
             call renderer_destroy(r)
@@ -2196,8 +2206,8 @@ contains
                  ' thermal Ra=', ra, ' Pr=', pr, ' Nu=', dg%nu_flux, &
                  ' d/h=', dg%delta_over_h, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'V. Rayleigh-Benard', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) then
             call tty_restore(tty, output_unit)
             call renderer_destroy(r)
@@ -2462,8 +2472,8 @@ contains
                  '] step=', steps_done, ' div=', sim%last_div_sf, &
                  ' ', real(renderer_frame_bytes(r), dp) / 1000.0_dp, 'KB'
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'I. P3 Amber Plume', &
+               trim(hud), cur_tid, cur_hud, paused, show_part, rst)
           if (.not. status_is_ok(rst)) then
             if (do_apng) call apng_finish(aw, fst)
             call tty_restore(tty, output_unit)
@@ -2626,8 +2636,8 @@ contains
                  ' karman Re=', re_in, ' D_eff=', sim%d_eff, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'VII. von Karman Street', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -2764,8 +2774,8 @@ contains
             write(hud, '(a,f7.1,a,f6.3,a,f6.2,a,i0)') &
                  ' cyclone beta=', beta_in, ' KE=', ke_v, ' Z=', enst_v, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'VIII. Rossby Cyclone', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -2910,8 +2920,8 @@ contains
                  ' kelvin-helmholtz Ri=', ri_in, ' Ev=', dg%ke_vert, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'II. Kelvin-Helmholtz', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -3084,8 +3094,8 @@ contains
                  ' rayleigh-taylor At=', at_in, ' W=', dg%mix_width, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'IV. Rayleigh-Taylor', &
+               trim(hud), cur_tid, cur_hud, paused, show_part, rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -3242,8 +3252,8 @@ contains
             write(hud, '(a,f3.1,a,f6.3,a,f6.2,a,i0)') &
                  ' fujiwhara d/R0=', sep_next, ' KE=', ke_v, ' Z=', enst_v, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'VI. Fujiwhara Merger', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -3448,8 +3458,8 @@ contains
                  ' gyre [', trim(gyre_view_name(view_mode)), '] beta=', beta_use, &
                  ' W/E=', dg%west_east_ratio, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'IX. Gulf Stream Gyre', &
+               trim(hud), cur_tid, cur_hud, paused, show_part, rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -3661,8 +3671,8 @@ contains
                  ' jupiter beta=', beta_use, ' zonal=', 100.0_dp * dg%zonal_frac, &
                  '% k_beta=', dg%k_rhines, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'X. Jupiter Zonal Jets', &
+               trim(hud), cur_tid, cur_hud, paused, show_part, rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -3840,8 +3850,9 @@ contains
                  ' ', trim(merge('tsunami      ', 'shallow-water', is_tsunami)), &
                  ' f=', sim%f_cor, ' eta_max=', dg%max_eta, ' KE=', dg%ke, ' step=', steps_done
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, &
+               trim(merge('XI. Tsunami Shoaling     ', 'XI. Rotating ShallowWater', is_tsunami)), &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
@@ -4277,7 +4288,7 @@ contains
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames
-    integer :: tui_act, tui_val, active_scene_num
+    integer :: tui_act, tui_val, active_scene_num, cur_fps
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
@@ -4363,7 +4374,8 @@ contains
 
     call system_clock(count_rate=c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
-    target_dt_s = 1.0_dp / real(target_fps, dp)
+    cur_fps = max(1, target_fps)
+    target_dt_s = 1.0_dp / real(cur_fps, dp)
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
@@ -4623,6 +4635,22 @@ contains
               auto_cycle = .not. auto_cycle
               toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
               toast_frames = 45
+            else if (key_code == iachar('r')) then
+              jump_act = active_scene_num
+              next_act = .true.
+              toast_msg = 'scene reset'
+              toast_frames = 40
+              exit
+            else if (key_code == iachar('[')) then
+              cur_fps = step_studio_fps(cur_fps, -1)
+              target_dt_s = 1.0_dp / real(cur_fps, dp)
+              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              toast_frames = 40
+            else if (key_code == iachar(']')) then
+              cur_fps = step_studio_fps(cur_fps, 1)
+              target_dt_s = 1.0_dp / real(cur_fps, dp)
+              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              toast_frames = 40
             else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
               jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
               next_act = .true.; exit
@@ -5197,8 +5225,8 @@ contains
                  ' lbm D2Q9+D2Q5 Ra=', ra_use, ' Pr=', pr_in, &
                  ' tau=', sim%tau_f, ' step=', sim%step_count
           end if
-          call renderer_build_frame(r, disp, hud, rst)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          call write_modern_frame(r, disp, output_unit, 'XII. Lattice Boltzmann', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
           if (.not. status_is_ok(rst)) then
             call tty_restore(tty, output_unit)
             call renderer_destroy(r)
@@ -5553,7 +5581,68 @@ contains
     end if
   end subroutine apply_live_display_optics
 
-  !> Uniform live POSIX keyboard + SGR 1006 mouse handler shared across interactive presets.
+  !> Step live studio playback speed cleanly across ergonomic FPS stops.
+  pure function step_studio_fps(cur_f, dir) result(next_f)
+    integer, intent(in) :: cur_f, dir
+    integer :: next_f, k
+    integer, parameter :: STOPS(6) = [10, 15, 20, 30, 45, 60]
+
+    next_f = cur_f
+    if (dir > 0) then
+      do k = 1, 6
+        if (STOPS(k) > cur_f) then
+          next_f = STOPS(k); return
+        end if
+      end do
+      next_f = STOPS(6)
+    else
+      do k = 6, 1, -1
+        if (STOPS(k) < cur_f) then
+          next_f = STOPS(k); return
+        end if
+      end do
+      next_f = STOPS(1)
+    end if
+  end function step_studio_fps
+
+  !> Build and atomically write a standalone solver frame with 2026+ TUI status bar
+  !> and optional floating Look & Optics / Controls Command Palette.
+  subroutine write_modern_frame(r, field, unit_no, title, hud_detail, cur_tid, &
+       hud_on, paused, drifters_on, rst)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: field(:, :)
+    integer, intent(in) :: unit_no, cur_tid
+    character(len=*), intent(in) :: title, hud_detail
+    logical, intent(in) :: hud_on, paused, drifters_on
+    type(status_t), intent(out) :: rst
+    character(len=:), allocatable :: status_ansi, modal_ansi
+    character(len=64) :: toast_now
+    integer :: cmode_cap
+
+    toast_now = ''
+    if (solo_toast_frames > 0) then
+      toast_now = trim(solo_toast)
+      solo_toast_frames = solo_toast_frames - 1
+    end if
+    cmode_cap = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
+    status_ansi = tui_build_status_bar(r%mode, r%plut, r%nrows + 1, r%nx, &
+         trim(title), trim(hud_detail), trim(palette_theme_name(cur_tid)), &
+         trim(display_profile_name(display_prof)), 0.0_sp, .false., .false., &
+         paused, drifters_on, cmode_cap, trim(toast_now))
+    if (solo_pstate%open) then
+      modal_ansi = tui_build_palette_overlay(solo_pstate, r%mode, r%plut, r%nx, r%nrows, &
+           1, cur_tid, display_prof, drifters_on, .false., .false.)
+    else
+      modal_ansi = ''
+    end if
+    call renderer_build_frame(r, field, '', rst)
+    if (status_is_ok(rst)) then
+      call tui_write_frame_with_chrome(r, unit_no, status_ansi, modal_ansi, rst)
+    end if
+  end subroutine write_modern_frame
+
+  !> Uniform live POSIX keyboard + SGR 1006 mouse handler shared across interactive presets,
+  !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
        cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
        mouse_gx, mouse_gy, mouse_btn, part_toggle)
@@ -5569,8 +5658,8 @@ contains
     integer, intent(out), optional :: mouse_btn
     logical, intent(inout), optional :: part_toggle
     type(tty_event_t) :: ev
-    integer :: key_code, ev_i, wg, hg
-    logical :: got_key
+    integer :: key_code, ev_i, wg, hg, tui_act, tui_val
+    logical :: got_key, was_open
 
     do_step = .not. paused
     quit_now = .false.
@@ -5586,6 +5675,7 @@ contains
     if (present(h_grid)) hg = max(2, h_grid)
 
     got_key = .false.; key_code = 0
+    was_open = solo_pstate%open
     do ev_i = 1, 32
       call tty_poll_event(tty, ev)
       if (ev%kind == EV_KEY) then
@@ -5593,39 +5683,128 @@ contains
         exit
       else if (ev%kind == EV_MOUSE) then
         if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
-            iand(ev%mouse_btn, 3) /= 3 .and. present(mouse_hit)) then
-          mouse_hit = .true.
-          if (present(mouse_gx)) mouse_gx = real(ev%mouse_col - 1, sp) / real(wg - 1, sp)
-          if (present(mouse_gy)) mouse_gy = real(2 * (ev%mouse_row - 1), sp) / real(hg - 1, sp)
-          if (present(mouse_btn)) mouse_btn = ev%mouse_btn
+            iand(ev%mouse_btn, 3) /= 3) then
+          if (solo_pstate%open) then
+            if (iand(ev%mouse_btn, 32) == 0) then
+              call tui_palette_hit_test(solo_pstate, ev%mouse_col, ev%mouse_row, &
+                   r%nx, r%nrows, .false., tui_act, tui_val)
+              call apply_solo_tui_action(tui_act, tui_val, r, cur_tid, paused, do_step, part_toggle)
+            end if
+          else if (ev%mouse_row >= r%nrows + 1 .and. iand(ev%mouse_btn, 32) == 0) then
+            call tui_status_hit_test(ev%mouse_col, r%nx, .false., tui_act)
+            call apply_solo_tui_action(tui_act, 0, r, cur_tid, paused, do_step, part_toggle)
+          else if (present(mouse_hit)) then
+            mouse_hit = .true.
+            if (present(mouse_gx)) mouse_gx = real(ev%mouse_col - 1, sp) / real(wg - 1, sp)
+            if (present(mouse_gy)) mouse_gy = real(2 * (ev%mouse_row - 1), sp) / real(hg - 1, sp)
+            if (present(mouse_btn)) mouse_btn = ev%mouse_btn
+          end if
         end if
       else
         exit
       end if
     end do
-    if (.not. got_key) return
 
-    key_code = normalize_key_lower(key_code)
-    if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
-      quit_now = .true.
-    else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
+    if (got_key) then
+      if (solo_pstate%open) then
+        if (key_code == 3) then
+          quit_now = .true.
+        else
+          call tui_palette_handle_key(solo_pstate, key_code, .false., tui_act, tui_val)
+          call apply_solo_tui_action(tui_act, tui_val, r, cur_tid, paused, do_step, part_toggle)
+        end if
+      else
+        key_code = normalize_key_lower(key_code)
+        if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
+          quit_now = .true.
+        else if (key_code == KEY_TAB .or. key_code == iachar('/')) then
+          call tui_palette_open(solo_pstate, TUI_TAB_LOOK, 1, .false.)
+        else if (key_code == iachar('?')) then
+          call tui_palette_open(solo_pstate, TUI_TAB_HELP, 1, .false.)
+        else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
+          paused = .not. paused
+          do_step = .not. paused
+        else if (key_code == iachar('.')) then
+          do_step = .true.
+        else if (key_code == iachar('o')) then
+          if (present(part_toggle)) then
+            part_toggle = .not. part_toggle
+            solo_toast = merge('drifters: on ', 'drifters: off', part_toggle)
+            solo_toast_frames = 45
+          end if
+        else if (key_code == iachar('h')) then
+          cur_hud = .not. cur_hud
+        else if (key_code == iachar('t')) then
+          cur_tid = mod(cur_tid, NUM_THEMES) + 1
+          call apply_live_theme_decay(r, cur_tid, fps)
+          solo_toast = 'theme: ' // trim(palette_theme_name(cur_tid))
+          solo_toast_frames = 45
+        else if (key_code == iachar('d')) then
+          call apply_live_display_optics(r, fps, cur_tid)
+          solo_toast = 'optics: ' // trim(display_profile_name(display_prof))
+          solo_toast_frames = 45
+        else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+          if (present(pulse_req)) pulse_req = .true.
+        end if
+      end if
+    end if
+    if (was_open .and. (.not. solo_pstate%open)) call renderer_invalidate(r)
+  end subroutine poll_live_controls
+
+  subroutine apply_solo_tui_action(tui_act, tui_val, r, cur_tid, paused, do_step, part_toggle)
+    integer, intent(in) :: tui_act, tui_val
+    type(renderer_t), intent(inout) :: r
+    integer, intent(inout) :: cur_tid
+    logical, intent(inout) :: paused, do_step
+    logical, intent(inout), optional :: part_toggle
+    real(sp) :: tau_ms
+
+    select case (tui_act)
+    case (TUI_ACT_CLOSE)
+      call tui_palette_close(solo_pstate)
+      call renderer_invalidate(r)
+    case (TUI_ACT_OPEN_MENU)
+      call tui_palette_open(solo_pstate, TUI_TAB_LOOK, 1, .false.)
+    case (TUI_ACT_OPEN_HELP)
+      call tui_palette_open(solo_pstate, TUI_TAB_HELP, 1, .false.)
+    case (TUI_ACT_THEME)
+      if (tui_val >= 1 .and. tui_val <= NUM_THEMES) then
+        cur_tid = tui_val
+      else
+        cur_tid = mod(cur_tid, NUM_THEMES) + 1
+      end if
+      call apply_live_theme_decay(r, cur_tid, fps)
+      solo_toast = 'theme: ' // trim(palette_theme_name(cur_tid))
+      solo_toast_frames = 45
+    case (TUI_ACT_DISPLAY)
+      if (tui_val >= 1 .and. tui_val <= NUM_DISPLAY_PROFILES) then
+        display_prof = tui_val
+        call renderer_set_display(r, display_prof)
+        if (.not. afterglow_explicit) then
+          if (display_prof == DISPLAY_CRT) then
+            tau_ms = palette_default_afterglow_ms(cur_tid)
+            call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
+                 (real(max(1, fps), sp) * tau_ms))))
+          else
+            call renderer_set_decay(r, 0.0_sp)
+          end if
+        end if
+      else
+        call apply_live_display_optics(r, fps, cur_tid)
+      end if
+      solo_toast = 'optics: ' // trim(display_profile_name(display_prof))
+      solo_toast_frames = 45
+    case (TUI_ACT_TOGGLE_PART)
+      if (present(part_toggle)) then
+        part_toggle = .not. part_toggle
+        solo_toast = merge('drifters: on ', 'drifters: off', part_toggle)
+        solo_toast_frames = 45
+      end if
+    case (TUI_ACT_TOGGLE_PAUSE)
       paused = .not. paused
       do_step = .not. paused
-    else if (key_code == iachar('.')) then
-      do_step = .true.
-    else if (key_code == iachar('o')) then
-      if (present(part_toggle)) part_toggle = .not. part_toggle
-    else if (key_code == iachar('h') .or. key_code == iachar('?')) then
-      cur_hud = .not. cur_hud
-    else if (key_code == iachar('t')) then
-      cur_tid = mod(cur_tid, NUM_THEMES) + 1
-      call apply_live_theme_decay(r, cur_tid, fps)
-    else if (key_code == iachar('d')) then
-      call apply_live_display_optics(r, fps, cur_tid)
-    else if (key_code == iachar('v') .or. key_code == iachar('+')) then
-      if (present(pulse_req)) pulse_req = .true.
-    end if
-  end subroutine poll_live_controls
+    end select
+  end subroutine apply_solo_tui_action
 
   subroutine percentiles(arr, n, p50, p99)
     integer, intent(in) :: n

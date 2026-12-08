@@ -16,7 +16,8 @@ module swirltran_png
 
   public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
-  public :: write_rgb_png, write_field_png, write_palette_sheet_png, is_safe_png_path
+  public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
+  public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
 
   integer, parameter :: MAX_PNG_DIM = 4096
@@ -781,6 +782,318 @@ contains
     dst(3) = achar(int(iand(shiftr(val,  8), 255_i64)))
     dst(4) = achar(int(iand(val,             255_i64)))
   end subroutine put_be32
+
+  !> Render a 100% pure-Fortran showcase PNG of the 2026+ swirltran Studio UI:
+  !> live OKLab fluid canvas + translucent rounded-corner Command Palette modal
+  !> + phosphor-styled bottom Studio Status Bar.
+  subroutine write_studio_tui_png(path, field, nx, ny, theme_id, st)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny, theme_id
+    real(sp), intent(in) :: field(nx, ny)
+    type(status_t), intent(out) :: st
+    integer, parameter :: SC = 4, PAD = 8, BAR_H = 26
+    type(palette_lut_t) :: lut
+    integer, allocatable :: fld_rgb(:, :, :), img(:, :, :)
+    integer :: fw, fh, img_w, img_h, x, y, k
+    integer :: cx0, cy0, cw, ch, ry, pill_y
+    integer :: acc(3), mid(3), dim_c(3), bg_glass(3), bg_bar(3), txt_c(3), dark_fg(3), div_c(3)
+    character(len=34) :: s_names(8)
+    character(len=20) :: s_tags(8)
+
+    st = status_ok()
+    if (nx < 16 .or. ny < 16) then
+      st = status_fail(STAT_INVALID_ARG, 'write_studio_tui_png: grid too small')
+      return
+    end if
+    call palette_init(lut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+
+    fw = nx * SC + 2 * PAD
+    fh = ny * SC + 2 * PAD
+    img_w = fw
+    img_h = fh + BAR_H
+    allocate(fld_rgb(3, fw, fh), img(3, img_w, img_h))
+    call render_field_rgb(field, nx, ny, theme_id, SC, PAD, fld_rgb, st, DISPLAY_OLED)
+    if (.not. status_is_ok(st)) then
+      deallocate(fld_rgb, img)
+      return
+    end if
+
+    acc      = lut%rgb(:, 228)
+    mid      = lut%rgb(:, 145)
+    dim_c    = [130, 138, 152]
+    bg_glass = [11, 13, 19]
+    bg_bar   = [13, 15, 22]
+    txt_c    = [230, 234, 242]
+    dark_fg  = [10, 12, 16]
+    div_c    = [46, 52, 64]
+
+    img(:, :, 1:fh) = fld_rgb
+    do y = fh + 1, img_h
+      do x = 1, img_w
+        img(:, x, y) = bg_bar
+      end do
+    end do
+    ! Crisp top hairline on bottom Studio Status Bar.
+    do x = 1, img_w
+      img(:, x, fh + 1) = div_c
+    end do
+
+    ! Centered translucent rounded-corner Floating Command Palette over live fluid.
+    cw = min(432, img_w - 40)
+    ch = min(258, fh - 40)
+    cx0 = (img_w - cw) / 2
+    cy0 = (fh - ch) / 2
+
+    ! Soft drop shadow + 87% obsidian translucent glass fill + 1px phosphor border.
+    call draw_rounded_box(img, img_w, img_h, cx0 + 4, cy0 + 5, cw, ch, 8, [0, 0, 0], 0.45_sp, .false.)
+    call draw_rounded_box(img, img_w, img_h, cx0, cy0, cw, ch, 8, bg_glass, 0.88_sp, .false.)
+    call draw_rounded_box(img, img_w, img_h, cx0, cy0, cw, ch, 8, mid, 1.0_sp, .true.)
+
+    ! Header row: phosphor dot + SWIRLTRAN STUDIO 1.0 + ESC badge.
+    call fill_circle_rgb(img, img_w, img_h, cx0 + 18, cy0 + 16, 4, acc)
+    call draw_text_5x7(img, img_w, img_h, cx0 + 28, cy0 + 12, 'SWIRLTRAN STUDIO 1.0', acc, 1)
+    call draw_rounded_box(img, img_w, img_h, cx0 + cw - 44, cy0 + 9, 32, 14, 3, [28, 32, 42], 1.0_sp, .false.)
+    call draw_text_5x7(img, img_w, img_h, cx0 + cw - 37, cy0 + 12, 'ESC', dim_c, 1)
+
+    ! Tab strip: active [1 SCENES] pill + inactive [2 LOOK & OPTICS] + [3 CONTROLS].
+    pill_y = cy0 + 30
+    call draw_rounded_box(img, img_w, img_h, cx0 + 14, pill_y, 72, 16, 4, acc, 1.0_sp, .false.)
+    call draw_text_5x7(img, img_w, img_h, cx0 + 23, pill_y + 4, '1 SCENES', dark_fg, 1)
+    call draw_text_5x7(img, img_w, img_h, cx0 + 98, pill_y + 4, '2 LOOK & OPTICS', dim_c, 1)
+    call draw_text_5x7(img, img_w, img_h, cx0 + 206, pill_y + 4, '3 CONTROLS', dim_c, 1)
+
+    ! Horizontal divider beneath tabs.
+    do x = cx0 + 2, cx0 + cw - 3
+      img(:, x, cy0 + 52) = div_c
+    end do
+
+    ! 8 curated scenes with active glowing selection bar on X. JUPITER ZONAL JETS.
+    s_names(1) = 'II.  KELVIN-HELMHOLTZ BILLOWS'
+    s_tags(1)  = 'SHEAR / THERMAL'
+    s_names(2) = 'IV.  RAYLEIGH-TAYLOR PLUMES'
+    s_tags(2)  = 'INSTAB / P31'
+    s_names(3) = 'VI.  FUJIWHARA CYCLONE MERGER'
+    s_tags(3)  = 'VORTEX / P31'
+    s_names(4) = 'VII. VON KARMAN VORTEX STREET'
+    s_tags(4)  = 'WAKE / AMBER'
+    s_names(5) = 'IX.  GULF STREAM DOUBLE-GYRE'
+    s_tags(5)  = 'OCEAN / THERMAL'
+    s_names(6) = 'X.   JUPITER ZONAL JETS & GRS'
+    s_tags(6)  = 'PLANET / AMBER'
+    s_names(7) = 'XI.  ROTATING SHALLOW WATER'
+    s_tags(7)  = 'WAVES / ICE'
+    s_names(8) = 'XII. LATTICE BOLTZMANN D2Q9'
+    s_tags(8)  = 'KINETIC / P39'
+
+    do k = 1, 8
+      ry = cy0 + 60 + (k - 1) * 20
+      if (k == 6) then
+        call draw_rounded_box(img, img_w, img_h, cx0 + 10, ry - 3, cw - 20, 17, 4, acc, 1.0_sp, .false.)
+        call draw_text_5x7(img, img_w, img_h, cx0 + 17, ry + 1, '>', dark_fg, 1)
+        call draw_text_5x7(img, img_w, img_h, cx0 + 27, ry + 1, trim(s_names(k)), dark_fg, 1)
+        call draw_text_5x7(img, img_w, img_h, cx0 + cw - 114, ry + 1, trim(s_tags(k)), dark_fg, 1)
+      else
+        call draw_text_5x7(img, img_w, img_h, cx0 + 27, ry + 1, trim(s_names(k)), txt_c, 1)
+        call draw_text_5x7(img, img_w, img_h, cx0 + cw - 114, ry + 1, trim(s_tags(k)), dim_c, 1)
+      end if
+    end do
+
+    ! Modal footer divider + key hints.
+    do x = cx0 + 2, cx0 + cw - 3
+      img(:, x, cy0 + ch - 26) = div_c
+    end do
+    call draw_text_5x7(img, img_w, img_h, cx0 + 16, cy0 + ch - 17, &
+         'UP/DN SELECT  ENTER APPLY  TAB SWITCH', dim_c, 1)
+    call draw_text_5x7(img, img_w, img_h, cx0 + cw - 106, cy0 + ch - 17, &
+         'CLICK/ESC CLOSE', mid, 1)
+
+    ! Bottom Studio Status Bar chrome.
+    call fill_circle_rgb(img, img_w, img_h, 14, fh + 13, 4, acc)
+    call draw_text_5x7(img, img_w, img_h, 24, fh + 10, 'X. JUPITER ZONAL JETS', acc, 1)
+    call draw_text_5x7(img, img_w, img_h, 158, fh + 10, '|', div_c, 1)
+    call draw_text_5x7(img, img_w, img_h, 168, fh + 10, 'AMBER / OLED / DRIFT', mid, 1)
+    call draw_text_5x7(img, img_w, img_h, 296, fh + 10, '|', div_c, 1)
+    ! Live progress gauge.
+    do x = 308, 344
+      img(:, x, fh + 13) = acc
+      img(:, x, fh + 14) = acc
+    end do
+    do x = 345, 370
+      img(:, x, fh + 13) = div_c
+      img(:, x, fh + 14) = div_c
+    end do
+    call draw_text_5x7(img, img_w, img_h, img_w - 262, fh + 10, &
+         'TAB MENU  <-/-> SCENE  SPACE PAUSE  ? HELP', dim_c, 1)
+
+    call write_rgb_png(path, img, img_w, img_h, st)
+    deallocate(fld_rgb, img)
+  end subroutine write_studio_tui_png
+
+  pure subroutine blend_pixel(img, w, h, x, y, col, alpha)
+    integer, intent(in) :: w, h, x, y, col(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: alpha
+    real(sp) :: inv_a
+    if (x < 1 .or. x > w .or. y < 1 .or. y > h) return
+    if (alpha >= 0.999_sp) then
+      img(:, x, y) = max(0, min(255, col))
+    else
+      inv_a = 1.0_sp - alpha
+      img(:, x, y) = max(0, min(255, nint(alpha * real(col, sp) + inv_a * real(img(:, x, y), sp))))
+    end if
+  end subroutine blend_pixel
+
+  pure subroutine fill_circle_rgb(img, w, h, cx, cy, rad, col)
+    integer, intent(in) :: w, h, cx, cy, rad, col(3)
+    integer, intent(inout) :: img(3, w, h)
+    integer :: dx, dy
+    do dy = -rad, rad
+      do dx = -rad, rad
+        if (dx * dx + dy * dy <= rad * rad) then
+          call blend_pixel(img, w, h, cx + dx, cy + dy, col, 1.0_sp)
+        end if
+      end do
+    end do
+  end subroutine fill_circle_rgb
+
+  pure subroutine draw_rounded_box(img, w, h, x0, y0, bw, bh, rad, col, alpha, border_only)
+    integer, intent(in) :: w, h, x0, y0, bw, bh, rad, col(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: alpha
+    logical, intent(in) :: border_only
+    integer :: x, y, rx, ry, cx, cy, d2, r2, rin2
+    logical :: inside, on_edge
+
+    r2 = rad * rad
+    rin2 = max(0, (rad - 1) * (rad - 1))
+    do y = y0, y0 + bh - 1
+      ry = y - y0
+      do x = x0, x0 + bw - 1
+        rx = x - x0
+        inside = .true.
+        on_edge = (rx == 0 .or. rx == bw - 1 .or. ry == 0 .or. ry == bh - 1)
+        if (rx < rad .and. ry < rad) then
+          cx = rad; cy = rad
+          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
+          inside = (d2 <= r2)
+          on_edge = inside .and. (d2 >= rin2)
+        else if (rx >= bw - rad .and. ry < rad) then
+          cx = bw - 1 - rad; cy = rad
+          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
+          inside = (d2 <= r2)
+          on_edge = inside .and. (d2 >= rin2)
+        else if (rx < rad .and. ry >= bh - rad) then
+          cx = rad; cy = bh - 1 - rad
+          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
+          inside = (d2 <= r2)
+          on_edge = inside .and. (d2 >= rin2)
+        else if (rx >= bw - rad .and. ry >= bh - rad) then
+          cx = bw - 1 - rad; cy = bh - 1 - rad
+          d2 = (rx - cx) * (rx - cx) + (ry - cy) * (ry - cy)
+          inside = (d2 <= r2)
+          on_edge = inside .and. (d2 >= rin2)
+        end if
+        if (border_only) then
+          if (on_edge) call blend_pixel(img, w, h, x, y, col, alpha)
+        else if (inside) then
+          call blend_pixel(img, w, h, x, y, col, alpha)
+        end if
+      end do
+    end do
+  end subroutine draw_rounded_box
+
+  pure subroutine draw_text_5x7(img, w, h, x0, y0, txt, col, scale)
+    integer, intent(in) :: w, h, x0, y0, col(3), scale
+    integer, intent(inout) :: img(3, w, h)
+    character(len=*), intent(in) :: txt
+    integer :: i, r, c, sx, sy, bits(7), gx, gy, sc
+    character(len=1) :: ch
+
+    sc = max(1, scale)
+    do i = 1, len(txt)
+      ch = txt(i:i)
+      bits = glyph_5x7(ch)
+      gx = x0 + (i - 1) * 6 * sc
+      do r = 1, 7
+        do c = 0, 4
+          if (btest(bits(r), 4 - c)) then
+            do sy = 0, sc - 1
+              gy = y0 + (r - 1) * sc + sy
+              do sx = 0, sc - 1
+                call blend_pixel(img, w, h, gx + c * sc + sx, gy, col, 1.0_sp)
+              end do
+            end do
+          end if
+        end do
+      end do
+    end do
+  end subroutine draw_text_5x7
+
+  !> Crisp 5x7 uppercase/digit/symbol pixel bitmap (5-bit rows, MSB = leftmost pixel).
+  pure function glyph_5x7(ch_in) result(rows)
+    character(len=1), intent(in) :: ch_in
+    integer :: rows(7), ic
+    character(len=1) :: ch
+
+    ic = iachar(ch_in)
+    if (ic >= iachar('a') .and. ic <= iachar('z')) then
+      ch = achar(ic - 32)
+    else
+      ch = ch_in
+    end if
+
+    select case (ch)
+    case ('A'); rows = [14, 17, 17, 31, 17, 17, 17]
+    case ('B'); rows = [30, 17, 17, 30, 17, 17, 30]
+    case ('C'); rows = [14, 17, 16, 16, 16, 17, 14]
+    case ('D'); rows = [28, 18, 17, 17, 17, 18, 28]
+    case ('E'); rows = [31, 16, 16, 30, 16, 16, 31]
+    case ('F'); rows = [31, 16, 16, 30, 16, 16, 16]
+    case ('G'); rows = [14, 17, 16, 23, 17, 17, 15]
+    case ('H'); rows = [17, 17, 17, 31, 17, 17, 17]
+    case ('I'); rows = [14,  4,  4,  4,  4,  4, 14]
+    case ('J'); rows = [ 7,  2,  2,  2, 18, 18, 12]
+    case ('K'); rows = [17, 18, 20, 24, 20, 18, 17]
+    case ('L'); rows = [16, 16, 16, 16, 16, 16, 31]
+    case ('M'); rows = [17, 27, 21, 21, 17, 17, 17]
+    case ('N'); rows = [17, 25, 21, 19, 17, 17, 17]
+    case ('O'); rows = [14, 17, 17, 17, 17, 17, 14]
+    case ('P'); rows = [30, 17, 17, 30, 16, 16, 16]
+    case ('Q'); rows = [14, 17, 17, 17, 21, 18, 13]
+    case ('R'); rows = [30, 17, 17, 30, 20, 18, 17]
+    case ('S'); rows = [15, 16, 16, 14,  1,  1, 30]
+    case ('T'); rows = [31,  4,  4,  4,  4,  4,  4]
+    case ('U'); rows = [17, 17, 17, 17, 17, 17, 14]
+    case ('V'); rows = [17, 17, 17, 17, 10, 10,  4]
+    case ('W'); rows = [17, 17, 17, 21, 21, 27, 17]
+    case ('X'); rows = [17, 17, 10,  4, 10, 17, 17]
+    case ('Y'); rows = [17, 17, 10,  4,  4,  4,  4]
+    case ('Z'); rows = [31,  1,  2,  4,  8, 16, 31]
+    case ('0'); rows = [14, 17, 19, 21, 25, 17, 14]
+    case ('1'); rows = [ 4, 12,  4,  4,  4,  4, 14]
+    case ('2'); rows = [14, 17,  1,  2,  4,  8, 31]
+    case ('3'); rows = [30,  1,  1, 14,  1,  1, 30]
+    case ('4'); rows = [ 2,  6, 10, 18, 31,  2,  2]
+    case ('5'); rows = [31, 16, 30,  1,  1, 17, 14]
+    case ('6'); rows = [14, 16, 30, 17, 17, 17, 14]
+    case ('7'); rows = [31,  1,  2,  4,  8,  8,  8]
+    case ('8'); rows = [14, 17, 17, 14, 17, 17, 14]
+    case ('9'); rows = [14, 17, 17, 15,  1,  2, 12]
+    case ('.'); rows = [ 0,  0,  0,  0,  0, 12, 12]
+    case (','); rows = [ 0,  0,  0,  0,  4,  4,  8]
+    case (':'); rows = [ 0,  4,  4,  0,  4,  4,  0]
+    case ('-'); rows = [ 0,  0,  0, 31,  0,  0,  0]
+    case ('/'); rows = [ 1,  2,  2,  4,  8,  8, 16]
+    case ('|'); rows = [ 4,  4,  4,  4,  4,  4,  4]
+    case ('&'); rows = [12, 18, 20,  8, 21, 18, 13]
+    case ('?'); rows = [14, 17,  1,  6,  4,  0,  4]
+    case ('<'); rows = [ 2,  4,  8, 16,  8,  4,  2]
+    case ('>'); rows = [ 8,  4,  2,  1,  2,  4,  8]
+    case ('+'); rows = [ 0,  4,  4, 31,  4,  4,  0]
+    case default; rows = [0, 0, 0, 0, 0, 0, 0]
+    end select
+  end function glyph_5x7
 
   subroutine write_chunk(u, ctype, payload, plen, ios)
     integer, intent(in) :: u, plen
