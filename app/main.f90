@@ -13,8 +13,11 @@ program swirltran_main
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_P39, &
        THEME_THERMAL, THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, &
-       palette_lut_t, palette_init, palette_theme_from_name, palette_theme_name, &
-       palette_default_afterglow_ms, tonemap_optical
+       DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, &
+       NUM_DISPLAY_PROFILES, palette_lut_t, palette_init, &
+       palette_theme_from_name, palette_theme_name, &
+       palette_default_afterglow_ms, display_profile_from_name, &
+       display_apply_optics, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
@@ -93,9 +96,9 @@ program swirltran_main
        detect_color_mode, bg_seq, reset_seq, density_char, &
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
-       renderer_set_theme, renderer_set_decay, renderer_clear_persist, &
-       renderer_attenuate_persist, renderer_build_frame, renderer_write_frame, &
-       renderer_frame_bytes
+       renderer_set_theme, renderer_set_decay, renderer_set_display, &
+       renderer_clear_persist, renderer_attenuate_persist, &
+       renderer_build_frame, renderer_write_frame, renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_enter_display, tty_enter_raw, &
@@ -104,7 +107,7 @@ program swirltran_main
   implicit none
 
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg
+  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
@@ -121,7 +124,7 @@ program swirltran_main
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
   type(scenario_cfg_t) :: scfg
-  integer :: theme_id, mode, env_cols, env_rows
+  integer :: theme_id, display_prof, mode, env_cols, env_rows
   logical :: env_found
   type(status_t) :: st
   character(len=8) :: gen_ck
@@ -135,6 +138,8 @@ program swirltran_main
   preset_name = ''
   solver_arg = 'mac'
   scale_arg = ''
+  display_arg = 'oled'
+  display_prof = DISPLAY_OLED
   screenshot_path = ''
   apng_path = ''
   out_dir = '.'
@@ -326,6 +331,12 @@ program swirltran_main
   if (continuous_vis) interactive_on = .true.
 
   call palette_theme_from_name(theme_arg, theme_id, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message)
+    error stop 2
+  end if
+
+  call display_profile_from_name(display_arg, display_prof, st)
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
     error stop 2
@@ -669,6 +680,13 @@ contains
         solver_arg = 'both'
       case ('--art')
         art_mode = .true.
+      case ('--display')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--display requires oled|crt|vector|lcd'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, display_arg)
       case ('--act-sec')
         i = i + 1
         if (i > argc) then
@@ -1073,12 +1091,13 @@ contains
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Live Display, Controls & Capture:'
     write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
+    write(output_unit, '(a)') '  --display PROFILE       oled (true black), crt (halation+scanlines), vector (scope), lcd'
     write(output_unit, '(a)') '  --size WxH / --fps N    Pixel resolution (even H, default 160x96) and FPS (default 30)'
     write(output_unit, '(a)') '  --seconds S / --frames N Bound duration (default: continuous on live color TTY; 60s finite)'
     write(output_unit, '(a)') '  --hud / --plain         Show phosphor telemetry strip, or append-only zero-ESC screen-reader mode'
     write(output_unit, '(a)') '  --afterglow MS          Phosphor persistence time constant in ms (rate-independent)'
     write(output_unit, '(a)') '  --hysteresis K / --decay L  LUT flicker threshold 0..64 (default 4) / raw decay 0..0.99'
-    write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p . t v o m h/? q) & SGR 1006 mouse stirring'
+    write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p . t d v o m h/? q) & SGR 1006 mouse stirring'
     write(output_unit, '(a)') '  --record-input / --replay-input FILE  Record or deterministically replay SWIRLTRAN_INPUT_V1 logs'
     write(output_unit, '(a)') '  --screenshot PATH.png   Write zero-dependency pure-Fortran PNG of final frame'
     write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep APNG (smoke, rt, gyre, jupiter, --hurdat2, --art)'
@@ -1115,6 +1134,7 @@ contains
     write(output_unit, '(a)') &
          '  Museum (--art):    12-act CRT gallery (1-9/0/-/= act, n next, o drifters, t theme, v pulse, ?:help, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
+    write(output_unit, '(a)') '  Optics (--display): oled | crt | vector | lcd (live cycle key: d)'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
     write(output_unit, '(a)') &
          '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,shallow_water,tsunami}.nml'
@@ -1349,11 +1369,11 @@ contains
     type(particle_cloud_t) :: pc
     type(apng_writer_t) :: aw
     type(status_t) :: fst
-    real(sp), allocatable :: jdisp(:, :)
+    real(sp), allocatable :: jdisp(:, :), jopt(:, :), jtmp(:, :)
     real(dp) :: h_j, dt_j, nu4_j
     integer :: step, f
 
-    ! 1. Crisp 160x96 Jovian banded zonal jets + anticyclonic Great Red Spot (P3 Amber phosphor).
+    ! 1. Crisp 160x96 Jovian banded zonal jets + anticyclonic Great Red Spot (P3 Amber OLED).
     h_j = 6.283185307179586_dp / 96.0_dp
     dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
     nu4_j = 0.9375_dp * h_j**4
@@ -1365,16 +1385,24 @@ contains
       call jupiter_step(jsim)
       call particles_step_psi(pc, jsim%psi, 160, 96, jsim%h, jsim%dt, periodic=.true.)
     end do
-    allocate(jdisp(160, 96))
+    allocate(jdisp(160, 96), jopt(160, 96), jtmp(160, 96))
     call jupiter_display_field(jsim, jdisp, signed_mode=.false.)
     call particles_splat(pc, jdisp, 160, 96, flip_y=.true., gain=0.20_sp)
     if (.not. all(ieee_is_finite(jdisp))) then
-      deallocate(jdisp); call particles_destroy(pc); call jupiter_destroy(jsim)
+      deallocate(jdisp, jopt, jtmp); call particles_destroy(pc); call jupiter_destroy(jsim)
       cst = status_fail(STAT_HYGIENE_FAIL, 'capture_jupiter_readme: non-finite display field')
       return
     end if
     call write_field_png('docs/media/swirltran-jupiter.png', jdisp, 160, 96, THEME_AMBER, 3, cst)
-    deallocate(jdisp)
+    if (status_is_ok(cst)) then
+      call display_apply_optics(DISPLAY_CRT, .false., 160, 96, jdisp, jopt, jtmp)
+      call write_field_png('docs/media/swirltran-jupiter-crt.png', jopt, 160, 96, THEME_AMBER, 3, cst)
+    end if
+    if (status_is_ok(cst)) then
+      call display_apply_optics(DISPLAY_VECTOR, .false., 160, 96, jdisp, jopt, jtmp)
+      call write_field_png('docs/media/swirltran-jupiter-vector.png', jopt, 160, 96, THEME_P31, 3, cst)
+    end if
+    deallocate(jdisp, jopt, jtmp)
     call particles_destroy(pc)
     call jupiter_destroy(jsim)
     if (.not. status_is_ok(cst)) return
@@ -1821,7 +1849,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call moist_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -1989,7 +2018,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call convect_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -2179,7 +2209,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call smoke_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -2266,6 +2297,9 @@ contains
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
           cur_tid = mod(cur_tid, NUM_THEMES) + 1
           call renderer_set_theme(r, cur_tid, rst)
+        else if (key_code == iachar('d') .and. (.not. is_headless)) then
+          display_prof = mod(display_prof, NUM_DISPLAY_PROFILES) + 1
+          call renderer_set_display(r, display_prof)
         end if
       end if
 
@@ -2418,7 +2452,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -2542,7 +2577,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -2552,10 +2588,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
 
@@ -2687,7 +2719,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -2697,10 +2730,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
 
@@ -2842,7 +2871,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -2853,10 +2883,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
     if (do_apng) then
@@ -3024,7 +3050,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -3034,10 +3061,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
 
@@ -3186,7 +3209,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -3197,10 +3221,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
     if (do_apng) then
@@ -3261,6 +3281,9 @@ contains
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
           cur_tid = mod(cur_tid, NUM_THEMES) + 1
           call renderer_set_theme(r, cur_tid, rst)
+        else if (key_code == iachar('d') .and. (.not. is_headless)) then
+          display_prof = mod(display_prof, NUM_DISPLAY_PROFILES) + 1
+          call renderer_set_display(r, display_prof)
         end if
       end if
       if (quit_now) exit
@@ -3401,7 +3424,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -3412,10 +3436,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
     if (do_apng) then
@@ -3474,6 +3494,9 @@ contains
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
           cur_tid = mod(cur_tid, NUM_THEMES) + 1
           call renderer_set_theme(r, cur_tid, rst)
+        else if (key_code == iachar('d') .and. (.not. is_headless)) then
+          display_prof = mod(display_prof, NUM_DISPLAY_PROFILES) + 1
+          call renderer_set_display(r, display_prof)
         end if
       end if
       if (quit_now) exit
@@ -3624,7 +3647,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -3634,10 +3658,6 @@ contains
           call tty_enter_raw(tty, tty_st)
           if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
         end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
       end if
     end if
 
@@ -3993,7 +4013,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         deallocate(disp, nd_mask)
         call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -4161,7 +4182,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -4416,6 +4438,9 @@ contains
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
             cur_tid = mod(cur_tid, NUM_THEMES) + 1
             call renderer_set_theme(r, cur_tid, rst)
+          else if (key_code == iachar('d') .and. (.not. is_headless)) then
+            display_prof = mod(display_prof, NUM_DISPLAY_PROFILES) + 1
+            call renderer_set_display(r, display_prof)
           else if (key_code == iachar('v') .or. key_code == iachar('+')) then
             select case (act%solver_kind)
             case (ART_ACT_SMOKE)
@@ -4796,7 +4821,8 @@ contains
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
       if (.not. status_is_ok(rst)) then
         call lbm_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -4926,7 +4952,8 @@ contains
     field = 0.0_sp
 
     call renderer_init(r, w, h, color_mode, tid, rst, &
-         use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+         use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3, &
+           display_profile=display_prof)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
       error stop 1
@@ -5212,6 +5239,9 @@ contains
     else if (key_code == iachar('t')) then
       cur_tid = mod(cur_tid, NUM_THEMES) + 1
       call renderer_set_theme(r, cur_tid, tst)
+    else if (key_code == iachar('d')) then
+      display_prof = mod(display_prof, NUM_DISPLAY_PROFILES) + 1
+      call renderer_set_display(r, display_prof)
     else if (key_code == iachar('v') .or. key_code == iachar('+')) then
       if (present(pulse_req)) pulse_req = .true.
     end if

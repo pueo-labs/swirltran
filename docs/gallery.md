@@ -62,5 +62,7 @@ Top to bottom:
 7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`, `210 ms` symmetric persistence)
 
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
-terminal with `fpm run -- --palette-test`, or launch the endless 12-act CRT/OLED
+terminal with `fpm run -- --palette-test`, compare OLED, CRT halation/scanlines,
+Tektronix vector storage-tube, and IPS LCD optics in [docs/display-optics.md](display-optics.md)
+(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 12-act CRT/OLED
 museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

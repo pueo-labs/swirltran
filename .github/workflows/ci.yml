@@ -104,6 +104,7 @@ jobs:
           fpm run --profile release -- --verify-png /tmp/patricia_anim.png
           rm -f /tmp/patricia.png /tmp/patricia_anim.png
           fpm run --profile release -- --buoy scenarios/ndbc_46041_sample.txt
+          fpm run --profile release -- --preset jupiter --display crt --headless --size 64x32 --frames 5
           fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
           fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
           fpm run --profile release -- --verify-png /tmp/smoke_anim.png
@@ -127,6 +128,7 @@ jobs:
                      docs/media/swirltran-kh.png docs/media/swirltran-rt.png \
                      docs/media/swirltran-fujiwhara.png \
                      docs/media/swirltran-gyre.png docs/media/swirltran-jupiter.png \
+                     docs/media/swirltran-jupiter-crt.png docs/media/swirltran-jupiter-vector.png \
                      docs/media/swirltran-swe.png \
                      docs/media/swirltran-palettes.png docs/media/swirltran-smoke-anim.png \
                      docs/media/swirltran-kh-anim.png \

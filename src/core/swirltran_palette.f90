@@ -14,12 +14,14 @@ module swirltran_palette
 
   public :: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_P39
   public :: THEME_THERMAL, THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE
+  public :: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD, NUM_DISPLAY_PROFILES
   public :: palette_lut_t
   public :: cbrt_dp, srgb_to_linear, linear_to_srgb
   public :: linear_to_oklab, oklab_to_linear, oklch_to_oklab
   public :: oklch_gamut_clip, rgb_to_256_xterm, xterm_256_rgb
   public :: palette_init, palette_theme_from_name, palette_theme_name
   public :: palette_default_afterglow_ms
+  public :: display_profile_from_name, display_profile_name, display_apply_optics
   public :: quantize_level, tonemap_optical, apply_persistence, apply_persistence_diverging
 
   integer, parameter :: THEME_AMBER   = 1
@@ -31,6 +33,12 @@ module swirltran_palette
   integer, parameter :: THEME_ANOMALY = 7
   integer, parameter :: NUM_THEMES    = 7
   integer, parameter :: LUT_SIZE      = 256
+
+  integer, parameter :: DISPLAY_OLED         = 1
+  integer, parameter :: DISPLAY_CRT          = 2
+  integer, parameter :: DISPLAY_VECTOR       = 3
+  integer, parameter :: DISPLAY_LCD          = 4
+  integer, parameter :: NUM_DISPLAY_PROFILES = 4
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
   integer, parameter :: XTERM_LEVELS(0:5) = [0, 95, 135, 175, 215, 255]
@@ -478,5 +486,254 @@ contains
     out_val = 0.5_sp + merge(dc_s, dp_s, abs(dc_s) >= abs(dp_s))
     out_val = max(0.0_sp, min(1.0_sp, out_val))
   end function apply_persistence_diverging
+
+  !> Return canonical display optics profile name.
+  pure function display_profile_name(profile_id) result(name)
+    integer, intent(in) :: profile_id
+    character(len=16) :: name
+
+    select case (profile_id)
+    case (DISPLAY_OLED)
+      name = 'oled'
+    case (DISPLAY_CRT)
+      name = 'crt'
+    case (DISPLAY_VECTOR)
+      name = 'vector'
+    case (DISPLAY_LCD)
+      name = 'lcd'
+    case default
+      name = 'unknown'
+    end select
+  end function display_profile_name
+
+  !> Parse display optics profile name (case-insensitive ASCII).
+  pure subroutine display_profile_from_name(name, profile_id, st)
+    character(len=*), intent(in) :: name
+    integer, intent(out) :: profile_id
+    type(status_t), intent(out) :: st
+    character(len=32) :: low
+    integer :: i, ic
+
+    low = ''
+    do i = 1, min(len_trim(name), len(low))
+      ic = iachar(name(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else if (ic >= 32 .and. ic <= 126) then
+        low(i:i) = name(i:i)
+      else
+        low(i:i) = '?'
+      end if
+    end do
+
+    st = status_ok()
+    select case (trim(low))
+    case ('oled', 'auto', 'native')
+      profile_id = DISPLAY_OLED
+    case ('crt', 'tube', 'phosphor')
+      profile_id = DISPLAY_CRT
+    case ('vector', 'scope', 'tektronix', 'oscilloscope')
+      profile_id = DISPLAY_VECTOR
+    case ('lcd', 'ips', 'daylight')
+      profile_id = DISPLAY_LCD
+    case default
+      profile_id = DISPLAY_OLED
+      st = status_fail(STAT_INVALID_ARG, &
+           'Unknown display optics profile: ' // trim(low) // &
+           ' (valid: oled, crt, vector, lcd)')
+    end select
+  end subroutine display_profile_from_name
+
+  !> Apply physical display-optics post-processing to a normalized [0, 1] field.
+  !> Zero heap allocations; caller supplies field_out(nx, ny) and tmp_work(nx, ny).
+  !> - DISPLAY_OLED:   exact pass-through (infinite-contrast [0,0,0] pixel-off reference).
+  !> - DISPLAY_CRT:    2D separable Gaussian beam spread + faceplate TIR halation halo,
+  !>                   current-dependent scanline width modulation (bright beams swell
+  !>                   across scan gaps), subtle phosphor faceplate floor & deflection vignette.
+  !> - DISPLAY_VECTOR: Tektronix 4010 / storage-tube high-voltage filament edge glow
+  !>                   with tight radial beam bloom on pitch-black glass.
+  !> - DISPLAY_LCD:    BT.1886-inspired lifted shadow toe & midtone contrast for matte IPS.
+  pure subroutine display_apply_optics(profile_id, is_diverging, nx, ny, &
+       field_in, field_out, tmp_work)
+    integer, intent(in) :: profile_id, nx, ny
+    logical, intent(in) :: is_diverging
+    real(sp), intent(in) :: field_in(nx, ny)
+    real(sp), intent(out) :: field_out(nx, ny), tmp_work(nx, ny)
+    integer :: i, j, im2, im1, ip1, ip2, jm2, jm1, jp1, jp2
+    real(sp) :: v, e, sgn, bloom, scan, rx, ry, vig, gx, gy, grad_m, edge_g, lift
+
+    if (nx < 1 .or. ny < 1) return
+
+    select case (profile_id)
+    case (DISPLAY_OLED)
+      do j = 1, ny
+        do i = 1, nx
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          field_out(i, j) = v
+          tmp_work(i, j) = v
+        end do
+      end do
+
+    case (DISPLAY_LCD)
+      ! BT.1886-inspired lifted shadow toe compensating for 1000:1 transmissive LCD backlight.
+      do j = 1, ny
+        do i = 1, nx
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          if (is_diverging) then
+            e = abs(2.0_sp * v - 1.0_sp)
+            if (e > 0.0_sp) then
+              lift = e**0.82_sp
+            else
+              lift = 0.0_sp
+            end if
+            sgn = merge(1.0_sp, -1.0_sp, v >= 0.5_sp)
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, 0.5_sp + 0.5_sp * sgn * lift))
+          else
+            if (v > 0.0_sp) then
+              lift = 0.85_sp * (v**0.82_sp) + 0.15_sp * (v * v * (3.0_sp - 2.0_sp * v))
+            else
+              lift = 0.0_sp
+            end if
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, lift))
+          end if
+          tmp_work(i, j) = field_out(i, j)
+        end do
+      end do
+
+    case (DISPLAY_CRT)
+      ! Step 1: extract highlight excess energy for Gaussian electron-beam halation.
+      do j = 1, ny
+        do i = 1, nx
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          if (is_diverging) then
+            e = abs(2.0_sp * v - 1.0_sp)
+          else
+            e = v
+          end if
+          field_out(i, j) = max(0.0_sp, e - 0.42_sp) / 0.58_sp
+        end do
+      end do
+      ! Step 2: 5-tap horizontal Gaussian [1, 4, 6, 4, 1]/16 into tmp_work.
+      do j = 1, ny
+        do i = 1, nx
+          im2 = max(1, i - 2); im1 = max(1, i - 1)
+          ip1 = min(nx, i + 1); ip2 = min(nx, i + 2)
+          tmp_work(i, j) = 0.0625_sp * (field_out(im2, j) + 4.0_sp * field_out(im1, j) + &
+               6.0_sp * field_out(i, j) + 4.0_sp * field_out(ip1, j) + field_out(ip2, j))
+        end do
+      end do
+      ! Step 3: 5-tap vertical Gaussian + physical current-modulated scanlines & deflection vignette.
+      do j = 1, ny
+        jm2 = max(1, j - 2); jm1 = max(1, j - 1)
+        jp1 = min(ny, j + 1); jp2 = min(ny, j + 2)
+        if (ny > 1) then
+          ry = 2.0_sp * real(j - 1, sp) / real(ny - 1, sp) - 1.0_sp
+        else
+          ry = 0.0_sp
+        end if
+        do i = 1, nx
+          if (nx > 1) then
+            rx = 2.0_sp * real(i - 1, sp) / real(nx - 1, sp) - 1.0_sp
+          else
+            rx = 0.0_sp
+          end if
+          bloom = 0.0625_sp * (tmp_work(i, jm2) + 4.0_sp * tmp_work(i, jm1) + &
+               6.0_sp * tmp_work(i, j) + 4.0_sp * tmp_work(i, jp1) + tmp_work(i, jp2))
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          if (is_diverging) then
+            e = abs(2.0_sp * v - 1.0_sp)
+            sgn = merge(1.0_sp, -1.0_sp, v >= 0.5_sp)
+          else
+            e = v
+            sgn = 1.0_sp
+          end if
+          ! Halation halo from internal faceplate glass TIR + space-charge spot widening.
+          e = min(1.0_sp, e + 0.34_sp * bloom)
+          ! Physical beam-width scanline modulation: bright currents swell and bridge gaps.
+          scan = 1.0_sp
+          if (mod(j, 2) == 0) then
+            if (1.0_sp - e > 0.0_sp) then
+              scan = 1.0_sp - 0.22_sp * ((1.0_sp - e)**1.5_sp)
+            end if
+          end if
+          ! Subtle off-axis electron-deflection falloff near tube corners.
+          vig = max(0.76_sp, 1.0_sp - 0.12_sp * (rx * rx + ry * ry))
+          if (is_diverging) then
+            e = min(1.0_sp, e * scan * vig)
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, 0.5_sp + 0.5_sp * sgn * e))
+          else
+            e = min(1.0_sp, (0.020_sp + 0.980_sp * e) * scan * vig)
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, e))
+          end if
+        end do
+      end do
+
+    case (DISPLAY_VECTOR)
+      ! Tektronix 4010 / storage-tube oscilloscope: high-gradient luminous filaments + tight bloom.
+      do j = 1, ny
+        jm1 = max(1, j - 1); jp1 = min(ny, j + 1)
+        do i = 1, nx
+          im1 = max(1, i - 1); ip1 = min(nx, i + 1)
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          gx = 0.0_sp; gy = 0.0_sp
+          if (ieee_is_finite(field_in(ip1, j)) .and. ieee_is_finite(field_in(im1, j))) then
+            gx = 0.5_sp * (max(0.0_sp, min(1.0_sp, field_in(ip1, j))) - &
+                 max(0.0_sp, min(1.0_sp, field_in(im1, j))))
+          end if
+          if (ieee_is_finite(field_in(i, jp1)) .and. ieee_is_finite(field_in(i, jm1))) then
+            gy = 0.5_sp * (max(0.0_sp, min(1.0_sp, field_in(i, jp1))) - &
+                 max(0.0_sp, min(1.0_sp, field_in(i, jm1))))
+          end if
+          grad_m = sqrt(gx * gx + gy * gy)
+          edge_g = 1.0_sp - exp(-5.0_sp * grad_m)
+          if (is_diverging) then
+            e = abs(2.0_sp * v - 1.0_sp)
+          else
+            e = v
+          end if
+          field_out(i, j) = min(1.0_sp, 0.50_sp * e + 0.62_sp * edge_g)
+        end do
+      end do
+      ! Tight 3-tap separable Gaussian focus glow [1, 2, 1]/4.
+      do j = 1, ny
+        do i = 1, nx
+          im1 = max(1, i - 1); ip1 = min(nx, i + 1)
+          tmp_work(i, j) = 0.25_sp * (field_out(im1, j) + 2.0_sp * field_out(i, j) + &
+               field_out(ip1, j))
+        end do
+      end do
+      do j = 1, ny
+        jm1 = max(1, j - 1); jp1 = min(ny, j + 1)
+        do i = 1, nx
+          bloom = 0.25_sp * (tmp_work(i, jm1) + 2.0_sp * tmp_work(i, j) + tmp_work(i, jp1))
+          e = min(1.0_sp, 0.78_sp * field_out(i, j) + 0.34_sp * bloom)
+          if (e > 0.0_sp) e = min(1.0_sp, e**0.82_sp)
+          if (is_diverging) then
+            v = 0.5_sp
+            if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+            sgn = merge(1.0_sp, -1.0_sp, v >= 0.5_sp)
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, 0.5_sp + 0.5_sp * sgn * e))
+          else
+            field_out(i, j) = max(0.0_sp, min(1.0_sp, e))
+          end if
+        end do
+      end do
+
+    case default
+      do j = 1, ny
+        do i = 1, nx
+          v = 0.0_sp
+          if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
+          field_out(i, j) = v
+          tmp_work(i, j) = v
+        end do
+      end do
+    end select
+  end subroutine display_apply_optics
 
 end module swirltran_palette

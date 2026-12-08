@@ -5,13 +5,16 @@
 !> hue fidelity within 1 degree on single-hue themes, and corrected xterm 256
 !> thresholds. See docs/math/display.md section 2.
 program check_palette
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   use swirltran_palette, only: NUM_THEMES, LUT_SIZE, THEME_AMBER, THEME_P31, &
-       THEME_P39, THEME_THERMAL, THEME_ANOMALY, palette_lut_t, palette_init, &
-       palette_theme_from_name, palette_default_afterglow_ms, cbrt_dp, &
-       srgb_to_linear, linear_to_srgb, linear_to_oklab, oklab_to_linear, &
+       THEME_P39, THEME_THERMAL, THEME_ANOMALY, DISPLAY_OLED, DISPLAY_CRT, &
+       DISPLAY_VECTOR, DISPLAY_LCD, palette_lut_t, palette_init, &
+       palette_theme_from_name, palette_default_afterglow_ms, &
+       display_profile_from_name, display_profile_name, display_apply_optics, &
+       cbrt_dp, srgb_to_linear, linear_to_srgb, linear_to_oklab, oklab_to_linear, &
        rgb_to_256_xterm, xterm_256_rgb, tonemap_optical, apply_persistence, &
        apply_persistence_diverging
   implicit none
@@ -28,6 +31,8 @@ program check_palette
   type(status_t) :: st
   logical :: seen(0:255)
   real(dp) :: corners(3, 8)
+  real(sp) :: opt_in(16, 16), opt_out(16, 16), opt_tmp(16, 16), opt_crt(16, 16)
+  integer :: dprof
 
   failures = 0
 
@@ -174,6 +179,44 @@ program check_palette
        'diverging persistence preserves symmetric amber & cyan trails')
   call expect(palette_default_afterglow_ms(THEME_P39) > palette_default_afterglow_ms(THEME_P31), &
        'P39 radar phosphor has longer physical afterglow than fast P31 oscilloscope')
+
+  ! 8. Display optics profiles (OLED, CRT halation/scanlines, Vector scope, LCD BT.1886).
+  call display_profile_from_name('CRT', dprof, st)
+  call expect(status_is_ok(st) .and. dprof == DISPLAY_CRT .and. &
+       trim(display_profile_name(dprof)) == 'crt', 'parse CRT display profile')
+  call display_profile_from_name('scope', dprof, st)
+  call expect(status_is_ok(st) .and. dprof == DISPLAY_VECTOR, 'parse vector/scope display profile')
+  call display_profile_from_name('ips', dprof, st)
+  call expect(status_is_ok(st) .and. dprof == DISPLAY_LCD, 'parse LCD/IPS display profile')
+  call display_profile_from_name('bogus', dprof, st)
+  call expect(.not. status_is_ok(st), 'reject invalid display profile')
+
+  opt_in = 0.0_sp
+  opt_in(8, 8) = 1.0_sp
+  call display_apply_optics(DISPLAY_OLED, .false., 16, 16, opt_in, opt_out, opt_tmp)
+  call expect(maxval(abs(opt_out - opt_in)) == 0.0_sp, 'OLED optics is exact identity pass-through')
+
+  call display_apply_optics(DISPLAY_CRT, .false., 16, 16, opt_in, opt_crt, opt_tmp)
+  call expect(opt_crt(9, 8) > opt_crt(1, 8), &
+       'CRT halation creates luminous halo around bright impulse')
+  call expect(opt_crt(4, 7) > opt_crt(4, 8), &
+       'CRT scanlines modulate dark even rows while keeping odd rows brighter')
+  call expect(all(ieee_is_finite(opt_crt)) .and. minval(opt_crt) >= 0.0_sp .and. &
+       maxval(opt_crt) <= 1.0_sp, 'CRT optics output bounded and finite')
+
+  opt_in = 0.10_sp
+  opt_in(8:16, :) = 0.70_sp
+  call display_apply_optics(DISPLAY_VECTOR, .false., 16, 16, opt_in, opt_out, opt_tmp)
+  call expect(opt_out(8, 8) > opt_out(12, 8), &
+       'Vector storage-tube optics highlights sharp filament edge over uniform interior')
+
+  opt_in = 0.12_sp
+  opt_in(1, 1) = 0.0_sp
+  opt_in(16, 16) = 1.0_sp
+  call display_apply_optics(DISPLAY_LCD, .false., 16, 16, opt_in, opt_out, opt_tmp)
+  call expect(opt_out(8, 8) > 0.12_sp .and. opt_out(1, 1) == 0.0_sp .and. &
+       abs(opt_out(16, 16) - 1.0_sp) < 1.0e-5_sp, &
+       'LCD BT.1886 optics lifts near-black shadow toe while preserving [0, 1] endpoints')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_palette: ', failures, ' failed'
