@@ -193,10 +193,10 @@ contains
         pmx = psi(im, j); ppx = psi(ip, j)
         pmy = psi(i, jm); ppy = psi(i, jp)
       else
-        pmx = merge(psi(i - 1, j), 0.0_dp, i > 1)
-        ppx = merge(psi(i + 1, j), 0.0_dp, i < nx)
-        pmy = merge(psi(i, j - 1), 0.0_dp, j > 1)
-        ppy = merge(psi(i, j + 1), 0.0_dp, j < ny)
+        if (i > 1) then; pmx = psi(i - 1, j); else; pmx = 0.0_dp; end if
+        if (i < nx) then; ppx = psi(i + 1, j); else; ppx = 0.0_dp; end if
+        if (j > 1) then; pmy = psi(i, j - 1); else; pmy = 0.0_dp; end if
+        if (j < ny) then; ppy = psi(i, j + 1); else; ppy = 0.0_dp; end if
       end if
       uc(i, j) = -(ppy - pmy) * inv2h
       vc(i, j) =  (ppx - pmx) * inv2h

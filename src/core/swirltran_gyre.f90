@@ -430,10 +430,10 @@ contains
 
     do j = 1, sim%ny
       do i = 1, sim%nx
-        pmx = merge(sim%psi(i - 1, j), 0.0_dp, i > 1)
-        ppx = merge(sim%psi(i + 1, j), 0.0_dp, i < sim%nx)
-        pmy = merge(sim%psi(i, j - 1), 0.0_dp, j > 1)
-        ppy = merge(sim%psi(i, j + 1), 0.0_dp, j < sim%ny)
+        if (i > 1) then; pmx = sim%psi(i - 1, j); else; pmx = 0.0_dp; end if
+        if (i < sim%nx) then; ppx = sim%psi(i + 1, j); else; ppx = 0.0_dp; end if
+        if (j > 1) then; pmy = sim%psi(i, j - 1); else; pmy = 0.0_dp; end if
+        if (j < sim%ny) then; ppy = sim%psi(i, j + 1); else; ppy = 0.0_dp; end if
         u = -(ppy - pmy) * inv2h
         v =  (ppx - pmx) * inv2h
         ke_cell(i, j) = 0.5_dp * (u * u + v * v) * sim%h * sim%h
@@ -495,10 +495,10 @@ contains
             val = 1.0_dp - exp(-1.4_dp * abs(sim%psi(i, j)) / p_scale)
           end if
         case default
-          pmx = merge(sim%psi(i - 1, j), 0.0_dp, i > 1)
-          ppx = merge(sim%psi(i + 1, j), 0.0_dp, i < sim%nx)
-          pmy = merge(sim%psi(i, j - 1), 0.0_dp, j > 1)
-          ppy = merge(sim%psi(i, j + 1), 0.0_dp, j < sim%ny)
+          if (i > 1) then; pmx = sim%psi(i - 1, j); else; pmx = 0.0_dp; end if
+          if (i < sim%nx) then; ppx = sim%psi(i + 1, j); else; ppx = 0.0_dp; end if
+          if (j > 1) then; pmy = sim%psi(i, j - 1); else; pmy = 0.0_dp; end if
+          if (j < sim%ny) then; ppy = sim%psi(i, j + 1); else; ppy = 0.0_dp; end if
           u = -(ppy - pmy) * inv2h
           v =  (ppx - pmx) * inv2h
           spd = sqrt(u * u + v * v)
