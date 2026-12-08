@@ -27,6 +27,8 @@ program check_modes
   call expect(status_is_ok(st) .and. nx == 160 .and. ny == 96, 'visual medium -> 160x96')
   call scale_resolve_dims('large', .false., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 240 .and. ny == 120, 'visual large -> 240x120')
+  call scale_resolve_dims('ultra', .false., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 320 .and. ny == 192, 'visual ultra -> 320x192')
 
   ! 2. Auto scale respects COLUMNS/LINES and guarantees even dimensions.
   call scale_resolve_dims('auto', .false., 135, 41, .true., nx, ny, st)

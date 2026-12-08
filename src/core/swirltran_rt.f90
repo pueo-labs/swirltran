@@ -9,16 +9,17 @@
 !> Neumann pressure projection (div_sf <= 1e-6). Verified against Chandrasekhar
 !> (1961) viscous linear growth rate sigma(k) = sqrt(At*g*k*tanh(k*Ly/2) + nu^2*k^4) - nu*k^2.
 module swirltran_rt
-  use swirltran_kinds, only: wp, sp, dp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_wp
-  use swirltran_grid, only: mac_grid_t, BC_WALL, grid_init, grid_destroy, &
-       apply_velocity_bc, apply_scalar_bc, kinetic_energy_dp
-  use swirltran_advect, only: advect_velocity_maccormack, advect_scalar_maccormack
+  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_sp
+  use swirltran_grid, only: mac_grid_t, BC_WALL, grid_init, grid_destroy, grid_zero, &
+       apply_velocity_bc, compute_divergence, subtract_pressure_grad, &
+       scale_free_divergence, max_velocity, kinetic_energy_dp
+  use swirltran_advect, only: ADV_MACCORMACK, advect_velocity, advect_scalar
   use swirltran_pressure, only: pressure_solver_t, PRES_EXACT_DCT, &
-       pressure_init, pressure_destroy, project_velocity
-  use swirltran_forcing, only: diffuse_field_ftcs
+       pressure_init, pressure_destroy, pressure_solve
+  use swirltran_forcing, only: diffuse_velocity_ftcs, diffuse_scalar_ftcs
   implicit none
   private
 
@@ -32,15 +33,14 @@ module swirltran_rt
   type :: rt_sim_t
     type(mac_grid_t) :: grid
     type(pressure_solver_t) :: pres
-    real(wp) :: atwood = 0.25_wp
-    real(wp) :: grav = 9.81_wp
-    real(wp) :: nu = 1.5e-4_wp
-    real(wp) :: kappa = 7.5e-5_wp
-    real(wp) :: dt = 0.004_wp
+    real(sp) :: atwood = 0.25_sp
+    real(sp) :: grav = 9.81_sp
+    real(sp) :: nu = 1.5e-4_sp
+    real(sp) :: kappa = 7.5e-5_sp
+    real(sp) :: dt = 0.004_sp
     real(dp) :: sim_time = 0.0_dp
     real(dp) :: last_div_sf = 0.0_dp
     integer :: step_count = 0
-    real(wp), allocatable :: u_tmp(:, :), v_tmp(:, :), c_tmp(:, :)
   end type rt_sim_t
 
   type :: rt_diag_t
@@ -64,7 +64,6 @@ contains
     end if
     s0_sq = atwood * grav * k_wave * tanh(0.5_dp * k_wave * ly)
     visc_k2 = max(0.0_dp, nu) * k_wave * k_wave
-    ! Rationalized form avoids cancellation when visc_k2 >> sqrt(s0_sq).
     sig = s0_sq / (sqrt(s0_sq + visc_k2 * visc_k2) + visc_k2)
   end function rt_chandrasekhar_sigma
 
@@ -74,7 +73,7 @@ contains
     real(dp), intent(in) :: atwood, grav, nu, dt
     type(status_t), intent(out) :: st
     real(dp), intent(in), optional :: kappa
-    real(wp) :: h, kap_use
+    real(sp) :: h, kap_use
 
     st = status_ok()
     if (nx < 16 .or. ny < 16 .or. atwood <= 0.0_dp .or. atwood > 1.0_dp .or. &
@@ -83,15 +82,15 @@ contains
       return
     end if
 
-    h = 1.0_wp / real(ny, wp)
+    h = 1.0_sp / real(ny, sp)
     if (present(kappa)) then
       if (kappa < 0.0_dp) then
         st = status_fail(STAT_INVALID_ARG, 'rt_init: kappa must be >= 0')
         return
       end if
-      kap_use = real(kappa, wp)
+      kap_use = real(kappa, sp)
     else
-      kap_use = 0.5_wp * real(nu, wp)
+      kap_use = 0.5_sp * real(nu, sp)
     end if
 
     call grid_init(sim%grid, nx, ny, h, BC_WALL, st)
@@ -101,24 +100,18 @@ contains
       call grid_destroy(sim%grid); return
     end if
 
-    sim%atwood = real(atwood, wp)
-    sim%grav = real(grav, wp)
-    sim%nu = real(nu, wp)
+    sim%atwood = real(atwood, sp)
+    sim%grav = real(grav, sp)
+    sim%nu = real(nu, sp)
     sim%kappa = kap_use
-    sim%dt = real(dt, wp)
+    sim%dt = real(dt, sp)
     sim%sim_time = 0.0_dp
     sim%last_div_sf = 0.0_dp
     sim%step_count = 0
-
-    allocate(sim%u_tmp(nx + 1, ny), sim%v_tmp(nx, ny + 1), sim%c_tmp(nx, ny))
-    sim%u_tmp = 0.0_wp; sim%v_tmp = 0.0_wp; sim%c_tmp = 0.0_wp
   end subroutine rt_init
 
   subroutine rt_destroy(sim)
     type(rt_sim_t), intent(inout) :: sim
-    if (allocated(sim%u_tmp)) deallocate(sim%u_tmp)
-    if (allocated(sim%v_tmp)) deallocate(sim%v_tmp)
-    if (allocated(sim%c_tmp)) deallocate(sim%c_tmp)
     call pressure_destroy(sim%pres)
     call grid_destroy(sim%grid)
   end subroutine rt_destroy
@@ -140,9 +133,7 @@ contains
     w0 = 2.0_dp * h
     if (present(width)) w0 = max(0.5_dp * h, width)
 
-    sim%grid%u = 0.0_wp
-    sim%grid%v = 0.0_wp
-    sim%grid%p = 0.0_wp
+    call grid_zero(sim%grid)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
 
@@ -151,11 +142,10 @@ contains
       do i = 1, nx
         x = (real(i, dp) - 0.5_dp) * h
         y_int = 0.5_dp * ly + amp * cos(real(mode_m, dp) * PI_DP * x / lx)
-        sim%grid%dye(i, j) = real(0.5_dp * (1.0_dp + tanh((y - y_int) / w0)), wp)
+        sim%grid%dye(i, j) = real(0.5_dp * (1.0_dp + tanh((y - y_int) / w0)), sp)
       end do
     end do
-    call apply_velocity_bc(sim%grid)
-    call apply_scalar_bc(sim%grid, sim%grid%dye)
+    call apply_velocity_bc(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny, sim%grid%bc)
   end subroutine rt_init_single_mode
 
   !> Initialize rich multi-mode heavy-over-light interface producing iconic
@@ -171,9 +161,7 @@ contains
     ly = real(ny, dp) * h
     w0 = max(0.014_dp, 1.35_dp * h)
 
-    sim%grid%u = 0.0_wp
-    sim%grid%v = 0.0_wp
-    sim%grid%p = 0.0_wp
+    call grid_zero(sim%grid)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
 
@@ -186,56 +174,78 @@ contains
              0.015_dp * ly * cos(6.0_dp * PI_DP * x / lx + 0.7_dp) + &
              0.010_dp * ly * cos(10.0_dp * PI_DP * x / lx - 0.4_dp) + &
              0.006_dp * ly * cos(14.0_dp * PI_DP * x / lx + 1.2_dp)
-        sim%grid%dye(i, j) = real(0.5_dp * (1.0_dp + tanh((y - y_int) / w0)), wp)
+        sim%grid%dye(i, j) = real(0.5_dp * (1.0_dp + tanh((y - y_int) / w0)), sp)
       end do
     end do
-    call apply_velocity_bc(sim%grid)
-    call apply_scalar_bc(sim%grid, sim%grid%dye)
+    call apply_velocity_bc(sim%grid%u, sim%grid%v, sim%grid%mask, nx, ny, sim%grid%bc)
   end subroutine rt_init_multimode
 
-  !> Advance one Boussinesq Rayleigh-Taylor step with exact DCT-II projection.
-  subroutine rt_step(sim)
+  !> Exact Helmholtz-Hodge projection on the staggered MAC grid.
+  pure subroutine rt_project(sim)
     type(rt_sim_t), intent(inout) :: sim
-    integer :: i, j, nx, ny, iters
-    real(wp) :: dt, h, grav_c, c_face
-    real(dp) :: div_sf
+    real(dp) :: umax, res_tol
+
+    call apply_velocity_bc(sim%grid%u, sim%grid%v, sim%grid%mask, &
+         sim%grid%nx, sim%grid%ny, sim%grid%bc)
+    call compute_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, &
+         sim%grid%div, sim%grid%nx, sim%grid%ny, sim%grid%h)
+    sim%grid%div = sim%grid%div / sim%dt
+    umax = max_velocity(sim%grid%u, sim%grid%v, sim%grid%nx, sim%grid%ny)
+    res_tol = 1.0e-5_dp * max(umax, 1.0e-6_dp) / (real(sim%dt, dp) * real(sim%grid%h, dp))
+    call pressure_solve(sim%pres, sim%grid%div, sim%grid%mask, sim%grid%p, res_tol)
+    call subtract_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
+         sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%grid%bc)
+    sim%last_div_sf = scale_free_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, &
+         sim%grid%nx, sim%grid%ny)
+  end subroutine rt_project
+
+  !> Advance one Boussinesq Rayleigh-Taylor step with exact DCT-II projection.
+  pure subroutine rt_step(sim)
+    type(rt_sim_t), intent(inout) :: sim
+    integer :: i, j, nx, ny
+    real(sp) :: dt, h, grav_c, c_face
 
     nx = sim%grid%nx; ny = sim%grid%ny
     dt = sim%dt; h = sim%grid%h
 
-    ! 1. Clamped MacCormack RK2 advection of momentum and heavy-fluid fraction c.
-    call advect_velocity_maccormack(sim%grid%u, sim%grid%v, sim%u_tmp, sim%v_tmp, &
-         nx, ny, h, dt, BC_WALL)
-    sim%grid%u = sim%u_tmp
-    sim%grid%v = sim%v_tmp
-    call advect_scalar_maccormack(sim%grid%dye, sim%c_tmp, sim%grid%u, sim%grid%v, &
-         nx, ny, h, dt, BC_WALL)
-    sim%grid%dye = max(0.0_wp, min(1.0_wp, sim%c_tmp))
+    ! 1. Clamped MacCormack RK2 self-advection of velocity.
+    call advect_velocity(sim%grid%u, sim%grid%v, sim%grid%mask, &
+         nx, ny, h, dt, sim%grid%bc, ADV_MACCORMACK, &
+         sim%grid%u_tmp, sim%grid%v_tmp, &
+         sim%grid%u_hat, sim%grid%u_lo, sim%grid%u_hi, &
+         sim%grid%v_hat, sim%grid%v_lo, sim%grid%v_hi)
+    sim%grid%u = sim%grid%u_tmp
+    sim%grid%v = sim%grid%v_tmp
 
-    ! 2. Viscous & scalar FTCS diffusion (guarded for explicit stability).
-    if (sim%nu > 0.0_wp .and. sim%nu * dt / (h * h) < 0.24_wp) then
-      call diffuse_field_ftcs(sim%grid%u, sim%u_tmp, sim%nu, h, dt, BC_WALL)
-      sim%grid%u = sim%u_tmp
-      call diffuse_field_ftcs(sim%grid%v, sim%v_tmp, sim%nu, h, dt, BC_WALL)
-      sim%grid%v = sim%v_tmp
-    end if
-    if (sim%kappa > 0.0_wp .and. sim%kappa * dt / (h * h) < 0.24_wp) then
-      call diffuse_field_ftcs(sim%grid%dye, sim%c_tmp, sim%kappa, h, dt, BC_WALL)
-      sim%grid%dye = max(0.0_wp, min(1.0_wp, sim%c_tmp))
+    ! 2. Viscous diffusion (guarded for explicit FTCS stability).
+    if (sim%nu > 0.0_sp .and. sim%nu * dt / (h * h) < 0.24_sp) then
+      call diffuse_velocity_ftcs(sim%grid%u, sim%grid%v, sim%grid%mask, &
+           nx, ny, h, dt, sim%nu, sim%grid%bc, sim%grid%u_tmp, sim%grid%v_tmp)
     end if
 
     ! 3. Boussinesq Atwood gravity forcing on interior vertical faces:
     !    dv/dt = -2 * At * g * (c - 1/2).
-    grav_c = 2.0_wp * sim%atwood * sim%grav * dt
+    grav_c = 2.0_sp * sim%atwood * sim%grav * dt
     do concurrent (j = 2:ny, i = 1:nx) local(c_face)
-      c_face = 0.5_wp * (sim%grid%dye(i, j - 1) + sim%grid%dye(i, j))
-      sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - 0.5_wp)
+      c_face = 0.5_sp * (sim%grid%dye(i, j - 1) + sim%grid%dye(i, j))
+      sim%grid%v(i, j) = sim%grid%v(i, j) - grav_c * (c_face - 0.5_sp)
     end do
 
-    ! 4. Enforce walls and exact DCT-II divergence-free projection.
-    call apply_velocity_bc(sim%grid)
-    call project_velocity(sim%pres, sim%grid, iters, div_sf)
-    sim%last_div_sf = div_sf
+    ! 4. Exact DCT-II divergence-free projection.
+    call rt_project(sim)
+
+    ! 5. Advect heavy-fluid fraction c with divergence-free velocity + gentle scalar diffusion.
+    call advect_scalar(sim%grid%dye, sim%grid%u, sim%grid%v, sim%grid%mask, &
+         nx, ny, h, dt, sim%grid%bc, ADV_MACCORMACK, &
+         sim%grid%dye_tmp, sim%grid%s_hat, sim%grid%s_back, &
+         sim%grid%s_lo, sim%grid%s_hi)
+    sim%grid%dye = max(0.0_sp, min(1.0_sp, sim%grid%dye_tmp))
+    if (sim%kappa > 0.0_sp .and. sim%kappa * dt / (h * h) < 0.24_sp) then
+      call diffuse_scalar_ftcs(sim%grid%dye, sim%grid%mask, nx, ny, &
+           h, dt, sim%kappa, sim%grid%bc, sim%grid%dye_tmp)
+      sim%grid%dye = max(0.0_sp, min(1.0_sp, sim%grid%dye))
+    end if
+
     sim%step_count = sim%step_count + 1
     sim%sim_time = sim%sim_time + real(dt, dp)
   end subroutine rt_step
@@ -254,9 +264,9 @@ contains
       do i = 1, nx
         r2 = real((i - cx)**2 + (j - cy)**2, dp)
         if (r2 < 3.5_dp * rad2) then
-          sim%grid%dye(i, j) = min(1.0_wp, sim%grid%dye(i, j) + real(0.75_dp * exp(-r2 / rad2), wp))
+          sim%grid%dye(i, j) = min(1.0_sp, sim%grid%dye(i, j) + real(0.75_dp * exp(-r2 / rad2), sp))
           if (j >= 2 .and. j <= ny) then
-            sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.45_dp * exp(-r2 / rad2), wp)
+            sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.45_dp * exp(-r2 / rad2), sp)
           end if
         end if
       end do
@@ -280,8 +290,8 @@ contains
         r2 = real((i - cx)**2 + (j - cy)**2, dp)
         if (r2 < 3.0_dp * rad2) then
           g_w = exp(-r2 / rad2)
-          sim%grid%u(i, j) = sim%grid%u(i, j) + real(0.35_dp * real(vx_in, dp) * g_w, wp)
-          sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.35_dp * real(vy_in, dp) * g_w, wp)
+          sim%grid%u(i, j) = sim%grid%u(i, j) + real(0.35_dp * real(vx_in, dp) * g_w, sp)
+          sim%grid%v(i, j) = sim%grid%v(i, j) - real(0.35_dp * real(vy_in, dp) * g_w, sp)
         end if
       end do
     end do
@@ -338,13 +348,13 @@ contains
       jm = max(1, j - 1); jp = min(ny, j + 1)
       do i = 1, nx
         im = max(1, i - 1); ip = min(nx, i + 1)
-        c_val = real(sim%grid%dye(i, j), sp)
+        c_val = sim%grid%dye(i, j)
         if (is_signed) then
           disp(i, jd) = max(0.0_sp, min(1.0_sp, c_val))
         else
           ! Luminous mixing-rim glow: highlight steep heavy/light interface curls + heavy core.
-          gx = 0.5_sp * real(sim%grid%dye(ip, j) - sim%grid%dye(im, j), sp)
-          gy = 0.5_sp * real(sim%grid%dye(i, jp) - sim%grid%dye(i, jm), sp)
+          gx = 0.5_sp * (sim%grid%dye(ip, j) - sim%grid%dye(im, j))
+          gy = 0.5_sp * (sim%grid%dye(i, jp) - sim%grid%dye(i, jm))
           grad_m = min(1.0_sp, 2.2_sp * hypot(gx, gy))
           val = 0.62_sp * c_val + 0.58_sp * grad_m
           disp(i, jd) = max(0.0_sp, min(1.0_sp, val))
@@ -356,7 +366,7 @@ contains
   function rt_checksum(sim) result(ck)
     type(rt_sim_t), intent(in) :: sim
     integer(i64) :: ck
-    ck = bit_checksum_wp(sim%grid%dye)
+    ck = bit_checksum_sp(sim%grid%dye)
   end function rt_checksum
 
 end module swirltran_rt

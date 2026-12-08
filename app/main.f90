@@ -1011,7 +1011,7 @@ contains
          '  --art                   11-act CRT gallery (0-9:act n:next o:drifters m:view t:theme v:pulse s:snap q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
     write(output_unit, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifter overlay (live toggle: o)'
-    write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
+    write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|ultra|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
     write(output_unit, '(a)') &
@@ -1077,7 +1077,7 @@ contains
     write(output_unit, '(a)') &
          '  Museum (--art):    11-act CRT gallery (0-9 act, n next, o drifters, m view, t theme, v pulse, s snap, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
-    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
+    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
     write(output_unit, '(a)') &
          '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,shallow_water}.nml'
     write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
@@ -1299,6 +1299,7 @@ contains
 
   subroutine capture_rt_and_patricia_readme(cst)
     type(status_t), intent(out) :: cst
+    type(smoke_sim_t) :: ssim
     type(rt_sim_t) :: rsim
     type(hurdat_archive_t) :: arch
     type(hurdat_stats_t) :: hs
@@ -1307,6 +1308,33 @@ contains
     real(sp), allocatable :: rdisp(:, :), wkt(:, :), mslp(:, :)
     real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s
     integer :: step, f, j, idx
+
+    ! 0. 18-frame 128x80 looping P3 Amber CRT smoke plume APNG for the README hero gallery.
+    call smoke_init(ssim, 128, 80, 1.0_sp / 80.0_sp, 0.025_sp, BC_WALL, &
+         ADV_MACCORMACK, PRES_EXACT_DCT, cst, seed=42_i64)
+    if (.not. status_is_ok(cst)) return
+    call smoke_init_plume(ssim, 42_i64)
+    call apng_begin(aw, 'docs/media/swirltran-smoke-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call smoke_destroy(ssim); return
+    end if
+    allocate(rdisp(128, 80))
+    do step = 1, 80
+      call smoke_step(ssim)
+    end do
+    do f = 1, 18
+      do step = 1, 4
+        call smoke_step(ssim)
+      end do
+      rdisp = tonemap_optical(ssim%grid%dye, 2.4_sp)
+      call apng_add_field_frame(aw, rdisp, THEME_AMBER, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(rdisp)
+    call smoke_destroy(ssim)
+    if (.not. status_is_ok(cst)) return
 
     ! 1. Crisp 160x96 Rayleigh-Taylor mushroom plumes + secondary KH crown curls (Amber phosphor).
     call rt_init(rsim, 160, 96, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, cst)

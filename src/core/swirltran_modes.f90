@@ -87,12 +87,18 @@ contains
       else
         nx = 240; ny = 120
       end if
+    case ('ultra', 'u')
+      if (is_bench) then
+        nx = 512; ny = 512
+      else
+        nx = 320; ny = 192
+      end if
     case ('auto')
       if (is_bench) then
         nx = 256; ny = 256
       else if (env_found .and. env_cols >= 32 .and. env_rows >= 14) then
-        w_fit = max(32, min(320, env_cols))
-        h_fit = max(24, min(192, 2 * max(12, env_rows - 2)))
+        w_fit = max(32, min(640, env_cols))
+        h_fit = max(24, min(384, 2 * max(12, env_rows - 2)))
         if (mod(w_fit, 2) /= 0) w_fit = w_fit - 1
         if (mod(h_fit, 2) /= 0) h_fit = h_fit - 1
         nx = w_fit
@@ -102,7 +108,7 @@ contains
       end if
     case default
       st = status_fail(STAT_INVALID_ARG, &
-           'Unknown --scale: ' // trim(scale_name) // ' (valid: small, medium, large, auto)')
+           'Unknown --scale: ' // trim(scale_name) // ' (valid: small, medium, large, ultra, auto)')
     end select
   end subroutine scale_resolve_dims
 

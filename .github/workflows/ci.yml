@@ -124,7 +124,8 @@ jobs:
                      docs/media/swirltran-kh.png docs/media/swirltran-rt.png \
                      docs/media/swirltran-fujiwhara.png \
                      docs/media/swirltran-gyre.png docs/media/swirltran-swe.png \
-                     docs/media/swirltran-palettes.png docs/media/swirltran-kh-anim.png \
+                     docs/media/swirltran-palettes.png docs/media/swirltran-smoke-anim.png \
+                     docs/media/swirltran-kh-anim.png \
                      docs/media/swirltran-rt-anim.png docs/media/swirltran-gyre-anim.png \
                      docs/media/swirltran-patricia-anim.png; do
             fpm run --profile release -- --verify-png "$png"
