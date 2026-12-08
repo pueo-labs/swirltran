@@ -244,6 +244,11 @@ contains
     k_eff = 2.0_dp * sin(0.5_dp * kx * sim%dx) / sim%dx
     f_eff = sim%f_cor * cos(0.5_dp * kx * sim%dx)
     omega = sqrt(f_eff * f_eff + sim%g * sim%h0 * k_eff * k_eff)
+    if (abs(k_eff) <= 1.0e-12_dp) then
+      sim%h = sim%h0; sim%u = 0.0_dp; sim%v = 0.0_dp
+      sim%b = 0.0_dp; sim%step_count = 0; sim%sim_time = 0.0_dp
+      return
+    end if
 
     do j = 1, sim%ny
       do i = 1, sim%nx
@@ -263,8 +268,9 @@ contains
     type(swe_sim_t), intent(inout) :: sim
     real(dp), intent(in) :: amp, r0
     integer :: i, j
-    real(dp) :: xc, yc, dx, dy, r2
+    real(dp) :: xc, yc, dx, dy, r2, r0_eff
 
+    r0_eff = max(sim%dx, abs(r0))
     xc = 0.5_dp * sim%lx
     yc = 0.5_dp * sim%ly
     do j = 1, sim%ny
@@ -275,7 +281,7 @@ contains
         dx = (real(i, dp) - 0.5_dp) * sim%dx - xc
         if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
         if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
-        r2 = (dx * dx + dy * dy) / (r0 * r0)
+        r2 = (dx * dx + dy * dy) / (r0_eff * r0_eff)
         sim%h(i, j) = sim%h0 + amp * exp(-r2)
       end do
     end do
@@ -342,7 +348,8 @@ contains
         eta0 = 0.22_dp * exp(-rs)
         sim%h(i, j) = (sim%h0 - sim%b(i, j)) + eta0
         c_deep = sqrt(sim%g * sim%h0)
-        sim%u(i, j) = (c_deep / sim%h0) * eta0
+        dx = (real(i, dp) * sim%dx - 0.18_dp * sim%lx) / (0.055_dp * sim%lx)
+        sim%u(i, j) = (c_deep / sim%h0) * 0.22_dp * exp(-(dx * dx + dy * dy))
       end do
     end do
     sim%v = 0.0_dp

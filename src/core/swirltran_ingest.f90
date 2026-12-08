@@ -95,18 +95,110 @@ contains
     end do
   end subroutine to_lower_ascii
 
+  pure subroutine parse_strict_int(tok, val, ok)
+    character(len=*), intent(in) :: tok
+    integer, intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: i, i1, i2, ios
+    character(len=1) :: ch
+
+    val = 0; ok = .false.
+    i1 = 1
+    do while (i1 <= len(tok))
+      if (tok(i1:i1) /= ' ' .and. iachar(tok(i1:i1)) /= 9) exit
+      i1 = i1 + 1
+    end do
+    i2 = len_trim(tok)
+    if (i1 > i2 .or. i2 - i1 + 1 > 12) return
+    do i = i1, i2
+      ch = tok(i:i)
+      if (i == i1 .and. (ch == '+' .or. ch == '-')) then
+        if (i1 == i2) return
+      else if (ch < '0' .or. ch > '9') then
+        return
+      end if
+    end do
+    read(tok(i1:i2), *, iostat=ios) val
+    if (ios == 0) ok = .true.
+  end subroutine parse_strict_int
+
+  pure subroutine parse_strict_dp(tok, val, ok)
+    character(len=*), intent(in) :: tok
+    real(dp), intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: i, i1, i2, ios
+    character(len=1) :: ch
+    logical :: has_digit
+
+    val = 0.0_dp; ok = .false.
+    i1 = 1
+    do while (i1 <= len(tok))
+      if (tok(i1:i1) /= ' ' .and. iachar(tok(i1:i1)) /= 9) exit
+      i1 = i1 + 1
+    end do
+    i2 = len_trim(tok)
+    if (i1 > i2 .or. i2 - i1 + 1 > 40) return
+    has_digit = .false.
+    do i = i1, i2
+      ch = tok(i:i)
+      if (ch >= '0' .and. ch <= '9') then
+        has_digit = .true.
+      else if (ch /= '+' .and. ch /= '-' .and. ch /= '.' .and. &
+               ch /= 'e' .and. ch /= 'E' .and. ch /= 'd' .and. ch /= 'D') then
+        return
+      end if
+    end do
+    if (.not. has_digit) return
+    read(tok(i1:i2), *, iostat=ios) val
+    if (ios /= 0) then
+      val = 0.0_dp; return
+    end if
+    if (.not. ieee_is_finite(val)) then
+      val = 0.0_dp; return
+    end if
+    ok = .true.
+  end subroutine parse_strict_dp
+
+  pure subroutine next_ws_token(line, pos, tok, found)
+    character(len=*), intent(in) :: line
+    integer, intent(inout) :: pos
+    character(len=*), intent(out) :: tok
+    logical, intent(out) :: found
+    integer :: n, i0, i1
+
+    tok = ''; found = .false.
+    n = len_trim(line)
+    do while (pos <= n)
+      if (line(pos:pos) /= ' ' .and. iachar(line(pos:pos)) /= 9 .and. &
+          iachar(line(pos:pos)) /= 13) exit
+      pos = pos + 1
+    end do
+    if (pos > n) return
+    i0 = pos
+    do while (pos <= n)
+      if (line(pos:pos) == ' ' .or. iachar(line(pos:pos)) == 9 .or. &
+          iachar(line(pos:pos)) == 13) exit
+      pos = pos + 1
+    end do
+    i1 = min(pos - 1, i0 + len(tok) - 1)
+    tok = line(i0:i1)
+    found = .true.
+  end subroutine next_ws_token
+
   !> Read a standard ESRI ASCII Grid (.asc) file into asc_grid_t (south-to-north).
+  !> Uses strict token parsing to reject Fortran list-directed '/' or '*' exploits.
   subroutine asc_read_grid(path, grid, st)
     character(len=*), intent(in) :: path
     type(asc_grid_t), intent(out) :: grid
     type(status_t), intent(out) :: st
-    integer :: u, ios, i, j, j_south, hdr_lines
-    character(len=256) :: line
+    integer, parameter :: MAX_HDR_SCAN = 64
+    integer :: u, ios, i, j, j_south, hdr_lines, lines_read, lpos, got_n
+    character(len=16384) :: line
     character(len=32) :: key
-    character(len=64) :: val_s
+    character(len=64) :: val_s, tok
     real(dp) :: vdp
-    real(sp), allocatable :: row_buf(:)
-    logical :: has_nc, has_nr, has_x, has_y, has_cs
+    logical :: has_nc, has_nr, has_x, has_y, has_cs, has_nd
+    logical :: ok_num, f1, f2, have_pending
 
     st = status_ok()
     if (.not. is_safe_file_path(path)) then
@@ -121,73 +213,98 @@ contains
     end if
 
     has_nc = .false.; has_nr = .false.; has_x = .false.
-    has_y = .false.; has_cs = .false.
+    has_y = .false.; has_cs = .false.; has_nd = .false.
+    have_pending = .false.
     grid%nodata = -9999.0_sp
     grid%is_center = .false.
 
     hdr_lines = 0
-    do while (hdr_lines < 6)
+    lines_read = 0
+    do while (hdr_lines < 6 .and. lines_read < MAX_HDR_SCAN)
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) then
         close(u)
         st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: unexpected EOF in header')
         return
       end if
-      if (len_trim(line) == 0) cycle
-      read(line, *, iostat=ios) key, val_s
-      if (ios /= 0) then
-        close(u)
-        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: malformed header line')
-        return
-      end if
+      lines_read = lines_read + 1
+      lpos = 1
+      call next_ws_token(line, lpos, key, f1)
+      if (.not. f1) cycle
       call to_lower_ascii(key)
       select case (trim(key))
-      case ('ncols')
-        read(val_s, *, iostat=ios) grid%ncols
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad ncols'); return
+      case ('ncols', 'nrows', 'xllcorner', 'xllcenter', 'yllcorner', 'yllcenter', &
+            'cellsize', 'nodata_value')
+        call next_ws_token(line, lpos, val_s, f2)
+        if (.not. f2) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: missing header value'); return
         end if
-        has_nc = .true.; hdr_lines = hdr_lines + 1
-      case ('nrows')
-        read(val_s, *, iostat=ios) grid%nrows
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nrows'); return
-        end if
-        has_nr = .true.; hdr_lines = hdr_lines + 1
-      case ('xllcorner', 'xllcenter')
-        read(val_s, *, iostat=ios) grid%xll
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad xll'); return
-        end if
-        if (trim(key) == 'xllcenter') grid%is_center = .true.
-        has_x = .true.; hdr_lines = hdr_lines + 1
-      case ('yllcorner', 'yllcenter')
-        read(val_s, *, iostat=ios) grid%yll
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad yll'); return
-        end if
-        if (trim(key) == 'yllcenter') grid%is_center = .true.
-        has_y = .true.; hdr_lines = hdr_lines + 1
-      case ('cellsize')
-        read(val_s, *, iostat=ios) grid%cellsize
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad cellsize'); return
-        end if
-        has_cs = .true.; hdr_lines = hdr_lines + 1
-      case ('nodata_value')
-        read(val_s, *, iostat=ios) vdp
-        if (ios /= 0) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nodata_value'); return
-        end if
-        if (.not. ieee_is_finite(vdp)) then
-          close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: non-finite nodata_value'); return
-        end if
-        grid%nodata = real(vdp, sp)
-        hdr_lines = hdr_lines + 1
+        select case (trim(key))
+        case ('ncols')
+          if (has_nc) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate ncols'); return
+          end if
+          call parse_strict_int(val_s, grid%ncols, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad ncols'); return
+          end if
+          has_nc = .true.; hdr_lines = hdr_lines + 1
+        case ('nrows')
+          if (has_nr) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate nrows'); return
+          end if
+          call parse_strict_int(val_s, grid%nrows, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nrows'); return
+          end if
+          has_nr = .true.; hdr_lines = hdr_lines + 1
+        case ('xllcorner', 'xllcenter')
+          if (has_x) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate xll'); return
+          end if
+          call parse_strict_dp(val_s, grid%xll, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad xll'); return
+          end if
+          if (trim(key) == 'xllcenter') grid%is_center = .true.
+          has_x = .true.; hdr_lines = hdr_lines + 1
+        case ('yllcorner', 'yllcenter')
+          if (has_y) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate yll'); return
+          end if
+          call parse_strict_dp(val_s, grid%yll, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad yll'); return
+          end if
+          if (trim(key) == 'yllcenter') grid%is_center = .true.
+          has_y = .true.; hdr_lines = hdr_lines + 1
+        case ('cellsize')
+          if (has_cs) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate cellsize'); return
+          end if
+          call parse_strict_dp(val_s, grid%cellsize, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad cellsize'); return
+          end if
+          has_cs = .true.; hdr_lines = hdr_lines + 1
+        case ('nodata_value')
+          if (has_nd) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: duplicate nodata_value'); return
+          end if
+          call parse_strict_dp(val_s, vdp, ok_num)
+          if (.not. ok_num) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: bad nodata_value'); return
+          end if
+          if (abs(vdp) > real(huge(1.0_sp), dp)) then
+            close(u); st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: nodata_value out of sp range'); return
+          end if
+          grid%nodata = real(vdp, sp)
+          has_nd = .true.; hdr_lines = hdr_lines + 1
+        end select
       case default
-        ! Optional nodata_value omitted -> step back one record for data rows.
+        ! Optional nodata_value omitted -> keep current line as pending first raster line.
         if (has_nc .and. has_nr .and. has_x .and. has_y .and. has_cs) then
-          backspace(u, iostat=ios)
+          have_pending = .true.
           exit
         end if
         close(u)
@@ -207,38 +324,46 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: ncols/nrows out of 2..1024')
       return
     end if
-    if (.not. ieee_is_finite(grid%xll) .or. .not. ieee_is_finite(grid%yll) .or. &
-        .not. ieee_is_finite(grid%cellsize)) then
-      close(u)
-      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: non-finite header coordinate')
-      return
-    end if
     if (grid%cellsize <= 0.0_dp) then
       close(u)
       st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: cellsize must be > 0')
       return
     end if
 
-    allocate(grid%vals(grid%ncols, grid%nrows), row_buf(grid%ncols))
+    allocate(grid%vals(grid%ncols, grid%nrows))
+    lpos = 1
+    if (.not. have_pending) line = ''
     do j = 1, grid%nrows
-      read(u, *, iostat=ios) row_buf
-      if (ios /= 0) then
-        close(u); deallocate(row_buf); deallocate(grid%vals)
-        st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: truncated or non-numeric raster row')
-        return
-      end if
       j_south = grid%nrows - j + 1
-      do i = 1, grid%ncols
-        if (.not. ieee_is_finite(row_buf(i))) then
-          close(u); deallocate(row_buf); deallocate(grid%vals)
-          st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: non-finite raster value')
+      got_n = 0
+      do while (got_n < grid%ncols)
+        call next_ws_token(line, lpos, tok, f1)
+        if (.not. f1) then
+          read(u, '(a)', iostat=ios) line
+          if (ios /= 0) then
+            close(u); deallocate(grid%vals)
+            st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: truncated raster data')
+            return
+          end if
+          lpos = 1
+          cycle
+        end if
+        call parse_strict_dp(tok, vdp, ok_num)
+        if (.not. ok_num) then
+          close(u); deallocate(grid%vals)
+          st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: non-numeric raster token')
           return
         end if
-        grid%vals(i, j_south) = row_buf(i)
+        if (abs(vdp) > real(huge(1.0_sp), dp)) then
+          close(u); deallocate(grid%vals)
+          st = status_fail(STAT_FORMAT_ERROR, 'asc_read_grid: raster value overflows real32')
+          return
+        end if
+        got_n = got_n + 1
+        grid%vals(got_n, j_south) = real(vdp, sp)
       end do
     end do
 
-    deallocate(row_buf)
     close(u)
   end subroutine asc_read_grid
 
@@ -259,7 +384,7 @@ contains
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
     real(sp) :: vmin, vmax
-    real(dp) :: half_cs
+    real(dp) :: half_cs, c_lon_min, c_lon_max, c_lat_min, c_lat_max
     integer :: i, j, n_valid
     logical :: first_v
 
@@ -290,7 +415,7 @@ contains
     vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.; n_valid = 0
     do j = 1, ag%nrows
       do i = 1, ag%ncols
-        if (abs(ag%vals(i, j) - ag%nodata) > 1.0e-3_sp) then
+        if (.not. scene_is_nodata(ag%vals(i, j), ag%nodata)) then
           n_valid = n_valid + 1
           if (first_v) then
             vmin = ag%vals(i, j); vmax = ag%vals(i, j); first_v = .false.
@@ -321,14 +446,17 @@ contains
     prov%scale_max = vmax
     prov%scale_units = trim(field_units)
     half_cs = merge(0.5_dp * ag%cellsize, 0.0_dp, ag%is_center)
-    if (ag%xll >= -180.0_dp .and. ag%xll <= 180.0_dp .and. &
-        ag%yll >= -90.0_dp  .and. ag%yll <= 90.0_dp  .and. &
-        ag%cellsize <= 10.0_dp) then
+    c_lon_min = ag%xll - half_cs
+    c_lon_max = c_lon_min + real(ag%ncols, dp) * ag%cellsize
+    c_lat_min = ag%yll - half_cs
+    c_lat_max = c_lat_min + real(ag%nrows, dp) * ag%cellsize
+    if (ag%cellsize <= 10.0_dp .and. c_lon_min >= -180.0_dp .and. c_lon_max <= 180.0_dp .and. &
+        c_lat_min >= -90.0_dp .and. c_lat_max <= 90.0_dp) then
       prov%has_bbox = .true.
-      prov%lon_min = ag%xll - half_cs
-      prov%lon_max = prov%lon_min + real(ag%ncols, dp) * ag%cellsize
-      prov%lat_min = ag%yll - half_cs
-      prov%lat_max = prov%lat_min + real(ag%nrows, dp) * ag%cellsize
+      prov%lon_min = c_lon_min
+      prov%lon_max = c_lon_max
+      prov%lat_min = c_lat_min
+      prov%lat_max = c_lat_max
     end if
     prov%n_times = 1
     prov%valid_utc(1) = 'LOCAL-ASC-IMPORT'
@@ -360,7 +488,7 @@ contains
     fn_l = trim(sc%field_units(fld))
     call to_lower_ascii(fn_l)
     is_dbz = (index(fn_l, 'dbz') > 0)
-    if (prov%loaded .and. prov%no_echo_threshold > -1.0e20_sp) then
+    if (fld == 1 .and. prov%loaded .and. prov%no_echo_threshold > -1.0e20_sp) then
       echo_thr = real(prov%no_echo_threshold, dp)
     else if (is_dbz) then
       echo_thr = -10.0_dp
@@ -491,7 +619,7 @@ contains
     write(unit_no, '(a,i0,a,i0,a,f5.1,a,i0,a,f5.1,a)') &
          'cells: valid=', s%n_valid, '  echo=', s%n_echo, ' (', 100.0_dp * s%echo_frac, &
          '%)  no_cov=', s%n_nodata, ' (', 100.0_dp * s%nodata_frac, '%)'
-    write(unit_no, '(a,f8.2,a,f8.2,a,f8.2,a,f8.2)') &
+    write(unit_no, '(a,f10.2,a,f10.2,a,f10.2,a,f10.2)') &
          'range: min=', s%min_valid, '  p95=', s%p95_valid, &
          '  max=', s%max_valid, '  mean_echo=', s%mean_echo
     if (s%max_rain_mmhr > 0.0_dp) then
@@ -515,26 +643,50 @@ contains
     write(unit_no, '(a)') '========================================================================'
   end subroutine write_radar_analysis
 
-  recursive subroutine sort_dp(a, lo, hi)
+  !> Iterative in-place heapsort: guaranteed O(N log N) time and O(1) stack depth.
+  pure subroutine sort_dp(a, lo, hi)
     real(dp), intent(inout) :: a(:)
     integer, intent(in) :: lo, hi
-    integer :: i, j
-    real(dp) :: piv, tmp
+    integer :: n, start, root, child, swap_idx, end_idx
+    real(dp) :: tmp
 
-    if (lo >= hi) return
-    piv = a((lo + hi) / 2)
-    i = lo; j = hi
-    do
-      do while (a(i) < piv); i = i + 1; end do
-      do while (a(j) > piv); j = j - 1; end do
-      if (i <= j) then
-        tmp = a(i); a(i) = a(j); a(j) = tmp
-        i = i + 1; j = j - 1
-      end if
-      if (i > j) exit
+    n = hi - lo + 1
+    if (n <= 1) return
+    do start = n / 2, 1, -1
+      root = start
+      do while (2 * root <= n)
+        child = 2 * root
+        swap_idx = root
+        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
+        if (child + 1 <= n) then
+          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
+        end if
+        if (swap_idx == root) exit
+        tmp = a(lo + root - 1)
+        a(lo + root - 1) = a(lo + swap_idx - 1)
+        a(lo + swap_idx - 1) = tmp
+        root = swap_idx
+      end do
     end do
-    if (lo < j) call sort_dp(a, lo, j)
-    if (i < hi) call sort_dp(a, i, hi)
+    do end_idx = n, 2, -1
+      tmp = a(lo)
+      a(lo) = a(lo + end_idx - 1)
+      a(lo + end_idx - 1) = tmp
+      root = 1
+      do while (2 * root <= end_idx - 1)
+        child = 2 * root
+        swap_idx = root
+        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
+        if (child + 1 <= end_idx - 1) then
+          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
+        end if
+        if (swap_idx == root) exit
+        tmp = a(lo + root - 1)
+        a(lo + root - 1) = a(lo + swap_idx - 1)
+        a(lo + swap_idx - 1) = tmp
+        root = swap_idx
+      end do
+    end do
   end subroutine sort_dp
 
   !> Bilinearly resample an ESRI ASCII Grid onto target grid (nx, ny) in dp,

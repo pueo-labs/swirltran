@@ -146,6 +146,9 @@ program check_security
   mseq = achar(27) // '[<0;12;badM'
   call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
   call expect(mev%kind == EV_NONE, 'parse_sgr_mouse_seq rejects non-numeric payload')
+  mseq = achar(27) // '[<;1;1M'
+  call parse_sgr_mouse_seq(mseq, len_trim(mseq), mev)
+  call expect(mev%kind == EV_NONE, 'parse_sgr_mouse_seq rejects empty button field')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_security: ', failures, ' failed'

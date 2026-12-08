@@ -101,6 +101,21 @@ contains
     call remove_tmp_dir(OUT_DIR)
     open(newunit=u, file=ASC_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete', iostat=ios)
+
+    ! Reject Fortran list-directed '/' bypass inside ESRI .asc raster data.
+    open(newunit=u, file=ASC_FILE, status='replace', action='write', iostat=ios)
+    write(u, '(a)') 'ncols 2'
+    write(u, '(a)') 'nrows 2'
+    write(u, '(a)') 'xllcorner 0.0'
+    write(u, '(a)') 'yllcorner 0.0'
+    write(u, '(a)') 'cellsize 1.0'
+    write(u, '(a)') '1.0 /'
+    write(u, '(a)') '2.0 3.0'
+    close(u)
+    call asc_read_grid(ASC_FILE, ag, st)
+    call expect(.not. status_is_ok(st), 'asc_read_grid rejects list-directed / bypass')
+    open(newunit=u, file=ASC_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete', iostat=ios)
   end subroutine test_esri_asc_import_and_roundtrip
 
   subroutine test_radar_and_orography_analytics()

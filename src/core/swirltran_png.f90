@@ -567,6 +567,14 @@ contains
     st = status_ok()
     if (.not. aw%active) return
 
+    if (aw%frame_count < 1) then
+      close(aw%unit_no, iostat=cios)
+      aw%unit_no = -1
+      aw%active = .false.
+      st = status_fail(STAT_INVALID_ARG, 'apng_finish: zero frames recorded')
+      return
+    end if
+
     ios = 0
     empty_buf(1) = achar(0)
     call write_chunk(aw%unit_no, 'IEND', empty_buf, 0, ios)
@@ -601,8 +609,11 @@ contains
     character(len=*), intent(in) :: path
     integer, intent(out) :: width, height, n_frames
     type(status_t), intent(out) :: st
-    integer :: u, ios, fsize, pos, clen, actl_frames, fctl_count, expected_seq
-    integer(i64) :: crc_got, crc_exp, seq_got
+    integer(i64), parameter :: MAX_VERIFY_BYTES = 268435456_i64
+    integer(i64), parameter :: MAX_PNG_DIM = 16384_i64
+    integer :: u, ios
+    integer(i64) :: fsize, pos, clen, actl_frames, fctl_count, expected_seq
+    integer(i64) :: crc_got, crc_exp, seq_got, w64, h64
     character(len=1), allocatable :: raw(:)
     character(len=4) :: ctype
     logical :: saw_ihdr, saw_idat, saw_iend
@@ -613,9 +624,14 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'verify_png_file: unsafe path')
       return
     end if
+    fsize = -1_i64
     inquire(file=trim(path), size=fsize, iostat=ios)
-    if (ios /= 0 .or. fsize < 33) then
-      st = status_fail(STAT_IO_ERROR, 'verify_png_file: missing or truncated file')
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: cannot inquire file')
+      return
+    end if
+    if (fsize < 33_i64 .or. fsize > MAX_VERIFY_BYTES) then
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: truncated or oversized PNG file')
       return
     end if
     allocate(raw(fsize))
@@ -643,18 +659,18 @@ contains
     end if
 
     saw_ihdr = .false.; saw_idat = .false.; saw_iend = .false.
-    actl_frames = -1; fctl_count = 0; expected_seq = 0
-    pos = 9
-    do while (pos + 11 <= fsize)
-      clen = int(get_be32(raw(pos:pos + 3)))
-      if (clen < 0 .or. pos + 11 + clen > fsize) then
+    actl_frames = -1_i64; fctl_count = 0_i64; expected_seq = 0_i64
+    pos = 9_i64
+    do while (pos + 11_i64 <= fsize)
+      clen = get_be32(raw(pos:pos + 3_i64))
+      if (clen < 0_i64 .or. clen > fsize - pos - 11_i64) then
         deallocate(raw)
         st = status_fail(STAT_INVALID_ARG, 'verify_png_file: truncated chunk')
         return
       end if
-      ctype = raw(pos + 4) // raw(pos + 5) // raw(pos + 6) // raw(pos + 7)
-      crc_exp = crc32_bytes(raw(pos + 4:pos + 7 + clen), 4 + clen)
-      crc_got = get_be32(raw(pos + 8 + clen:pos + 11 + clen))
+      ctype = raw(pos + 4_i64) // raw(pos + 5_i64) // raw(pos + 6_i64) // raw(pos + 7_i64)
+      crc_exp = crc32_bytes(raw(pos + 4_i64:pos + 7_i64 + clen), int(4_i64 + clen))
+      crc_got = get_be32(raw(pos + 8_i64 + clen:pos + 11_i64 + clen))
       if (crc_got /= crc_exp) then
         deallocate(raw)
         st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // ctype)
@@ -662,43 +678,48 @@ contains
       end if
 
       if (ctype == 'IHDR') then
-        if (clen /= 13) then
+        if (clen /= 13_i64) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IHDR len'); return
         end if
-        width  = int(get_be32(raw(pos + 8:pos + 11)))
-        height = int(get_be32(raw(pos + 12:pos + 15)))
+        w64 = get_be32(raw(pos + 8_i64:pos + 11_i64))
+        h64 = get_be32(raw(pos + 12_i64:pos + 15_i64))
+        if (w64 < 1_i64 .or. w64 > MAX_PNG_DIM .or. h64 < 1_i64 .or. h64 > MAX_PNG_DIM) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid IHDR dims'); return
+        end if
+        width  = int(w64)
+        height = int(h64)
         saw_ihdr = .true.
       else if (ctype == 'acTL') then
-        if (clen /= 8) then
+        if (clen /= 8_i64) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL len'); return
         end if
-        actl_frames = int(get_be32(raw(pos + 8:pos + 11)))
+        actl_frames = get_be32(raw(pos + 8_i64:pos + 11_i64))
       else if (ctype == 'fcTL') then
-        if (clen /= 26) then
+        if (clen /= 26_i64) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL len'); return
         end if
-        seq_got = get_be32(raw(pos + 8:pos + 11))
-        if (int(seq_got) /= expected_seq) then
+        seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
+        if (seq_got /= expected_seq) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL seq'); return
         end if
-        expected_seq = expected_seq + 1
-        fctl_count = fctl_count + 1
+        expected_seq = expected_seq + 1_i64
+        fctl_count = fctl_count + 1_i64
       else if (ctype == 'fdAT') then
-        if (clen < 5) then
+        if (clen < 5_i64) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT len'); return
         end if
-        seq_got = get_be32(raw(pos + 8:pos + 11))
-        if (int(seq_got) /= expected_seq) then
+        seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
+        if (seq_got /= expected_seq) then
           deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT seq'); return
         end if
-        expected_seq = expected_seq + 1
+        expected_seq = expected_seq + 1_i64
       else if (ctype == 'IDAT') then
         saw_idat = .true.
       else if (ctype == 'IEND') then
         saw_iend = .true.
         exit
       end if
-      pos = pos + 12 + clen
+      pos = pos + 12_i64 + clen
     end do
     deallocate(raw)
 
@@ -706,12 +727,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'verify_png_file: missing required IHDR/IDAT/IEND')
       return
     end if
-    if (actl_frames >= 0) then
-      if (actl_frames /= fctl_count .or. actl_frames < 1) then
+    if (actl_frames >= 0_i64) then
+      if (actl_frames /= fctl_count .or. actl_frames < 1_i64 .or. actl_frames > 1000000_i64) then
         st = status_fail(STAT_INVALID_ARG, 'verify_png_file: acTL/fcTL frame count mismatch')
         return
       end if
-      n_frames = actl_frames
+      n_frames = int(actl_frames)
     else
       n_frames = 1
     end if

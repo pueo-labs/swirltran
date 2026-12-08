@@ -268,7 +268,7 @@ contains
     real(dp) :: dt
 
     dt = sim%dt
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%zeta, sim%wspec, sim%psi)
+    ! sim%psi is always kept synchronized after init, stir, and each RK4 step.
     call gyre_rhs(sim%zeta, sim%psi, sim%forcing, sim%nx, sim%ny, sim%h, &
          sim%beta, sim%r_drag, sim%nu, sim%nonlinear, sim%k1)
 
@@ -298,19 +298,22 @@ contains
   subroutine gyre_init_double_gyre(sim)
     type(gyre_sim_t), intent(inout) :: sim
     integer :: i, j
-    real(dp) :: x, y, dx, dy, r1, r2
+    real(dp) :: x, y, dx, dy, r1, r2, r3
 
     do j = 1, sim%ny
       y = real(j, dp) * sim%h
       do i = 1, sim%nx
         x = real(i, dp) * sim%h
-        ! Warm- and cold-core perturbation seeds near western jet separation zone.
-        dx = x - 0.16_dp * sim%lx; dy = y - 0.44_dp * sim%ly
-        r1 = (dx * dx + dy * dy) / ((0.09_dp * sim%ly)**2)
-        dx = x - 0.20_dp * sim%lx; dy = y - 0.57_dp * sim%ly
-        r2 = (dx * dx + dy * dy) / ((0.09_dp * sim%ly)**2)
-        sim%zeta(i, j) = -3.8_dp * exp(-r1) + 3.6_dp * exp(-r2) - &
-             0.8_dp * sin(2.0_dp * PI_DP * y / sim%ly) * sin(PI_DP * x / sim%lx)
+        ! Asymmetric warm/cold eddy perturbation seeds breaking mid-latitude jet symmetry
+        ! so the separating Gulf Stream meanders and pinches off mesoscale rings.
+        dx = x - 0.15_dp * sim%lx; dy = y - 0.43_dp * sim%ly
+        r1 = (dx * dx + dy * dy) / ((0.085_dp * sim%ly)**2)
+        dx = x - 0.23_dp * sim%lx; dy = y - 0.59_dp * sim%ly
+        r2 = (dx * dx + dy * dy) / ((0.085_dp * sim%ly)**2)
+        dx = x - 0.38_dp * sim%lx; dy = y - 0.46_dp * sim%ly
+        r3 = (dx * dx + dy * dy) / ((0.10_dp * sim%ly)**2)
+        sim%zeta(i, j) = -6.5_dp * exp(-r1) + 5.8_dp * exp(-r2) - 4.2_dp * exp(-r3) - &
+             1.2_dp * sin(2.0_dp * PI_DP * y / sim%ly) * sin(PI_DP * x / sim%lx)
       end do
     end do
     call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%zeta, sim%wspec, sim%psi)
@@ -335,10 +338,20 @@ contains
     real(dp) :: ky, disc, a1, a2, phi_p, ea1, ea2, p_c, q_c, x, y, sy
     integer :: i, j
 
+    if (sim%r_drag <= 0.0_dp) then
+      psi_exact = 0.0_dp
+      return
+    end if
     ky = PI_DP / sim%ly
     disc = sqrt(sim%beta * sim%beta + 4.0_dp * sim%r_drag * sim%r_drag * ky * ky)
-    a1 = (-sim%beta + disc) / (2.0_dp * sim%r_drag)
-    a2 = (-sim%beta - disc) / (2.0_dp * sim%r_drag)
+    if (sim%beta >= 0.0_dp) then
+      ! Cancellation-free positive root: (-beta + disc)/(2r) = 2*r*ky^2 / (beta + disc).
+      a1 = (2.0_dp * sim%r_drag * ky * ky) / (sim%beta + disc)
+      a2 = (-sim%beta - disc) / (2.0_dp * sim%r_drag)
+    else
+      a1 = (-sim%beta + disc) / (2.0_dp * sim%r_drag)
+      a2 = -(2.0_dp * sim%r_drag * ky * ky) / (disc - sim%beta)
+    end if
     phi_p = sim%f_amp / (sim%r_drag * ky * ky)
 
     ! Overflow-safe formulation for both positive and negative beta.

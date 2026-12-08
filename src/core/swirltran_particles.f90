@@ -20,6 +20,8 @@ module swirltran_particles
     real(dp), allocatable :: y(:)      ! cell-index coordinate in [1, ny]
     real(dp), allocatable :: x_prev(:) ! previous position for phosphor streak tail
     real(dp), allocatable :: y_prev(:)
+    real(dp), allocatable :: uc(:, :)  ! preallocated cell-centered velocity scratch
+    real(dp), allocatable :: vc(:, :)
     integer, allocatable :: age(:)
     integer :: max_age = 160
     type(rng_t) :: rng
@@ -44,6 +46,8 @@ contains
     call rng_seed(pc%rng, seed)
 
     allocate(pc%x(pc%n), pc%y(pc%n), pc%x_prev(pc%n), pc%y_prev(pc%n), pc%age(pc%n))
+    allocate(pc%uc(pc%nx, pc%ny), pc%vc(pc%nx, pc%ny))
+    pc%uc = 0.0_dp; pc%vc = 0.0_dp
     do k = 1, pc%n
       call rng_uniform64(pc%rng, rx)
       call rng_uniform64(pc%rng, ry)
@@ -61,6 +65,8 @@ contains
     if (allocated(pc%y)) deallocate(pc%y)
     if (allocated(pc%x_prev)) deallocate(pc%x_prev)
     if (allocated(pc%y_prev)) deallocate(pc%y_prev)
+    if (allocated(pc%uc)) deallocate(pc%uc)
+    if (allocated(pc%vc)) deallocate(pc%vc)
     if (allocated(pc%age)) deallocate(pc%age)
     pc%n = 0
   end subroutine particles_destroy
@@ -154,19 +160,17 @@ contains
     real(sp), intent(in) :: u(0:nx, ny), v(nx, 0:ny), h, dt
     logical, intent(in) :: periodic
     logical, intent(in), optional :: respawn
-    real(dp), allocatable :: uc(:, :), vc(:, :)
     integer :: i, j
     logical :: do_resp
 
+    if (nx /= pc%nx .or. ny /= pc%ny) return
     do_resp = .true.
     if (present(respawn)) do_resp = respawn
-    allocate(uc(nx, ny), vc(nx, ny))
     do concurrent (j = 1:ny, i = 1:nx)
-      uc(i, j) = 0.5_dp * real(u(i - 1, j) + u(i, j), dp)
-      vc(i, j) = 0.5_dp * real(v(i, j - 1) + v(i, j), dp)
+      pc%uc(i, j) = 0.5_dp * real(u(i - 1, j) + u(i, j), dp)
+      pc%vc(i, j) = 0.5_dp * real(v(i, j - 1) + v(i, j), dp)
     end do
-    call advect_cloud_rk2(pc, uc, vc, nx, ny, real(h, dp), real(dt, dp), periodic, do_resp)
-    deallocate(uc, vc)
+    call advect_cloud_rk2(pc, pc%uc, pc%vc, nx, ny, real(h, dp), real(dt, dp), periodic, do_resp)
   end subroutine particles_step_mac
 
   !> Advance Lagrangian tracers on a real64 streamfunction psi(nx, ny)
@@ -177,14 +181,13 @@ contains
     real(dp), intent(in) :: psi(nx, ny), h, dt
     logical, intent(in) :: periodic
     logical, intent(in), optional :: respawn
-    real(dp), allocatable :: uc(:, :), vc(:, :)
     real(dp) :: inv2h, pmx, ppx, pmy, ppy
     integer :: i, j, im, ip, jm, jp
     logical :: do_resp
 
+    if (nx /= pc%nx .or. ny /= pc%ny) return
     do_resp = .true.
     if (present(respawn)) do_resp = respawn
-    allocate(uc(nx, ny), vc(nx, ny))
     inv2h = 0.5_dp / max(1.0e-12_dp, h)
     do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, pmx, ppx, pmy, ppy)
       if (periodic) then
@@ -198,11 +201,10 @@ contains
         if (j > 1) then; pmy = psi(i, j - 1); else; pmy = 0.0_dp; end if
         if (j < ny) then; ppy = psi(i, j + 1); else; ppy = 0.0_dp; end if
       end if
-      uc(i, j) = -(ppy - pmy) * inv2h
-      vc(i, j) =  (ppx - pmx) * inv2h
+      pc%uc(i, j) = -(ppy - pmy) * inv2h
+      pc%vc(i, j) =  (ppx - pmx) * inv2h
     end do
-    call advect_cloud_rk2(pc, uc, vc, nx, ny, h, dt, periodic, do_resp)
-    deallocate(uc, vc)
+    call advect_cloud_rk2(pc, pc%uc, pc%vc, nx, ny, h, dt, periodic, do_resp)
   end subroutine particles_step_psi
 
   !> Splat glowing fluorescent phosphor drifter sparks and short velocity streaks
