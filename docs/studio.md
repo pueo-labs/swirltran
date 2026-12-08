@@ -1,0 +1,33 @@
+# 2026+ Pure-Fortran TUI Studio, Auto-Hiding HUD & 4-PDE Quad Wall
+
+Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with zero C libraries, zero external fonts, and atomic DEC 2026 synchronized terminal frames.
+
+![swirltran simultaneous 4-PDE Quad-Physics Command Wall](media/swirltran-quad-showcase.png)
+
+![swirltran pure-Fortran 2026+ Studio Command Palette and status bar](media/swirltran-studio-tui.png)
+
+| OLED true `[0,0,0]` black (`--display oled`) | CRT halation + scanlines (`--display crt`) | Tektronix storage scope (`--display vector`) |
+|---|---|---|
+| ![swirltran Jupiter OLED](media/swirltran-jupiter.png) | ![swirltran Jupiter CRT](media/swirltran-jupiter-crt.png) | ![swirltran Jupiter Vector](media/swirltran-jupiter-vector.png) |
+
+## Auto-Hiding Cinema HUD & Floating Command Palette
+
+- **Pure borderless viewing by default:** across Studio (`swirltran play`), all 12 standalone solvers, the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Earth Viewer (`swirltran earth`), the bottom status bar appears for **4 seconds** on launch, scene change, or any key/mouse input, then vanishes cleanly into borderless full-screen fluid art.
+- **Instant `h` toggle:** cycles `Auto-Hide (4s) -> Pinned -> Equation Placard -> Zen Hidden` live (`--hud` pins permanently; `--no-hud` starts hidden).
+- **Floating Command Palette (`Tab` or `/`):** centered rounded-corner modal rendered directly over the live fluid canvas with three tabs (**Scenes**, **Look & Optics**, **Controls**), arrow/`j`/`k`/`Enter`/`Esc` keyboard navigation, and SGR 1006 mouse click selection.
+
+## Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`)
+
+`swirltran quad` evolves four distinct verified PDEs simultaneously in one live 2x2 terminal window (or exports a `1120x688` pure-Fortran SDF showcase PNG via `--screenshot`):
+
+1. **Jupiter Zonal Jets & Great Red Spot** (`amber` OKLab, beta-plane vorticity + RK2 drifters)
+2. **Gulf Stream Double-Gyre** (`thermal` OKLab, Stommel western boundary current + RK2 drifters)
+3. **Rayleigh-Taylor Plumes** (`p31` emerald OKLab, Chandrasekhar viscous instability)
+4. **Kelvin-Helmholtz Billows** (`ice` glacial OKLab, Miles-Howard stratified shear)
+
+## Live Controls & Accessibility
+
+- **Studio keys:** `Tab`/`/` menu, `h` HUD mode, `Left`/`Right` switch scene, `t` cycle 7 OKLab themes, `d` cycle 4 optics profiles (`oled`, `crt`, `vector`, `lcd`), `o` toggle RK2 drifters, `v` vortex pulse, `r` reset, `Space` pause, `.` single-step, `[`/`]` playback speed (`10..60 fps`), `a` auto-cycle lock, `s` PNG snapshot, `?` help, `q` quit.
+- **Mouse controls:** SGR 1006 left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`); click any HUD button or Command Palette item.
+- **Multi-resolution & 4K UHD export:** auto-detects 24-bit truecolor and terminal dimensions (`--scale retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto`, `--size WxH` up to `4096x4096`). Export smooth bilinear `1080p` or `4K UHD (3840x2160)` PNGs with `--cinema` or `--4k out.png`, or stream looping Animated PNGs with `--record-apng`.
+- **Accessible CLI & screen-reader safety:** `swirltran help` prints a scannable 1-screen quickstart with focused topic guides (`swirltran help scenes|studio|optics|bench|data|all`), Levenshtein typo hints (`swirltran jupter` -> `jupiter`), and spotless zero-ESC prose under `NO_COLOR=1` or `--plain`.
