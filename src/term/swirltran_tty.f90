@@ -19,15 +19,31 @@ module swirltran_tty
   private
 
   public :: EV_NONE, EV_KEY, EV_MOUSE
+  public :: KEY_TAB, KEY_ENTER, KEY_ESC, KEY_SPACE, KEY_BACKSPACE
+  public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
-  public :: tty_query_env_size, tty_enter_display, tty_enter_raw
+  public :: tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw
   public :: tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
-  public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq
+  public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
 
   integer, parameter :: EV_NONE  = 0
   integer, parameter :: EV_KEY   = 1
   integer, parameter :: EV_MOUSE = 2
+
+  integer, parameter :: KEY_TAB       = 9
+  integer, parameter :: KEY_ENTER     = 13
+  integer, parameter :: KEY_ESC       = 27
+  integer, parameter :: KEY_SPACE     = 32
+  integer, parameter :: KEY_BACKSPACE = 127
+  integer, parameter :: KEY_UP        = 1001
+  integer, parameter :: KEY_DOWN      = 1002
+  integer, parameter :: KEY_RIGHT     = 1003
+  integer, parameter :: KEY_LEFT      = 1004
+  integer, parameter :: KEY_HOME      = 1005
+  integer, parameter :: KEY_END       = 1006
+  integer, parameter :: KEY_PGUP      = 1007
+  integer, parameter :: KEY_PGDN      = 1008
 
   type :: tty_event_t
     integer :: kind = EV_NONE
@@ -152,6 +168,68 @@ contains
     rows = r
     found = .true.
   end subroutine tty_query_env_size
+
+  !> Query real terminal dimensions: checks COLUMNS/LINES env first, then
+  !> falls back to POSIX `stty size < /dev/tty` via hardened temp capture.
+  !> Safe no-op (found = .false.) on Windows, pipes, or headless runs.
+  subroutine tty_query_size(cols, rows, found)
+    integer, intent(out) :: cols, rows
+    logical, intent(out) :: found
+    character(len=256) :: tmpdir, size_path
+    character(len=512) :: cmd
+    character(len=64) :: line
+    character(len=32) :: os_val, rand_tag
+    integer :: os_len, n, env_st, ex_st, cmd_st, u, ios, sp_pos, r, c
+    integer(i64) :: clk, r1, r2
+    type(rng_t) :: g
+    logical :: ok_r, ok_c
+
+    call tty_query_env_size(cols, rows, found)
+    if (found) return
+
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) return
+
+    call get_environment_variable('TMPDIR', tmpdir, length=n, status=env_st)
+    if (env_st /= 0 .or. n <= 0 .or. n > 180) then
+      tmpdir = '/tmp'
+    else
+      tmpdir = tmpdir(1:n)
+      if (.not. is_safe_path_dir(trim(tmpdir))) tmpdir = '/tmp'
+    end if
+
+    call system_clock(clk)
+    call rng_seed(g, ieor(clk, int(z'5A3C9617', i64)))
+    call rng_next_u32(g, r1)
+    call rng_next_u32(g, r2)
+    write(rand_tag, '(z8.8,a,z8.8)') r1, '_', r2
+    size_path = trim(tmpdir) // '/swirltran_sz_' // trim(rand_tag) // '.tmp'
+
+    cmd = "umask 077 && set -C && s=$(stty size < /dev/tty 2>/dev/null) && printf '%s\n' ""$s"" > '" // &
+         trim(size_path) // "' 2>/dev/null"
+    call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    if (cmd_st /= 0 .or. ex_st /= 0) return
+
+    open(newunit=u, file=trim(size_path), status='old', action='read', iostat=ios)
+    if (ios /= 0) return
+    line = ''
+    read(u, '(a)', iostat=ios) line
+    close(u, status='delete', iostat=ex_st)
+    if (ios /= 0) return
+
+    line = adjustl(line)
+    sp_pos = index(trim(line), ' ')
+    if (sp_pos <= 1) return
+    call parse_pos_int(line(1:sp_pos - 1), r, ok_r)
+    call parse_pos_int(line(sp_pos + 1:), c, ok_c)
+    if (.not. (ok_r .and. ok_c)) return
+    if (r < 4 .or. r > 2048 .or. c < 8 .or. c > 2048) return
+
+    cols = c
+    rows = r
+    found = .true.
+  end subroutine tty_query_size
 
   !> Enter alternate screen and hide cursor for finite or interactive rendering.
   subroutine tty_enter_display(tty, unit_no, color_mode, use_alt)
@@ -329,6 +407,55 @@ contains
     ev%mouse_press = (fin == 'M')
   end subroutine parse_sgr_mouse_seq
 
+  !> Decode standard ANSI CSI / SS3 navigation keys (arrows, Home/End, PgUp/PgDn).
+  pure subroutine parse_ansi_key_seq(seq, nlen, ev)
+    character(len=*), intent(in) :: seq
+    integer, intent(in) :: nlen
+    type(tty_event_t), intent(out) :: ev
+    character(len=1) :: c2, fin
+
+    ev = tty_event_t()
+    if (nlen < 3 .or. nlen > 16 .or. nlen > len(seq)) return
+    if (iachar(seq(1:1)) /= 27) return
+    c2 = seq(2:2)
+    if (c2 /= '[' .and. c2 /= 'O') return
+    fin = seq(nlen:nlen)
+
+    if (nlen == 3) then
+      select case (fin)
+      case ('A'); ev%kind = EV_KEY; ev%key_code = KEY_UP
+      case ('B'); ev%kind = EV_KEY; ev%key_code = KEY_DOWN
+      case ('C'); ev%kind = EV_KEY; ev%key_code = KEY_RIGHT
+      case ('D'); ev%kind = EV_KEY; ev%key_code = KEY_LEFT
+      case ('H'); ev%kind = EV_KEY; ev%key_code = KEY_HOME
+      case ('F'); ev%kind = EV_KEY; ev%key_code = KEY_END
+      end select
+      return
+    end if
+
+    if (c2 == '[' .and. fin == '~' .and. nlen == 4) then
+      select case (seq(3:3))
+      case ('1', '7'); ev%kind = EV_KEY; ev%key_code = KEY_HOME
+      case ('4', '8'); ev%kind = EV_KEY; ev%key_code = KEY_END
+      case ('5');      ev%kind = EV_KEY; ev%key_code = KEY_PGUP
+      case ('6');      ev%kind = EV_KEY; ev%key_code = KEY_PGDN
+      end select
+      return
+    end if
+
+    ! Modified CSI arrows such as ESC[1;5C / ESC[1;2A keep directional navigation usable.
+    if (c2 == '[' .and. nlen >= 5 .and. seq(3:4) == '1;') then
+      select case (fin)
+      case ('A'); ev%kind = EV_KEY; ev%key_code = KEY_UP
+      case ('B'); ev%kind = EV_KEY; ev%key_code = KEY_DOWN
+      case ('C'); ev%kind = EV_KEY; ev%key_code = KEY_RIGHT
+      case ('D'); ev%kind = EV_KEY; ev%key_code = KEY_LEFT
+      case ('H'); ev%kind = EV_KEY; ev%key_code = KEY_HOME
+      case ('F'); ev%kind = EV_KEY; ev%key_code = KEY_END
+      end select
+    end if
+  end subroutine parse_ansi_key_seq
+
   !> Poll one keyboard or SGR 1006 mouse event from /dev/tty in non-blocking raw mode.
   subroutine tty_poll_event(tty, ev)
     type(tty_state_t), intent(in) :: tty
@@ -343,7 +470,11 @@ contains
 
     if (b /= 27) then
       ev%kind = EV_KEY
-      ev%key_code = b
+      if (b == 10) then
+        ev%key_code = KEY_ENTER
+      else
+        ev%key_code = b
+      end if
       return
     end if
 
@@ -363,11 +494,13 @@ contains
 
     if (nbuf == 1) then
       ev%kind = EV_KEY
-      ev%key_code = 27
+      ev%key_code = KEY_ESC
       return
     end if
     if (nbuf >= 9 .and. buf(2:2) == '[' .and. buf(3:3) == '<') then
       call parse_sgr_mouse_seq(buf, nbuf, ev)
+    else
+      call parse_ansi_key_seq(buf, nbuf, ev)
     end if
   end subroutine tty_poll_event
 

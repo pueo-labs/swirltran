@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: Waves 0 through 22 implemented and verified in CI (32 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+Status: Waves 0 through 23 implemented and verified in CI (33 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -31,6 +31,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 20 | NOAA HURDAT2 cyclone lab (Patricia/Katrina/Andrew), NDBC ocean buoy wave power, Mars MOLA canyon, mouse stirring (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 21 | 3-line Fortran embedding API (`swirltran_viz`/`swirltran_live`), Rayleigh-Taylor plumes (Chandrasekhar 1961), HiDPI scaling, live-motion README (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 22 | Jupiter Rhines zonal jets & Great Red Spot, NOAA SWPC space weather & aurora (`--solar`), 12-act adaptive OLED/CRT gallery, 3-round security/UX hardening (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
+| 23 | 2026+ Pure-Fortran TUI Studio (`swirltran_tui`), floating Command Palette (`Tab`), zero-flag 1-word CLI (`swirltran play`, `jupiter`, `hurdat2`), 2026 terminal auto-detection & real terminal auto-fit (`v0.10.0`) (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -225,9 +226,19 @@ Implemented and verified in CI (32 pure-Fortran test suites across Linux GCC 16.
 - OLED/CRT visual & UX polish: exact `[0, 0, 0]` (`idx256 = 16`) pixel-off OLED black across all 6 sequential OKLab themes, physical display optics profiles (`--display oled|crt|vector|lcd`, live `d` key: separable Gaussian CRT halation bloom + current-modulated scanlines + deflection vignette, Tektronix 4010 storage-tube gradient filaments, and BT.1886 LCD shadow-toe lift; [docs/display-optics.md](docs/display-optics.md)), symmetric diverging persistence for `anomaly`, per-tube CRT afterglow constants (`130 ms` P31 to `550 ms` P39 radar), phosphor-etched HUD with clean hide clearing, native Windows Terminal `WT_SESSION` truecolor detection, `?` live help overlay, and 5-section grouped `--help`.
 - Three full-codebase bug-hunt & security audits: global printable-ASCII sanitization in `status_fail` (CWE-150), split non-short-circuit bounds/NaN guards, unified path-traversal checks across all file I/O modules, `i64` chunk/buffer overflow guards, anti-DoS line caps, hardened least-privilege `.github/workflows/release.yml` with standalone static Windows builds and verified `SHA256SUMS.txt`, and `CHANGELOG.md`.
 
+## Wave 23: 2026+ modern TUI Studio, Command Palette, zero-flag CLI, and real terminal auto-fit (done)
+
+Implemented and verified in CI (33 pure-Fortran test suites across Linux GCC 16.2.0, Linux LLVM Flang 22.1.8, macOS arm64 GCC 16.2.0, and Windows x86_64 MSYS2 UCRT64 GCC 16.2.0):
+- Dedicated pure-Fortran 2018 TUI studio chrome module (`src/term/swirltran_tui.f90`, `test/check_tui.f90` #33, seam-checked in `test/check_hygiene.f90`):
+  - Centered rounded-corner (`╭─╮│╰─╯`) **Floating Command Palette** (`Tab` or `/`) with 3 tabs (`Scenes`, `Look & Optics`, `Controls`), keyboard (`↑`/`↓`/`j`/`k`/`←`/`→`/`Tab`/`Enter`/`Esc`) and SGR 1006 mouse click navigation, and flicker-free DEC 2026 atomic frame splicing (`tui_write_frame_with_chrome`).
+  - Phosphor-styled bottom **Studio Status Bar** with active dot, OKLab theme/optics/drifter/lock badges, smooth progress gauge (`━━━╸───`), clickable action hitboxes, transient diamond toast pills, and 3-way `h` toggle (*Studio Bar -> Equation Placard -> Zen Full-Bleed*).
+  - Rounded-box OKLab Welcome Dashboard (`swirltran`), modern catalog (`swirltran list`), and scannable `--help`, degrading cleanly to zero-ESC pure ASCII in `MODE_PLAIN` / `NO_COLOR=1`.
+- Ergonomic 1-word subcommands & scene shortcuts (`swirltran play`, `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `thermal`, `karman`, `cyclone`, `fujiwhara`, `shallow-water`, `tsunami`, `lbm`, `hurdat2`, `buoy`, `solar`, `bench`, `list`, `themes`, `menu`) with 100% backward compatibility for all `--preset`/`--demo`/`--art` flags and seamless locked-scene Studio entry on live interactive terminals (`--lock`, `--menu`, `--no-hud`, `--color`).
+- Full ANSI CSI/SS3 arrow/Home/End/PgUp/PgDn key decoding (`parse_ansi_key_seq`) and hardened POSIX `stty size < /dev/tty` terminal size detection (`tty_query_size`) in `src/term/swirltran_tty.f90`, plus 2026+ terminal truecolor auto-detection across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal in `src/term/swirltran_ansi.f90`.
+
 ## Path to `v1.0.0` (Issue #41)
 
-All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-22) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
+All technical, numerical, UX, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-23) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
 1. Bump `version = "1.0.0"` in `fpm.toml` and `CITATION.cff`, tag `v1.0.0`, and let [.github/workflows/release.yml](.github/workflows/release.yml) publish verified Linux x86_64, macOS arm64, and Windows x86_64 archives + `SHA256SUMS.txt`.
 2. Submit `swirltran` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the ready-to-submit templates in [docs/packaging.md](docs/packaging.md).
 

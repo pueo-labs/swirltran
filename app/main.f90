@@ -70,10 +70,10 @@ program swirltran_main
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
-       ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
-       art_act_frames, art_early_fade_frames, art_fade_envelope, art_act_seed, &
-       art_format_placard, activity_reset, activity_update
+       ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_OFF, ART_CAPTION_PLACARD, &
+       ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, scale_resolve_dims, &
+       art_get_act, art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
+       art_fade_envelope, art_act_seed, activity_reset, activity_update
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -97,31 +97,41 @@ program swirltran_main
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
        renderer_set_theme, renderer_set_decay, renderer_set_display, &
-       renderer_clear_persist, renderer_attenuate_persist, &
+       renderer_invalidate, renderer_clear_persist, renderer_attenuate_persist, &
        renderer_build_frame, renderer_write_frame, renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
-  use swirltran_tty, only: EV_KEY, EV_MOUSE, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_enter_display, tty_enter_raw, &
+  use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
+       KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
+       tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
        tty_enable_mouse, tty_poll_event, tty_restore
+  use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_HELP, &
+       TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
+       TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
+       TUI_ACT_NEXT_SCENE, TUI_ACT_OPEN_MENU, TUI_ACT_OPEN_HELP, &
+       tui_palette_state_t, tui_palette_open, tui_palette_close, &
+       tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
+       tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
+       tui_write_welcome, tui_write_catalog, tui_write_help
   use swirltran_extras, only: extras_enabled
   implicit none
 
+  character(len=*), parameter :: APP_VERSION = '0.10.0'
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg
+  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
-  logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
+  logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
-  logical :: continuous_vis, afterglow_explicit
+  logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
-  logical :: ra_set, pr_set, re_set, ri_set, atwood_set
+  logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method, nx_art, ny_art
-  integer :: bench_steps, bench_reps, act_seconds
+  integer :: bench_steps, bench_reps, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
@@ -141,6 +151,7 @@ program swirltran_main
   solver_arg = 'mac'
   scale_arg = ''
   display_arg = 'oled'
+  color_arg = 'auto'
   display_prof = DISPLAY_OLED
   screenshot_path = ''
   apng_path = ''
@@ -167,6 +178,7 @@ program swirltran_main
   force_plain = .false.
   use_sync = .true.
   show_hud = .false.
+  hud_set = .false.
   no_alt = .false.
   capture_readme = .false.
   headless = .false.
@@ -182,10 +194,13 @@ program swirltran_main
   beta_set = .false.
   out_dir_set = .false.
   afterglow_explicit = .false.
+  studio_menu_init = .false.
+  studio_locked = .false.
   theme_set = .false.; display_set = .false.; fps_set = .false.
   adv_set = .false.; pres_set = .false.; hyst_set = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
+  studio_start_act = 0
   fps = 30
   seconds = 60
   act_seconds = 14
@@ -213,8 +228,19 @@ program swirltran_main
   call parse_cli(ok)
   if (.not. ok) error stop 2
 
+  mode = detect_color_mode()
+  select case (trim(color_arg))
+  case ('truecolor', '24bit', 'true')
+    mode = MODE_TRUE
+  case ('256', 'xterm256')
+    mode = MODE_256
+  case ('plain', 'none', 'off')
+    mode = MODE_PLAIN
+  end select
+  if (force_plain) mode = MODE_PLAIN
+
   if (show_help) then
-    call print_help()
+    call print_help(mode)
     stop
   end if
 
@@ -224,7 +250,7 @@ program swirltran_main
   end if
 
   if (show_list) then
-    call print_catalog()
+    call print_catalog(mode)
     stop
   end if
 
@@ -267,7 +293,11 @@ program swirltran_main
   end if
 
   if (len_trim(scale_arg) > 0 .and. (.not. size_set)) then
-    call tty_query_env_size(env_cols, env_rows, env_found)
+    if (headless .or. mode == MODE_PLAIN .or. run_bench .or. bench_sweep) then
+      call tty_query_env_size(env_cols, env_rows, env_found)
+    else
+      call tty_query_size(env_cols, env_rows, env_found)
+    end if
     call scale_resolve_dims(trim(scale_arg), run_bench .or. bench_sweep, &
          env_cols, env_rows, env_found, nx, ny, st)
     if (.not. status_is_ok(st)) then
@@ -338,9 +368,6 @@ program swirltran_main
     stop
   end if
 
-  mode = detect_color_mode()
-  if (force_plain) mode = MODE_PLAIN
-
   ! Interactive live color terminals run continuously until 'q'/Ctrl-C unless
   ! bounded by --seconds, --frames, --headless, --stats, --plain, or capture/log flags.
   ! Never force interactive raw polling onto --replay (safe for stdout redirection).
@@ -349,7 +376,44 @@ program swirltran_main
        (len_trim(apng_path) == 0) .and. (len_trim(record_input_path) == 0) .and. &
        (len_trim(replay_input_path) == 0) .and. (len_trim(replay_dir) == 0) .and. &
        (mode /= MODE_PLAIN)
-  if (continuous_vis) interactive_on = .true.
+  if (continuous_vis) then
+    interactive_on = .true.
+    if (.not. hud_set) show_hud = .true.
+    ! Auto-fit live interactive sessions to real terminal dimensions when --size/--scale omitted.
+    if ((.not. size_set) .and. len_trim(scenario_path) == 0 .and. &
+        (art_mode .or. len_trim(preset_name) > 0 .or. len_trim(demo_name) > 0)) then
+      call tty_query_size(env_cols, env_rows, env_found)
+      if (env_found .and. env_cols >= 40 .and. env_rows >= 14) then
+        nx = max(64, min(320, env_cols - mod(env_cols, 2)))
+        ny = max(32, min(192, 2 * max(12, env_rows - 2)))
+        size_set = .true.
+      end if
+    end if
+  end if
+
+  ! Seamless 2026+ Studio upgrade: launching any standard scene directly on a live
+  ! interactive color terminal (e.g. `swirltran jupiter`) enters the unified Studio
+  ! locked on that scene so Tab opens the Command Palette and themes/optics/scenes
+  ! switch live without ever restarting. Specialized solver flags bypass straight
+  ! to the dedicated solver routine.
+  has_specialized = ra_set .or. pr_set .or. re_set .or. beta_set .or. ri_set .or. &
+       atwood_set .or. adv_set .or. pres_set .or. (len_trim(terrain_path) > 0) .or. &
+       (len_trim(scenario_path) > 0)
+  if (continuous_vis .and. (.not. art_mode) .and. (.not. has_specialized)) then
+    if (len_trim(preset_name) > 0) then
+      studio_start_act = art_find_act_by_slug(trim(preset_name))
+    else if (len_trim(demo_name) > 0) then
+      studio_start_act = art_find_act_by_slug(trim(demo_name))
+    end if
+    if (studio_start_act >= 1 .and. studio_start_act <= ART_NUM_ACTS) then
+      art_mode = .true.
+      studio_locked = .true.
+      if (.not. afterglow_explicit .and. display_prof == DISPLAY_CRT) then
+        afterglow_ms = palette_default_afterglow_ms(theme_id)
+        decay_lambda = min(0.99_sp, exp(-1000.0_sp / (real(fps, sp) * afterglow_ms)))
+      end if
+    end if
+  end if
 
   call palette_theme_from_name(theme_arg, theme_id, st)
   if (.not. status_is_ok(st)) then
@@ -423,7 +487,8 @@ program swirltran_main
     ny_art = max(16, min(512, ny - mod(ny, 2)))
     call run_art_mode(mode, nx_art, ny_art, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
-         decay_lambda, trim(screenshot_path), trim(apng_path), particles_on)
+         decay_lambda, trim(screenshot_path), trim(apng_path), particles_on, &
+         studio_start_act, studio_locked, studio_menu_init, theme_id, theme_set)
     stop
   end if
 
@@ -584,6 +649,27 @@ contains
         use_sync = .true.
       case ('--hud')
         show_hud = .true.
+        hud_set = .true.
+      case ('--no-hud')
+        show_hud = .false.
+        hud_set = .true.
+      case ('--menu')
+        studio_menu_init = .true.
+      case ('--lock', '--no-cycle')
+        studio_locked = .true.
+      case ('--color')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--color requires auto|truecolor|256|plain'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, color_arg)
+        select case (trim(color_arg))
+        case ('auto', 'truecolor', '24bit', 'true', '256', 'xterm256', 'plain', 'none', 'off')
+        case default
+          write(error_unit, '(a)') '--color must be auto, truecolor, 256, or plain'
+          parsed_ok = .false.; return
+        end select
       case ('--no-alt')
         no_alt = .true.
       case ('--headless')
@@ -699,7 +785,7 @@ contains
         run_bench = .true.
         bench_sweep = .true.
         solver_arg = 'both'
-      case ('--art')
+      case ('--art', '--studio', '--ui')
         art_mode = .true.
       case ('--display')
         i = i + 1
@@ -1094,99 +1180,129 @@ contains
         ny = h_val
         size_set = .true.
       case default
-        write(error_unit, '(a,a,a)') 'Unknown argument: ', scene_sanitize_ascii(arg), &
-             ' (try --help or --list)'
-        parsed_ok = .false.; return
+        call parse_positional_cmd(trim(arg), i, argc, parsed_ok)
+        if (.not. parsed_ok) return
       end select
       i = i + 1
     end do
   end subroutine parse_cli
 
-  subroutine print_help()
-    write(output_unit, '(a)') 'swirltran 0.9.0 - fluid & weather simulator and data lab in 100% Fortran 2018'
-    write(output_unit, '(a)') 'Usage: fpm run --profile release -- [options]'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') 'Gallery & Quickstart:'
-    write(output_unit, '(a)') '  (no args)               Show OKLab OLED/CRT phosphor test pattern'
-    write(output_unit, '(a)') &
-         '  --art                   12-act CRT/OLED gallery (1-9/0/-/=:act n:next o:drifters t:theme v:pulse s:snap ?:help q:quit)'
-    write(output_unit, '(a)') '  --act-sec S             Base dwell seconds per act in --art (physics-adaptive, default 14)'
-    write(output_unit, '(a)') '  --scale S               Grid preset: small|medium|large|ultra|auto (auto fits terminal)'
-    write(output_unit, '(a)') '  --list / --palette-test Print full catalog or inspect all 7 OKLab phosphor ramps'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') 'Physics Solvers & Parameters:'
-    write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, cumulus clouds, D2Q9+D2Q5 LBM, or noise'
-    write(output_unit, '(a)') &
-         '  --preset thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|shallow-water|tsunami'
-    write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned &swirltran_scenario namelist file'
-    write(output_unit, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifter overlay (live toggle: o)'
-    write(output_unit, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers (thermal, lbm)'
-    write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone, gyre, jupiter)'
-    write(output_unit, '(a)') '  --ri R / --atwood A     Richardson (kh) & Atwood number (rt, default 0.25)'
-    write(output_unit, '(a)') '  --advection A           bilinear or maccormack (default maccormack)'
-    write(output_unit, '(a)') '  --pressure P            dct, loop, sor, fft, or mg (default dct)'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') 'Live Display, Controls & Capture:'
-    write(output_unit, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
-    write(output_unit, '(a)') '  --display PROFILE       oled (true black), crt (halation+scanlines), vector (scope), lcd'
-    write(output_unit, '(a)') '  --size WxH / --fps N    Pixel resolution (even H, default 160x96) and FPS (default 30)'
-    write(output_unit, '(a)') '  --seconds S / --frames N Bound duration (default: continuous on live color TTY; 60s finite)'
-    write(output_unit, '(a)') '  --hud / --plain         Show phosphor telemetry strip, or append-only zero-ESC screen-reader mode'
-    write(output_unit, '(a)') '  --afterglow MS          Phosphor persistence time constant in ms (rate-independent)'
-    write(output_unit, '(a)') '  --hysteresis K / --decay L  LUT flicker threshold 0..64 (default 4) / raw decay 0..0.99'
-    write(output_unit, '(a)') '  --interactive           Enable live POSIX keys (p . t d v o m h/? q) & SGR 1006 mouse stirring'
-    write(output_unit, '(a)') '  --record-input / --replay-input FILE  Record or deterministically replay SWIRLTRAN_INPUT_V1 logs'
-    write(output_unit, '(a)') '  --screenshot PATH.png   Write zero-dependency pure-Fortran PNG of final frame'
-    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep APNG (smoke, rt, gyre, jupiter, --hurdat2, --art)'
-    write(output_unit, '(a)') '  --no-sync / --no-alt    Disable DEC 2026 sync output or alternate screen'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') 'Public Geophysical & Space-Weather Data (Offline, Zero Network):'
-    write(output_unit, '(a)') &
-         '  --hurdat2 FILE.txt      NOAA HURDAT2 cyclone engine (--storm ID|NAME, --out, --screenshot, --record-apng)'
-    write(output_unit, '(a)') '  --buoy FILE.txt         NOAA NDBC ocean buoy wave-power & sea-state analyzer (kW/m)'
-    write(output_unit, '(a)') '  --solar FILE.txt        NOAA SWPC geomagnetic indices (Kp/Ap, G0-G5 storm scale, aurora oval)'
-    write(output_unit, '(a)') '  --terrain FILE.asc      Load real ESRI ASCII Grid (.asc) into --preset tsunami or --demo smoke'
-    write(output_unit, '(a)') '  --import-asc FILE.asc   Compile ESRI .asc grid into SWRLPK01 scene pack (--out DIR)'
-    write(output_unit, '(a)') &
-         '  --replay DIR            Replay offline SWRLPK01 scene pack (--query IX,IY | --query-latlon LAT,LON)'
-    write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Marshall-Palmer radar/orography report (--field F --frame K)'
-    write(output_unit, '(a)') &
-         '  --gen-scene CASE --out DIR  Generate synthetic SWRLPK01 pack (taylor_green|ridge_split|puget_sound_pscz)'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') 'Benchmarks & Verification:'
-    write(output_unit, '(a)') '  --bench / --bench-sweep / --bench-all  MAC & LBM multi-variant benchmark (--solver mac|lbm|both)'
-    write(output_unit, '(a)') '  --steps N / --reps N / --jsonl PATH    Benchmark step count, reps >= 5, and JSONL export'
-    write(output_unit, '(a)') '  --headless / --stats    Zero-ESC 1957 run summary or frame-time & byte-budget telemetry'
-    write(output_unit, '(a)') &
-         '  --sha256 FILE / --verify-png FILE.png  Pure-Fortran FIPS 180-4 SHA-256 and PNG/APNG CRC-32 verifier'
-    write(output_unit, '(a)') '  --capture-readme / --version / --mode swirl|white'
+  !> Ergonomic 1-word positional commands & scene shortcuts (e.g. `swirltran play`,
+  !> `swirltran jupiter`, `swirltran hurdat2`, `swirltran bench`).
+  subroutine parse_positional_cmd(tok, arg_i, argc, parsed_ok)
+    character(len=*), intent(in) :: tok
+    integer, intent(inout) :: arg_i
+    integer, intent(in) :: argc
+    logical, intent(out) :: parsed_ok
+    character(len=64) :: low
+    character(len=256) :: nxt
+    integer :: k, ic
+
+    parsed_ok = .true.
+    if (len_trim(tok) == 0) return
+    if (tok(1:1) == '-') then
+      write(error_unit, '(a,a,a)') 'Unknown option: ', scene_sanitize_ascii(tok), &
+           ' (try: swirltran play, swirltran list, or --help)'
+      parsed_ok = .false.; return
+    end if
+
+    low = ''
+    do k = 1, min(len_trim(tok), len(low))
+      ic = iachar(tok(k:k))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(k:k) = achar(ic + 32)
+      else
+        low(k:k) = tok(k:k)
+      end if
+    end do
+
+    select case (trim(low))
+    case ('play', 'studio', 'gallery', 'art', 'ui')
+      art_mode = .true.
+    case ('menu')
+      art_mode = .true.
+      studio_menu_init = .true.
+    case ('smoke', 'clouds', 'lbm', 'noise')
+      demo_name = trim(low)
+    case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
+          'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami')
+      preset_name = trim(low)
+    case ('bench', 'benchmark')
+      run_bench = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (trim(nxt) == 'all') then
+          bench_sweep = .true.
+          solver_arg = 'both'
+          arg_i = arg_i + 1
+        end if
+      end if
+    case ('bench-all')
+      run_bench = .true.
+      bench_sweep = .true.
+      solver_arg = 'both'
+    case ('list', 'ls', 'scenes')
+      show_list = .true.
+    case ('themes', 'palette', 'palettes')
+      show_palette = .true.
+    case ('help')
+      show_help = .true.
+    case ('version')
+      show_version = .true.
+    case ('hurdat2', 'hurricanes', 'hurricane')
+      hurdat_path = 'scenarios/hurdat2_legends.txt'
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0) then
+          if (nxt(1:1) /= '-') then
+            hurdat_path = trim(nxt)
+            arg_i = arg_i + 1
+          end if
+        end if
+      end if
+    case ('buoy', 'waves')
+      buoy_path = 'scenarios/ndbc_46041_sample.txt'
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0) then
+          if (nxt(1:1) /= '-') then
+            buoy_path = trim(nxt)
+            arg_i = arg_i + 1
+          end if
+        end if
+      end if
+    case ('solar', 'aurora', 'space')
+      solar_path = 'scenarios/swpc_geomag_sample.txt'
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0) then
+          if (nxt(1:1) /= '-') then
+            solar_path = trim(nxt)
+            arg_i = arg_i + 1
+          end if
+        end if
+      end if
+    case default
+      write(error_unit, '(a,a,a)') 'Unknown command or scene: ', scene_sanitize_ascii(tok), &
+           ' (try: swirltran play, swirltran jupiter, swirltran list, or --help)'
+      parsed_ok = .false.
+    end select
+  end subroutine parse_positional_cmd
+
+  subroutine print_help(color_mode)
+    integer, intent(in) :: color_mode
+    call tui_write_help(output_unit, color_mode, APP_VERSION)
   end subroutine print_help
 
-  subroutine print_catalog()
-    write(output_unit, '(a)') 'swirltran 0.9.0 catalog (100% standard Fortran 2018)'
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
-    write(output_unit, '(a)') &
-         '  Presets (--preset): thermal | karman | cyclone | kh | rt | fujiwhara | gyre | jupiter | shallow-water | tsunami'
-    write(output_unit, '(a)') &
-         '  Museum (--art):    12-act gallery (1-9/0/-/= act, n next, d optics, t theme, o drifters, p pause, s snap, q quit)'
-    write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
-    write(output_unit, '(a)') '  Optics (--display): oled | crt | vector | lcd (live cycle key: d)'
-    write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
-    write(output_unit, '(a)') &
-         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,shallow_water,tsunami}.nml'
-    write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
-    write(output_unit, '(a)') &
-         '  NOAA Archives:     hurdat2_legends.txt (--hurdat2) | ndbc_46041_sample.txt (--buoy) | swpc_geomag_sample.txt (--solar)'
-    write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
-    write(output_unit, '(a)') &
-         '  Data (pure F18):   --hurdat2 | --buoy | --solar | --import-asc | --terrain | --analyze-pack'
-    write(output_unit, '(a)') '  Export (pure F18): --screenshot out.png | --record-apng anim.png | --verify-png | --sha256 FILE'
+  subroutine print_catalog(color_mode)
+    integer, intent(in) :: color_mode
+    call tui_write_catalog(output_unit, color_mode, APP_VERSION)
   end subroutine print_catalog
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 22: Jupiter zonal jets & Great Red Spot, NOAA SWPC space weather & aurora, 12-act CRT art)'
+         'swirltran ' // APP_VERSION // &
+         ' (Wave 23: 2026+ TUI Studio, Command Palette, zero-flag CLI, 12-act OLED/CRT gallery)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1196,29 +1312,7 @@ contains
 
   subroutine run_default_pattern(color_mode)
     integer, intent(in) :: color_mode
-    write(output_unit, '(a)') ''
-    write(output_unit, '(a)') '  swirltran 0.9.0 - 100% Fortran 2018 fluid & weather simulator (OLED/CRT OKLab)'
-    write(output_unit, '(a)') '  > be me'
-    write(output_unit, '(a)') '  > simulating weather since 1957'
-    write(output_unit, '(a)') ''
-    call print_theme_bar(THEME_AMBER, color_mode, 48, .false.)
-    call print_theme_bar(THEME_P31, color_mode, 48, .false.)
-    call print_theme_bar(THEME_THERMAL, color_mode, 48, .false.)
-    call print_theme_bar(THEME_ICE, color_mode, 48, .false.)
-    write(output_unit, '(a)') ''
-    select case (color_mode)
-    case (MODE_TRUE)
-      write(output_unit, '(a)') '  color: 24-bit OKLab truecolor (true [0,0,0] OLED black floor)'
-    case (MODE_256)
-      write(output_unit, '(a)') '  color: xterm 256-color (OKLab cube + grey ramp)'
-    case default
-      write(output_unit, '(a)') '  color: off (plain mode; set COLORTERM=truecolor to light it up)'
-    end select
-    write(output_unit, '(a)') '  try:   fpm run --profile release -- --art --scale auto'
-    write(output_unit, '(a)') '         fpm run --profile release -- --preset jupiter --particles --hud'
-    write(output_unit, '(a)') '         fpm run --profile release -- --bench-all'
-    write(output_unit, '(a)') '         fpm run -- --list   (or --help; press ? live for controls & mouse stirring)'
-    write(output_unit, '(a)') ''
+    call tui_write_welcome(output_unit, color_mode, APP_VERSION)
   end subroutine run_default_pattern
 
   subroutine run_palette_showcase(color_mode)
@@ -4145,9 +4239,12 @@ contains
   !> per-cycle seeds, endless loop by default, and quiet equation placards.
   subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
        act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
-       hyst, decay, cap_path, apng_out, part_init)
+       hyst, decay, cap_path, apng_out, part_init, start_act, lock_init, menu_init, &
+       override_tid, has_override_tid)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
+    integer, intent(in) :: start_act, override_tid
     logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys, part_init
+    logical, intent(in) :: lock_init, menu_init, has_override_tid
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path, apng_out
 
@@ -4171,19 +4268,22 @@ contains
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
+    type(tui_palette_state_t) :: pstate
     type(apng_writer_t) :: aw
     type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err
     real(sp), allocatable :: disp(:, :), disp_raw(:, :)
-    character(len=180) :: hud
+    character(len=:), allocatable :: status_ansi, modal_ansi
     character(len=64) :: snap_name, toast_msg
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames
+    integer :: tui_act, tui_val, active_scene_num
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
-    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy
+    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
+    logical :: auto_cycle, was_open
 
     endless = .false.
     if (nframes_opt > 0) then
@@ -4197,7 +4297,7 @@ contains
       act_frames = max(12, target_fps * act_sec)
       total_frames = ART_NUM_ACTS * act_frames
     else
-      ! Museum / kiosk mode: run continuously until user presses q or Ctrl-C.
+      ! Interactive studio / gallery mode: run continuously until q or Ctrl-C.
       endless = .true.
       act_frames = max(12, target_fps * act_sec)
       total_frames = 0
@@ -4205,7 +4305,7 @@ contains
 
     allocate(disp(w, h), disp_raw(w, h))
     disp = 0.0_sp; disp_raw = 0.0_sp
-    caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_PLACARD, hud_on)
+    caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
     paused = .false.
     single_step = .false.
     snap_req = .false.
@@ -4217,6 +4317,11 @@ contains
     snap_count = 0
     smoke_view = SMOKE_VIEW_DYE
     jump_act = 0
+    if (start_act >= 1 .and. start_act <= ART_NUM_ACTS) jump_act = start_act
+    auto_cycle = .not. lock_init
+    if (menu_init .and. (.not. is_headless) .and. color_mode /= MODE_PLAIN) then
+      call tui_palette_open(pstate, TUI_TAB_SCENES, max(1, jump_act), .true.)
+    end if
     has_prev_mouse = .false.
     prev_gx = 0.5_sp; prev_gy = 0.5_sp
     do_apng = (len_trim(apng_out) > 0)
@@ -4267,19 +4372,31 @@ contains
       if (jump_act >= 1 .and. jump_act <= ART_NUM_ACTS) then
         act_idx = jump_act
         jump_act = 0
+      else if ((.not. auto_cycle) .and. acts_shown > 0) then
+        ! Stay on the locked scene with a fresh seed after a transient climax.
+        act_idx = max(1, act_idx)
       else
         act_idx = act_idx + 1
       end if
       acts_shown = acts_shown + 1
       act = art_get_act(act_idx)
-      seed_act = art_act_seed(act_idx)
-      cur_tid = act%theme_id
+      active_scene_num = modulo(act_idx - 1, ART_NUM_ACTS) + 1
+      seed_act = art_act_seed(acts_shown + active_scene_num - 1)
+      if (acts_shown == 1 .and. has_override_tid) then
+        cur_tid = override_tid
+      else
+        cur_tid = act%theme_id
+      end if
       if (.not. is_headless) then
         call renderer_set_theme(r, cur_tid, rst)
         call renderer_clear_persist(r)
         if (.not. afterglow_explicit) then
-          call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
-               (real(target_fps, sp) * palette_default_afterglow_ms(cur_tid)))))
+          if (display_prof == DISPLAY_CRT .or. auto_cycle) then
+            call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
+                 (real(target_fps, sp) * palette_default_afterglow_ms(cur_tid)))))
+          else
+            call renderer_set_decay(r, 0.0_sp)
+          end if
         end if
       end if
       call particles_destroy(pc)
@@ -4404,48 +4521,72 @@ contains
       early_fade = .false.
       call system_clock(c_target)
       next_act = .false.
-      act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE)
+      act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE) .or. &
+                 (act%solver_kind == ART_ACT_JUPITER)
       f_act = 0
-      do while (f_act < eff_act_frames)
+      do while (f_act < eff_act_frames .or. &
+                (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)))
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
 
         single_step = .false.
         snap_req = .false.
         got_key = .false.; key_code = 0
+        was_open = pstate%open
         if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
           do ws = 1, 32
             call tty_poll_event(tty, ev)
             if (ev%kind == EV_KEY) then
               got_key = .true.; key_code = ev%key_code
-              if (key_code == iachar('q') .or. key_code == 3) exit
+              exit
             else if (ev%kind == EV_MOUSE) then
               if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
                   iand(ev%mouse_btn, 3) /= 3) then
-                gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
-                gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
-                if (has_prev_mouse) then
-                  vx = 16.0_sp * (gx - prev_gx)
-                  vy = 16.0_sp * (gy - prev_gy)
+                if (pstate%open) then
+                  ! Clicking inside/outside the floating Command Palette.
+                  if (iand(ev%mouse_btn, 32) == 0) then
+                    call tui_palette_hit_test(pstate, ev%mouse_col, ev%mouse_row, w, r%nrows, &
+                         .true., tui_act, tui_val)
+                    call apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
+                         active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
+                         jump_act, next_act, toast_msg, toast_frames)
+                    if (next_act) exit
+                  end if
+                  has_prev_mouse = .false.
+                else if (ev%mouse_row >= r%nrows + 1 .and. iand(ev%mouse_btn, 32) == 0) then
+                  ! Clicking the bottom Studio Status Bar pills.
+                  call tui_status_hit_test(ev%mouse_col, w, .true., tui_act)
+                  call apply_studio_tui_action(tui_act, 0, pstate, r, target_fps, &
+                       active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
+                       jump_act, next_act, toast_msg, toast_frames)
+                  if (next_act) exit
+                  has_prev_mouse = .false.
                 else
-                  vx = 0.0_sp; vy = -1.2_sp
+                  gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+                  gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+                  if (has_prev_mouse) then
+                    vx = 16.0_sp * (gx - prev_gx)
+                    vy = 16.0_sp * (gy - prev_gy)
+                  else
+                    vx = 0.0_sp; vy = -1.2_sp
+                  end if
+                  select case (act%solver_kind)
+                  case (ART_ACT_SMOKE)
+                    call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_KH)
+                    call kh_stir(s_kh, gx, gy, vx, vy)
+                  case (ART_ACT_RT)
+                    call rt_stir(s_rt, gx, gy, vx, vy)
+                  case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+                    call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_GYRE)
+                    call gyre_stir(s_gyre, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_JUPITER)
+                    call jupiter_stir(s_jup, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_SWE)
+                    call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  end select
+                  prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
                 end if
-                select case (act%solver_kind)
-                case (ART_ACT_SMOKE)
-                  call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
-                case (ART_ACT_KH)
-                  call kh_stir(s_kh, gx, gy, vx, vy)
-                case (ART_ACT_RT)
-                  call rt_stir(s_rt, gx, gy, vx, vy)
-                case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-                  call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                case (ART_ACT_GYRE)
-                  call gyre_stir(s_gyre, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                case (ART_ACT_JUPITER)
-                  call jupiter_stir(s_jup, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                case (ART_ACT_SWE)
-                  call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                end select
-                prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
               else
                 has_prev_mouse = .false.
               end if
@@ -4455,71 +4596,97 @@ contains
           end do
         end if
         if (got_key) then
-          key_code = normalize_key_lower(key_code)
-          if (key_code == iachar('q') .or. key_code == 3 .or. key_code == 27) then
-            quit_now = .true.; exit
-          else if (key_code == iachar('n') .or. key_code == 32) then
-            next_act = .true.; exit
-          else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
-            jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
-            next_act = .true.; exit
-          else if (key_code == iachar('0')) then
-            jump_act = min(ART_NUM_ACTS, 10)
-            next_act = .true.; exit
-          else if (key_code == iachar('-')) then
-            jump_act = min(ART_NUM_ACTS, 11)
-            next_act = .true.; exit
-          else if (key_code == iachar('=')) then
-            jump_act = ART_NUM_ACTS
-            next_act = .true.; exit
-          else if (key_code == iachar('p')) then
-            paused = .not. paused
-          else if (key_code == iachar('.')) then
-            single_step = .true.
-          else if (key_code == iachar('m')) then
-            smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
-          else if (key_code == iachar('o')) then
-            act_part = .not. act_part
-            show_part = act_part
-            toast_msg = merge('drifters: on ', 'drifters: off', act_part)
-            toast_frames = 45
-          else if (key_code == iachar('h')) then
-            caption_mode = mod(caption_mode + 1, 3)
-          else if (key_code == iachar('?')) then
-            caption_mode = merge(ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-                 caption_mode == ART_CAPTION_CONTROLS)
-          else if (key_code == iachar('t') .and. (.not. is_headless)) then
-            cur_tid = mod(cur_tid, NUM_THEMES) + 1
-            call apply_live_theme_decay(r, cur_tid, target_fps)
-            toast_msg = 'theme: ' // trim(palette_theme_name(cur_tid))
-            toast_frames = 45
-          else if (key_code == iachar('d') .and. (.not. is_headless)) then
-            call apply_live_display_optics(r, target_fps, cur_tid)
-            toast_msg = 'optics: ' // trim(display_profile_name(display_prof))
-            toast_frames = 45
-          else if (key_code == iachar('v') .or. key_code == iachar('+')) then
-            select case (act%solver_kind)
-            case (ART_ACT_SMOKE)
-              call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
-            case (ART_ACT_KH)
-              call kh_inject_pulse(s_kh)
-            case (ART_ACT_RT)
-              call rt_inject_plume(s_rt)
-            case (ART_ACT_THERMAL)
-              s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
-            case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-              call vort_inject_pulse(s_vort)
-            case (ART_ACT_GYRE)
-              call gyre_inject_eddy(s_gyre)
-            case (ART_ACT_JUPITER)
-              call jupiter_inject_storm(s_jup)
-            case (ART_ACT_SWE)
-              call swe_inject_drop(s_swe)
-            end select
-          else if (key_code == iachar('s')) then
-            snap_req = .true.
+          if (pstate%open) then
+            if (key_code == 3) then
+              quit_now = .true.; exit
+            end if
+            call tui_palette_handle_key(pstate, key_code, .true., tui_act, tui_val)
+            call apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
+                 active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
+                 jump_act, next_act, toast_msg, toast_frames)
+            if (next_act) exit
+          else
+            key_code = normalize_key_lower(key_code)
+            if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
+              quit_now = .true.; exit
+            else if (key_code == KEY_TAB .or. key_code == iachar('/')) then
+              call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
+            else if (key_code == iachar('?')) then
+              call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
+            else if (key_code == iachar('n') .or. key_code == KEY_RIGHT) then
+              jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
+              next_act = .true.; exit
+            else if (key_code == iachar('b') .or. key_code == KEY_LEFT) then
+              jump_act = modulo(active_scene_num - 2, ART_NUM_ACTS) + 1
+              next_act = .true.; exit
+            else if (key_code == iachar('a')) then
+              auto_cycle = .not. auto_cycle
+              toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
+              toast_frames = 45
+            else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
+              jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
+              next_act = .true.; exit
+            else if (key_code == iachar('0')) then
+              jump_act = min(ART_NUM_ACTS, 10)
+              next_act = .true.; exit
+            else if (key_code == iachar('-')) then
+              jump_act = min(ART_NUM_ACTS, 11)
+              next_act = .true.; exit
+            else if (key_code == iachar('=')) then
+              jump_act = ART_NUM_ACTS
+              next_act = .true.; exit
+            else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
+              paused = .not. paused
+            else if (key_code == iachar('.')) then
+              single_step = .true.
+            else if (key_code == iachar('m')) then
+              smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
+              toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
+              toast_frames = 40
+            else if (key_code == iachar('o')) then
+              act_part = .not. act_part
+              show_part = act_part
+              toast_msg = merge('drifters: on ', 'drifters: off', act_part)
+              toast_frames = 45
+            else if (key_code == iachar('h')) then
+              caption_mode = mod(caption_mode + 1, 3)
+            else if (key_code == iachar('t') .and. (.not. is_headless)) then
+              cur_tid = mod(cur_tid, NUM_THEMES) + 1
+              call apply_live_theme_decay(r, cur_tid, target_fps)
+              toast_msg = 'theme: ' // trim(palette_theme_name(cur_tid))
+              toast_frames = 45
+            else if (key_code == iachar('d') .and. (.not. is_headless)) then
+              call apply_live_display_optics(r, target_fps, cur_tid)
+              toast_msg = 'optics: ' // trim(display_profile_name(display_prof))
+              toast_frames = 45
+            else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+              select case (act%solver_kind)
+              case (ART_ACT_SMOKE)
+                call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
+              case (ART_ACT_KH)
+                call kh_inject_pulse(s_kh)
+              case (ART_ACT_RT)
+                call rt_inject_plume(s_rt)
+              case (ART_ACT_THERMAL)
+                s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
+              case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+                call vort_inject_pulse(s_vort)
+              case (ART_ACT_GYRE)
+                call gyre_inject_eddy(s_gyre)
+              case (ART_ACT_JUPITER)
+                call jupiter_inject_storm(s_jup)
+              case (ART_ACT_SWE)
+                call swe_inject_drop(s_swe)
+              end select
+            else if (key_code == iachar('s')) then
+              snap_req = .true.
+            end if
           end if
         end if
+        if (was_open .and. (.not. pstate%open) .and. (.not. is_headless)) then
+          call renderer_invalidate(r)
+        end if
+        if (next_act) exit
         if ((.not. paused) .or. single_step) then
           f_act = f_act + 1
           f = f + 1
@@ -4643,7 +4810,11 @@ contains
           end if
           toast_frames = 55
         end if
-        fade_g = art_fade_envelope(max(1, f_act), eff_act_frames)
+        if (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)) then
+          fade_g = 1.0_sp
+        else
+          fade_g = art_fade_envelope(max(1, f_act), eff_act_frames)
+        end if
         if (fade_g < 0.25_sp .and. (.not. is_headless)) then
           call renderer_attenuate_persist(r, fade_g)
         end if
@@ -4667,17 +4838,29 @@ contains
                    label=trim(act%label), diverging=(cur_tid == THEME_ANOMALY))
             end if
           else
+            prog_frac = min(1.0_sp, real(max(0, f_act), sp) / real(max(1, eff_act_frames), sp))
             if (toast_frames > 0) then
-              hud = art_format_placard(act, trim(palette_theme_name(cur_tid)), caption_mode, &
-                   display_name=trim(display_profile_name(display_prof)), paused=paused, &
-                   toast=trim(toast_msg))
+              status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
+                   trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
+                   trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
+                   paused, act_part, caption_mode, trim(toast_msg))
               toast_frames = toast_frames - 1
             else
-              hud = art_format_placard(act, trim(palette_theme_name(cur_tid)), caption_mode, &
-                   display_name=trim(display_profile_name(display_prof)), paused=paused)
+              status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
+                   trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
+                   trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
+                   paused, act_part, caption_mode, '')
             end if
-            call renderer_build_frame(r, disp, hud, rst)
-            if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+            if (pstate%open) then
+              modal_ansi = tui_build_palette_overlay(pstate, color_mode, r%plut, w, r%nrows, &
+                   active_scene_num, cur_tid, display_prof, act_part, auto_cycle, .true.)
+            else
+              modal_ansi = ''
+            end if
+            call renderer_build_frame(r, disp, '', rst)
+            if (status_is_ok(rst)) then
+              call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
+            end if
             if (.not. status_is_ok(rst)) then
               act_err = rst
               quit_now = .true.; exit
@@ -4752,6 +4935,77 @@ contains
     deallocate(disp, disp_raw)
     call particles_destroy(pc)
   end subroutine run_art_mode
+
+  !> Dispatch an action returned by the floating Command Palette or status-bar click.
+  subroutine apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
+       active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
+       jump_act, next_act, toast_msg, toast_frames)
+    integer, intent(in) :: tui_act, tui_val, target_fps, active_scene_num
+    type(tui_palette_state_t), intent(inout) :: pstate
+    type(renderer_t), intent(inout) :: r
+    integer, intent(inout) :: cur_tid, jump_act, toast_frames
+    logical, intent(inout) :: act_part, show_part, auto_cycle, paused, next_act
+    character(len=*), intent(inout) :: toast_msg
+    real(sp) :: tau_ms
+
+    select case (tui_act)
+    case (TUI_ACT_NONE)
+    case (TUI_ACT_CLOSE)
+      call tui_palette_close(pstate)
+      call renderer_invalidate(r)
+    case (TUI_ACT_OPEN_MENU)
+      call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
+    case (TUI_ACT_OPEN_HELP)
+      call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
+    case (TUI_ACT_SCENE)
+      if (tui_val >= 1 .and. tui_val <= ART_NUM_ACTS) then
+        jump_act = tui_val
+        next_act = .true.
+        call renderer_invalidate(r)
+      end if
+    case (TUI_ACT_NEXT_SCENE)
+      jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
+      next_act = .true.
+    case (TUI_ACT_THEME)
+      if (tui_val >= 1 .and. tui_val <= NUM_THEMES) then
+        cur_tid = tui_val
+      else
+        cur_tid = mod(cur_tid, NUM_THEMES) + 1
+      end if
+      call apply_live_theme_decay(r, cur_tid, target_fps)
+      toast_msg = 'theme: ' // trim(palette_theme_name(cur_tid))
+      toast_frames = 45
+    case (TUI_ACT_DISPLAY)
+      if (tui_val >= 1 .and. tui_val <= NUM_DISPLAY_PROFILES) then
+        display_prof = tui_val
+        call renderer_set_display(r, display_prof)
+        if (.not. afterglow_explicit) then
+          if (display_prof == DISPLAY_CRT) then
+            tau_ms = palette_default_afterglow_ms(cur_tid)
+            call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
+                 (real(max(1, target_fps), sp) * tau_ms))))
+          else if (.not. auto_cycle) then
+            call renderer_set_decay(r, 0.0_sp)
+          end if
+        end if
+      else
+        call apply_live_display_optics(r, target_fps, cur_tid)
+      end if
+      toast_msg = 'optics: ' // trim(display_profile_name(display_prof))
+      toast_frames = 45
+    case (TUI_ACT_TOGGLE_PART)
+      act_part = .not. act_part
+      show_part = act_part
+      toast_msg = merge('drifters: on ', 'drifters: off', act_part)
+      toast_frames = 45
+    case (TUI_ACT_TOGGLE_CYCLE)
+      auto_cycle = .not. auto_cycle
+      toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
+      toast_frames = 45
+    case (TUI_ACT_TOGGLE_PAUSE)
+      paused = .not. paused
+    end select
+  end subroutine apply_studio_tui_action
 
   !> Run Wave 6 headless benchmark suite (MAC, LBM, or both; single grid or sweep).
   subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, schoice, jpath)
@@ -5352,9 +5606,9 @@ contains
     if (.not. got_key) return
 
     key_code = normalize_key_lower(key_code)
-    if (key_code == iachar('q') .or. key_code == 3 .or. key_code == 27) then
+    if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
       quit_now = .true.
-    else if (key_code == iachar('p')) then
+    else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
       paused = .not. paused
       do_step = .not. paused
     else if (key_code == iachar('.')) then

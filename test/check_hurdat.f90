@@ -201,16 +201,22 @@ contains
     call expect(.not. status_is_ok(st), 'hurdat_read_file rejects impossible calendar date 20999901')
     call hurdat_destroy(arch)
 
-    ! Accept CRLF-terminated rows cleanly on POSIX and Windows.
-    open(newunit=u, file=BAD_FILE, status='replace', action='write', iostat=ios)
+    ! Accept CRLF-terminated rows cleanly on POSIX and Windows (exact CR+LF bytes).
+    open(newunit=u, file=BAD_FILE, status='replace', action='write', &
+         access='stream', form='unformatted', iostat=ios)
     if (ios == 0) then
-      write(u, '(a)') 'AL882026, CRLFTEST, 1,' // achar(13)
-      write(u, '(a)') '20260901, 1200, , HU, 22.0N, 75.0W, 90, 965, 0,0,0,0,0,0,0,0,0,0,0,0, 18' // achar(13)
+      write(u) 'AL882026, CRLFTEST, 1,' // achar(13) // achar(10)
+      write(u) '20260901, 1200, , HU, 22.0N, 75.0W, 90, 965, 0,0,0,0,0,0,0,0,0,0,0,0, 18' // &
+           achar(13) // achar(10)
       close(u)
     end if
     call hurdat_read_file(BAD_FILE, arch, st)
-    call expect(status_is_ok(st) .and. arch%nstorms == 1 .and. arch%storms(1)%pts(1)%rmw_nm == 18, &
-         'hurdat_read_file parses CRLF lines and preserves final RMW column')
+    call expect(status_is_ok(st) .and. arch%nstorms == 1, &
+         'hurdat_read_file parses CRLF lines cleanly')
+    if (status_is_ok(st) .and. arch%nstorms == 1) then
+      call expect(allocated(arch%storms(1)%pts) .and. arch%storms(1)%pts(1)%rmw_nm == 18, &
+           'hurdat_read_file preserves final RMW column on CRLF lines')
+    end if
     call hurdat_destroy(arch)
 
     open(newunit=u, file=BAD_FILE, status='old', iostat=ios)

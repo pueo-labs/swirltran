@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 22, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 23, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -47,20 +47,21 @@ src/
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
-    swirltran_ansi.f90           ! Escape sequences, NO_COLOR/COLORTERM/WT_SESSION/TERM detection
+    swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
     swirltran_render.f90         ! Preallocated frame buffer, half-block pack, diff, sync (K3)
     swirltran_plain.f90          ! Screen-reader-friendly append-only text mode
-    swirltran_tty.f90            ! Isolated stty -g save/restore, /dev/tty poll, SGR 1006 mouse
+    swirltran_tty.f90            ! Isolated stty -g/size, /dev/tty poll, CSI/SS3 keys, SGR 1006 mouse
+    swirltran_tui.f90            ! 2026+ Studio status bar, floating Command Palette, rounded CLI cards
     swirltran_live.f90           ! 3-line external Fortran live SSH/terminal monitor facade
   extras/                        ! Compiled ONLY when --profile extras is enabled
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
-  main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, --gen-scene, bench
+  main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers, bench
 example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 32 pure-Fortran unit, oracle, convergence & hygiene suites
+  check*.f90                     ! 33 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 
