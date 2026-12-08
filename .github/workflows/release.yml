@@ -80,9 +80,50 @@ jobs:
             swirltran-*-macos-arm64.tar.gz
             swirltran-*-macos-arm64.sha256
 
+  build-windows:
+    name: Build Windows x86_64 release binary
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install latest MSYS2 UCRT64 gfortran
+        run: |
+          C:\msys64\usr\bin\pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc-fortran
+          "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+
+      - name: Build, test, and package Windows x86_64
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { 'dev' }
+          $stage = "dist/swirltran-$tag-windows-x86_64"
+          fpm build --profile release
+          fpm test --profile release
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          fpm install --profile release --prefix $stage
+          Copy-Item LICENSE, README.md $stage
+          Copy-Item -Recurse scenarios $stage
+          $zip = "swirltran-$tag-windows-x86_64.zip"
+          Compress-Archive -Path $stage -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$hash  $zip" | Out-File -FilePath "swirltran-$tag-windows-x86_64.sha256" -Encoding ascii
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x86_64
+          path: |
+            swirltran-*-windows-x86_64.zip
+            swirltran-*-windows-x86_64.sha256
+
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux, build-macos]
+    needs: [build-linux, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -98,7 +139,8 @@ jobs:
           mkdir -p release_assets
           cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
           cp artifacts/release-macos-arm64/*.tar.gz release_assets/
-          cat artifacts/release-linux-x86_64/*.sha256 artifacts/release-macos-arm64/*.sha256 > release_assets/SHA256SUMS.txt
+          cp artifacts/release-windows-x86_64/*.zip release_assets/
+          cat artifacts/release-linux-x86_64/*.sha256 artifacts/release-macos-arm64/*.sha256 artifacts/release-windows-x86_64/*.sha256 > release_assets/SHA256SUMS.txt
           gh release create "${GITHUB_REF_NAME}" release_assets/* \
             --title "swirltran ${GITHUB_REF_NAME}" \
             --generate-notes

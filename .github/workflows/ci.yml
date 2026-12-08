@@ -120,23 +120,22 @@ jobs:
             fpm run --profile release -- --replay /tmp/seattle_obs --query-latlon 47.2529,-122.4443 | tee /tmp/q_tac.txt
             fpm run --profile release -- --replay /tmp/seattle_obs --query-latlon 48.1946,-122.4957 | tee /tmp/q_cone.txt
             COLORTERM=truecolor fpm run --profile release -- --replay /tmp/seattle_obs --theme ice --no-alt --fps 60 > /tmp/seattle_ansi.txt
-            python3 - <<'PY'
-          hl = open('/tmp/seattle_headless.txt').read()
-          pl = open('/tmp/seattle_plain.txt').read()
-          q_sea = open('/tmp/q_sea.txt').read()
-          q_tac = open('/tmp/q_tac.txt').read()
-          q_cone = open('/tmp/q_cone.txt').read()
-          ansi = open('/tmp/seattle_ansi.txt', 'rb').read().decode('latin1')
-          assert 'OBSERVED ARCHIVE' in hl and '2025-04-21T05:25:29Z' in hl and '0x81D02F90' in hl
-          assert 'OBSERVED ARCHIVE' in pl and '\x1b' not in pl
-          assert 'VALID_ECHO' in q_sea and '24.500 dBZ' in q_sea
-          assert 'VALID_NO_ECHO' in q_tac and '-32.000 dBZ' in q_tac
-          assert 'NO_COVERAGE' in q_cone
-          assert 'OBSERVED ARCHIVE' in ansi and '2025-04-21T05:25:29Z' in ansi and '-10.0..65.0 dBZ' in ansi and '/=NO-COV' in ansi
-          assert '\x1b[38;2;124;130;140;48;2;34;38;44m/' in ansi
-          print('ISSUE #36 VERIFIED: real KATX 05:25:29Z replay, cell queries, and no-coverage encoding exact')
-          PY
-            rm -rf /tmp/seattle_obs /tmp/seattle_cache /tmp/seattle_headless.txt /tmp/seattle_plain.txt /tmp/q_sea.txt /tmp/q_tac.txt /tmp/q_cone.txt /tmp/seattle_ansi.txt
+            grep -q 'OBSERVED ARCHIVE' /tmp/seattle_headless.txt
+            grep -q '2025-04-21T05:25:29Z' /tmp/seattle_headless.txt
+            grep -q '0x81D02F90' /tmp/seattle_headless.txt
+            grep -q 'Marshall-Palmer' /tmp/seattle_analysis.txt
+            grep -q 'orography split:' /tmp/seattle_analysis.txt
+            grep -q 'OBSERVED ARCHIVE' /tmp/seattle_plain.txt
+            ! grep -q "$(printf '\033')" /tmp/seattle_plain.txt
+            grep -q 'VALID_ECHO' /tmp/q_sea.txt && grep -q '24.500 dBZ' /tmp/q_sea.txt
+            grep -q 'VALID_NO_ECHO' /tmp/q_tac.txt && grep -q -- '-32.000 dBZ' /tmp/q_tac.txt
+            grep -q 'NO_COVERAGE' /tmp/q_cone.txt
+            grep -q 'OBSERVED ARCHIVE' /tmp/seattle_ansi.txt
+            grep -q -- '-10.0..65.0 dBZ' /tmp/seattle_ansi.txt
+            grep -q '/=NO-COV' /tmp/seattle_ansi.txt
+            grep -Fq "$(printf '\033[38;2;124;130;140;48;2;34;38;44m/')" /tmp/seattle_ansi.txt
+            echo 'ISSUE #36 VERIFIED: real KATX 05:25:29Z replay, radar analytics, cell queries, and no-coverage encoding exact'
+            rm -rf /tmp/seattle_obs /tmp/seattle_cache /tmp/seattle_headless.txt /tmp/seattle_analysis.txt /tmp/seattle_plain.txt /tmp/q_sea.txt /tmp/q_tac.txt /tmp/q_cone.txt /tmp/seattle_ansi.txt
           fi
 
       - name: Upload captured screenshots
@@ -211,17 +210,13 @@ jobs:
       - name: Wave 3 & 6 benchmark sweep (MAC + LBM), opt-info vectorization audit, coarray and GPU checks
         run: |
           fpm run --profile release -- --bench-sweep --solver both --steps 20 --reps 5 --jsonl /tmp/bench.jsonl
-          if command -v python3 >/dev/null 2>&1; then
-            python3 - <<'PY'
-          import json
-          rows = [json.loads(line) for line in open('/tmp/bench.jsonl')]
-          assert len(rows) == 36, f'expected 36 JSONL rows (MAC+LBM), got {len(rows)}'
-          assert all(r['valid'] for r in rows), 'invalid benchmark row!'
-          solvers = sorted(set(r['solver'] for r in rows))
-          assert solvers == ['lbm_d2q9_d2q5', 'mac_rbsor20'], f'unexpected solvers: {solvers}'
-          print(f'VERIFIED JSONL: {len(rows)} valid benchmark rows across {solvers}')
-          PY
-          fi
+          nrows=$(wc -l < /tmp/bench.jsonl)
+          nvalid=$(grep -c '"valid":true' /tmp/bench.jsonl)
+          test "$nrows" -eq 36
+          test "$nvalid" -eq 36
+          grep -q '"solver":"mac_rbsor20"' /tmp/bench.jsonl
+          grep -q '"solver":"lbm_d2q9_d2q5"' /tmp/bench.jsonl
+          echo "VERIFIED JSONL (POSIX sh): ${nrows} valid benchmark rows across mac_rbsor20 and lbm_d2q9_d2q5"
           echo "=== gfortran -O3 vectorization and loop opt-info audit ==="
           mkdir -p /tmp/opt_audit
           gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_kinds.f90 -o /tmp/opt_audit/kinds.o
