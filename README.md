@@ -76,8 +76,9 @@ Measured in CI on GitHub-hosted Linux x86_64 (every row must pass its numerical 
 | Solver | Compiler & flags | Precision | Best Fortran 2018 variant | Throughput | Key takeaway |
 |---|---|---|---:|---:|---|
 | MAC (`mac_rbsor20`) | GCC 16.2 `-std=f2018 -O3` | `f32` / `f64` | `do_concurrent` / `explicit_loop` | `77.7` / `46.5 MCUPS` | Matches `explicit_loop` (`dc_vs_loop = 0.00`), 59% triad BW |
+| MAC (`mac_rbsor20`) | LLVM Flang 22.1.8 `-fdo-concurrent-to-openmp=host` | `f32` / `f64` | `do_concurrent` (multi-core) | **`81.5` / `66.3 MCUPS`** | **1.60x / 1.42x multi-core speedup** (82% triad BW), zero `!$omp` in source, `0.00` drift |
 | LBM (`lbm_d2q9_d2q5`) | GCC 16.2 `-std=f2018 -O3` | `f32` (`256x256`) / `f64` (`512x512`) | `whole_array` / `do_concurrent` | `116.4` / `45.5 MLUPS` | **5.3x** in cache (`whole_array`); **4.4x** over L3 spill (`do_concurrent`) |
-| LBM (`lbm_d2q9_d2q5`) | LLVM Flang 22.1.8 `-O3` | `f32` / `f64` | `explicit_loop` / `do_concurrent` | `64.2` / `37.3 MLUPS` | **2.8x faster** than gfortran on `f32` LBM; `dc_vs_loop = 0.00` |
+| LBM (`lbm_d2q9_d2q5`) | LLVM Flang 22.1.8 `-fdo-concurrent-to-openmp=host` | `f32` / `f64` | `whole_array` / `do_concurrent` | `75.9` / `43.2 MLUPS` | **2.02x multi-core `do_concurrent` scaling** in `f64`; `dc_vs_loop = 0.00` |
 | Coarray MAC (`libcaf_shmem`) | GCC 16.2 `-fcoarray=lib` | `f64` | 2 images (`GFORTRAN_NUM_IMAGES=2`) | `37.5 MCUPS` (`6.99 ms/step`) | **1.40x speedup** over single-image `do_concurrent`, `0.000E+00` drift |
 
 Full tables (including `gfortran -O3 -ftree-parallelize-loops=4`, LLVM Flang 22.1.8, Float32/Float64 drift, `-fopt-info-vec` audit, and GPU notes) live in [docs/benchmarks.md](docs/benchmarks.md), [docs/coarray-results.md](docs/coarray-results.md), and [docs/gpu-results.md](docs/gpu-results.md).

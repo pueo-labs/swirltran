@@ -94,8 +94,8 @@ Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal lattice with Guo (2002) forcing (`m
 |---|---|---|---|
 | **GCC / gfortran 16.2.0** | `-std=f2018 -O3` (serial baseline) | Verified in CI | MAC `77.7` (`f32`) / `46.5` (`f64`) MCUPS; LBM `75.4` (`f32`) / `45.5` (`f64`) MLUPS |
 | **GCC / gfortran 16.2.0** | `-std=f2018 -O3 -ftree-parallelize-loops=4` | Verified in CI (run `47961997417`) | Triad `52.70 GB/s` (+28%); LBM `whole_array f64` `33.27 MLUPS` (3.2x over serial `10.25`); MAC RB-SOR slows (`41.5` `f32` / `28.4` `f64`) due to thread barrier overhead per stride-2 sweep |
-| **LLVM Flang 22.1.8** | `-O3` (serial baseline, 2nd compiler) | Verified in CI (run `47963120846`) | MAC `36.0` (`f32`) / `30.7` (`f64`) MCUPS; **LBM `explicit_loop f32` `64.18 MLUPS` & `do_concurrent f32` `62.88 MLUPS`** (2.8x faster than gfortran `f32` LBM), `dc_vs_loop = 0.00E+00` |
-| **LLVM Flang 22.1.8** | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | Verified in CI (Wave 18 `flang-verify`) | Compiles all 30+ Fortran 2018 modules cleanly with zero `!$omp` directives in source |
+| **LLVM Flang 22.1.8** | `-O3` (serial baseline, 2nd compiler) | Verified in CI (run `47964155044`) | Triad `40.83 GB/s`; MAC `51.1` (`f32`) / `46.6` (`f64`) MCUPS; LBM `whole_array f32` `74.2 MLUPS`, `do_concurrent f32` `62.5 MLUPS` (2.7x faster than gfortran `f32` LBM), `dc_vs_loop = 0.00E+00` |
+| **LLVM Flang 22.1.8** | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | Verified in CI (run `47964155044`) | **Zero `!$omp` in source, real multi-core `do concurrent` scaling:** MAC `do_concurrent` **`81.51 MCUPS` (`f32`, 1.60x)** and **`66.27 MCUPS` (`f64`, 1.42x, 82% triad BW)**; LBM `do_concurrent f64` **`43.17 MLUPS` (2.02x)**; all `dc_vs_loop(f64) = 0.00E+00` |
 | Intel `ifx` 2026 | `-O3 -qopenmp -fopenmp-do-concurrent` | Not tested (compiler not installed on CI) | - |
 | NVIDIA `nvfortran` 26.11 | `-O3 -stdpar=multicore` / `-stdpar=gpu` | Not tested (compiler/GPU not installed on CI) | - |
 
