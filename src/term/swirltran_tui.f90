@@ -681,9 +681,9 @@ contains
       write(unit_no, '(a)') '  quick launch:'
       write(unit_no, '(a)') '    swirltran play                  12-scene interactive studio (Tab menu)'
       write(unit_no, '(a)') '    swirltran jupiter               Jupiter Great Red Spot + drifters'
-      write(unit_no, '(a)') '    swirltran gyre --theme thermal  Gulf Stream western boundary current'
-      write(unit_no, '(a)') '    swirltran hurdat2               NOAA Hurricane Patricia/Katrina lab'
-      write(unit_no, '(a)') '    swirltran bench                 MAC + LBM Fortran 2018 benchmark'
+      write(unit_no, '(a)') '    swirltran crysis                "Can It Run Swirltran?" Retro -> 4K bench'
+      write(unit_no, '(a)') '    swirltran open <file|dir>       Open .npy, .csv, .asc, NOAA, or scene pack'
+      write(unit_no, '(a)') '    swirltran jupiter --4k out.png  Export silky 4K UHD pure-Fortran wallpaper'
       write(unit_no, '(a)') '    swirltran list  /  --help       Browse all 12 solvers & datasets'
       write(unit_no, '(a)') ''
       return
@@ -726,13 +726,13 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran jupiter', 'Jupiter Great Red Spot + Rhines jets')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran gyre --theme thermal', 'Gulf Stream western boundary jet')
+         'swirltran crysis', '"Can It Run Swirltran?" Retro -> 4K bench')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran rt --display crt', 'Rayleigh-Taylor plumes + CRT halation')
+         'swirltran open <path>', 'Auto-open .npy, .csv, .asc, NOAA, packs')
+    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
+         'swirltran jupiter --4k out.png', 'Export silky 4K UHD Fortran wallpaper')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran hurdat2', 'NOAA Hurricane Patricia / Katrina lab')
-    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran bench', 'MAC + LBM Fortran 2018 benchmark')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran list', 'Browse all 12 solvers & datasets')
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_BL // repeat(BOX_H, W) // &
@@ -780,11 +780,12 @@ contains
     write(unit_no, '(a)') '  Studio:   play | studio | gallery | --art   (Tab menu, arrows, Space pause, ? help, q quit)'
     write(unit_no, '(a)') '  Themes:   amber | green | p31 | p39 | thermal | ice | anomaly  (--theme NAME, live: t)'
     write(unit_no, '(a)') '  Optics:   oled | crt | vector | lcd                            (--display PROFILE, live: d)'
-    write(unit_no, '(a)') '  Scales:   small | medium | large | ultra | auto                (--scale S, auto fits terminal)'
-    write(unit_no, '(a)') '  NOAA Lab: swirltran hurdat2 | swirltran buoy | swirltran solar (zero API keys, bundled data)'
+    write(unit_no, '(a)') '  Scales:   retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
+    write(unit_no, '(a)') '  Data Lab: swirltran open <file|dir>  (auto-detects .npy, .csv, .asc, SWRLPK01, NOAA)'
+    write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Hugging Face The Well, PDEBench, ERA5)'
     write(unit_no, '(a)') '  Terrains: scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc (--terrain)'
-    write(unit_no, '(a)') '  Bench:    swirltran bench | --bench-all --jsonl bench.jsonl'
-    write(unit_no, '(a)') '  Export:   --screenshot out.png | --record-apng anim.png | --verify-png | --sha256 FILE'
+    write(unit_no, '(a)') '  Bench:    swirltran crysis (Retro -> 4K ladder) | swirltran bench | --bench-all'
+    write(unit_no, '(a)') '  Export:   --4k out.png | --cinema --screenshot hd.png | --record-apng anim.png'
     write(unit_no, '(a)') ''
   end subroutine tui_write_catalog
 
@@ -814,14 +815,18 @@ contains
     write(unit_no, '(a)') '  play | studio | --art   Launch 12-scene interactive phosphor studio (Tab = Command Palette)'
     write(unit_no, '(a)') '  <scene>                 Jump straight into: jupiter, gyre, rt, kh, smoke, clouds, thermal,'
     write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
+    write(unit_no, '(a)') '  crysis | bench          "Can It Run Swirltran?" Retro -> 4K ladder or custom benchmark'
+    write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01 pack, HURDAT2, buoy, or solar'
+    write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc directly into verified SWRLPK01 pack'
     write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space-weather archives'
-    write(unit_no, '(a)') '  bench | list | themes   Run Fortran 2018 benchmark, browse catalog, or inspect OKLab ramps'
+    write(unit_no, '(a)') '  list | themes           Browse all 12 solvers, datasets, or OKLab phosphor ramps'
     write(unit_no, '(a)') ''
     call write_section_hdr(unit_no, color_mode, acc, 'Studio & Display Options:')
     write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (live key: t)'
     write(unit_no, '(a)') '  --display PROFILE       oled (true black), crt (halation+scanlines), vector, lcd (live: d)'
-    write(unit_no, '(a)') '  --scale S               small | medium | large | ultra | auto (auto fits live terminal)'
-    write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, default auto/160x96) and FPS (30)'
+    write(unit_no, '(a)') '  --scale S               retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
+    write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) and FPS (30)'
+    write(unit_no, '(a)') '  --4k PATH.png / --cinema  Smooth bilinear HiDPI / 4K UHD pure-Fortran PNG wallpaper export'
     write(unit_no, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifters (live key: o)'
     write(unit_no, '(a)') '  --menu / --lock         Open Command Palette on launch / stay on active scene in studio'
     write(unit_no, '(a)') '  --act-sec S             Base dwell seconds per act in gallery auto-cycle (default 14)'
@@ -850,12 +855,13 @@ contains
     write(unit_no, '(a)') '  --buoy FILE.txt         NOAA NDBC ocean buoy wave-power & sea-state analyzer (kW/m)'
     write(unit_no, '(a)') '  --solar FILE.txt        NOAA SWPC geomagnetic indices (Kp/Ap, G0-G5 storm scale, aurora)'
     write(unit_no, '(a)') '  --terrain FILE.asc      Load real ESRI ASCII Grid (.asc) into tsunami or smoke'
-    write(unit_no, '(a)') '  --import-asc FILE.asc   Compile ESRI .asc grid into SWRLPK01 scene pack (--out DIR)'
-    write(unit_no, '(a)') '  --replay DIR            Replay offline SWRLPK01 pack (--query IX,IY | --query-latlon)'
+    write(unit_no, '(a)') '  --import-asc / --import-npy / --import-csv FILE --out DIR  Compile local data to SWRLPK01'
+    write(unit_no, '(a)') '  --replay DIR|FILE       Replay SWRLPK01 pack, .npy, .csv, or .asc (--query / --query-latlon)'
     write(unit_no, '(a)') '  --analyze-pack DIR      Quantitative Marshall-Palmer radar/orography report'
     write(unit_no, '(a)') '  --gen-scene CASE --out DIR  Generate synthetic SWRLPK01 pack'
     write(unit_no, '(a)') ''
     call write_section_hdr(unit_no, color_mode, acc, 'Benchmarks & Verification:')
+    write(unit_no, '(a)') '  crysis / --can-it-run   6-tier Retro -> 4K MAC + LBM ladder (--max-tier N, --screenshot card.png)'
     write(unit_no, '(a)') '  --bench / --bench-sweep / --bench-all  MAC & LBM multi-variant benchmark (--solver)'
     write(unit_no, '(a)') '  --steps N / --reps N / --jsonl PATH    Benchmark steps, reps >= 5, and JSONL export'
     write(unit_no, '(a)') '  --headless / --stats    Zero-ESC 1957 run summary or frame-time & byte-budget telemetry'

@@ -2,17 +2,21 @@
 program check_bench
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_bench, only: bench_row_t, measure_triad_gbs, run_bench_case, &
-       run_lbm_bench_case, write_bench_jsonl
+  use swirltran_bench, only: CRYSIS_NUM_TIERS, bench_row_t, crysis_tier_t, &
+       measure_triad_gbs, run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
+       crysis_tier_spec, run_crysis_tier, crysis_compute_score
   implicit none
 
   integer :: failures, k, u, ios
   real(dp) :: triad_med, triad_min, triad_max
   type(bench_row_t) :: rows(6)
+  type(crysis_tier_t) :: ctier(1)
   type(status_t) :: st
   character(len=*), parameter :: TMP_JSONL = 'swirltran_bench_test.jsonl'
   character(len=512) :: line
-  integer :: nlines
+  character(len=16) :: tname
+  character(len=28) :: verdict
+  integer :: nlines, tnx, tny, tsteps, cscore
 
   failures = 0
 
@@ -68,6 +72,16 @@ program check_bench
     close(u, status='delete', iostat=ios)
   end if
   call expect(nlines == 6, 'JSONL file contains exactly 6 rows')
+
+  ! 5. "Can It Run Swirltran?" tier spec (including 4K UHD) + Tier 1 execution & scoring.
+  call crysis_tier_spec(CRYSIS_NUM_TIERS, tname, tnx, tny, tsteps)
+  call expect(tnx == 3840 .and. tny == 2160 .and. tsteps >= 1, 'crysis top tier is 4K UHD 3840x2160')
+  call run_crysis_tier(1, 3, triad_med, ctier(1), st)
+  call expect(status_is_ok(st) .and. ctier(1)%mac_row%valid .and. ctier(1)%lbm_row%valid .and. &
+       ctier(1)%mac_fps > 0.0_dp .and. ctier(1)%lbm_fps > 0.0_dp, &
+       'run_crysis_tier(1) completes MAC + LBM with positive FPS and valid receipts')
+  call crysis_compute_score(ctier, 1, cscore, verdict)
+  call expect(cscore > 0 .and. len_trim(verdict) > 0, 'crysis_compute_score produces positive SwirlMark + verdict')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_bench: ', failures, ' failed'

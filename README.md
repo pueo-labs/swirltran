@@ -40,13 +40,19 @@ swirltran jupiter
 swirltran gyre --theme thermal
 swirltran rt --theme p31 --display crt
 
-# Real NOAA hurricane, ocean buoy & space-weather lab (bundled archives, zero API keys)
-swirltran hurdat2 --storm PATRICIA
-swirltran buoy
-swirltran solar
+# Export a silky 4K UHD (3840x2160) pure-Fortran fluid wallpaper PNG
+swirltran jupiter --frames 45 --4k jupiter_4k.png
+
+# "Can It Run Swirltran?" multi-resolution Retro CRT -> 4K UHD hardware benchmark
+swirltran crysis --screenshot bench_card.png
+
+# Universal 1-word data opener (.npy, .csv, .asc, SWRLPK01 packs, NOAA HURDAT2/buoy/solar)
+swirltran open scenarios/hurdat2_legends.txt --storm PATRICIA
+swirltran open scenarios/ndbc_46041_sample.txt
+swirltran open my_field.npy
 ```
 
-Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `swirltran list` to browse all 12 solvers and bundled datasets, or `swirltran bench` for the Fortran 2018 benchmark. Every classic `--preset`, `--demo`, and `--art` flag remains 100% supported for scripts and CI. Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
+Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `swirltran list` to browse all 12 solvers and bundled datasets, or `python tools/swirltran_fetch.py list` for extensible Hugging Face (*The Well*, *PDEBench*, *WeatherBench 2 / ERA5*), NOAA, and local home data adapters. Every classic `--preset`, `--demo`, and `--art` flag remains 100% supported for scripts and CI. Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## 2026+ Modern Terminal Studio, Built for OLED & CRT
 
@@ -57,7 +63,7 @@ Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `
 | ![swirltran Jupiter OLED true-black phosphor render](docs/media/swirltran-jupiter.png) | ![swirltran Jupiter CRT halation and scanlines render](docs/media/swirltran-jupiter-crt.png) | ![swirltran Jupiter Tektronix vector storage-tube render](docs/media/swirltran-jupiter-vector.png) |
 
 - **Floating Command Palette & modern TUI chrome (100% pure Fortran 2018):** press **`Tab`** (or `/`) inside `swirltran play` or ANY live solver (including `--terrain`, `--scenario`, and custom-parameter runs) to open a centered rounded-corner (`╭─╮│╰─╯`) **Command Palette** with three tabs (**Scenes**, **Look & Optics**, **Controls**), full arrow/`j`/`k` navigation, and mouse click selection. A phosphor-styled bottom status bar shows the active scene, theme/optics pills, gallery progress bar, clickable quick actions, and transient toast badges (`h` cycles Studio Bar -> Equation Placard -> pure borderless Zen mode; `?` opens the Controls card).
-- **Zero-config terminal ergonomics:** 24-bit truecolor auto-detects across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal (`WT_SESSION`), and live sessions auto-fit your actual terminal dimensions (`COLUMNS`/`LINES` and POSIX `stty size`) from 80x24 up to 4K/OLED (`--scale small|medium|large|ultra|auto`, `--size WxH` up to `2048x2048`).
+- **Zero-config terminal ergonomics & 4K UHD cinema export:** 24-bit truecolor auto-detects across Ghostty, Kitty, WezTerm, Alacritty, iTerm2, Warp, Rio, Foot, Konsole, VTE, VS Code, Zed, Cursor, and Windows Terminal (`WT_SESSION`), and live sessions auto-fit your actual terminal dimensions (`COLUMNS`/`LINES` and POSIX `stty size`) from classic retro `80x24` up to 4K/OLED (`--scale retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto`, `--size WxH` up to `4096x4096`). Export silky smooth bilinear `1080p` or `4K UHD (3840x2160)` wallpapers directly from pure Fortran with `--cinema` or `--4k out.png`.
 - **True pixel-off OLED black and physical display optics (`--display oled|crt|vector|lcd`, live `d` key):** all 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`) start at exact `[0, 0, 0]` (`idx256 = 16`, pixels completely off on OLED), while `--display crt` adds 2D Gaussian electron-beam halation, physical current-modulated scanlines, and off-axis tube vignette; `--display vector` renders Tektronix 4010 storage-tube glowing filaments; and `--display lcd` applies a BT.1886 shadow-toe lift for daylight matte panels. Each phosphor tube carries its authentic afterglow time constant (`P31 = 130 ms` to `P39 = 550 ms`) with atomic DEC 2026 synchronized frames ([docs/display-optics.md](docs/display-optics.md)).
 - **Physics-adaptive continuous visuals & tactile controls:** interactive sessions run indefinitely (driven flows run continuously; transient instabilities like `kh`, `rt`, `fujiwhara`, `tsunami` smoothly re-seed or transition after climax; batch/headless/non-TTY runs stay strictly finite). SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside `←`/`→` scene switching, `Space` pause (`.` single-step), `r` scene reset, `[`/`]` live speed (`10..60 fps`), `a` auto-cycle lock, `t` theme, `d` optics, `o` RK2 drifters, `v` vortex/plume pulse, `s` WYSIWYG PNG snapshot, and streaming APNG capture (`--record-apng`).
 
@@ -85,11 +91,28 @@ Run the included external-user example directly: `fpm run --profile release --ex
 | Stratified Instabilities | `swirltran kh`, `rt` | Miles-Howard `Ri_c = 1/4` (`72.3x` vs `1.00x`); Chandrasekhar (1961) viscous RT growth (`4.84%`, `dmass = 2.9e-9`) |
 | Geophysical & Planetary | `swirltran cyclone`, `fujiwhara`, `gyre`, `jupiter` | Arakawa invariants (`<= 7.6e-18`); Stommel (1948) WBC (`0.298%` L2, `11.0x`); Rhines (1975) Jovian jets (`0.719` vs `0.421`) & Great Red Spot; RK2 drifters (`p = 2.00`) |
 | Waves & Real Terrain | `swirltran shallow-water`, `tsunami --terrain` | Sadourny Poincare dispersion (`5.94e-10`), exact lake-at-rest (`0.00`), Green's Law (`1.434x`); Cascadia, Cascades & Mars Valles Marineris `.asc` DEMs |
-| NOAA Weather & Space | `swirltran hurdat2`, `buoy`, `solar`, `--analyze-pack` | Verbatim NOAA HURDAT2 (Patricia `185 kt / 872 hPa / +105 kt` RI), NDBC `46041` (`128.14 kW/m`), SWPC `DGD.txt` (`Kp=5`, `55.5 deg` aurora), `KATX` NEXRAD radar & FIPS 180-4 SHA-256 |
+| NOAA Weather & Space | `swirltran hurdat2`, `buoy`, `solar`, `open` | Verbatim NOAA HURDAT2 (Patricia `185 kt / 872 hPa / +105 kt` RI), NDBC `46041` (`128.14 kW/m`), SWPC `DGD.txt` (`Kp=5`, `55.5 deg` aurora), `KATX` NEXRAD radar & FIPS 180-4 SHA-256 |
+| Universal & Hugging Face Data | `swirltran open <file>`, `import`, `tools/swirltran_fetch.py` | Pure-Fortran native `.npy` (2D/3D/4D `f32`/`f64`) & `.csv`/`.tsv` ingest; extensible adapters for Hugging Face *The Well* (15 TB), *PDEBench*, *WeatherBench 2 / ERA5*, and custom home plugins |
 
 CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debug FPE/sNaN traps across **Linux x86_64** (`GCC 16.2.0` + `LLVM Flang 22.1.8`), **macOS arm64** (`GCC 16.2.0`), and **Windows x86_64** (`MSYS2 UCRT64 GCC 16.2.0`), plus 60-second 4-terminal renderer verification (`30.00 FPS` on `tmux`, `XTerm`, and `GNU Screen`; [docs/renderer-results.md](docs/renderer-results.md)).
 
-## CPU, coarray, and GPU-ready benchmarks (`512x512`, zero `!$omp` in source)
+## "Can It Run Swirltran?" Multi-Resolution Benchmark (Retro CRT -> 4K UHD)
+
+![swirltran pure-Fortran Can It Run Swirltran hardware benchmark scorecard](docs/media/swirltran-bench-card.png)
+
+Run `swirltran crysis` (or `swirltran crysis --screenshot bench_card.png --jsonl bench.jsonl`) to test your hardware across 6 calibrated resolution tiers from classic `160x96` CRT up to `4K UHD (3840x2160)` on both MAC RB-SOR20 Navier-Stokes and D2Q9+D2Q5 Thermal LBM. Measured on **AMD Ryzen 9 5950X** (`gfortran 16.2.0 -std=f2018 -O3`, 1 CPU thread, `23.7 GB/s` triad) vs **NVIDIA GeForce RTX 4090 24 GB** (`903.2 GB/s` triad, exact same MAC/LBM equations GPU roofline reference):
+
+| Tier | Grid (Cells) | Ryzen 9 5950X 1T (MAC / LBM FPS) | RTX 4090 GPU (MAC / LBM FPS) | 4090 Speedup (MAC / LBM) |
+|---|---:|---:|---:|---:|
+| **Retro CRT** | `160x96` (15.4K) | `5,682.5` / `2,402.5 fps` | `1,603.5` / `122,621.2 fps` | `0.28x` (launch-bound) / `51.0x` |
+| **Ref 512** | `512x512` (262K) | `340.9` / `79.6 fps` | `1,556.7` / `82,829.7 fps` | `4.6x` / `1,041x` (72 MB L2) |
+| **720p HD** | `1280x720` (0.92M) | `96.7` / `20.1 fps` | `1,480.4` / `9,205.9 fps` | `15.3x` / `458x` |
+| **1080p FHD** | `1920x1080` (2.07M) | `30.2` / `8.5 fps` | `1,276.3` / `3,517.9 fps` | `42.3x` / `414x` |
+| **1440p QHD** | `2560x1440` (3.69M) | `17.3` / `4.5 fps` | `935.7` / `2,015.1 fps` | `54.1x` / `448x` |
+| **4K UHD** | `3840x2160` (8.29M) | `6.2` / `2.1 fps` | **`567.1` / `901.0 fps`** | **`91.5x` / `429x`** |
+| **SwirlMark** | Composite | **`466` (`1080P FHD CRUISER`)** | **`45,222` (`4K EXASCALE READY`)** | **`97.0x`** |
+
+### CPU, coarray, and multi-compiler benchmarks (`512x512`, zero `!$omp` in source)
 
 Run `swirltran bench` or `swirltran bench all --jsonl bench.jsonl` to reproduce locally. Measured in CI on GitHub-hosted Linux x86_64 (every row gated on numerical equivalence):
 

@@ -124,20 +124,51 @@ What `src/core/swirltran_space.f90` computes in 100% pure Fortran 2018:
 fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
 ```
 
-## 7. Hugging Face & Open SciML PDE Benchmark Ecosystems
+## 7. Universal Local Data (`.npy`, `.csv`) & Extensible Hugging Face Adapter Hub
 
-Modern ML-for-physics suites on Hugging Face share the exact canonical PDEs solved and
-verified analytically in `swirltran`:
+### Zero-Dependency Pure-Fortran Native Ingest (`swirltran open` & `swirltran import`)
 
-- **Polymathic AI `The Well`** (`huggingface.co/datasets/polymathic-ai/the_well`):
-  2D Rayleigh-Benard convection, turbulent shear layers, and shallow-water equations.
-- **PDEBench** (`github.com/pdebench/PDEBench`): 2D incompressible Navier-Stokes and
-  shallow-water PDE benchmarks.
-- **WeatherBench 2** (`gs://weatherbench2`): ERA5 reanalysis benchmarks for atmospheric
-  dynamics.
+`swirltran` natively parses **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`) and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python or C dependencies:
 
-Any 2D slice exported to ESRI `.asc` or the 40-byte-header `SWRLPK01` binary format
-([docs/scene-pack.md](scene-pack.md)) can be replayed in `swirltran` with fixed
-physical scales, queried cell-by-cell, or compared directly against `swirltran`'s
-analytical PDE oracles (`check_ghia`, `check_convection`, `check_kh`, `check_rt`,
-`check_gyre`, `check_jupiter`, `check_swe`). See [docs/embedding-and-vision.md](embedding-and-vision.md).
+```sh
+# One-word smart opener: auto-detects .npy, .csv/.tsv, .asc, SWRLPK01 packs, HURDAT2, NDBC, SWPC
+swirltran open my_simulation.npy --theme thermal
+swirltran open home_weather_grid.csv --theme amber
+swirltran open scenarios/hurdat2_legends.txt --storm PATRICIA
+
+# Or compile any local .npy / .csv / .asc into a versioned SWRLPK01 pack + provenance.nml
+swirltran import my_simulation.npy --out data/my_pack
+swirltran import home_weather_grid.csv --out data/home_pack
+```
+
+### Extensible Adapter Hub (`tools/swirltran_fetch.py`, Strictly Outside Fortran)
+
+For multi-terabyte Hugging Face SciML suites, petabyte-scale global reanalyses, live NOAA feeds, or custom home sensor pipelines, `tools/swirltran_fetch.py` provides a modular plugin registry that streams only the requested slice into a verified `SWRLPK01` + `provenance.nml` pack (with exact SHA-256 and FNV-1a receipts):
+
+| Adapter | Ecosystem | What It Connects |
+|---|---|---|
+| `hf-the-well` | Hugging Face (`polymathic-ai/the_well`, 15 TB) | 2D Rayleigh-Benard, shear layers, turbulent radiative layers, MHD, Euler, active matter |
+| `hf-pdebench` | PDEBench (2D CFD / NS / SWE / Diff-React) | Single trajectory slice extraction from multi-GB PDEBench HDF5 archives |
+| `weatherbench2` | Google WeatherBench 2 / Copernicus ERA5 | Global atmospheric Zarr/NetCDF slices (`z500`, `t850`, `u10`/`v10`, `tcwv`) with exact lat/lon bbox |
+| `hf-generic` | Any Hugging Face Hub dataset (`--repo` + `--file`) | Direct `/resolve/main/` fetch + SHA-256 verification + auto-conversion to `SWRLPK01` |
+| `noaa-hurdat2` / `noaa-ndbc` / `noaa-swpc` | NOAA Public Domain Feeds (zero API keys) | Latest full HURDAT2 archive, any of 1,300+ live NDBC buoys, live SWPC geomagnetic DGD |
+| `local` & `--adapter-file` | Home & Custom Pipelines | `.npy`, `.npz`, `.csv`, `.tsv`, `.h5`, `.nc`, or a 15-line custom Python plugin for home weather stations / MQTT / IoT grids |
+
+```sh
+# Browse all built-in dataset adapters and recipes
+python tools/swirltran_fetch.py list
+python tools/swirltran_fetch.py info hf-the-well
+
+# Convert a local Hugging Face The Well or PDEBench slice into a verified SWRLPK01 pack
+python tools/swirltran_fetch.py convert rayleigh_benard.hdf5 --adapter hf-the-well --field buoyancy --max-frames 24 --out data/well_rb
+swirltran open data/well_rb --theme thermal
+
+# Fetch a live Pacific ocean buoy directly (zero API keys) and analyze in Fortran
+python tools/swirltran_fetch.py fetch noaa-ndbc --station 46041 --out data/buoy_46041.txt
+swirltran open data/buoy_46041.txt
+
+# Plug in your own custom home sensor or API adapter
+python tools/swirltran_fetch.py convert home_sensors.dat --adapter-file my_adapter.py --out data/home_pack
+```
+
+Any 2D or 3D slice compiled to `SWRLPK01` ([docs/scene-pack.md](scene-pack.md)) supports up to `4096x4096` grids, fixed physical scales, cell-by-cell `(lat, lon)` queries, and direct comparison against `swirltran`'s analytical PDE oracles (`check_ghia`, `check_convection`, `check_kh`, `check_rt`, `check_gyre`, `check_jupiter`, `check_swe`). See [docs/embedding-and-vision.md](embedding-and-vision.md).

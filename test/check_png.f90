@@ -5,7 +5,8 @@ program check_png
   use swirltran_palette, only: THEME_AMBER
   use swirltran_rng, only: swirl_demo_field
   use swirltran_png, only: crc32_bytes, adler32_bytes, write_rgb_png, &
-       write_field_png, write_palette_sheet_png, MAX_PNG_DIM, &
+       write_field_png, write_palette_sheet_png, write_cinema_png, &
+       write_bench_card_png, MAX_PNG_DIM, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   implicit none
 
@@ -23,6 +24,9 @@ program check_png
   type(status_t) :: st
   character(len=1), allocatable :: raw(:)
   character(len=*), parameter :: TMP_PNG = 'swirltran_test_check.png'
+  character(len=16) :: b_names(2)
+  integer :: b_nx(2), b_ny(2)
+  real(sp) :: b_mac(2), b_mfps(2), b_lbm(2), b_lfps(2)
 
   failures = 0
 
@@ -107,6 +111,29 @@ program check_png
   call expect(status_is_ok(st), 'apng_begin for 0-frame test succeeded')
   call apng_finish(aw, st)
   call expect(.not. status_is_ok(st), 'apng_finish rejects 0-frame APNG cleanly')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  ! 7. Cinema bilinear PNG + Benchmark Scorecard PNG round-trip CRC verification.
+  call write_cinema_png(TMP_PNG, field, 16, 12, THEME_AMBER, 160, 96, &
+       'Jupiter Cinema', '160x96 ~ amber', st)
+  call expect(status_is_ok(st), 'write_cinema_png succeeded')
+  call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+  call expect(status_is_ok(st) .and. vw == 160 .and. vh == 96 .and. vframes == 1, &
+       'verify_png_file validates cinema PNG dimensions and CRCs')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  b_names = ['Retro CRT       ', '4K UHD          ']
+  b_nx = [160, 3840]; b_ny = [96, 2160]
+  b_mac = [120.0_sp, 95.0_sp]; b_mfps = [7800.0_sp, 11.5_sp]
+  b_lbm = [145.0_sp, 110.0_sp]; b_lfps = [9400.0_sp, 13.3_sp]
+  call write_bench_card_png(TMP_PNG, 'gfortran 16.2.0', 42.5_sp, 1180, 'RETRO CRT READY', &
+       2, b_names, b_nx, b_ny, b_mac, b_mfps, b_lbm, b_lfps, st)
+  call expect(status_is_ok(st), 'write_bench_card_png succeeded')
+  call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+  call expect(status_is_ok(st) .and. vw == 960 .and. vh == 560 .and. vframes == 1, &
+       'verify_png_file validates benchmark scorecard PNG dimensions and CRCs')
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 

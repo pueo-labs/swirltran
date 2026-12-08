@@ -8,9 +8,10 @@ program check_ingest
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
        scene_read_provenance
   use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
-       asc_destroy, asc_import_to_scene_pack, asc_resample_bilinear, &
-       asc_to_bathymetry, asc_to_obstacle_mask, marshall_palmer_mmhr, &
-       analyze_scene_pack, write_radar_analysis
+       asc_destroy, asc_import_to_scene_pack, npy_read_to_scene_pack, &
+       npy_import_to_scene_pack, csv_read_to_scene_pack, csv_import_to_scene_pack, &
+       asc_resample_bilinear, asc_to_bathymetry, asc_to_obstacle_mask, &
+       marshall_palmer_mmhr, analyze_scene_pack, write_radar_analysis
   use swirltran_swe, only: swe_sim_t, swe_init, swe_destroy, swe_step, &
        swe_set_bathymetry_rest, swe_init_terrain_tsunami
   implicit none
@@ -20,6 +21,7 @@ program check_ingest
   failures = 0
   call test_marshall_palmer_oracle()
   call test_esri_asc_import_and_roundtrip()
+  call test_npy_and_csv_ingest()
   call test_radar_and_orography_analytics()
   call test_terrain_bathymetry_and_obstacles()
 
@@ -117,6 +119,83 @@ contains
     open(newunit=u, file=ASC_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete', iostat=ios)
   end subroutine test_esri_asc_import_and_roundtrip
+
+  subroutine test_npy_and_csv_ingest()
+    character(len=*), parameter :: NPY_FILE = 'build_test_tensor.npy'
+    character(len=*), parameter :: CSV_FILE = 'build_test_grid.csv'
+    character(len=*), parameter :: OUT_NPY  = 'build_test_npy_pack'
+    character(len=*), parameter :: OUT_CSV  = 'build_test_csv_pack'
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    character(len=8) :: ck
+    character(len=64) :: hdr_str
+    character(len=1) :: magic(6), ver(2), hl2(2)
+    real(sp) :: payload(12)
+    integer :: u, ios, hlen, i
+
+    ! 1. Write valid NumPy v1.0 3D float32 tensor: shape (2, 2, 3) -> nt=2, ny=2, nx=3.
+    hdr_str = "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 2, 3), }"
+    hlen = len_trim(hdr_str) + 1
+    magic(1) = achar(147); magic(2) = 'N'; magic(3) = 'U'
+    magic(4) = 'M'; magic(5) = 'P'; magic(6) = 'Y'
+    ver(1) = achar(1); ver(2) = achar(0)
+    hl2(1) = achar(hlen); hl2(2) = achar(0)
+    do i = 1, 12
+      payload(i) = real(i * 10, sp)
+    end do
+    open(newunit=u, file=NPY_FILE, access='stream', form='unformatted', &
+         status='replace', action='write', iostat=ios)
+    write(u) magic, ver, hl2, hdr_str(1:hlen - 1), achar(10), payload
+    close(u)
+
+    call npy_read_to_scene_pack(NPY_FILE, 'density', 'kg/m3', sc, prov, st)
+    call expect(status_is_ok(st) .and. sc%nx == 3 .and. sc%ny == 2 .and. sc%nt == 2, &
+         'npy_read_to_scene_pack parses 3D (2,2,3) float32 tensor cleanly')
+    if (status_is_ok(st)) then
+      ! Row 1 of frame 1 (10,20,30) maps to north row j=2; row 2 (40,50,60) maps to j=1.
+      call expect(abs(sc%data(1, 2, 1, 1) - 10.0_sp) < 1.0e-4_sp .and. &
+                  abs(sc%data(3, 1, 1, 1) - 60.0_sp) < 1.0e-4_sp .and. &
+                  abs(sc%data(3, 1, 1, 2) - 120.0_sp) < 1.0e-4_sp, &
+           'npy_read_to_scene_pack preserves C-order frame/row/col indexing')
+      call scene_destroy(sc)
+    end if
+
+    call make_tmp_dir(OUT_NPY)
+    call npy_import_to_scene_pack(NPY_FILE, OUT_NPY, 'density', 'kg/m3', ck, st)
+    call expect(status_is_ok(st) .and. ck /= '00000000', &
+         'npy_import_to_scene_pack writes verified SWRLPK01 pack')
+    call remove_tmp_dir(OUT_NPY)
+    open(newunit=u, file=NPY_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete', iostat=ios)
+
+    ! 2. Write gridded CSV with comment, text header, and missing NA token.
+    open(newunit=u, file=CSV_FILE, status='replace', action='write', iostat=ios)
+    write(u, '(a)') '# Home weather station grid'
+    write(u, '(a)') 'c1,c2,c3'
+    write(u, '(a)') '12.5, 18.0, NA'
+    write(u, '(a)') '9.0, 14.5, 21.0'
+    close(u)
+
+    call csv_read_to_scene_pack(CSV_FILE, 'temp_c', 'C', sc, prov, st)
+    call expect(status_is_ok(st) .and. sc%nx == 3 .and. sc%ny == 2, &
+         'csv_read_to_scene_pack parses commented CSV with header row')
+    if (status_is_ok(st)) then
+      call expect(abs(sc%data(1, 2, 1, 1) - 12.5_sp) < 1.0e-4_sp .and. &
+                  abs(sc%data(3, 2, 1, 1) - sc%nodata_value) < 1.0_sp .and. &
+                  abs(sc%data(3, 1, 1, 1) - 21.0_sp) < 1.0e-4_sp, &
+           'csv_read_to_scene_pack maps NA to NODATA and preserves values')
+      call scene_destroy(sc)
+    end if
+
+    call make_tmp_dir(OUT_CSV)
+    call csv_import_to_scene_pack(CSV_FILE, OUT_CSV, 'temp_c', 'C', ck, st)
+    call expect(status_is_ok(st) .and. ck /= '00000000', &
+         'csv_import_to_scene_pack writes verified SWRLPK01 pack')
+    call remove_tmp_dir(OUT_CSV)
+    open(newunit=u, file=CSV_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete', iostat=ios)
+  end subroutine test_npy_and_csv_ingest
 
   subroutine test_radar_and_orography_analytics()
     type(scene_pack_t) :: sc

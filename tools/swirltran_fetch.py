@@ -1,0 +1,826 @@
+#!/usr/bin/env python3
+"""swirltran extensible scientific dataset & Hugging Face adapter hub.
+
+Strictly outside swirltran's pure-Fortran 2018 build and runtime. Uses Python 3
+standard library at its core (zero API keys, zero paid services), and supports
+optional scientific Python packages (numpy, h5py, xarray, zarr, pyarrow) when
+streaming slices from multi-terabyte Hugging Face, ERA5, or HDF5/NetCDF archives.
+
+Every adapter emits either:
+  - A canonical versioned SWRLPK01 binary scene pack + scene.nml + provenance.nml
+    (with exact FNV-1a payload checksum matching swirltran_reduce::bit_checksum_sp
+    and FIPS 180-4 SHA-256 of the source artifact), or
+  - A verified plain-text NOAA archive ready for `swirltran open <path>`.
+
+Examples:
+  python tools/swirltran_fetch.py list
+  python tools/swirltran_fetch.py info hf-the-well
+  python tools/swirltran_fetch.py convert my_field.npy --out data/my_pack
+  python tools/swirltran_fetch.py fetch noaa-ndbc --station 46041 --out data/buoy_46041.txt
+  python tools/swirltran_fetch.py fetch hf-generic --repo org/dataset --file slice.npy --out data/hf_pack
+  python tools/swirltran_fetch.py convert local.h5 --adapter hf-the-well --field density --out data/well_pack
+  python tools/swirltran_fetch.py convert custom.dat --adapter-file my_plugin.py --out data/custom_pack
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import sys
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+NODATA = -9999.0
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB safety cap per streamed slice
+MAX_PACK_DIM = 4096
+
+
+# ---------------------------------------------------------------------------
+# Canonical SWRLPK01 writer (byte-exact match to src/core/swirltran_scene.f90)
+# ---------------------------------------------------------------------------
+
+def fnv_bit_checksum_sp(slabs_col_major: Sequence[Sequence[float]]) -> str:
+    """Exact match to swirltran_reduce::bit_checksum_sp (32-bit FNV-1a on IEEE f32)."""
+    h = 2166136261
+    mask = 0xFFFFFFFF
+    for slab in slabs_col_major:
+        for v in slab:
+            fv = 0.0 if (v == 0.0 or not math.isfinite(v)) else float(v)
+            for b in struct.pack("<f", fv):
+                h = ((h ^ b) * 16777619) & mask
+    return f"{h:08X}"
+
+
+def sanitize_nml_str(s: str, max_len: int = 120) -> str:
+    cleaned = "".join(ch if (32 <= ord(ch) <= 126 and ch != "'") else " " for ch in s)
+    return cleaned.strip()[:max_len]
+
+
+def write_swrlpk01_pack(
+    out_dir: Path,
+    *,
+    nx: int,
+    ny: int,
+    nt: int,
+    field_names: Sequence[str],
+    field_units: Sequence[str],
+    slabs_col_major: Sequence[Sequence[float]],
+    scene_id: str,
+    title: str,
+    source_desc: str,
+    product_id: str,
+    source_url: str = "",
+    archive_object: str = "",
+    archive_sha256: str = "",
+    redistribution: str = "Open scientific dataset",
+    scene_kind: str = "model",
+    bbox: Optional[Tuple[float, float, float, float]] = None,
+    valid_times: Optional[Sequence[str]] = None,
+    dx_m: float = 1.0,
+    dy_m: float = 1.0,
+    dt_s: float = 1.0,
+) -> str:
+    """Write fields.bin (SWRLPK01), scene.nml, and provenance.nml with exact checksum."""
+    nfields = len(field_names)
+    if nx < 2 or ny < 2 or nx > MAX_PACK_DIM or ny > MAX_PACK_DIM:
+        raise ValueError(f"Grid dimensions {nx}x{ny} out of valid range 2..{MAX_PACK_DIM}")
+    if nt < 1 or nfields < 1 or len(slabs_col_major) != nt * nfields:
+        raise ValueError("Slab count must equal nt * nfields")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Quantize to float32 and compute scale bounds on field 1.
+    f32_slabs: List[List[float]] = []
+    vmin = None
+    vmax = None
+    for idx, slab in enumerate(slabs_col_major):
+        if len(slab) != nx * ny:
+            raise ValueError(f"Slab {idx} has {len(slab)} cells, expected {nx * ny}")
+        qslab: List[float] = []
+        is_f1 = (idx % nfields) == 0
+        for v in slab:
+            if not math.isfinite(v) or abs(v) > 3.0e38:
+                fv = NODATA
+            else:
+                fv = struct.unpack("<f", struct.pack("<f", float(v)))[0]
+                if is_f1 and abs(fv - NODATA) > 1.0:
+                    vmin = fv if vmin is None else min(vmin, fv)
+                    vmax = fv if vmax is None else max(vmax, fv)
+            qslab.append(fv)
+        f32_slabs.append(qslab)
+
+    if vmin is None or vmax is None or vmax <= vmin:
+        vmin, vmax = 0.0, 1.0
+
+    checksum = fnv_bit_checksum_sp(f32_slabs)
+    bin_path = out_dir / "fields.bin"
+    with bin_path.open("wb") as fh:
+        fh.write(b"SWRLPK01")
+        fh.write(struct.pack("<8i", 1, 0x01020304, nx, ny, nt, nfields, 4, 0))
+        for qslab in f32_slabs:
+            fh.write(struct.pack(f"<{len(qslab)}f", *qslab))
+
+    field_lines = []
+    for i, (fn, fu) in enumerate(zip(field_names, field_units), start=1):
+        field_lines.append(f"  field_names({i}) = '{sanitize_nml_str(fn, 32)}'")
+        field_lines.append(f"  field_units({i}) = '{sanitize_nml_str(fu, 16)}'")
+    fields_block = "\n".join(field_lines)
+
+    crs_desc = "cartesian"
+    if bbox is not None:
+        lon_min, lon_max, lat_min, lat_max = bbox
+        crs_desc = f"EPSG:4326:{lat_min:.2f}N-{lat_max:.2f}N,{lon_min:.2f}E-{lon_max:.2f}E"
+
+    scene_nml = f"""! swirltran scene pack manifest (format v1)
+&scene_meta
+  format_version = 1
+  scene_kind     = '{sanitize_nml_str(scene_kind, 16)}'
+  scene_id       = '{sanitize_nml_str(scene_id, 48)}'
+  title          = '{sanitize_nml_str(title, 120)}'
+  generator_rev  = 'swirltran_fetch-1.1'
+  seed           = 0
+/
+&grid_spec
+  nx             = {nx}
+  ny             = {ny}
+  nt             = {nt}
+  nfields        = {nfields}
+  dx_m           = {dx_m:.12e}
+  dy_m           = {dy_m:.12e}
+  dt_s           = {dt_s:.12e}
+  nodata_value   = -9.99900000e+03
+  crs_desc       = '{sanitize_nml_str(crs_desc, 64)}'
+  wind_convention = 'none'
+/
+&fields_spec
+{fields_block}
+/
+&provenance
+  source_desc      = '{sanitize_nml_str(source_desc, 120)}'
+  payload_checksum = '{checksum}'
+/
+"""
+    (out_dir / "scene.nml").write_text(scene_nml, encoding="utf-8")
+
+    sha_hex = archive_sha256 if len(archive_sha256) == 64 else ("0" * 64)
+    has_bbox = ".true." if bbox is not None else ".false."
+    lon_min, lon_max, lat_min, lat_max = bbox if bbox is not None else (0.0, 0.0, 0.0, 0.0)
+    t_list = list(valid_times) if valid_times else [f"FRAME-{i:04d}" for i in range(1, nt + 1)]
+    t_list = t_list[:min(len(t_list), 64)]
+    time_lines = "\n".join(
+        f"  valid_utc({i}) = '{sanitize_nml_str(ts, 32)}'" for i, ts in enumerate(t_list, start=1)
+    )
+
+    prov_nml = f"""! swirltran scene pack provenance sidecar (version 1)
+&archive_provenance
+  provenance_version = 1
+  product_id         = '{sanitize_nml_str(product_id, 48)}'
+  archive_object     = '{sanitize_nml_str(archive_object, 120)}'
+  archive_sha256     = '{sha_hex}'
+  source_url         = '{sanitize_nml_str(source_url, 120)}'
+  redistribution     = '{sanitize_nml_str(redistribution, 120)}'
+  has_explicit_scale = .true.
+  scale_min          = {vmin:.8e}
+  scale_max          = {vmax:.8e}
+  scale_units        = '{sanitize_nml_str(field_units[0], 16)}'
+  has_bbox           = {has_bbox}
+  lon_min            = {lon_min:.12e}
+  lon_max            = {lon_max:.12e}
+  lat_min            = {lat_min:.12e}
+  lat_max            = {lat_max:.12e}
+/
+&frame_times
+  n_times = {len(t_list)}
+{time_lines}
+/
+"""
+    (out_dir / "provenance.nml").write_text(prov_nml, encoding="utf-8")
+    return checksum
+
+
+# ---------------------------------------------------------------------------
+# Stdlib readers for .npy, .csv, and .asc (zero external dependencies)
+# ---------------------------------------------------------------------------
+
+def read_npy_stdlib(path: Path) -> Tuple[Tuple[int, ...], List[float], bool]:
+    """Pure-stdlib NumPy .npy reader supporting v1/v2/v3 <f4/<f8 tensors."""
+    raw = path.read_bytes()
+    if len(raw) < 10 or raw[:6] != b"\x93NUMPY":
+        raise ValueError(f"{path}: invalid .npy magic")
+    maj = raw[6]
+    if maj == 1:
+        hlen = struct.unpack("<H", raw[8:10])[0]
+        off = 10 + hlen
+        hdr_text = raw[10:off].decode("latin1")
+    elif maj in (2, 3):
+        hlen = struct.unpack("<I", raw[8:12])[0]
+        off = 12 + hlen
+        hdr_text = raw[12:off].decode("latin1")
+    else:
+        raise ValueError(f"{path}: unsupported .npy version {maj}")
+
+    import ast
+    hdr = ast.literal_eval(hdr_text.strip())
+    descr = str(hdr["descr"])
+    fortran_order = bool(hdr.get("fortran_order", False))
+    shape = tuple(int(d) for d in hdr["shape"])
+    n_elems = 1
+    for d in shape:
+        n_elems *= d
+    payload = raw[off:]
+    if descr in ("<f4", "=f4", "f4"):
+        vals = list(struct.unpack(f"<{n_elems}f", payload[: 4 * n_elems]))
+    elif descr in ("<f8", "=f8", "f8"):
+        vals = list(struct.unpack(f"<{n_elems}d", payload[: 8 * n_elems]))
+    else:
+        raise ValueError(f"{path}: unsupported dtype {descr} (need <f4 or <f8)")
+    return shape, vals, fortran_order
+
+
+def tensor_to_col_major_slabs(
+    shape: Tuple[int, ...],
+    vals: Sequence[float],
+    fortran_order: bool = False,
+    max_frames: int = 32,
+) -> Tuple[int, int, int, int, List[List[float]]]:
+    """Convert 2D (ny,nx), 3D (nt,ny,nx), or 4D (nt,nc,ny,nx) flat list into SWRLPK01 slabs."""
+    ndim = len(shape)
+    if ndim == 2:
+        nt, nc, ny, nx = 1, 1, shape[0], shape[1]
+    elif ndim == 3:
+        nt, nc, ny, nx = shape[0], 1, shape[1], shape[2]
+    elif ndim == 4:
+        nt, nc, ny, nx = shape[0], shape[1], shape[2], shape[3]
+    else:
+        raise ValueError(f"Expected 2D, 3D, or 4D tensor, got shape {shape}")
+
+    nt_use = min(nt, max(1, max_frames))
+    nc_use = min(nc, 8)
+    slabs: List[List[float]] = []
+    for t in range(nt_use):
+        for c in range(nc_use):
+            slab = [0.0] * (nx * ny)
+            for j in range(ny):
+                j_out = ny - 1 - j
+                for i in range(nx):
+                    if fortran_order:
+                        if ndim == 2:
+                            idx = j + i * ny
+                        elif ndim == 3:
+                            idx = t + j * nt + i * nt * ny
+                        else:
+                            idx = t + c * nt + j * nt * nc + i * nt * nc * ny
+                    else:
+                        idx = (((t * nc + c) * ny + j) * nx) + i
+                    slab[j_out * nx + i] = float(vals[idx])
+            slabs.append(slab)
+    return nx, ny, nt_use, nc_use, slabs
+
+
+def read_csv_grid_stdlib(path: Path) -> Tuple[int, int, List[float]]:
+    """Read a 2D numeric CSV/TSV matrix (skipping # comments and optional header)."""
+    rows: List[List[float]] = []
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        sample = ""
+        lines = []
+        for raw_line in fh:
+            s = raw_line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if not sample:
+                sample = s
+            lines.append(s)
+    if not lines:
+        raise ValueError(f"{path}: empty CSV")
+    delim = "," if "," in sample else ("\t" if "\t" in sample else (";" if ";" in sample else None))
+    for ridx, s in enumerate(lines):
+        parts = [p.strip() for p in (s.split(delim) if delim else s.split())]
+        parsed: List[float] = []
+        is_hdr = False
+        for p in parts:
+            low = p.lower()
+            if low in ("", "nan", "na", "null", "mm", "nodata"):
+                parsed.append(NODATA)
+            else:
+                try:
+                    parsed.append(float(p))
+                except ValueError:
+                    if ridx == 0:
+                        is_hdr = True
+                        break
+                    raise ValueError(f"{path}: non-numeric token {p!r} at row {ridx + 1}")
+        if is_hdr:
+            continue
+        rows.append(parsed)
+    ny = len(rows)
+    if ny < 2 or len(rows[0]) < 2:
+        raise ValueError(f"{path}: need at least a 2x2 numeric grid")
+    nx = len(rows[0])
+    slab = [0.0] * (nx * ny)
+    for j, row in enumerate(rows):
+        if len(row) != nx:
+            raise ValueError(f"{path}: ragged CSV width at row {j + 1}")
+        j_out = ny - 1 - j
+        for i, v in enumerate(row):
+            slab[j_out * nx + i] = v
+    return nx, ny, slab
+
+
+def http_fetch_bytes(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[bytes, str]:
+    req_headers = {"User-Agent": "swirltran-fetch/1.1"}
+    if headers:
+        req_headers.update(headers)
+    token = os.environ.get("HF_TOKEN")
+    if token and "huggingface.co" in url:
+        req_headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=req_headers)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = resp.read(MAX_DOWNLOAD_BYTES + 1)
+    if len(data) > MAX_DOWNLOAD_BYTES:
+        raise RuntimeError(f"Download exceeded {MAX_DOWNLOAD_BYTES} byte safety cap: {url}")
+    return data, hashlib.sha256(data).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Extensible Adapter Registry
+# ---------------------------------------------------------------------------
+
+class DatasetAdapter:
+    name: str = ""
+    category: str = ""
+    summary: str = ""
+    homepage: str = ""
+    scale_note: str = ""
+    example_cmd: str = ""
+
+    def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
+        raise NotImplementedError(f"Adapter {self.name} does not implement convert()")
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        raise NotImplementedError(f"Adapter {self.name} does not implement fetch()")
+
+
+ADAPTERS: Dict[str, DatasetAdapter] = {}
+
+
+def register_adapter(cls: type) -> type:
+    inst = cls()
+    ADAPTERS[inst.name] = inst
+    return cls
+
+
+def _extract_hdf5_slice(
+    src: Path, field_hint: Optional[str], sample_idx: int, max_frames: int
+) -> Tuple[int, int, int, int, List[str], List[List[float]]]:
+    try:
+        import h5py  # type: ignore
+        import numpy as np  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "Converting HDF5 (.h5/.hdf5) requires optional Python packages `h5py` and `numpy` "
+            "(pip install h5py numpy). Or export a slice to .npy and pass it directly to `swirltran open`."
+        ) from exc
+
+    with h5py.File(src, "r") as hf:
+        candidates: List[Tuple[str, Any]] = []
+
+        def visit(name: str, obj: Any) -> None:
+            if isinstance(obj, h5py.Dataset) and obj.ndim >= 2 and np.issubdtype(obj.dtype, np.number):
+                candidates.append((name, obj))
+
+        hf.visititems(visit)
+        if not candidates:
+            raise ValueError(f"{src}: no 2D+ numeric datasets found inside HDF5 file")
+
+        chosen_name, ds = candidates[0]
+        if field_hint:
+            for name, obj in candidates:
+                if field_hint.lower() in name.lower():
+                    chosen_name, ds = name, obj
+                    break
+
+        arr = ds
+        # Handle The Well (N, T, H, W[, C]) or PDEBench (N, T, H, W) or (T, H, W) or (H, W).
+        if arr.ndim == 5:
+            s_idx = min(sample_idx, arr.shape[0] - 1)
+            t_use = min(max_frames, arr.shape[1])
+            sub = np.asarray(arr[s_idx, :t_use, :, :, 0], dtype=np.float32)
+        elif arr.ndim == 4:
+            s_idx = min(sample_idx, arr.shape[0] - 1)
+            t_use = min(max_frames, arr.shape[1])
+            sub = np.asarray(arr[s_idx, :t_use, :, :], dtype=np.float32)
+        elif arr.ndim == 3:
+            t_use = min(max_frames, arr.shape[0])
+            sub = np.asarray(arr[:t_use, :, :], dtype=np.float32)
+        else:
+            sub = np.asarray(arr[:, :], dtype=np.float32)
+
+        nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+            tuple(int(d) for d in sub.shape), sub.ravel().tolist(), False, max_frames=max_frames
+        )
+        short_name = chosen_name.split("/")[-1][:32]
+        return nx, ny, nt, nc, [short_name] * nc, slabs
+
+
+@register_adapter
+class LocalHomeAdapter(DatasetAdapter):
+    name = "local"
+    category = "Home & Local"
+    summary = "Universal local converter (.npy, .npz, .csv, .tsv, .h5/.hdf5, .nc) -> SWRLPK01"
+    homepage = "docs/datasets.md"
+    scale_note = "Works at home with zero network; supports up to 4096x4096 4K grids"
+    example_cmd = "python tools/swirltran_fetch.py convert field.npy --out data/my_pack"
+
+    def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        ext = src.suffix.lower()
+        fname = args.field or src.stem[:32]
+        units = args.units or "1"
+
+        if ext == ".npy":
+            shape, vals, f_ord = read_npy_stdlib(src)
+            nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+                shape, vals, f_ord, max_frames=args.max_frames
+            )
+            fnames = [fname if i == 0 else f"{fname}_{i+1}" for i in range(nc)]
+            funits = [units] * nc
+        elif ext in (".csv", ".tsv", ".txt"):
+            nx, ny, slab = read_csv_grid_stdlib(src)
+            nt, nc, slabs = 1, 1, [slab]
+            fnames, funits = [fname], [units]
+        elif ext in (".h5", ".hdf5"):
+            nx, ny, nt, nc, fnames, slabs = _extract_hdf5_slice(
+                src, args.field, args.sample, args.max_frames
+            )
+            funits = [units] * nc
+        elif ext == ".npz":
+            try:
+                import numpy as np  # type: ignore
+            except ImportError as exc:
+                raise RuntimeError("Reading .npz requires numpy (or unpack to .npy first).") from exc
+            with np.load(src) as data:
+                key = args.field if (args.field and args.field in data.files) else data.files[0]
+                arr = np.asarray(data[key], dtype=np.float32)
+            nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+                tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
+            )
+            fnames, funits = [key[:32]] * nc, [units] * nc
+        else:
+            raise ValueError(f"Unsupported local extension {ext} (use .npy, .npz, .csv, .tsv, .h5)")
+
+        ck = write_swrlpk01_pack(
+            out_dir,
+            nx=nx, ny=ny, nt=nt,
+            field_names=fnames, field_units=funits,
+            slabs_col_major=slabs,
+            scene_id=f"local_{src.stem[:32]}",
+            title=f"Local scientific dataset: {src.name}",
+            source_desc=f"Converted from {src.name} via swirltran_fetch local adapter",
+            product_id="LOCAL_SCIENTIFIC_DATA",
+            archive_object=src.name,
+            archive_sha256=sha,
+        )
+        return f"Wrote {out_dir} ({nx}x{ny}x{nt}, checksum=0x{ck})"
+
+
+@register_adapter
+class HuggingFaceTheWellAdapter(DatasetAdapter):
+    name = "hf-the-well"
+    category = "Hugging Face SciML"
+    summary = "Polymathic AI The Well (15 TB physics suite: Rayleigh-Benard, shear, MHD, Euler)"
+    homepage = "https://huggingface.co/datasets/polymathic-ai/the_well"
+    scale_note = "Streams a single trajectory slice from 15 TB collection without downloading the full dataset"
+    example_cmd = (
+        "python tools/swirltran_fetch.py convert rayleigh_benard.hdf5 "
+        "--adapter hf-the-well --field buoyancy --max-frames 24 --out data/well_rb"
+    )
+
+    def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        nx, ny, nt, nc, fnames, slabs = _extract_hdf5_slice(
+            src, args.field, args.sample, args.max_frames
+        )
+        ck = write_swrlpk01_pack(
+            out_dir,
+            nx=nx, ny=ny, nt=nt,
+            field_names=fnames, field_units=[args.units or "1"] * nc,
+            slabs_col_major=slabs,
+            scene_id=f"well_{src.stem[:32]}",
+            title=f"Polymathic AI The Well: {src.stem} ({fnames[0]})",
+            source_desc="Polymathic AI The Well Hugging Face SciML dataset slice",
+            product_id="HF_THE_WELL",
+            source_url=self.homepage,
+            archive_object=src.name,
+            archive_sha256=sha,
+            redistribution="CC-BY-4.0 (Polymathic AI The Well)",
+        )
+        return f"Wrote The Well pack to {out_dir} ({nx}x{ny}x{nt}, field={fnames[0]}, checksum=0x{ck})"
+
+
+@register_adapter
+class HuggingFacePDEBenchAdapter(DatasetAdapter):
+    name = "hf-pdebench"
+    category = "Hugging Face SciML"
+    summary = "PDEBench 2D CFD, Incompressible Navier-Stokes, Shallow Water, Diffusion-Reaction"
+    homepage = "https://github.com/pdebench/PDEBench"
+    scale_note = "Extracts single verified trajectory from multi-GB PDEBench HDF5 archives"
+    example_cmd = (
+        "python tools/swirltran_fetch.py convert 2D_rdb_NA_NA.h5 "
+        "--adapter hf-pdebench --sample 0 --max-frames 24 --out data/pdebench_swe"
+    )
+
+    def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
+        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        nx, ny, nt, nc, fnames, slabs = _extract_hdf5_slice(
+            src, args.field, args.sample, args.max_frames
+        )
+        ck = write_swrlpk01_pack(
+            out_dir,
+            nx=nx, ny=ny, nt=nt,
+            field_names=fnames, field_units=[args.units or "1"] * nc,
+            slabs_col_major=slabs,
+            scene_id=f"pdebench_{src.stem[:28]}",
+            title=f"PDEBench benchmark slice: {src.stem}",
+            source_desc="PDEBench 2D scientific benchmark trajectory slice",
+            product_id="PDEBENCH_2D",
+            source_url=self.homepage,
+            archive_object=src.name,
+            archive_sha256=sha,
+            redistribution="MIT / CC-BY-4.0 (PDEBench)",
+        )
+        return f"Wrote PDEBench pack to {out_dir} ({nx}x{ny}x{nt}, checksum=0x{ck})"
+
+
+@register_adapter
+class WeatherBench2ERA5Adapter(DatasetAdapter):
+    name = "weatherbench2"
+    category = "Global Atmosphere"
+    summary = "Google WeatherBench 2 & Copernicus ERA5 global reanalysis (Zarr / NetCDF)"
+    homepage = "https://github.com/google-research/weatherbench2"
+    scale_note = "Slices 1 variable & time window from petabyte-scale ERA5 / WeatherBench 2 Zarr/NetCDF"
+    example_cmd = (
+        "python tools/swirltran_fetch.py convert era5_z500.nc "
+        "--adapter weatherbench2 --field geopotential --max-frames 16 --out data/era5_z500"
+    )
+
+    def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
+        try:
+            import numpy as np  # type: ignore
+            import xarray as xr  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError(
+                "WeatherBench 2 / ERA5 NetCDF/Zarr slicing requires optional `xarray` and `numpy` "
+                "(pip install xarray netcdf4 zarr)."
+            ) from exc
+
+        ds = xr.open_zarr(src) if src.suffix == ".zarr" or src.is_dir() else xr.open_dataset(src)
+        try:
+            var = args.field if (args.field and args.field in ds.data_vars) else next(iter(ds.data_vars))
+            da = ds[var]
+            # Collapse extra vertical/ensemble dims cleanly to (time, lat, lon) or (lat, lon).
+            while da.ndim > 3:
+                da = da.isel({da.dims[1]: 0})
+            if da.ndim == 3:
+                da = da.isel({da.dims[0]: slice(0, args.max_frames)})
+            arr = np.asarray(da.values, dtype=np.float32)
+            nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+                tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
+            )
+            bbox = None
+            lat_k = next((k for k in ("latitude", "lat") if k in ds.coords), None)
+            lon_k = next((k for k in ("longitude", "lon") if k in ds.coords), None)
+            if lat_k and lon_k:
+                lats = ds.coords[lat_k].values
+                lons = ds.coords[lon_k].values
+                bbox = (float(np.min(lons)), float(np.max(lons)), float(np.min(lats)), float(np.max(lats)))
+            units = str(da.attrs.get("units", args.units or "1"))[:16]
+        finally:
+            ds.close()
+
+        ck = write_swrlpk01_pack(
+            out_dir,
+            nx=nx, ny=ny, nt=nt,
+            field_names=[str(var)[:32]], field_units=[units],
+            slabs_col_major=slabs,
+            scene_id=f"wb2_{str(var)[:32]}",
+            title=f"WeatherBench 2 / ERA5: {var}",
+            source_desc="ERA5 / WeatherBench 2 atmospheric reanalysis slice",
+            product_id="WEATHERBENCH2_ERA5",
+            source_url=self.homepage,
+            archive_object=src.name,
+            redistribution="CC-BY-4.0 / Copernicus ERA5 License",
+            scene_kind="archive",
+            bbox=bbox,
+        )
+        return f"Wrote WeatherBench 2 pack to {out_dir} ({nx}x{ny}x{nt}, var={var}, checksum=0x{ck})"
+
+
+@register_adapter
+class HuggingFaceGenericAdapter(DatasetAdapter):
+    name = "hf-generic"
+    category = "Hugging Face Hub"
+    summary = "Fetch any file (.npy, .csv, .asc, .h5) from Hugging Face Hub and compile to SWRLPK01"
+    homepage = "https://huggingface.co/datasets"
+    scale_note = "Downloads only the exact file requested via HF Hub /resolve/main/ with SHA-256 receipt"
+    example_cmd = (
+        "python tools/swirltran_fetch.py fetch hf-generic "
+        "--repo polymathic-ai/the_well --file README.md --out data/hf_out"
+    )
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        if not args.repo or not args.file:
+            raise ValueError("hf-generic fetch requires --repo <org/dataset> and --file <path/in/repo>")
+        rev = args.revision or "main"
+        repo_q = urllib.parse.quote(args.repo, safe="/")
+        file_q = urllib.parse.quote(args.file, safe="/")
+        url = f"https://huggingface.co/datasets/{repo_q}/resolve/{rev}/{file_q}"
+        data, sha = http_fetch_bytes(url)
+        ext = Path(args.file).suffix.lower()
+        cache_file = out_path / Path(args.file).name if ext in (".npy", ".csv", ".tsv", ".h5", ".hdf5") else out_path
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_bytes(data)
+        if ext in (".npy", ".csv", ".tsv", ".h5", ".hdf5"):
+            msg = ADAPTERS["local"].convert(cache_file, out_path, args)
+            cache_file.unlink(missing_ok=True)
+            return f"Fetched {url} (sha256={sha[:12]}...) -> {msg}"
+        return f"Fetched {url} -> {cache_file} ({len(data)} bytes, sha256={sha})"
+
+
+@register_adapter
+class NoaaNdbcAdapter(DatasetAdapter):
+    name = "noaa-ndbc"
+    category = "NOAA Live Feeds"
+    summary = "NOAA NDBC 45-day real-time ocean buoy telemetry (1,300+ global stations, zero API key)"
+    homepage = "https://www.ndbc.noaa.gov/"
+    scale_note = "Plain-ASCII public domain text; open directly with `swirltran open <file>`"
+    example_cmd = "python tools/swirltran_fetch.py fetch noaa-ndbc --station 46041 --out data/buoy_46041.txt"
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        st_id = (args.station or "46041").upper()
+        if not st_id.isalnum() or len(st_id) > 8:
+            raise ValueError(f"Invalid NDBC station id: {st_id}")
+        url = f"https://www.ndbc.noaa.gov/data/realtime2/{st_id}.txt"
+        data, sha = http_fetch_bytes(url)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+        return f"Fetched NDBC station {st_id} -> {out_path} ({len(data)} bytes, sha256={sha[:16]}...)"
+
+
+@register_adapter
+class NoaaSwpcAdapter(DatasetAdapter):
+    name = "noaa-swpc"
+    category = "NOAA Live Feeds"
+    summary = "NOAA Space Weather Prediction Center 30-day daily geomagnetic Kp/Ap archive"
+    homepage = "https://services.swpc.noaa.gov/text/daily-geomagnetic-indices.txt"
+    scale_note = "Plain-ASCII US Government public domain; open directly with `swirltran open <file>`"
+    example_cmd = "python tools/swirltran_fetch.py fetch noaa-swpc --out data/swpc_dgd.txt"
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        url = self.homepage
+        data, sha = http_fetch_bytes(url)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+        return f"Fetched NOAA SWPC DGD -> {out_path} ({len(data)} bytes, sha256={sha[:16]}...)"
+
+
+@register_adapter
+class NoaaHurdat2Adapter(DatasetAdapter):
+    name = "noaa-hurdat2"
+    category = "NOAA Live Feeds"
+    summary = "NOAA NHC HURDAT2 complete Atlantic (1851+) or Pacific (1949+) cyclone archive"
+    homepage = "https://www.nhc.noaa.gov/data/hurdat/"
+    scale_note = "1,900+ historic hurricanes in plain ASCII; open directly with `swirltran open <file>`"
+    example_cmd = "python tools/swirltran_fetch.py fetch noaa-hurdat2 --basin atlantic --out data/hurdat2.txt"
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        basin = (args.basin or "atlantic").lower()
+        index_html, _ = http_fetch_bytes(self.homepage)
+        text = index_html.decode("utf-8", errors="replace")
+        prefix = "hurdat2-nepac-" if basin in ("pacific", "epac", "nepac") else "hurdat2-1851-"
+        import re
+        matches = sorted(set(re.findall(rf"{re.escape(prefix)}[0-9\-]+\.txt", text)))
+        if not matches:
+            raise RuntimeError(f"Could not locate latest {prefix}*.txt at {self.homepage}")
+        fname = matches[-1]
+        url = f"{self.homepage}{fname}"
+        data, sha = http_fetch_bytes(url)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(data)
+        return f"Fetched {fname} -> {out_path} ({len(data)} bytes, sha256={sha[:16]}...)"
+
+
+def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
+    """Load a user-supplied Python adapter file defining convert(src, out_dir, args) -> str."""
+    spec = importlib.util.spec_from_file_location("swirltran_user_adapter", plugin_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load adapter plugin: {plugin_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    fn = getattr(mod, "convert", None)
+    if not callable(fn):
+        raise RuntimeError(f"Plugin {plugin_path} must define callable convert(src, out_dir, args)")
+    return fn
+
+
+def cmd_list() -> int:
+    print("swirltran Extensible Dataset Adapter Hub (zero-network pure-Fortran core)")
+    print("-" * 78)
+    print(f"{'ADAPTER':<16s} {'CATEGORY':<20s} DESCRIPTION")
+    print("-" * 78)
+    for name, ad in ADAPTERS.items():
+        print(f"{name:<16s} {ad.category:<20s} {ad.summary}")
+    print("-" * 78)
+    print("Tip: Drop any .npy, .csv, .asc, SWRLPK01 pack, HURDAT2, NDBC, or SWPC file")
+    print("     straight into `swirltran open <path>` with zero Python required.")
+    print("Custom sources: pass `--adapter-file my_source.py` to plug in any home sensor or API.")
+    return 0
+
+
+def cmd_info(name: str) -> int:
+    if name not in ADAPTERS:
+        print(f"Unknown adapter: {name}. Run `list` to see available adapters.", file=sys.stderr)
+        return 2
+    ad = ADAPTERS[name]
+    print(f"Adapter:     {ad.name} ({ad.category})")
+    print(f"Summary:     {ad.summary}")
+    print(f"Homepage:    {ad.homepage}")
+    print(f"Scale note:  {ad.scale_note}")
+    print(f"Example:     {ad.example_cmd}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="swirltran_fetch.py",
+        description="Extensible scientific dataset & Hugging Face adapter hub for swirltran",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("list", help="List built-in dataset adapters")
+
+    pi = sub.add_parser("info", help="Show details and example command for one adapter")
+    pi.add_argument("adapter", help="Adapter name (e.g. hf-the-well, weatherbench2, local)")
+
+    pc = sub.add_parser("convert", help="Convert a local file/slice into a SWRLPK01 scene pack")
+    pc.add_argument("src", help="Source file (.npy, .npz, .csv, .tsv, .h5, .hdf5, .nc, .zarr)")
+    pc.add_argument("--out", required=True, help="Output SWRLPK01 pack directory")
+    pc.add_argument("--adapter", default="local", help="Built-in adapter name (default: local)")
+    pc.add_argument("--adapter-file", default="", help="Custom Python plugin file defining convert()")
+    pc.add_argument("--field", default="", help="Dataset field/variable name hint")
+    pc.add_argument("--units", default="1", help="Physical units label (default: 1)")
+    pc.add_argument("--sample", type=int, default=0, help="Trajectory sample index for batched HDF5")
+    pc.add_argument("--max-frames", type=int, default=24, help="Max time frames to extract (default: 24)")
+
+    pf = sub.add_parser("fetch", help="Fetch a verified public dataset slice (HF Hub or NOAA)")
+    pf.add_argument("adapter", help="Adapter name (hf-generic, noaa-ndbc, noaa-swpc, noaa-hurdat2)")
+    pf.add_argument("--out", required=True, help="Output file or SWRLPK01 pack directory")
+    pf.add_argument("--repo", default="", help="Hugging Face dataset repo (org/name)")
+    pf.add_argument("--file", default="", help="File path inside Hugging Face repo")
+    pf.add_argument("--revision", default="main", help="Hugging Face git revision (default: main)")
+    pf.add_argument("--station", default="46041", help="NOAA NDBC buoy station ID")
+    pf.add_argument("--basin", default="atlantic", help="NOAA HURDAT2 basin (atlantic|pacific)")
+    pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")
+    pf.add_argument("--units", default="1", help="Physical units label")
+    pf.add_argument("--sample", type=int, default=0, help="Trajectory sample index")
+    pf.add_argument("--max-frames", type=int, default=24, help="Max time frames to extract")
+    return p
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.cmd == "list":
+        return cmd_list()
+    if args.cmd == "info":
+        return cmd_info(args.adapter)
+    if args.cmd == "convert":
+        src = Path(args.src)
+        out_dir = Path(args.out)
+        if not src.exists():
+            print(f"Error: source not found: {src}", file=sys.stderr)
+            return 2
+        if args.adapter_file:
+            fn = load_plugin_adapter(Path(args.adapter_file))
+            print(fn(src, out_dir, args))
+            return 0
+        if args.adapter not in ADAPTERS:
+            print(f"Unknown adapter: {args.adapter}", file=sys.stderr)
+            return 2
+        print(ADAPTERS[args.adapter].convert(src, out_dir, args))
+        return 0
+    if args.cmd == "fetch":
+        if args.adapter not in ADAPTERS:
+            print(f"Unknown adapter: {args.adapter}", file=sys.stderr)
+            return 2
+        print(ADAPTERS[args.adapter].fetch(Path(args.out), args))
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

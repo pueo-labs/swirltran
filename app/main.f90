@@ -19,13 +19,15 @@ program swirltran_main
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
-       write_studio_tui_png, &
+       write_studio_tui_png, write_cinema_png, write_bench_card_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
-  use swirltran_bench, only: bench_row_t, measure_triad_gbs, run_bench_case, &
-       run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
+  use swirltran_bench, only: CRYSIS_NUM_TIERS, bench_row_t, crysis_tier_t, &
+       measure_triad_gbs, run_bench_case, run_lbm_bench_case, &
+       run_crysis_tier, crysis_compute_score, &
+       print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_lbm, only: LBM_BC_CAVITY_THERMAL, lbm_sim_t, lbm_init, &
        lbm_destroy, lbm_init_thermal_plumes, lbm_step, lbm_display_field, &
        lbm_kinetic_energy, lbm_checksum
@@ -75,17 +77,19 @@ program swirltran_main
        ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, scale_resolve_dims, &
        art_get_act, art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
        art_fade_envelope, art_act_seed, activity_reset, activity_update
-  use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
-       scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
+       scene_cell_query_t, scene_kind_badge, scene_prov_init_default, &
+       scene_read_provenance, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
        scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
        scene_sanitize_ascii
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
   use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
-       asc_destroy, asc_import_to_scene_pack, asc_to_bathymetry, &
-       asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
+       asc_destroy, asc_import_to_scene_pack, npy_read_to_scene_pack, &
+       npy_import_to_scene_pack, csv_read_to_scene_pack, csv_import_to_scene_pack, &
+       asc_to_bathymetry, asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
        hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
        hurdat_synthesize_frame, hurdat_overlay_track, hurdat_export_scene_pack, &
@@ -116,7 +120,7 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '1.0.0'
+  character(len=*), parameter :: APP_VERSION = '1.1.0'
   type(tui_palette_state_t) :: solo_pstate
   character(len=64) :: solo_toast
   integer :: solo_toast_frames
@@ -124,18 +128,20 @@ program swirltran_main
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
   character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
-  character(len=256) :: sha256_path, import_asc_path, analyze_dir, verify_png_path
+  character(len=256) :: sha256_path, import_asc_path, import_npy_path, import_csv_path
+  character(len=256) :: open_path, analyze_dir, verify_png_path
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
+  logical :: run_bench, bench_sweep, run_crysis, cinema_mode
+  logical :: size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method, nx_art, ny_art
-  integer :: bench_steps, bench_reps, act_seconds, studio_start_act
+  integer :: bench_steps, bench_reps, crysis_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
@@ -169,6 +175,9 @@ program swirltran_main
   replay_input_path = ''
   sha256_path = ''
   import_asc_path = ''
+  import_npy_path = ''
+  import_csv_path = ''
+  open_path = ''
   analyze_dir = ''
   verify_png_path = ''
   terrain_path = ''
@@ -190,6 +199,11 @@ program swirltran_main
   headless = .false.
   run_bench = .false.
   bench_sweep = .false.
+  run_crysis = .false.
+  cinema_mode = .false.
+  cinema_w = 1920
+  cinema_h = 1080
+  crysis_max_tier = CRYSIS_NUM_TIERS
   size_set = .false.
   seconds_set = .false.
   interactive_on = .false.
@@ -347,6 +361,10 @@ program swirltran_main
     stop
   end if
 
+  if (len_trim(open_path) > 0) then
+    call dispatch_open_path(trim(open_path))
+  end if
+
   if (len_trim(import_asc_path) > 0) then
     call asc_import_to_scene_pack(trim(import_asc_path), trim(out_dir), &
          'grid_value', '1', gen_ck, st)
@@ -355,6 +373,30 @@ program swirltran_main
       error stop 1
     end if
     write(output_unit, '(a,a,a,a,a)') 'imported ESRI .asc ', trim(import_asc_path), &
+         ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
+    stop
+  end if
+
+  if (len_trim(import_npy_path) > 0) then
+    call npy_import_to_scene_pack(trim(import_npy_path), trim(out_dir), &
+         'tensor_field', '1', gen_ck, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a)') 'imported NumPy .npy ', trim(import_npy_path), &
+         ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
+    stop
+  end if
+
+  if (len_trim(import_csv_path) > 0) then
+    call csv_import_to_scene_pack(trim(import_csv_path), trim(out_dir), &
+         'grid_value', '1', gen_ck, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a)') 'imported CSV/TSV ', trim(import_csv_path), &
          ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
     stop
   end if
@@ -436,6 +478,11 @@ program swirltran_main
   if (len_trim(hurdat_path) > 0) then
     call run_hurdat2_cli(trim(hurdat_path), trim(storm_arg), out_dir_set, &
          trim(out_dir), nx, ny, theme_id, trim(screenshot_path), trim(apng_path))
+    stop
+  end if
+
+  if (run_crysis) then
+    call run_crysis_cli(crysis_max_tier, bench_reps, mode, trim(jsonl_path), trim(screenshot_path))
     stop
   end if
 
@@ -791,6 +838,32 @@ contains
         run_bench = .true.
         bench_sweep = .true.
         solver_arg = 'both'
+      case ('--crysis', '--can-it-run', '--ladder')
+        run_crysis = .true.
+      case ('--max-tier')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--max-tier requires 1..6 (1=Retro, 3=720p, 4=1080p, 5=1440p, 6=4K)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, crysis_max_tier, ok_num)
+        if (.not. ok_num .or. crysis_max_tier < 1 .or. crysis_max_tier > CRYSIS_NUM_TIERS) then
+          write(error_unit, '(a)') '--max-tier must be in 1..6'
+          parsed_ok = .false.; return
+        end if
+      case ('--cinema')
+        cinema_mode = .true.
+      case ('--4k')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--4k requires an output PNG path (3840x2160 UHD cinema export)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, screenshot_path)
+        cinema_mode = .true.
+        cinema_w = 3840
+        cinema_h = 2160
       case ('--art', '--studio', '--ui')
         art_mode = .true.
       case ('--display')
@@ -946,6 +1019,20 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, import_asc_path)
+      case ('--import-npy')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--import-npy requires a local NumPy (.npy) path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, import_npy_path)
+      case ('--import-csv')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--import-csv requires a local gridded CSV/TSV path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, import_csv_path)
       case ('--terrain')
         i = i + 1
         if (i > argc) then
@@ -1173,13 +1260,13 @@ contains
           parsed_ok = .false.; return
         end if
         call parse_cli_int(val(1:x_pos - 1), w_val, ok_num)
-        if (.not. ok_num .or. w_val < 4 .or. w_val > 2048) then
-          write(error_unit, '(a)') 'Width in --size must be in 4..2048'
+        if (.not. ok_num .or. w_val < 4 .or. w_val > 4096) then
+          write(error_unit, '(a)') 'Width in --size must be in 4..4096'
           parsed_ok = .false.; return
         end if
         call parse_cli_int(val(x_pos + 1:), h_val, ok_num)
-        if (.not. ok_num .or. h_val < 4 .or. h_val > 2048 .or. mod(h_val, 2) /= 0) then
-          write(error_unit, '(a)') 'Height in --size must be even and in 4..2048'
+        if (.not. ok_num .or. h_val < 4 .or. h_val > 4096 .or. mod(h_val, 2) /= 0) then
+          write(error_unit, '(a)') 'Height in --size must be even and in 4..4096'
           parsed_ok = .false.; return
         end if
         nx = w_val
@@ -1247,6 +1334,32 @@ contains
       run_bench = .true.
       bench_sweep = .true.
       solver_arg = 'both'
+    case ('crysis', 'can-it-run', 'ladder')
+      run_crysis = .true.
+    case ('open', 'view', 'replay')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'open requires a file (.npy, .csv, .asc, NOAA .txt) or scene-pack directory'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, open_path)
+    case ('import')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'import requires a local .npy, .csv, .tsv, or .asc file path'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, nxt)
+      if (ends_with_ci(trim(nxt), '.npy')) then
+        import_npy_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.csv') .or. ends_with_ci(trim(nxt), '.tsv')) then
+        import_csv_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.asc')) then
+        import_asc_path = trim(nxt)
+      else
+        write(error_unit, '(a)') 'import supports .npy, .csv, .tsv, and .asc files'
+        parsed_ok = .false.; return
+      end if
     case ('list', 'ls', 'scenes')
       show_list = .true.
     case ('themes', 'palette', 'palettes')
@@ -2063,7 +2176,7 @@ contains
     end if
 
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call moist_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -2231,7 +2344,7 @@ contains
     end if
 
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call convect_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -2500,7 +2613,7 @@ contains
     end if
 
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc)
@@ -2654,7 +2767,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -2792,7 +2905,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -2938,7 +3051,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -3112,7 +3225,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
@@ -3270,7 +3383,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -3476,7 +3589,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, ast)
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
@@ -3689,7 +3802,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
@@ -3869,7 +3982,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -4008,7 +4121,7 @@ contains
       do j = 1, h
         disp(:, h - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
       end do
-      call write_field_png(trim(cap_path), disp, w, h, tid, 3, hst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, tid, 'NOAA HURDAT2 Tropical Cyclone', hst)
       deallocate(wkt, mslp, disp)
       if (.not. status_is_ok(hst)) then
         call hurdat_destroy(arch)
@@ -4085,14 +4198,31 @@ contains
     real(dp) :: target_dt_s
     logical :: paused, do_step, cur_hud, quit_now
 
-    call scene_read(sc, trim(dir_path), rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call scene_read_provenance(sc, trim(dir_path), prov, rst)
-    if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc)
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+    if (ends_with_ci(trim(dir_path), '.npy')) then
+      call npy_read_to_scene_pack(trim(dir_path), 'tensor_field', '1', sc, prov, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+    else if (ends_with_ci(trim(dir_path), '.csv') .or. ends_with_ci(trim(dir_path), '.tsv')) then
+      call csv_read_to_scene_pack(trim(dir_path), 'grid_value', '1', sc, prov, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+    else if (ends_with_ci(trim(dir_path), '.asc')) then
+      call load_asc_as_scene(trim(dir_path), sc, prov, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+    else
+      call scene_read(sc, trim(dir_path), rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      call scene_read_provenance(sc, trim(dir_path), prov, rst)
+      if (.not. status_is_ok(rst)) then
+        call scene_destroy(sc)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
     end if
 
     fld = field_idx
@@ -4223,7 +4353,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, trim(sc%title), rst)
       if (.not. status_is_ok(rst)) then
         deallocate(disp, nd_mask)
         call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -4928,7 +5058,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp_raw, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc)
@@ -5132,6 +5262,228 @@ contains
     end if
   end subroutine run_benchmark_cli
 
+  pure function ends_with_ci(str, suffix) result(matched)
+    character(len=*), intent(in) :: str, suffix
+    logical :: matched
+    integer :: ls, lt, i, c1, c2
+
+    ls = len_trim(str)
+    lt = len(suffix)
+    matched = .false.
+    if (ls < lt .or. lt == 0) return
+    do i = 1, lt
+      c1 = iachar(str(ls - lt + i:ls - lt + i))
+      c2 = iachar(suffix(i:i))
+      if (c1 >= iachar('A') .and. c1 <= iachar('Z')) c1 = c1 + 32
+      if (c2 >= iachar('A') .and. c2 <= iachar('Z')) c2 = c2 + 32
+      if (c1 /= c2) return
+    end do
+    matched = .true.
+  end function ends_with_ci
+
+  subroutine load_asc_as_scene(asc_path, sc, prov, rst)
+    character(len=*), intent(in) :: asc_path
+    type(scene_pack_t), intent(out) :: sc
+    type(scene_prov_t), intent(out) :: prov
+    type(status_t), intent(out) :: rst
+    type(asc_grid_t) :: ag
+    real(sp) :: vmin, vmax
+    integer :: i, j
+    logical :: first_v
+
+    call scene_prov_init_default(prov)
+    call asc_read_grid(asc_path, ag, rst)
+    if (.not. status_is_ok(rst)) return
+    call scene_init(sc, ag%ncols, ag%nrows, 1, 1, rst)
+    if (.not. status_is_ok(rst)) then
+      call asc_destroy(ag); return
+    end if
+    sc%scene_kind = 'model'
+    sc%scene_id = 'esri_asc_view'
+    sc%title = 'ESRI ASCII Grid: ' // scene_sanitize_ascii(asc_path)
+    sc%source_desc = 'Local ESRI ASCII Grid (.asc)'
+    sc%nodata_value = ag%nodata
+    sc%field_names(1) = 'elevation'
+    sc%field_units(1) = 'm'
+    sc%data(:, :, 1, 1) = ag%vals
+    vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.
+    do j = 1, ag%nrows
+      do i = 1, ag%ncols
+        if (abs(ag%vals(i, j) - ag%nodata) > 1.0e-3_sp) then
+          if (first_v) then
+            vmin = ag%vals(i, j); vmax = vmin; first_v = .false.
+          else
+            vmin = min(vmin, ag%vals(i, j)); vmax = max(vmax, ag%vals(i, j))
+          end if
+        end if
+      end do
+    end do
+    if (first_v .or. vmax <= vmin) then
+      vmin = 0.0_sp; vmax = 1.0_sp
+    end if
+    prov%loaded = .true.
+    prov%product_id = 'ESRI_ASCII_GRID_LOCAL'
+    prov%archive_object = scene_sanitize_ascii(asc_path)
+    prov%has_explicit_scale = .true.
+    prov%scale_min = vmin
+    prov%scale_max = vmax
+    prov%scale_units = 'm'
+    prov%n_times = 1
+    prov%valid_utc(1) = 'LOCAL-ASC'
+    call asc_destroy(ag)
+  end subroutine load_asc_as_scene
+
+  !> Universal `swirltran open <path>` auto-detector for .npy, .csv/.tsv, .asc,
+  !> SWRLPK01 scene packs, and plain-text NOAA HURDAT2 / NDBC / SWPC files.
+  subroutine dispatch_open_path(path)
+    character(len=*), intent(in) :: path
+    integer :: u, ios
+    character(len=256) :: line1, line2
+    logical :: is_pack
+
+    if (ends_with_ci(path, '.npy') .or. ends_with_ci(path, '.csv') .or. &
+        ends_with_ci(path, '.tsv') .or. ends_with_ci(path, '.asc')) then
+      replay_dir = trim(path)
+      return
+    end if
+
+    inquire(file=trim(path) // '/scene.nml', exist=is_pack)
+    if (is_pack) then
+      replay_dir = trim(path)
+      return
+    end if
+
+    ! Sniff first two text lines of plain-text NOAA archives.
+    line1 = ''; line2 = ''
+    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    if (ios == 0) then
+      read(u, '(a)', iostat=ios) line1
+      if (ios == 0) read(u, '(a)', iostat=ios) line2
+      close(u)
+      if (index(line1, '#YY') > 0 .or. index(line2, '#yr') > 0) then
+        buoy_path = trim(path)
+        return
+      else if (index(line1, ':Product:') > 0 .or. index(line1, 'Geomagnetic') > 0 .or. &
+               index(line2, 'Geomagnetic') > 0 .or. index(line2, 'Fredericksburg') > 0) then
+        solar_path = trim(path)
+        return
+      else if (len_trim(line1) >= 8) then
+        if ((line1(1:2) == 'AL' .or. line1(1:2) == 'EP' .or. line1(1:2) == 'CP') .and. &
+            index(line1, ',') > 0) then
+          hurdat_path = trim(path)
+          return
+        end if
+      end if
+    end if
+
+    ! Default fallback: treat as SWRLPK01 directory or direct grid file.
+    replay_dir = trim(path)
+  end subroutine dispatch_open_path
+
+  !> Save either a classic pixel-perfect retro PNG or a silky HiDPI/4K cinema PNG.
+  subroutine save_scene_png(path, fld, w, h, tid, label, rst)
+    character(len=*), intent(in) :: path, label
+    integer, intent(in) :: w, h, tid
+    real(sp), intent(in) :: fld(w, h)
+    type(status_t), intent(out) :: rst
+    character(len=64) :: sub
+
+    if (cinema_mode) then
+      write(sub, '(i0,a,i0,a,a,a)') cinema_w, 'x', cinema_h, ' ~ ', &
+           trim(palette_theme_name(tid)), ' ~ 100% Fortran 2018'
+      call write_cinema_png(trim(path), fld, w, h, tid, cinema_w, cinema_h, &
+           trim(label), trim(sub), rst)
+    else
+      call write_field_png(trim(path), fld, w, h, tid, 3, rst, display_profile=display_prof)
+    end if
+  end subroutine save_scene_png
+
+  !> Run "Can It Run Swirltran?" multi-resolution hardware benchmark ladder (Retro -> 4K).
+  subroutine run_crysis_cli(max_tier, nreps, color_mode, jpath, card_path)
+    integer, intent(in) :: max_tier, nreps, color_mode
+    character(len=*), intent(in) :: jpath, card_path
+    type(crysis_tier_t) :: tiers(CRYSIS_NUM_TIERS)
+    type(bench_row_t), allocatable :: jrows(:)
+    type(status_t) :: bst
+    real(dp) :: triad_med, triad_min, triad_max
+    integer :: nt, k, score
+    character(len=28) :: verdict
+    character(len=16) :: tnames(CRYSIS_NUM_TIERS)
+    integer :: tnx(CRYSIS_NUM_TIERS), tny(CRYSIS_NUM_TIERS)
+    real(sp) :: tmac(CRYSIS_NUM_TIERS), tm_fps(CRYSIS_NUM_TIERS)
+    real(sp) :: tlbm(CRYSIS_NUM_TIERS), tl_fps(CRYSIS_NUM_TIERS)
+    character(len=96) :: hw_lbl
+    character(len=12) :: gstr
+
+    nt = max(1, min(CRYSIS_NUM_TIERS, max_tier))
+    call measure_triad_gbs(2000000, max(5, nreps), triad_med, triad_min, triad_max)
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'CAN IT RUN SWIRLTRAN?  Multi-Resolution Fortran 2018 Fluid Benchmark'
+    write(output_unit, '(a,a)') 'compiler: ', compiler_version()
+    write(output_unit, '(a,a)') 'options:  ', compiler_options()
+    write(output_unit, '(a,f7.2,a)') 'STREAM triad: ', triad_med, ' GB/s (real64, 24 B/elem)'
+    write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+    write(output_unit, '(a)') 'Tier         Grid        MAC MCUPS  MAC FPS   LBM MLUPS  LBM FPS   %BW   Check'
+
+    allocate(jrows(2 * nt))
+    do k = 1, nt
+      call run_crysis_tier(k, max(3, nreps), triad_med, tiers(k), bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      jrows(2 * k - 1) = tiers(k)%mac_row
+      jrows(2 * k)     = tiers(k)%lbm_row
+      tnames(k) = tiers(k)%name
+      tnx(k)    = tiers(k)%nx
+      tny(k)    = tiers(k)%ny
+      tmac(k)   = real(tiers(k)%mac_row%median_mcups, sp)
+      tm_fps(k) = real(tiers(k)%mac_fps, sp)
+      tlbm(k)   = real(tiers(k)%lbm_row%median_mcups, sp)
+      tl_fps(k) = real(tiers(k)%lbm_fps, sp)
+
+      write(gstr, '(i0,a,i0)') tiers(k)%nx, 'x', tiers(k)%ny
+      write(output_unit, '(a12,1x,a10,1x,f9.2,1x,f8.1,2x,f9.2,1x,f8.1,2x,f4.0,a,2x,a)') &
+           tiers(k)%name(1:12), gstr(1:10), &
+           tiers(k)%mac_row%median_mcups, tiers(k)%mac_fps, &
+           tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_fps, &
+           100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac), '%', 'PASS'
+    end do
+
+    call crysis_compute_score(tiers, nt, score, verdict)
+    write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+    write(output_unit, '(a,i0,a,a)') 'SWIRLMARK SCORE: ', score, '   |   VERDICT: ', trim(verdict)
+    write(output_unit, '(a)') '================================================================================'
+    if (color_mode == MODE_PLAIN) continue
+
+    if (len_trim(jpath) > 0) then
+      call write_bench_jsonl(jpath, jrows, 2 * nt, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+
+    if (len_trim(card_path) > 0) then
+      hw_lbl = compiler_version()
+      call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
+           score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
+           tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved benchmark scorecard PNG: ', trim(card_path)
+    end if
+
+    deallocate(jrows)
+  end subroutine run_crysis_cli
+
   !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
   subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, ra_in, pr_in, sync_on, hud_on, skip_alt, is_headless, &
@@ -5250,7 +5602,7 @@ contains
     end if
 
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
         call lbm_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
@@ -5398,7 +5750,7 @@ contains
     call renderer_destroy(r)
 
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), field, w, h, tid, 3, rst, display_profile=display_prof)
+      call save_scene_png(trim(cap_path), field, w, h, tid, 'swirltran field', rst)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
         error stop 1

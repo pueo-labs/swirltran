@@ -13,11 +13,11 @@
 module swirltran_ingest
   use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp, dp
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
   use swirltran_scenario, only: is_safe_file_path
-  use swirltran_scene, only: scene_pack_t, SCENE_MAX_DIM, scene_init, &
+  use swirltran_scene, only: scene_pack_t, SCENE_MAX_DIM, SCENE_MAX_FIELDS, scene_init, &
        scene_destroy, scene_write, is_safe_scene_dir
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
        scene_write_provenance, scene_is_nodata, scene_kind_badge, &
@@ -27,6 +27,8 @@ module swirltran_ingest
 
   public :: asc_grid_t, radar_stats_t
   public :: asc_read_grid, asc_destroy, asc_import_to_scene_pack
+  public :: npy_read_to_scene_pack, npy_import_to_scene_pack
+  public :: csv_read_to_scene_pack, csv_import_to_scene_pack
   public :: asc_resample_bilinear, asc_to_bathymetry, asc_to_obstacle_mask
   public :: marshall_palmer_mmhr, analyze_scene_pack, write_radar_analysis
 
@@ -337,7 +339,7 @@ contains
     if (grid%ncols < 2 .or. grid%nrows < 2 .or. &
         grid%ncols > SCENE_MAX_DIM .or. grid%nrows > SCENE_MAX_DIM) then
       close(u)
-      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: ncols/nrows out of 2..1024')
+      st = status_fail(STAT_INVALID_ARG, 'asc_read_grid: ncols/nrows out of 2..4096')
       return
     end if
     if (grid%cellsize <= 0.0_dp .or. grid%cellsize > 1.0e12_dp) then
@@ -854,5 +856,608 @@ contains
     end do
     deallocate(elev)
   end subroutine asc_to_obstacle_mask
+
+  !> Read a NumPy .npy v1.0/v2.0/v3.0 tensor (2D/3D/4D, little-endian float32 or float64)
+  !> directly into a swirltran scene_pack_t + provenance sidecar (100% pure Fortran 2018).
+  !> Supports C-order and Fortran-order tensors from Hugging Face, PyTorch, JAX, and SciPy.
+  subroutine npy_read_to_scene_pack(path, field_name, field_units, sc, prov, st)
+    character(len=*), intent(in) :: path, field_name, field_units
+    type(scene_pack_t), intent(out) :: sc
+    type(scene_prov_t), intent(out) :: prov
+    type(status_t), intent(out) :: st
+    integer :: u, ios, maj, minv, hdr_len, ndim, dims(4), i, j, c, t, nx, ny, nf, nt
+    integer :: p1, p2, p_sh, p_end, cur, val_i
+    integer(i64) :: n_elems, idx
+    character(len=1) :: magic(6), ver(2), hl2(2), hl4(4)
+    character(len=1), allocatable :: hdr_bytes(:)
+    character(len=:), allocatable :: hdr
+    character(len=16) :: descr, tok
+    logical :: is_fortran, is_f64, ok_num, first_v
+    real(sp), allocatable :: raw32(:)
+    real(dp), allocatable :: raw64(:)
+    real(sp) :: v_sp, vmin, vmax
+    real(dp) :: v_dp
+
+    st = status_ok()
+    call scene_prov_init_default(prov)
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'npy_read_to_scene_pack: unsafe file path')
+      return
+    end if
+
+    open(newunit=u, file=trim(path), access='stream', form='unformatted', &
+         status='old', action='read', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'npy_read_to_scene_pack: cannot open ' // trim(path))
+      return
+    end if
+
+    read(u, iostat=ios) magic, ver
+    if (ios /= 0 .or. iachar(magic(1)) /= 147 .or. magic(2) /= 'N' .or. &
+        magic(3) /= 'U' .or. magic(4) /= 'M' .or. magic(5) /= 'P' .or. magic(6) /= 'Y') then
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid NumPy .npy magic')
+      return
+    end if
+
+    maj = iachar(ver(1))
+    minv = iachar(ver(2))
+    if (maj == 1) then
+      read(u, iostat=ios) hl2
+      if (ios /= 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated v1 header'); return
+      end if
+      hdr_len = iachar(hl2(1)) + 256 * iachar(hl2(2))
+    else if (maj == 2 .or. maj == 3) then
+      read(u, iostat=ios) hl4
+      if (ios /= 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated v2/v3 header'); return
+      end if
+      hdr_len = iachar(hl4(1)) + 256 * iachar(hl4(2)) + 65536 * iachar(hl4(3)) + &
+                16777216 * iachar(hl4(4))
+    else
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: unsupported .npy version')
+      return
+    end if
+    if (minv < 0 .or. hdr_len < 16 .or. hdr_len > 65536) then
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid .npy header length')
+      return
+    end if
+
+    allocate(hdr_bytes(hdr_len))
+    read(u, iostat=ios) hdr_bytes
+    if (ios /= 0) then
+      close(u); deallocate(hdr_bytes)
+      st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated .npy header dict')
+      return
+    end if
+    allocate(character(len=hdr_len) :: hdr)
+    do i = 1, hdr_len
+      hdr(i:i) = hdr_bytes(i)
+    end do
+    deallocate(hdr_bytes)
+
+    ! Parse 'descr' dtype.
+    descr = ''
+    p1 = index(hdr, "'descr'")
+    if (p1 == 0) p1 = index(hdr, '"descr"')
+    if (p1 > 0) then
+      p1 = p1 + 7
+      do while (p1 <= hdr_len)
+        if (hdr(p1:p1) == "'" .or. hdr(p1:p1) == '"') exit
+        p1 = p1 + 1
+      end do
+      p2 = p1 + 1
+      do while (p2 <= hdr_len)
+        if (hdr(p2:p2) == "'" .or. hdr(p2:p2) == '"') exit
+        p2 = p2 + 1
+      end do
+      if (p2 > p1 + 1 .and. p2 <= hdr_len) descr = hdr(p1 + 1:min(p2 - 1, p1 + len(descr)))
+    end if
+
+    if (trim(descr) == '<f4' .or. trim(descr) == '=f4' .or. trim(descr) == 'f4') then
+      is_f64 = .false.
+    else if (trim(descr) == '<f8' .or. trim(descr) == '=f8' .or. trim(descr) == 'f8') then
+      is_f64 = .true.
+    else
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, &
+           'npy_read_to_scene_pack: need little-endian float32 (<f4) or float64 (<f8), got ' // &
+           scene_sanitize_ascii(descr))
+      return
+    end if
+
+    ! Parse 'fortran_order'.
+    is_fortran = .false.
+    p1 = index(hdr, 'fortran_order')
+    if (p1 > 0) then
+      p2 = index(hdr(p1:min(hdr_len, p1 + 40)), 'True')
+      if (p2 > 0) is_fortran = .true.
+    end if
+
+    ! Parse 'shape': (d1, d2[, d3[, d4]]).
+    p_sh = index(hdr, 'shape')
+    if (p_sh == 0) then
+      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: missing shape'); return
+    end if
+    p1 = index(hdr(p_sh:hdr_len), '(')
+    p2 = index(hdr(p_sh:hdr_len), ')')
+    if (p1 == 0 .or. p2 == 0 .or. p2 <= p1 + 1) then
+      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: malformed shape tuple'); return
+    end if
+    p1 = p_sh + p1
+    p_end = p_sh + p2 - 2
+
+    ndim = 0
+    dims = 1
+    cur = p1
+    do while (cur <= p_end)
+      do while (cur <= p_end)
+        if (hdr(cur:cur) /= ' ' .and. hdr(cur:cur) /= ',') exit
+        cur = cur + 1
+      end do
+      if (cur > p_end) exit
+      p2 = cur
+      do while (p2 <= p_end)
+        if (hdr(p2:p2) == ' ' .or. hdr(p2:p2) == ',') exit
+        p2 = p2 + 1
+      end do
+      tok = hdr(cur:min(p2 - 1, cur + len(tok) - 1))
+      call parse_strict_int(tok, val_i, ok_num)
+      if (.not. ok_num .or. val_i < 1) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid shape dim'); return
+      end if
+      ndim = ndim + 1
+      if (ndim > 4) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: shape rank > 4 unsupported'); return
+      end if
+      dims(ndim) = val_i
+      cur = p2 + 1
+    end do
+
+    if (ndim == 2) then
+      nt = 1; nf = 1; ny = dims(1); nx = dims(2)
+    else if (ndim == 3) then
+      nt = dims(1); nf = 1; ny = dims(2); nx = dims(3)
+    else if (ndim == 4) then
+      nt = dims(1); nf = dims(2); ny = dims(3); nx = dims(4)
+    else
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: need 2D, 3D, or 4D tensor')
+      return
+    end if
+
+    if (nx < 2 .or. ny < 2 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
+        nf < 1 .or. nf > SCENE_MAX_FIELDS .or. nt < 1 .or. nt > 2000) then
+      close(u)
+      st = status_fail(STAT_INVALID_ARG, 'npy_read_to_scene_pack: tensor dimensions exceed safety bounds')
+      return
+    end if
+
+    call scene_init(sc, nx, ny, nt, nf, st)
+    if (.not. status_is_ok(st)) then
+      close(u)
+      return
+    end if
+
+    n_elems = int(nx, i64) * int(ny, i64) * int(nf, i64) * int(nt, i64)
+    vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.
+
+    if (is_f64) then
+      allocate(raw64(n_elems))
+      read(u, iostat=ios) raw64
+      close(u)
+      if (ios /= 0) then
+        deallocate(raw64); call scene_destroy(sc)
+        st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated float64 payload')
+        return
+      end if
+      do t = 1, nt
+        do c = 1, nf
+          do j = 1, ny
+            do i = 1, nx
+              if (is_fortran) then
+                if (ndim == 2) then
+                  idx = int(j - 1, i64) + int(i - 1, i64) * int(ny, i64) + 1_i64
+                else if (ndim == 3) then
+                  idx = int(t - 1, i64) + int(j - 1, i64) * int(nt, i64) + &
+                        int(i - 1, i64) * int(nt, i64) * int(ny, i64) + 1_i64
+                else
+                  idx = int(t - 1, i64) + int(c - 1, i64) * int(nt, i64) + &
+                        int(j - 1, i64) * int(nt, i64) * int(nf, i64) + &
+                        int(i - 1, i64) * int(nt, i64) * int(nf, i64) * int(ny, i64) + 1_i64
+                end if
+              else
+                idx = (((int(t - 1, i64) * int(nf, i64) + int(c - 1, i64)) * int(ny, i64) + &
+                        int(j - 1, i64)) * int(nx, i64)) + int(i, i64)
+              end if
+              v_dp = raw64(idx)
+              if (.not. ieee_is_finite(v_dp) .or. abs(v_dp) > real(huge(1.0_sp), dp)) then
+                sc%data(i, ny - j + 1, c, t) = sc%nodata_value
+              else
+                v_sp = real(v_dp, sp)
+                sc%data(i, ny - j + 1, c, t) = v_sp
+                if (c == 1) then
+                  if (first_v) then
+                    vmin = v_sp; vmax = v_sp; first_v = .false.
+                  else
+                    vmin = min(vmin, v_sp); vmax = max(vmax, v_sp)
+                  end if
+                end if
+              end if
+            end do
+          end do
+        end do
+      end do
+      deallocate(raw64)
+    else
+      allocate(raw32(n_elems))
+      read(u, iostat=ios) raw32
+      close(u)
+      if (ios /= 0) then
+        deallocate(raw32); call scene_destroy(sc)
+        st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated float32 payload')
+        return
+      end if
+      do t = 1, nt
+        do c = 1, nf
+          do j = 1, ny
+            do i = 1, nx
+              if (is_fortran) then
+                if (ndim == 2) then
+                  idx = int(j - 1, i64) + int(i - 1, i64) * int(ny, i64) + 1_i64
+                else if (ndim == 3) then
+                  idx = int(t - 1, i64) + int(j - 1, i64) * int(nt, i64) + &
+                        int(i - 1, i64) * int(nt, i64) * int(ny, i64) + 1_i64
+                else
+                  idx = int(t - 1, i64) + int(c - 1, i64) * int(nt, i64) + &
+                        int(j - 1, i64) * int(nt, i64) * int(nf, i64) + &
+                        int(i - 1, i64) * int(nt, i64) * int(nf, i64) * int(ny, i64) + 1_i64
+                end if
+              else
+                idx = (((int(t - 1, i64) * int(nf, i64) + int(c - 1, i64)) * int(ny, i64) + &
+                        int(j - 1, i64)) * int(nx, i64)) + int(i, i64)
+              end if
+              v_sp = raw32(idx)
+              if (.not. ieee_is_finite(v_sp)) then
+                sc%data(i, ny - j + 1, c, t) = sc%nodata_value
+              else
+                sc%data(i, ny - j + 1, c, t) = v_sp
+                if (c == 1) then
+                  if (first_v) then
+                    vmin = v_sp; vmax = v_sp; first_v = .false.
+                  else
+                    vmin = min(vmin, v_sp); vmax = max(vmax, v_sp)
+                  end if
+                end if
+              end if
+            end do
+          end do
+        end do
+      end do
+      deallocate(raw32)
+    end if
+
+    if (first_v .or. vmax <= vmin) then
+      vmin = 0.0_sp; vmax = 1.0_sp
+    end if
+
+    sc%scene_kind = 'model'
+    sc%scene_id = 'npy_tensor_import'
+    sc%title = 'NumPy .npy tensor: ' // scene_sanitize_ascii(path)
+    sc%source_desc = 'Local NumPy .npy tensor loaded directly in pure Fortran 2018'
+    do c = 1, nf
+      if (c == 1) then
+        sc%field_names(c) = trim(field_name)
+      else
+        write(sc%field_names(c), '(a,a,i0)') trim(field_name), '_', c
+      end if
+      sc%field_units(c) = trim(field_units)
+    end do
+
+    prov%loaded = .true.
+    prov%product_id = 'NUMPY_NPY_LOCAL'
+    prov%archive_object = scene_sanitize_ascii(path)
+    prov%archive_sha256 = repeat('0', 64)
+    prov%redistribution = 'Local user-supplied NumPy .npy scientific tensor'
+    prov%has_explicit_scale = .true.
+    prov%scale_min = vmin
+    prov%scale_max = vmax
+    prov%scale_units = trim(field_units)
+    prov%n_times = min(nt, size(prov%valid_utc))
+    do t = 1, prov%n_times
+      write(prov%valid_utc(t), '(a,i4.4)') 'NPY-FRAME-', t
+    end do
+  end subroutine npy_read_to_scene_pack
+
+  !> Compile a local NumPy .npy tensor directly into a versioned SWRLPK01 scene pack.
+  subroutine npy_import_to_scene_pack(npy_path, out_dir, field_name, field_units, &
+       pack_checksum, st)
+    character(len=*), intent(in) :: npy_path, out_dir, field_name, field_units
+    character(len=8), intent(out) :: pack_checksum
+    type(status_t), intent(out) :: st
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+
+    pack_checksum = '00000000'
+    if (.not. is_safe_scene_dir(out_dir)) then
+      st = status_fail(STAT_INVALID_ARG, 'npy_import_to_scene_pack: unsafe output directory')
+      return
+    end if
+    call npy_read_to_scene_pack(npy_path, field_name, field_units, sc, prov, st)
+    if (.not. status_is_ok(st)) return
+
+    call scene_write(sc, trim(out_dir), st)
+    if (.not. status_is_ok(st)) then
+      call scene_destroy(sc)
+      return
+    end if
+    pack_checksum = sc%payload_checksum
+    call scene_write_provenance(prov, trim(out_dir), st)
+    call scene_destroy(sc)
+  end subroutine npy_import_to_scene_pack
+
+  pure subroutine next_csv_cell(line, pos, sep, tok, found)
+    character(len=*), intent(in) :: line
+    character(len=1), intent(in) :: sep
+    integer, intent(inout) :: pos
+    character(len=*), intent(out) :: tok
+    logical, intent(out) :: found
+    integer :: n, i0, i1, k
+
+    tok = ''; found = .false.
+    n = len_trim(line)
+    if (pos > n) return
+    i0 = pos
+    do while (pos <= n)
+      if (line(pos:pos) == sep) exit
+      pos = pos + 1
+    end do
+    i1 = pos - 1
+    if (pos <= n .and. line(pos:pos) == sep) pos = pos + 1
+    ! Trim leading/trailing spaces and CR.
+    do while (i0 <= i1)
+      if (line(i0:i0) /= ' ' .and. iachar(line(i0:i0)) /= 9 .and. iachar(line(i0:i0)) /= 13) exit
+      i0 = i0 + 1
+    end do
+    do while (i1 >= i0)
+      if (line(i1:i1) /= ' ' .and. iachar(line(i1:i1)) /= 9 .and. iachar(line(i1:i1)) /= 13) exit
+      i1 = i1 - 1
+    end do
+    if (i0 <= i1) then
+      k = min(i1, i0 + len(tok) - 1)
+      tok = line(i0:k)
+    end if
+    found = .true.
+  end subroutine next_csv_cell
+
+  pure function is_missing_token(tok) result(is_miss)
+    character(len=*), intent(in) :: tok
+    logical :: is_miss
+    character(len=16) :: low
+    low = trim(tok)
+    call to_lower_ascii(low)
+    is_miss = (len_trim(low) == 0 .or. trim(low) == 'nan' .or. trim(low) == 'na' .or. &
+               trim(low) == 'null' .or. trim(low) == 'mm' .or. trim(low) == 'nodata')
+  end function is_missing_token
+
+  !> Read a universal 2D gridded CSV/TSV matrix (home sensors, R, Excel, Python) into
+  !> a swirltran scene_pack_t + provenance sidecar in 100% pure Fortran 2018.
+  subroutine csv_read_to_scene_pack(path, field_name, field_units, sc, prov, st)
+    character(len=*), intent(in) :: path, field_name, field_units
+    type(scene_pack_t), intent(out) :: sc
+    type(scene_prov_t), intent(out) :: prov
+    type(status_t), intent(out) :: st
+    integer :: u, ios, nrows, ncols, row_cols, j, i, pos, n_valid
+    character(len=16384) :: line
+    character(len=64) :: tok
+    character(len=1) :: sep
+    logical :: found, ok_num, has_sep, first_v, is_hdr
+    real(dp) :: vdp
+    real(sp) :: vsp, vmin, vmax
+
+    st = status_ok()
+    call scene_prov_init_default(prov)
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'csv_read_to_scene_pack: unsafe file path')
+      return
+    end if
+
+    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'csv_read_to_scene_pack: cannot open ' // trim(path))
+      return
+    end if
+
+    ! Pass 1: detect delimiter, skip # comments and optional text header, count rows & cols.
+    sep = ','
+    has_sep = .false.
+    nrows = 0
+    ncols = 0
+    do
+      line = ''
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: line exceeds 16384 chars'); return
+      else if (ios == iostat_end .and. len_trim(line) == 0) then
+        exit
+      else if (ios /= iostat_eor .and. ios /= iostat_end) then
+        close(u); st = status_fail(STAT_IO_ERROR, 'csv_read_to_scene_pack: read error'); return
+      end if
+      if (len_trim(line) == 0) cycle
+      pos = 1
+      do while (pos <= len_trim(line) .and. line(pos:pos) == ' ')
+        pos = pos + 1
+      end do
+      if (line(pos:pos) == '#') cycle
+
+      if (.not. has_sep) then
+        if (index(line, ',') > 0) then
+          sep = ','
+        else if (index(line, achar(9)) > 0) then
+          sep = achar(9)
+        else if (index(line, ';') > 0) then
+          sep = ';'
+        else
+          sep = ' '
+        end if
+        has_sep = .true.
+      end if
+
+      ! Count cells and check if first line is a non-numeric column header.
+      row_cols = 0
+      is_hdr = .false.
+      pos = 1
+      do
+        if (sep == ' ') then
+          call next_ws_token(line, pos, tok, found)
+        else
+          call next_csv_cell(line, pos, sep, tok, found)
+        end if
+        if (.not. found) exit
+        row_cols = row_cols + 1
+        if (nrows == 0 .and. (.not. is_missing_token(tok))) then
+          call parse_strict_dp(tok, vdp, ok_num)
+          if (.not. ok_num) is_hdr = .true.
+        end if
+      end do
+      if (nrows == 0 .and. is_hdr) cycle
+      if (row_cols < 2 .or. row_cols > SCENE_MAX_DIM) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: invalid column count'); return
+      end if
+      if (ncols == 0) then
+        ncols = row_cols
+      else if (row_cols /= ncols) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: ragged CSV row width'); return
+      end if
+      nrows = nrows + 1
+      if (nrows > SCENE_MAX_DIM) then
+        close(u); st = status_fail(STAT_INVALID_ARG, 'csv_read_to_scene_pack: row count exceeds 4096'); return
+      end if
+    end do
+
+    if (nrows < 2 .or. ncols < 2) then
+      close(u)
+      st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: need at least 2x2 numeric grid')
+      return
+    end if
+
+    call scene_init(sc, ncols, nrows, 1, 1, st)
+    if (.not. status_is_ok(st)) then
+      close(u); return
+    end if
+
+    ! Pass 2: parse exact values into south-to-north scene grid.
+    rewind(u)
+    j = 0
+    vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.; n_valid = 0
+    do
+      line = ''
+      read(u, '(a)', advance='no', iostat=ios) line
+      if (ios == iostat_end .and. len_trim(line) == 0) exit
+      if (len_trim(line) == 0) cycle
+      pos = 1
+      do while (pos <= len_trim(line) .and. line(pos:pos) == ' ')
+        pos = pos + 1
+      end do
+      if (line(pos:pos) == '#') cycle
+
+      ! Skip optional non-numeric header row.
+      if (j == 0) then
+        pos = 1
+        if (sep == ' ') then
+          call next_ws_token(line, pos, tok, found)
+        else
+          call next_csv_cell(line, pos, sep, tok, found)
+        end if
+        if (found .and. (.not. is_missing_token(tok))) then
+          call parse_strict_dp(tok, vdp, ok_num)
+          if (.not. ok_num) cycle
+        end if
+      end if
+
+      j = j + 1
+      if (j > nrows) exit
+      pos = 1
+      do i = 1, ncols
+        if (sep == ' ') then
+          call next_ws_token(line, pos, tok, found)
+        else
+          call next_csv_cell(line, pos, sep, tok, found)
+        end if
+        if (.not. found .or. is_missing_token(tok)) then
+          sc%data(i, nrows - j + 1, 1, 1) = sc%nodata_value
+        else
+          call parse_strict_dp(tok, vdp, ok_num)
+          if (.not. ok_num .or. abs(vdp) > real(huge(1.0_sp), dp)) then
+            close(u); call scene_destroy(sc)
+            st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: non-numeric cell in CSV')
+            return
+          end if
+          vsp = real(vdp, sp)
+          sc%data(i, nrows - j + 1, 1, 1) = vsp
+          n_valid = n_valid + 1
+          if (first_v) then
+            vmin = vsp; vmax = vsp; first_v = .false.
+          else
+            vmin = min(vmin, vsp); vmax = max(vmax, vsp)
+          end if
+        end if
+      end do
+    end do
+    close(u)
+
+    if (n_valid == 0 .or. vmax <= vmin) then
+      vmin = 0.0_sp; vmax = 1.0_sp
+    end if
+
+    sc%scene_kind = 'model'
+    sc%scene_id = 'csv_grid_import'
+    sc%title = 'Gridded CSV import: ' // scene_sanitize_ascii(path)
+    sc%source_desc = 'Local gridded CSV/TSV matrix loaded directly in pure Fortran 2018'
+    sc%field_names(1) = trim(field_name)
+    sc%field_units(1) = trim(field_units)
+
+    prov%loaded = .true.
+    prov%product_id = 'CSV_GRID_LOCAL'
+    prov%archive_object = scene_sanitize_ascii(path)
+    prov%archive_sha256 = repeat('0', 64)
+    prov%redistribution = 'Local user-supplied CSV/TSV grid'
+    prov%has_explicit_scale = .true.
+    prov%scale_min = vmin
+    prov%scale_max = vmax
+    prov%scale_units = trim(field_units)
+    prov%n_times = 1
+    prov%valid_utc(1) = 'LOCAL-CSV-IMPORT'
+  end subroutine csv_read_to_scene_pack
+
+  !> Compile a local gridded CSV/TSV file directly into a versioned SWRLPK01 scene pack.
+  subroutine csv_import_to_scene_pack(csv_path, out_dir, field_name, field_units, &
+       pack_checksum, st)
+    character(len=*), intent(in) :: csv_path, out_dir, field_name, field_units
+    character(len=8), intent(out) :: pack_checksum
+    type(status_t), intent(out) :: st
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+
+    pack_checksum = '00000000'
+    if (.not. is_safe_scene_dir(out_dir)) then
+      st = status_fail(STAT_INVALID_ARG, 'csv_import_to_scene_pack: unsafe output directory')
+      return
+    end if
+    call csv_read_to_scene_pack(csv_path, field_name, field_units, sc, prov, st)
+    if (.not. status_is_ok(st)) return
+
+    call scene_write(sc, trim(out_dir), st)
+    if (.not. status_is_ok(st)) then
+      call scene_destroy(sc)
+      return
+    end if
+    pack_checksum = sc%payload_checksum
+    call scene_write_provenance(prov, trim(out_dir), st)
+    call scene_destroy(sc)
+  end subroutine csv_import_to_scene_pack
 
 end module swirltran_ingest

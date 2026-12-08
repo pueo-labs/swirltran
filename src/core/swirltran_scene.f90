@@ -26,7 +26,7 @@ module swirltran_scene
   integer(i32), parameter :: ENDIAN_TAG = 16909060_i32  ! 0x01020304
   character(len=8), parameter :: SCENE_MAGIC = 'SWRLPK01'
   integer, parameter :: SCENE_MAX_FIELDS = 8
-  integer, parameter :: SCENE_MAX_DIM = 1024
+  integer, parameter :: SCENE_MAX_DIM = 4096
   integer(i64), parameter :: SCENE_MAX_ELEMS = 64000000_i64  ! 256 MB cap
   integer(i64), parameter :: HEADER_BYTES = 40_i64
 
