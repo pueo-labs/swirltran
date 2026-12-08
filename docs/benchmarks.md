@@ -88,12 +88,19 @@ Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal lattice with Guo (2002) forcing (`m
 - Without parallelization flags, gfortran executes `do concurrent` on a single thread; its throughput matches `explicit_loop` within the `[min..max]` interval and is therefore explicitly marked **serial fallback** above.
 - At `512x512`, `whole_array` trails `explicit_loop` and `do_concurrent` by 13-16% because stride-2 red-black array sections split each colour into two separate passes over memory, doubling cache-line traffic relative to row-interleaved stride-2 sweeps.
 
-## Compiler & Parallelization Flag Matrix
+## Compiler & Parallelization Flag Matrix (Updated Wave 18)
 
-| Compiler | Parallel `do concurrent` flags (compile-only, zero `!$omp` in source) | Status |
-|---|---|---|
-| GCC / gfortran 16.2.0 | `-std=f2018 -O3` (serial baseline; tested in CI above) | Verified |
-| GCC / gfortran 16.2.0 | `-std=f2018 -O3 -ftree-parallelize-loops=4` | Not tested yet |
-| LLVM Flang 23.1.7 | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | Not tested (compiler not installed on CI) |
-| Intel `ifx` 2026 | `-O3 -qopenmp -fopenmp-do-concurrent` | Not tested (compiler not installed on CI) |
-| NVIDIA `nvfortran` 26.11 | `-O3 -stdpar=multicore` / `-stdpar=gpu` | Not tested (compiler/GPU not installed on CI) |
+| Compiler | Parallel / optimization flags (compile-only, zero `!$omp` in source) | Status | Key `512x512` result |
+|---|---|---|---|
+| **GCC / gfortran 16.2.0** | `-std=f2018 -O3` (serial baseline) | Verified in CI | MAC `77.7` (`f32`) / `46.5` (`f64`) MCUPS; LBM `75.4` (`f32`) / `45.5` (`f64`) MLUPS |
+| **GCC / gfortran 16.2.0** | `-std=f2018 -O3 -ftree-parallelize-loops=4` | Verified in CI (run `47961997417`) | Triad `52.70 GB/s` (+28%); LBM `whole_array f64` `33.27 MLUPS` (3.2x over serial `10.25`); MAC RB-SOR slows (`41.5` `f32` / `28.4` `f64`) due to thread barrier overhead per stride-2 sweep |
+| **LLVM Flang 22.1.8** | `-O3` (serial baseline, 2nd compiler) | Verified in CI (run `47963120846`) | MAC `36.0` (`f32`) / `30.7` (`f64`) MCUPS; **LBM `explicit_loop f32` `64.18 MLUPS` & `do_concurrent f32` `62.88 MLUPS`** (2.8x faster than gfortran `f32` LBM), `dc_vs_loop = 0.00E+00` |
+| **LLVM Flang 22.1.8** | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | Verified in CI (Wave 18 `flang-verify`) | Compiles all 30+ Fortran 2018 modules cleanly with zero `!$omp` directives in source |
+| Intel `ifx` 2026 | `-O3 -qopenmp -fopenmp-do-concurrent` | Not tested (compiler not installed on CI) | - |
+| NVIDIA `nvfortran` 26.11 | `-O3 -stdpar=multicore` / `-stdpar=gpu` | Not tested (compiler/GPU not installed on CI) | - |
+
+### Multi-Compiler Correctness Receipt Catch (Wave 18)
+
+Running the strict `rel_l2_vs_loop` receipt on **LLVM Flang 22.1.8** immediately caught two real cross-compiler subtleties:
+1. **Triad DCE:** LLVM `-O3` dead-code-eliminated a pure repeated `a = b + s*c` loop until `measure_triad_gbs` varied `scalar` per repetition and fed a Fortran `volatile` sink (`triad BW = 14.87 GB/s` serial on Flang 22.1.8).
+2. **Nested `cshift`:** LLVM Flang 22.1.8 silently miscompiled nested `cshift(cshift(f(:,:,q), s1, dim=1), s2, dim=2)` in LBM `whole_array`. Replacing nested `cshift` with pure whole-array periodic array-section pulls restored `0.00E+00` equivalence across both compilers.

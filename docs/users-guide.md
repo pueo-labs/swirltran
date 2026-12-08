@@ -17,7 +17,8 @@ dependencies, zero network access, and zero telemetry.
 | `--preset kh` | 2D Boussinesq stratified double shear layer (`--ri R`) | Perturbation buoyancy `b' = b - N^2 y` on doubly periodic MAC grid, exact periodic DFT projection, Miles-Howard (`Ri_c = 1/4`) breaking billows |
 | `--preset fujiwhara` | 2D co-rotating twin-cyclone merger (f-plane, `d/R0 = 2.5`) | Arakawa (1966) Jacobian + RK4 + spectral Poisson, super-Gaussian cores below Melander-Zabusky-McWilliams critical ratio (`3.3`) |
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
-| `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf, Green's Law (`eta ~ H^(-1/4)`) |
+| `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf (or real `--terrain FILE.asc`), Green's Law (`eta ~ H^(-1/4)`) |
+| `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
 | `--art` | Endless 9-act museum CRT phosphor exhibition | Cycles all 9 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `1`-`9` act keys, `m` views, `v` pulse, `s` PNG snap, and `h` placard |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
@@ -79,8 +80,13 @@ mkdir -p data/puget_sound_pscz
 fpm run --profile release -- --gen-scene puget_sound_pscz --out data/puget_sound_pscz --size 160x96 --frames 24
 COLORTERM=truecolor fpm run --profile release -- --replay data/puget_sound_pscz --theme ice --fps 8
 
-# Or reproduce and query one verified archived Seattle KATX radar + terrain frame (docs/puget-sound-recipe.md)
+# Run real-topography tsunami shoaling or mountain-wake smoke directly over an ESRI .asc raster
+COLORTERM=truecolor fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --theme p39
+COLORTERM=truecolor fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --theme amber
+
+# Or reproduce, analyze, and query one verified archived Seattle KATX radar + terrain frame (docs/puget-sound-recipe.md)
 python3 tools/build_seattle_pscz_pack.py --out data/seattle_katx_20250421
+fpm run --profile release -- --analyze-pack data/seattle_katx_20250421
 COLORTERM=truecolor fpm run --profile release -- --replay data/seattle_katx_20250421 --theme ice --interactive
 fpm run --profile release -- --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
 

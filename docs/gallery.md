@@ -1,8 +1,17 @@
 # Visual Gallery and Phosphor Themes
 
-Every image below is captured directly from `swirltran`'s pure Fortran 2018
-solvers and written by `swirltran`'s zero-dependency Fortran PNG encoder
-(`fpm run --profile release -- --capture-readme`).
+Every image and animation below is computed directly by `swirltran`'s pure Fortran 2018
+solvers, colored through its perceptual OKLab phosphor pipeline (`max_jnd = 0.0049`), and
+written directly by its zero-dependency Fortran PNG/APNG encoder
+(`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
+
+## Live Motion in 100% Pure Fortran (Animated PNG)
+
+| Kelvin-Helmholtz billow roll-up (`--preset kh --theme thermal`, 18-frame looping APNG) |
+|---|
+| ![swirltran Kelvin-Helmholtz animated billow roll-up](media/swirltran-kh-anim.png) |
+
+*Generated directly by `src/core/swirltran_png.f90` (`apng_begin` / `apng_add_field_frame` / `apng_finish`, zero external image libraries) from `src/core/swirltran_kh.f90` (`Ri = 0.04 < 1/4`, Miles-Howard instability).*
 
 ## Solver and Preset Captures
 
@@ -40,4 +49,5 @@ Top to bottom:
 7. `anomaly` (symmetric diverging ramp around neutral midpoint `t = 0.5`)
 
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
-terminal with `fpm run -- --palette-test`.
+terminal with `fpm run -- --palette-test`, or launch the endless 9-act CRT museum
+exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

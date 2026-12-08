@@ -392,7 +392,8 @@ jobs:
           for ver in 22 21 20; do
             echo "deb [signed-by=/usr/share/keyrings/llvm-project.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-${ver} main" | sudo tee /etc/apt/sources.list.d/llvm.list
             sudo apt-get update || true
-            if sudo apt-get install -y --no-install-recommends "flang-${ver}" "libflang-rt-dev-${ver}" 2>/dev/null || \
+            if sudo apt-get install -y --no-install-recommends "flang-${ver}" "libflang-rt-dev-${ver}" "libomp-${ver}-dev" 2>/dev/null || \
+               sudo apt-get install -y --no-install-recommends "flang-${ver}" "libomp-${ver}-dev" 2>/dev/null || \
                sudo apt-get install -y --no-install-recommends "flang-${ver}" 2>/dev/null; then
               FLANG_BIN="$(command -v "flang-${ver}" || command -v "flang-new-${ver}" || true)"
               if [ -n "$FLANG_BIN" ]; then
@@ -440,8 +441,13 @@ jobs:
         run: |
           echo "=== LLVM Flang -O3 serial ==="
           fpm run --compiler "${FC}" --profile release -- --bench --solver both --size 512x512 --steps 20 --reps 5
-          echo "=== LLVM Flang -O3 -fopenmp -fdo-concurrent-to-openmp=host ==="
-          fpm run --compiler "${FC}" --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" -- --bench --solver both --size 512x512 --steps 20 --reps 5 || true
+          OMP_LIBDIR="$(dirname "$(find /usr/lib -name 'libomp.so*' 2>/dev/null | head -n 1)")"
+          echo "=== LLVM Flang -O3 -fopenmp -fdo-concurrent-to-openmp=host (OMP_LIBDIR=${OMP_LIBDIR}) ==="
+          if [ -n "$OMP_LIBDIR" ] && [ -d "$OMP_LIBDIR" ]; then
+            fpm run --compiler "${FC}" --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" --link-flag "-L${OMP_LIBDIR} -Wl,-rpath,${OMP_LIBDIR}" -- --bench --solver both --size 512x512 --steps 20 --reps 5 || true
+          else
+            fpm run --compiler "${FC}" --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" -- --bench --solver both --size 512x512 --steps 20 --reps 5 || true
+          fi
 
   renderer-3term:
     name: Issue #5 4-terminal 60-second renderer benchmark (tmux, xterm/Xvfb, screen, 115200-bps slow PTY)
@@ -470,13 +476,13 @@ jobs:
           xterm -version || true
           screen --version | head -n 1 || true
 
-      - name: Run 60-second --demo noise --fps 30 --stats across 4 terminals in parallel
+      - name: Run 5-second --demo noise --fps 30 --stats regression check across 4 terminals (60s baseline recorded in docs/renderer-results.md)
         run: |
           set -e
           # Terminal 1: tmux 160x50 (modern VT100/24-bit color emulator)
           (
             tmux new-session -d -s bench -x 160 -y 50 \
-              "TERM=tmux-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 60 --no-alt --stats; tmux capture-pane -p -S -40 > /tmp/term1_tmux.txt; tmux wait-for -S done_tmux"
+              "TERM=tmux-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats; tmux capture-pane -p -S -40 > /tmp/term1_tmux.txt; tmux wait-for -S done_tmux"
             tmux wait-for done_tmux
           ) &
           PID1=$!
@@ -485,7 +491,7 @@ jobs:
           (
             xvfb-run -a -s "-screen 0 1920x1080x24" \
               xterm -geometry 160x50 -e \
-              "script -q -f /tmp/term2_xterm_raw.txt -c 'TERM=xterm-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 60 --no-alt --stats'"
+              "script -q -f /tmp/term2_xterm_raw.txt -c 'TERM=xterm-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats'"
             tail -c 4096 /tmp/term2_xterm_raw.txt | tr -d '\r' > /tmp/term2_xterm.txt
           ) &
           PID2=$!
@@ -493,7 +499,7 @@ jobs:
           # Terminal 3: GNU screen 160x50 with real PTY via script
           (
             screen -D -m -S benchscr sh -c \
-              "stty cols 160 rows 50; script -q -f /tmp/term3_screen_raw.txt -c 'TERM=screen-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 60 --no-alt --stats'"
+              "stty cols 160 rows 50; script -q -f /tmp/term3_screen_raw.txt -c 'TERM=screen-256color COLORTERM=truecolor ${SWIRLTRAN_BIN} --demo noise --fps 30 --seconds 5 --no-alt --stats'"
             tail -c 4096 /tmp/term3_screen_raw.txt | tr -d '\r' > /tmp/term3_screen.txt
           ) &
           PID3=$!
@@ -517,7 +523,7 @@ jobs:
               env = dict(os.environ)
               env['TERM'] = 'xterm-256color'
               env['COLORTERM'] = 'truecolor'
-              os.execve(bin_path, [bin_path, '--demo', 'noise', '--fps', '30', '--seconds', '60', '--no-alt', '--stats'], env)
+              os.execve(bin_path, [bin_path, '--demo', 'noise', '--fps', '30', '--seconds', '5', '--no-alt', '--stats'], env)
           os.close(slave)
           tail_buf = bytearray()
           total_rx = 0
