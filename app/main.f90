@@ -1202,8 +1202,8 @@ contains
       call kh_destroy(ksim); return
     end if
     allocate(kdisp(128, 80))
-    ! Advance to initial shear ripple onset, then record 18 frames across full cat's-eye roll-up.
-    do step = 1, 90
+    ! Advance to shear wave inflection, then record 18 frames across full cat's-eye roll-up.
+    do step = 1, 120
       call kh_step(ksim)
     end do
     do f = 1, 18
@@ -3502,13 +3502,13 @@ contains
       write(output_unit, '(a,a,a,i0,a,f4.2,a,l1)') &
            'theme=', trim(palette_theme_name(tid)), ' hysteresis=', hyst, &
            ' decay=', decay, ' sync=', sync_on
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'field_gen_ms:    p50=', p50_g, '  p99=', p99_g, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_build_ms:  p50=', p50_b, '  p99=', p99_b, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_write_ms:  p50=', p50_w, '  p99=', p99_w, ' ms'
-      write(output_unit, '(a,f7.3,a,f7.3,a)') &
+      write(output_unit, '(a,f9.3,a,f9.3,a)') &
            'frame_total_ms:  p50=', p50_t, '  p99=', p99_t, ' ms'
       write(output_unit, '(a,f8.1,a)') &
            'frame1_bytes:    ', fbytes(1), ' B (initial full paint)'

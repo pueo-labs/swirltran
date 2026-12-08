@@ -83,6 +83,7 @@ contains
     real(dp), allocatable :: a(:), b(:), c(:)
     real(dp), allocatable :: times(:)
     real(dp) :: scalar, chk
+    real(dp), volatile :: sink
     integer(i64) :: c0, c1, crate
     integer :: i, r, nrep
 
@@ -99,19 +100,24 @@ contains
     do i = 1, n_elems
       a(i) = b(i) + scalar * c(i)
     end do
+    sink = a(n_elems / 2)
 
     call system_clock(count_rate=crate)
     chk = 0.0_dp
     do r = 1, nrep
+      scalar = 1.000001_dp + 1.0e-6_dp * real(r, dp)
       call system_clock(c0)
       do i = 1, n_elems
         a(i) = b(i) + scalar * c(i)
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-      chk = chk + a(1 + mod(r * 131, n_elems))
+      ! Consume result across the full array via a volatile sink so -O3 cannot DCE the loop.
+      chk = chk + a(1) + a(n_elems / 2) + a(1 + mod(r * 131, n_elems)) + a(n_elems)
+      b(1 + mod(r * 257, n_elems)) = 0.5_dp * (b(1 + mod(r * 257, n_elems)) + 1.0e-6_dp * chk)
     end do
-    if (chk < -1.0e30_dp) a(1) = chk
+    sink = chk
+    if (sink < -1.0e30_dp) a(1) = sink
 
     call sort_dp(times, nrep)
     gbs_med = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times((nrep + 1) / 2)
