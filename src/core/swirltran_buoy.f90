@@ -113,6 +113,47 @@ contains
     end if
   end function beaufort_scale
 
+  pure subroutine strip_cr_buoy(line)
+    character(len=*), intent(inout) :: line
+    integer :: i
+    do i = 1, len(line)
+      if (iachar(line(i:i)) == 13) line(i:i) = ' '
+    end do
+  end subroutine strip_cr_buoy
+
+  pure subroutine parse_strict_pos_int(tok, val, ok)
+    character(len=*), intent(in) :: tok
+    integer, intent(out) :: val
+    logical, intent(out) :: ok
+    integer :: n, i, d, acc
+
+    val = 0; ok = .false.
+    n = len_trim(tok)
+    if (n < 1 .or. n > 4) return
+    acc = 0
+    do i = 1, n
+      d = iachar(tok(i:i)) - iachar('0')
+      if (d < 0 .or. d > 9) return
+      acc = acc * 10 + d
+    end do
+    val = acc
+    ok = .true.
+  end subroutine parse_strict_pos_int
+
+  pure function buoy_days_in_month(yr, mo) result(dim)
+    integer, intent(in) :: yr, mo
+    integer :: dim
+    logical :: is_leap
+    select case (mo)
+    case (1, 3, 5, 7, 8, 10, 12); dim = 31
+    case (4, 6, 9, 11);           dim = 30
+    case (2)
+      is_leap = (mod(yr, 4) == 0 .and. (mod(yr, 100) /= 0 .or. mod(yr, 400) == 0))
+      dim = merge(29, 28, is_leap)
+    case default;                 dim = 0
+    end select
+  end function buoy_days_in_month
+
   !> Split whitespace-separated tokens safely without list-directed I/O.
   pure subroutine split_ws_tokens(line, max_t, toks, nt)
     character(len=*), intent(in) :: line
@@ -192,12 +233,12 @@ contains
     type(buoy_stats_t), intent(out) :: bs
     type(status_t), intent(out) :: st
 
-    integer :: u, ios, nt
+    integer :: u, ios, nt, yr, mo, dy, hr, mn
     character(len=512) :: line
     character(len=24) :: toks(24)
     real(dp) :: wspd, gst, hs, dpd, pres, wtmp, p_kwm, l0, steep
     real(dp) :: sum_hs, sum_pow, sum_wtmp
-    logical :: miss, ok, miss_hs, miss_dpd
+    logical :: miss, ok, miss_hs, miss_dpd, ok_y, ok_m, ok_d, ok_h, ok_mn
     character(len=24) :: utc_str
 
     st = status_ok()
@@ -227,6 +268,7 @@ contains
       if (ios > 0) then
         close(u); st = status_fail(STAT_IO_ERROR, 'buoy_analyze_file: read error'); return
       end if
+      call strip_cr_buoy(line)
       if (len_trim(line) == 0) cycle
       if (line(1:1) == '#') cycle
 
@@ -238,17 +280,29 @@ contains
       end if
       if (bs%n_obs >= BUOY_MAX_OBS) exit
 
-      ! Validate YYYY MM DD hh mm columns strictly.
-      call parse_ndbc_val(toks(1), wspd, miss, ok)
-      if (.not. ok .or. miss) then
-        close(u); st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: invalid year token'); return
+      ! Validate YYYY MM DD hh mm columns strictly as calendar integers (no overflow or ESC injection).
+      call parse_strict_pos_int(toks(1), yr, ok_y)
+      call parse_strict_pos_int(toks(2), mo, ok_m)
+      call parse_strict_pos_int(toks(3), dy, ok_d)
+      call parse_strict_pos_int(toks(4), hr, ok_h)
+      call parse_strict_pos_int(toks(5), mn, ok_mn)
+      if (.not. (ok_y .and. ok_m .and. ok_d .and. ok_h .and. ok_mn)) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: invalid timestamp token'); return
       end if
-      write(utc_str, '(a,a,a,a,a,a,a,a,a,a)') &
-           trim(toks(1)), '-', trim(toks(2)), '-', trim(toks(3)), 'T', &
-           trim(toks(4)), ':', trim(toks(5)), 'Z'
+      if (yr < 1900 .or. yr > 2200 .or. mo < 1 .or. mo > 12 .or. &
+          dy < 1 .or. dy > buoy_days_in_month(yr, mo) .or. hr > 23 .or. mn > 59) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: out-of-range timestamp'); return
+      end if
+      write(utc_str, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
+           yr, '-', mo, '-', dy, 'T', hr, ':', mn, 'Z'
       bs%n_obs = bs%n_obs + 1
-      if (bs%n_obs == 1) bs%latest_utc = utc_str
-      bs%earliest_utc = utc_str
+      if (bs%n_obs == 1) then
+        bs%earliest_utc = utc_str
+        bs%latest_utc = utc_str
+      else
+        if (utc_str < bs%earliest_utc) bs%earliest_utc = utc_str
+        if (utc_str > bs%latest_utc) bs%latest_utc = utc_str
+      end if
 
       ! Col 7: WSPD (m/s), Col 8: GST (m/s)
       call parse_ndbc_val(toks(7), wspd, miss, ok)
@@ -335,7 +389,8 @@ contains
     write(unit_no, '(a,a)') '  SWIRLTRAN NOAA NDBC OCEAN BUOY REPORT: ', trim(scene_sanitize_ascii(path))
     write(unit_no, '(a)') '=============================================================================='
     write(unit_no, '(a,i0,a,a,a,a)') '  observations: ', bs%n_obs, &
-         '  window=', trim(bs%earliest_utc), ' .. ', trim(bs%latest_utc)
+         '  window=', trim(scene_sanitize_ascii(bs%earliest_utc)), ' .. ', &
+         trim(scene_sanitize_ascii(bs%latest_utc))
     write(unit_no, '(a,f5.2,a,f5.2,a,f5.1,a,f6.4,a,i0,a)') &
          '  sea_state:    max_Hs=', bs%max_hs_m, ' m  mean_Hs=', bs%mean_hs_m, &
          ' m  max_Tp=', bs%max_dpd_s, ' s  max_Hs/L0=', bs%max_steepness, &
@@ -351,6 +406,8 @@ contains
            '  ocean_atmo:   min_PRES=', bs%min_pres_hpa, ' hPa  mean_SST=', bs%mean_wtmp_c, ' C'
     else if (bs%n_pres > 0) then
       write(unit_no, '(a,f7.1,a)') '  ocean_atmo:   min_PRES=', bs%min_pres_hpa, ' hPa'
+    else if (bs%n_wtmp > 0) then
+      write(unit_no, '(a,f5.1,a)') '  ocean_atmo:   mean_SST=', bs%mean_wtmp_c, ' C'
     end if
     write(unit_no, '(a)') '=============================================================================='
   end subroutine buoy_write_report

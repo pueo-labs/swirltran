@@ -11,7 +11,7 @@ program check_hurdat
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
        hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
        hurdat_saffir_simpson, haversine_km, holland_b_param, holland_profile, &
-       hurdat_export_scene_pack
+       hurdat_synthesize_frame, hurdat_export_scene_pack
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -134,11 +134,19 @@ contains
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
     type(status_t) :: st
-    integer :: idx
+    real(sp) :: wkt(24, 16), mslp(24, 16)
+    integer :: idx, i_and
 
     call hurdat_read_file('scenarios/hurdat2_legends.txt', arch, st)
+    call expect(status_is_ok(st), 'hurdat_read_file succeeds before scene-pack export')
     if (.not. status_is_ok(st)) return
     idx = hurdat_find_storm(arch, 'PATRICIA')
+    i_and = hurdat_find_storm(arch, 'ANDREW')
+    ! Andrew fix 17 (19920820 1800Z, 45 kt, 1015 hPa in Azores high) must still produce nonzero winds.
+    call hurdat_synthesize_frame(arch%storms(i_and), 17, 24, 16, -65.0_dp, -55.0_dp, &
+         18.0_dp, 26.0_dp, wkt, mslp)
+    call expect(maxval(wkt) > 25.0_sp, &
+         'Holland synthesis stays nonzero when pmin >= 1013.25 hPa (Andrew Azores high ridge)')
 
     call make_tmp_dir(OUT_DIR)
     call hurdat_export_scene_pack(arch%storms(idx), OUT_DIR, 48, 32, &
@@ -180,6 +188,29 @@ contains
     end if
     call hurdat_read_file(BAD_FILE, arch, st)
     call expect(.not. status_is_ok(st), 'hurdat_read_file rejects list-directed * exploit token')
+    call hurdat_destroy(arch)
+
+    ! Reject invalid calendar date (month 99).
+    open(newunit=u, file=BAD_FILE, status='replace', action='write', iostat=ios)
+    if (ios == 0) then
+      write(u, '(a)') 'AL992099, BADDATE, 1,'
+      write(u, '(a)') '20999901, 0000, , HU, 20.0N, 80.0W, 80, 970, 0,0,0,0,0,0,0,0,0,0,0,0'
+      close(u)
+    end if
+    call hurdat_read_file(BAD_FILE, arch, st)
+    call expect(.not. status_is_ok(st), 'hurdat_read_file rejects impossible calendar date 20999901')
+    call hurdat_destroy(arch)
+
+    ! Accept CRLF-terminated rows cleanly on POSIX and Windows.
+    open(newunit=u, file=BAD_FILE, status='replace', action='write', iostat=ios)
+    if (ios == 0) then
+      write(u, '(a)') 'AL882026, CRLFTEST, 1,' // achar(13)
+      write(u, '(a)') '20260901, 1200, , HU, 22.0N, 75.0W, 90, 965, 0,0,0,0,0,0,0,0,0,0,0,0, 18' // achar(13)
+      close(u)
+    end if
+    call hurdat_read_file(BAD_FILE, arch, st)
+    call expect(status_is_ok(st) .and. arch%nstorms == 1 .and. arch%storms(1)%pts(1)%rmw_nm == 18, &
+         'hurdat_read_file parses CRLF lines and preserves final RMW column')
     call hurdat_destroy(arch)
 
     open(newunit=u, file=BAD_FILE, status='old', iostat=ios)

@@ -3004,7 +3004,7 @@ contains
         write(error_unit, '(a)') trim(hst%message); error stop 1
       end if
       write(output_unit, '(a,a,a,a)') 'exported HURDAT2 SWRLPK01 scene pack (', &
-           trim(arch%storms(idx)%storm_id), ') -> ', trim(odir)
+           trim(scene_sanitize_ascii(arch%storms(idx)%storm_id)), ') -> ', trim(odir)
     end if
 
     if (len_trim(cap_path) > 0) then
@@ -3012,7 +3012,8 @@ contains
       lat0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lat
       lon0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lon
       call hurdat_synthesize_frame(arch%storms(idx), hs%peak_wind_idx, w, h, &
-           lon0 - 4.5_dp, lon0 + 4.5_dp, lat0 - 3.0_dp, lat0 + 3.0_dp, wkt, mslp)
+           max(-179.5_dp, lon0 - 4.5_dp), min(179.5_dp, lon0 + 4.5_dp), &
+           max(-89.0_dp, lat0 - 3.0_dp), min(89.0_dp, lat0 + 3.0_dp), wkt, mslp)
       vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
       disp = max(0.0_sp, min(1.0_sp, wkt / real(vmax_s, sp)))
       call write_field_png(trim(cap_path), disp, w, h, tid, 3, hst)
@@ -3341,7 +3342,7 @@ contains
         if (.not. is_headless) then
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
-        deallocate(disp); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
     end if
 
@@ -3664,7 +3665,7 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      call write_field_png(trim(cap_path), disp_raw, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, ast)
         deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1

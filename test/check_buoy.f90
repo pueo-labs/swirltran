@@ -78,6 +78,28 @@ contains
     call buoy_analyze_file(BAD_FILE, bs, st)
     call expect(.not. status_is_ok(st), 'buoy_analyze_file rejects slash exploit token in WSPD')
 
+    ! Reject oversized/escape-injected timestamp columns (prevents internal-write overflow & ESC injection).
+    open(newunit=u, file=BAD_FILE, status='replace', action='write', iostat=ios)
+    if (ios == 0) then
+      write(u, '(a)') '2026 ' // achar(27) // '[31m 08 00 00 200 10.0 12.0 3.5 14 7.5 282 1024.0 12.0 12.5'
+      close(u)
+    end if
+    call buoy_analyze_file(BAD_FILE, bs, st)
+    call expect(.not. status_is_ok(st), 'buoy_analyze_file rejects ESC-injected month token')
+
+    ! Parse CRLF lines and chronological annual ordering accurately.
+    open(newunit=u, file=BAD_FILE, status='replace', action='write', iostat=ios)
+    if (ios == 0) then
+      write(u, '(a)') '#YY MM DD hh mm WDIR WSPD GST WVHT DPD APD MWD PRES ATMP WTMP' // achar(13)
+      write(u, '(a)') '2026 01 01 00 00 200 10.0 12.0 2.0 10.0 7.0 280 1012.0 10.0 11.5' // achar(13)
+      write(u, '(a)') '2026 01 02 00 00 210 11.0 13.0 2.5 11.0 7.5 285 1010.0 10.5 12.0' // achar(13)
+      close(u)
+    end if
+    call buoy_analyze_file(BAD_FILE, bs, st)
+    call expect(status_is_ok(st) .and. trim(bs%earliest_utc) == '2026-01-01T00:00Z' .and. &
+                trim(bs%latest_utc) == '2026-01-02T00:00Z', &
+         'buoy_analyze_file handles CRLF and chronological earliest/latest timestamps')
+
     open(newunit=u, file=BAD_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_buoy_malformed_rejection

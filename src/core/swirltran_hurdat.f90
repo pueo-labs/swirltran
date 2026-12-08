@@ -104,6 +104,59 @@ contains
     end do
   end subroutine to_upper_ascii
 
+  pure subroutine strip_cr(line)
+    character(len=*), intent(inout) :: line
+    integer :: i
+    do i = 1, len(line)
+      if (iachar(line(i:i)) == 13) line(i:i) = ' '
+    end do
+  end subroutine strip_cr
+
+  pure function days_in_month(yr, mo) result(dim)
+    integer, intent(in) :: yr, mo
+    integer :: dim
+    logical :: is_leap
+
+    select case (mo)
+    case (1, 3, 5, 7, 8, 10, 12)
+      dim = 31
+    case (4, 6, 9, 11)
+      dim = 30
+    case (2)
+      is_leap = (mod(yr, 4) == 0 .and. (mod(yr, 100) /= 0 .or. mod(yr, 400) == 0))
+      dim = merge(29, 28, is_leap)
+    case default
+      dim = 0
+    end select
+  end function days_in_month
+
+  pure function is_valid_ymd_hm(yyyymmdd, hhmm) result(ok)
+    integer, intent(in) :: yyyymmdd, hhmm
+    logical :: ok
+    integer :: yr, mo, dy, hr, mn, dim
+
+    yr = yyyymmdd / 10000
+    mo = mod(yyyymmdd / 100, 100)
+    dy = mod(yyyymmdd, 100)
+    hr = hhmm / 100
+    mn = mod(hhmm, 100)
+    ok = .false.
+    if (yr < 1800 .or. yr > 2200) return
+    if (mo < 1 .or. mo > 12) return
+    dim = days_in_month(yr, mo)
+    if (dy < 1 .or. dy > dim) return
+    if (hr < 0 .or. hr > 23 .or. mn < 0 .or. mn > 59) return
+    ok = .true.
+  end function is_valid_ymd_hm
+
+  pure function wrap_dlon(dlon) result(w)
+    real(dp), intent(in) :: dlon
+    real(dp) :: w
+    w = dlon
+    if (w > 180.0_dp) w = w - 360.0_dp
+    if (w < -180.0_dp) w = w + 360.0_dp
+  end function wrap_dlon
+
   !> Strict ASCII integer parser (rejects '/', '*', trailing junk, overflow).
   pure subroutine parse_strict_int(tok, val, ok)
     character(len=*), intent(in) :: tok
@@ -147,6 +200,7 @@ contains
     character(len=1) :: hemi, ch
     integer :: n, i, ios, ndot
     real(dp) :: mag, lim
+    logical :: has_digit
 
     deg = 0.0_dp; ok = .false.
     s = adjustl(tok)
@@ -160,16 +214,19 @@ contains
       if (hemi /= 'E' .and. hemi /= 'W' .and. hemi /= 'e' .and. hemi /= 'w') return
       lim = 360.0_dp
     end if
-    ndot = 0
+    ndot = 0; has_digit = .false.
     do i = 1, n - 1
       ch = s(i:i)
       if (ch == '.') then
         ndot = ndot + 1
         if (ndot > 1) return
-      else if (ch < '0' .or. ch > '9') then
+      else if (ch >= '0' .and. ch <= '9') then
+        has_digit = .true.
+      else
         return
       end if
     end do
+    if (.not. has_digit) return
     read(s(1:n - 1), *, iostat=ios) mag
     if (ios /= 0) return
     if (.not. ieee_is_finite(mag)) return
@@ -288,12 +345,15 @@ contains
   !> Calibrate Holland (1980) shape parameter B from cyclostrophic balance at R_max:
   !>   V_c^2 = (B * delta_p) / (rho_a * e)  =>  B = rho_a * e * V_max^2 / delta_p.
   !> Clamped to physically observed tropical cyclone range [1.0, 2.5].
-  pure function holland_b_param(vmax_kt, pmin_hpa) result(b_val)
+  pure function holland_b_param(vmax_kt, pmin_hpa, p_env_in) result(b_val)
     real(dp), intent(in) :: vmax_kt, pmin_hpa
-    real(dp) :: b_val, dp_pa, vmax_ms
+    real(dp), intent(in), optional :: p_env_in
+    real(dp) :: b_val, p_env, dp_pa, vmax_ms
     real(dp), parameter :: E_DP = 2.71828182845904523536_dp
 
-    dp_pa = max(100.0_dp, (P_AMBIENT_HPA - pmin_hpa) * 100.0_dp)
+    p_env = P_AMBIENT_HPA
+    if (present(p_env_in)) p_env = p_env_in
+    dp_pa = max(100.0_dp, (p_env - pmin_hpa) * 100.0_dp)
     vmax_ms = max(1.0_dp, vmax_kt * KT_TO_MS)
     b_val = RHO_AIR * E_DP * vmax_ms * vmax_ms / dp_pa
     b_val = max(1.0_dp, min(2.5_dp, b_val))
@@ -301,13 +361,16 @@ contains
 
   !> Exact Holland (1980) gradient-wind speed V_g(r) [m/s] and sea-level pressure
   !> p(r) [hPa] at radial distance r_km from the eye center.
-  pure subroutine holland_profile(r_km, rmw_km, pmin_hpa, b_param, lat_deg, v_ms, p_hpa)
+  pure subroutine holland_profile(r_km, rmw_km, pmin_hpa, b_param, lat_deg, v_ms, p_hpa, p_env_in)
     real(dp), intent(in) :: r_km, rmw_km, pmin_hpa, b_param, lat_deg
     real(dp), intent(out) :: v_ms, p_hpa
-    real(dp) :: r_m, rmw_m, dp_pa, ratio_b, exp_term, f_cor, half_fr, rad_term
+    real(dp), intent(in), optional :: p_env_in
+    real(dp) :: r_m, rmw_m, p_env, dp_pa, ratio_b, exp_term, f_cor, half_fr, rad_term, denom
 
-    dp_pa = max(0.0_dp, (P_AMBIENT_HPA - pmin_hpa) * 100.0_dp)
-    if (r_km <= 1.0e-6_dp .or. rmw_km <= 1.0e-6_dp .or. dp_pa <= 0.0_dp) then
+    p_env = P_AMBIENT_HPA
+    if (present(p_env_in)) p_env = p_env_in
+    dp_pa = max(0.0_dp, (p_env - pmin_hpa) * 100.0_dp)
+    if (r_km <= 1.0e-6_dp .or. rmw_km <= 1.0e-6_dp .or. b_param <= 0.0_dp .or. dp_pa <= 0.0_dp) then
       v_ms = 0.0_dp
       p_hpa = pmin_hpa
       return
@@ -324,7 +387,13 @@ contains
     f_cor = abs(2.0_dp * OMEGA_EARTH * sin(lat_deg * DEG2RAD))
     half_fr = 0.5_dp * f_cor * r_m
     rad_term = (b_param / RHO_AIR) * ratio_b * dp_pa * exp_term
-    v_ms = max(0.0_dp, sqrt(max(0.0_dp, rad_term + half_fr * half_fr)) - half_fr)
+    ! Rationalized form rad_term / (sqrt(rad_term + half_fr^2) + half_fr) avoids cancellation at large r.
+    denom = sqrt(max(0.0_dp, rad_term + half_fr * half_fr)) + half_fr
+    if (denom > 0.0_dp) then
+      v_ms = max(0.0_dp, rad_term / denom)
+    else
+      v_ms = 0.0_dp
+    end if
   end subroutine holland_profile
 
   subroutine hurdat_destroy(arch)
@@ -376,6 +445,7 @@ contains
         st = status_fail(STAT_IO_ERROR, 'hurdat_read_file: read error on header line')
         return
       end if
+      call strip_cr(line)
       if (len_trim(line) == 0) cycle
 
       call split_csv_line(line, 24, flds, nf)
@@ -409,8 +479,8 @@ contains
       end if
 
       n_count = n_count + 1
-      arch%storms(n_count)%storm_id = trim(flds(1))
-      arch%storms(n_count)%name = trim(flds(2))
+      arch%storms(n_count)%storm_id = scene_sanitize_ascii(trim(flds(1)))
+      arch%storms(n_count)%name = scene_sanitize_ascii(trim(flds(2)))
       arch%storms(n_count)%npts = npts
       allocate(arch%storms(n_count)%pts(npts))
 
@@ -421,6 +491,7 @@ contains
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: unexpected EOF inside storm track')
           return
         end if
+        call strip_cr(line)
         call split_csv_line(line, 24, flds, nf)
         if (nf < 20) then
           close(u); call hurdat_destroy(arch)
@@ -429,23 +500,27 @@ contains
         end if
 
         call parse_strict_int(flds(1), arch%storms(n_count)%pts(i)%yyyymmdd, ok)
-        if (.not. ok .or. arch%storms(n_count)%pts(i)%yyyymmdd < 18000101 .or. &
-            arch%storms(n_count)%pts(i)%yyyymmdd > 22001231) then
+        if (.not. ok) then
           close(u); call hurdat_destroy(arch)
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: invalid YYYYMMDD date')
           return
         end if
         call parse_strict_int(flds(2), arch%storms(n_count)%pts(i)%hhmm, ok)
-        if (.not. ok .or. arch%storms(n_count)%pts(i)%hhmm < 0 .or. &
-            arch%storms(n_count)%pts(i)%hhmm > 2359) then
+        if (.not. ok) then
           close(u); call hurdat_destroy(arch)
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: invalid HHMM time')
           return
         end if
+        if (.not. is_valid_ymd_hm(arch%storms(n_count)%pts(i)%yyyymmdd, &
+                                  arch%storms(n_count)%pts(i)%hhmm)) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: invalid calendar date or UTC time')
+          return
+        end if
         arch%storms(n_count)%pts(i)%epoch_min = ymd_hm_to_epoch_min( &
              arch%storms(n_count)%pts(i)%yyyymmdd, arch%storms(n_count)%pts(i)%hhmm)
-        arch%storms(n_count)%pts(i)%rec_id = flds(3)(1:2)
-        arch%storms(n_count)%pts(i)%status = flds(4)(1:2)
+        arch%storms(n_count)%pts(i)%rec_id = scene_sanitize_ascii(flds(3)(1:2))
+        arch%storms(n_count)%pts(i)%status = scene_sanitize_ascii(flds(4)(1:2))
 
         call parse_hurdat_coord(flds(5), .true., arch%storms(n_count)%pts(i)%lat, ok_lat)
         call parse_hurdat_coord(flds(6), .false., arch%storms(n_count)%pts(i)%lon, ok_lon)
@@ -461,10 +536,25 @@ contains
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: invalid vmax_kt')
           return
         end if
+        if (arch%storms(n_count)%pts(i)%vmax_kt /= -999 .and. &
+            arch%storms(n_count)%pts(i)%vmax_kt /= -99 .and. &
+            (arch%storms(n_count)%pts(i)%vmax_kt < 0 .or. &
+             arch%storms(n_count)%pts(i)%vmax_kt > 300)) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: vmax_kt out of physical range')
+          return
+        end if
         call parse_strict_int(flds(8), arch%storms(n_count)%pts(i)%pmin_hpa, ok)
         if (.not. ok) then
           close(u); call hurdat_destroy(arch)
           st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: invalid pmin_hpa')
+          return
+        end if
+        if (arch%storms(n_count)%pts(i)%pmin_hpa /= -999 .and. &
+            (arch%storms(n_count)%pts(i)%pmin_hpa < 700 .or. &
+             arch%storms(n_count)%pts(i)%pmin_hpa > 1100)) then
+          close(u); call hurdat_destroy(arch)
+          st = status_fail(STAT_FORMAT_ERROR, 'hurdat_read_file: pmin_hpa out of physical range')
           return
         end if
 
@@ -596,11 +686,15 @@ contains
         end if
       end if
 
-      ! Kaplan-DeMaria (2003) 24-hour Rapid Intensification (exact 24h = 1440 min window).
-      if (storm%pts(i)%vmax_kt > 0) then
+      ! Kaplan-DeMaria (2003) 24-hour tropical Rapid Intensification (1440 min, tropical fixes only).
+      if ((is_trop .or. storm%pts(i)%status == 'TD' .or. storm%pts(i)%status == 'SD') .and. &
+          storm%pts(i)%vmax_kt > 0) then
         do j = 1, i - 1
           dmin = storm%pts(i)%epoch_min - storm%pts(j)%epoch_min
-          if (dmin == 1440_i64 .and. storm%pts(j)%vmax_kt > 0) then
+          if (dmin == 1440_i64 .and. storm%pts(j)%vmax_kt > 0 .and. &
+              (storm%pts(j)%status == 'TD' .or. storm%pts(j)%status == 'TS' .or. &
+               storm%pts(j)%status == 'HU' .or. storm%pts(j)%status == 'SD' .or. &
+               storm%pts(j)%status == 'SS')) then
             dv = storm%pts(i)%vmax_kt - storm%pts(j)%vmax_kt
             if (dv > st_out%max_dv24_kt) then
               st_out%max_dv24_kt = dv
@@ -653,28 +747,32 @@ contains
     real(dp), intent(in) :: lon_min, lon_max, lat_min, lat_max
     real(sp), intent(out) :: wind_kt(nx, ny), mslp_hpa(nx, ny)
     integer :: i, j, i_prev, i_next
-    real(dp) :: lat0, lon0, vmax, pmin, rmw_km, b_val
+    real(dp) :: lat0, lon0, vmax, pmin, p_env, dp_kraft, rmw_km, b_val
     real(dp) :: lat_c, lon_c, r_km, v_ms, p_hpa, v_kt
     real(dp) :: ut_ms, vt_ms, dt_s, dx_m, dy_m, hemi_sgn, rx_m, ry_m, r_m, tx, ty, asym
 
     lat0 = storm%pts(idx)%lat
     lon0 = storm%pts(idx)%lon
     vmax = real(max(15, storm%pts(idx)%vmax_kt), dp)
-    if (storm%pts(idx)%pmin_hpa > 700 .and. storm%pts(idx)%pmin_hpa < 1020) then
+    ! Kraft (1961) / Dvorak wind-pressure relation: dp_hpa = (vmax_kt / 14.3)^2.
+    dp_kraft = max(2.0_dp, (vmax / 14.3_dp)**2)
+    if (storm%pts(idx)%pmin_hpa > 700 .and. storm%pts(idx)%pmin_hpa < 1060) then
       pmin = real(storm%pts(idx)%pmin_hpa, dp)
     else
-      ! Knaff-Zehr fallback pressure-wind relation when central pressure is missing.
-      pmin = max(870.0_dp, P_AMBIENT_HPA - (vmax / 14.3_dp)**1.55_dp * 10.0_dp)
+      pmin = max(870.0_dp, P_AMBIENT_HPA - dp_kraft)
     end if
+    ! Keep ambient environmental pressure above pmin even when embedded in a high-pressure ridge
+    ! (e.g. Hurricane Andrew 1992-08-20 with 40-45 kt winds at 1014-1015 hPa).
+    p_env = max(P_AMBIENT_HPA, pmin + dp_kraft)
     rmw_km = estimate_rmw_km(storm%pts(idx))
-    b_val = holland_b_param(vmax, pmin)
+    b_val = holland_b_param(vmax, pmin, p_env_in=p_env)
 
-    ! Estimate storm translation vector (m/s) for right-front quadrant asymmetry.
+    ! Estimate storm translation vector (m/s) with dateline-safe wrapped longitude delta.
     i_prev = max(1, idx - 1)
     i_next = min(storm%npts, idx + 1)
     dt_s = real(max(1_i64, storm%pts(i_next)%epoch_min - storm%pts(i_prev)%epoch_min), dp) * 60.0_dp
     dy_m = (storm%pts(i_next)%lat - storm%pts(i_prev)%lat) * 111195.0_dp
-    dx_m = (storm%pts(i_next)%lon - storm%pts(i_prev)%lon) * 111195.0_dp * cos(lat0 * DEG2RAD)
+    dx_m = wrap_dlon(storm%pts(i_next)%lon - storm%pts(i_prev)%lon) * 111195.0_dp * cos(lat0 * DEG2RAD)
     ut_ms = max(-25.0_dp, min(25.0_dp, dx_m / dt_s))
     vt_ms = max(-25.0_dp, min(25.0_dp, dy_m / dt_s))
     hemi_sgn = merge(1.0_dp, -1.0_dp, lat0 >= 0.0_dp)
@@ -684,10 +782,10 @@ contains
       do i = 1, nx
         lon_c = lon_min + (real(i, dp) - 0.5_dp) / real(nx, dp) * (lon_max - lon_min)
         r_km = haversine_km(lat0, lon0, lat_c, lon_c)
-        call holland_profile(r_km, rmw_km, pmin, b_val, lat0, v_ms, p_hpa)
+        call holland_profile(r_km, rmw_km, pmin, b_val, lat0, v_ms, p_hpa, p_env_in=p_env)
         ! Add translational steering asymmetry decaying smoothly away from the eyewall.
         if (r_km > 1.0_dp) then
-          rx_m = (lon_c - lon0) * 111195.0_dp * cos(lat0 * DEG2RAD)
+          rx_m = wrap_dlon(lon_c - lon0) * 111195.0_dp * cos(lat0 * DEG2RAD)
           ry_m = (lat_c - lat0) * 111195.0_dp
           r_m = max(1.0_dp, hypot(rx_m, ry_m))
           ! Tangential unit vector: CCW in NH (+1), CW in SH (-1).
@@ -828,7 +926,8 @@ contains
       call hurdat_analyze_storm(arch%storms(s), hs)
       ri_tag = merge('YES', 'no ', hs%rapid_intensification)
       write(unit_no, '(2x,a8,2x,a12,2x,i3,2x,a5,2x,i4,2x,i5,2x,f5.2,2x,i5,2x,a3,2x,f8.1)') &
-           arch%storms(s)%storm_id(1:8), arch%storms(s)%name(1:12), hs%npts, &
+           scene_sanitize_ascii(arch%storms(s)%storm_id(1:8)), &
+           scene_sanitize_ascii(arch%storms(s)%name(1:12)), hs%npts, &
            hs%category(1:5), hs%peak_wind_kt, hs%min_pres_hpa, hs%ace, &
            hs%max_dv24_kt, ri_tag, hs%track_km
     end do
@@ -840,17 +939,29 @@ contains
     integer, intent(in) :: unit_no
     type(hurdat_storm_t), intent(in) :: storm
     type(hurdat_stats_t) :: hs
-    real(dp) :: rmw_km, b_val, v_eye, p_eye
+    real(dp) :: rmw_km, b_val, v_eye, p_eye, vmax_p, pmin_p, p_env_p, dp_k
     integer :: ip
 
+    if (storm%npts < 1 .or. (.not. allocated(storm%pts))) then
+      write(unit_no, '(a)') '  SWIRLTRAN HURDAT2 STORM REPORT: (empty storm track)'
+      return
+    end if
     call hurdat_analyze_storm(storm, hs)
-    ip = hs%peak_wind_idx
+    ip = max(1, min(storm%npts, hs%peak_wind_idx))
     rmw_km = estimate_rmw_km(storm%pts(ip))
-    b_val = holland_b_param(real(max(15, hs%peak_wind_kt), dp), &
-         real(merge(hs%min_pres_hpa, 980, hs%min_pres_hpa > 700), dp))
-    call holland_profile(rmw_km, rmw_km, &
-         real(merge(hs%min_pres_hpa, 980, hs%min_pres_hpa > 700), dp), &
-         b_val, storm%pts(ip)%lat, v_eye, p_eye)
+    vmax_p = real(max(15, hs%peak_wind_kt), dp)
+    dp_k = max(2.0_dp, (vmax_p / 14.3_dp)**2)
+    if (storm%pts(ip)%pmin_hpa > 700 .and. storm%pts(ip)%pmin_hpa < 1060) then
+      pmin_p = real(storm%pts(ip)%pmin_hpa, dp)
+    else if (hs%min_pres_hpa > 700 .and. hs%min_pres_hpa < 1060) then
+      pmin_p = real(hs%min_pres_hpa, dp)
+    else
+      pmin_p = max(870.0_dp, P_AMBIENT_HPA - dp_k)
+    end if
+    p_env_p = max(P_AMBIENT_HPA, pmin_p + dp_k)
+    b_val = holland_b_param(vmax_p, pmin_p, p_env_in=p_env_p)
+    call holland_profile(rmw_km, rmw_km, pmin_p, b_val, storm%pts(ip)%lat, &
+         v_eye, p_eye, p_env_in=p_env_p)
 
     write(unit_no, '(a)') '=============================================================================='
     write(unit_no, '(a,a,a,a,a)') '  SWIRLTRAN HURDAT2 STORM REPORT: ', &
