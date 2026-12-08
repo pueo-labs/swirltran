@@ -15,23 +15,24 @@ dependencies, zero network access, and zero telemetry.
 | `--preset karman` | 2D incompressible flow past a circular cylinder | No-slip masked cylinder on MAC grid (`D_eff = 2h*sqrt(N_s/pi)`), clamped MacCormack, masked geometric multigrid V(2,2) |
 | `--preset cyclone` | 2D barotropic vorticity on a doubly periodic beta-plane | Arakawa (1966) 2nd-order energy/enstrophy-conserving Jacobian, exact periodic spectral Poisson solve, classical RK4 |
 | `--preset kh` | 2D Boussinesq stratified double shear layer (`--ri R`) | Perturbation buoyancy `b' = b - N^2 y` on doubly periodic MAC grid, exact periodic DFT projection, Miles-Howard (`Ri_c = 1/4`) breaking billows |
+| `--preset rt` | 2D Boussinesq Rayleigh-Taylor heavy-over-light mixing (`--atwood A`) | Clamped MacCormack MAC solver with exact hydrostatic-mean subtraction & DCT-II projection, Chandrasekhar (1961) viscous linear growth & mushroom plumes |
 | `--preset fujiwhara` | 2D co-rotating twin-cyclone merger (f-plane, `d/R0 = 2.5`) | Arakawa (1966) Jacobian + RK4 + spectral Poisson, super-Gaussian cores below Melander-Zabusky-McWilliams critical ratio (`3.3`) |
 | `--preset gyre` | 2D wind-driven ocean double-gyre & Gulf Stream western boundary current | Stommel (1948) / Munk (1950) barotropic QG vorticity, Arakawa (1966) Jacobian, exact orthonormal DST-I Dirichlet Poisson solve, RK4 |
 | `--particles` / `o` | Glowing Lagrangian fluorescent fluid drifters | Second-order RK2 midpoint advector (`particles_step_mac` / `particles_step_psi`) with bilinear velocity interpolation and phosphor splat |
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
 | `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf (or real `--terrain FILE.asc`), Green's Law (`eta ~ H^(-1/4)`) |
 | `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
-| `--art` | Endless 10-act museum CRT phosphor exhibition | Cycles all 10 real physics acts (`smoke`, `kh`, `clouds`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `0`-`9` act keys, `m` views, `o` drifters, `v` pulse, `s` PNG snap, and `h` placard |
+| `--art` | Endless 11-act museum CRT/OLED phosphor exhibition | Cycles all 11 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, `260 ms` afterglow, SGR 1006 mouse stirring, `1`-`9`/`0`/`-` act keys, `m` views, `o` drifters, `v` pulse, `s` unfaded PNG snap, and `h` placard |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--hurdat2` / `--buoy` | Pure-Fortran NOAA HURDAT2 & NDBC ocean buoy lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG) and NDBC ocean buoy telemetry (deep-water wave power kW/m, steepness, Beaufort) |
 | `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
-| `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, or terminal-fitted `auto`; Benchmark: `160x96`, `256x256`, `512x512` |
+| `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `ultra`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, `320x192`, or HiDPI terminal-fitted `auto` (up to `640x384`); Benchmark: `160x96`, `256x256`, `512x512` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
 ## 2. How Each Kernel Was Verified (Measured CI Errors)
 
-All 28 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
+All 30 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
 (`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
 traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 
@@ -51,6 +52,8 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_gyre` | Stommel (1948) exact western boundary current, `beta < 0` coast flip, nonlinear double-gyre stability | Stommel `rel_L2 = 2.98e-3`, `11.01x` westward intensification, `beta < 0` flips cleanly east (`0.108`), bit-exact |
 | `check_particles` | RK2 solid-body `2*pi` rotation convergence (`dt -> dt/2`), zero-drift bounds & splat | Exact 2nd-order convergence `order_p = 2.00` (`err_240 = 7.58e-3`), bit-exact |
 | `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v = 72.3x` billow rollup vs supercritical `1.00x`, `div_sf = 1.23e-7`, bit-exact |
+| `check_rt` | Chandrasekhar (1961) viscous Rayleigh-Taylor linear growth, mass conservation & mushroom plumes | `sig_meas = 5.24` vs `5.50` (`4.84%`), `dmass = 2.9e-9`, `div_sf <= 1e-5`, bit-exact |
+| `check_viz` | High-level `swirltran_viz` / `swirltran_live` embedding API (`sp`/`dp`, PNG, APNG, zero-ESC plain) | Fixed-range + `flip_y` exact, PNG/4-frame APNG CRC-32 verified, 0 ESC bytes in plain mode |
 | `check_swe` | Poincare dispersion, Sadourny mass/energy conservation, Rossby adjustment, lake-at-rest & Green's Law shoaling | Discrete dispersion `5.94e-10`, mass `1.28e-16`, energy `1.19e-11`, lake-at-rest `0.00`, shelf shoaling `1.434x` (`4^(1/4)=1.414`) |
 | `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100` & `Re = 400`, 17-pt profiles) | `Re=100`: `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`; `Re=400`: `u_L2 = 7.11e-3`, `v_L2 = 9.55e-3`, `div_sf = 6.61e-8` |
 | `check_ingest` | Pure-Fortran ESRI `.asc` round-trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
@@ -60,7 +63,7 @@ traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
-| `check_modes` | `--scale` visual/bench presets, `auto` clamping, 10-act `--art` playlist & fade | All 4 scale presets, 10 alternating-theme acts, smoothstep envelope, and 3-way placard verified |
+| `check_modes` | `--scale` visual/bench presets, `ultra`/`auto` clamping, 11-act `--art` playlist & fade | All 5 scale presets, 11 alternating-theme acts, smoothstep envelope, and 3-way placard verified |
 | `check_hygiene` & `check_security` | Language rule & `src/core/` seam scan, `stty -g` & path allowlists, HUD sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls

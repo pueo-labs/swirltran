@@ -213,6 +213,17 @@ contains
          sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%grid%bc)
     sim%last_div_sf = scale_free_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, &
          sim%grid%nx, sim%grid%ny)
+    ! One iterative refinement pass eliminates real32 truncation residual (e.g. non-FMA).
+    if (sim%last_div_sf > 2.0e-6_dp) then
+      call compute_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, &
+           sim%grid%div, sim%grid%nx, sim%grid%ny, sim%grid%h)
+      sim%grid%div = sim%grid%div / sim%dt
+      call pressure_solve(sim%pres, sim%grid%div, sim%grid%mask, sim%grid%p, res_tol)
+      call subtract_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
+           sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%grid%bc)
+      sim%last_div_sf = scale_free_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, &
+           sim%grid%nx, sim%grid%ny)
+    end if
   end subroutine rt_project
 
   !> Advance one Boussinesq Rayleigh-Taylor step with exact DCT-II projection.

@@ -205,9 +205,16 @@ Implemented and verified in CI (28 pure-Fortran test suites across Linux GCC 16.
 - Pure-Fortran NOAA NDBC ocean buoy analyzer (`src/core/swirltran_buoy.f90`, `test/check_buoy.f90`, `--buoy FILE.txt`): handles per-column `MM` missing tokens cleanly, computes deep-water irregular wave power flux (`P = (rho*g^2/64pi)*Hs^2*Te`, kW/m), dispersion wavelength `L0`, wave steepness `Hs/L0`, and WMO Beaufort scale; bundled with verbatim Station `46041` Cape Elizabeth WA winter swell observations in `scenarios/ndbc_46041_sample.txt`.
 - Planetary Mars MOLA-inspired canyon topography (`scenarios/mars_valles_marineris.asc`, 7 km Valles Marineris trough + Candor Mensa plateau for `--terrain`), dedicated public-data guide ([docs/datasets.md](docs/datasets.md)), SGR 1006 mouse stirring across standalone `--preset kh|cyclone|fujiwhara|shallow-water|tsunami --interactive`, and unfaded full-brightness `'s'` exhibition snapshots in `--art`.
 
+## Wave 21: 3-line Fortran embedding API, Rayleigh-Taylor instability, HiDPI scaling, and live-motion README (done)
+
+Implemented and verified in CI (30 pure-Fortran test suites across Linux GCC 16.2.0, Linux LLVM Flang 22.1.8, macOS arm64 GCC 16.2.0, and Windows x86_64 MSYS2 UCRT64 GCC 16.2.0):
+- High-level 3-line Fortran 2018 embedding API (`src/core/swirltran_viz.f90`, `src/term/swirltran_live.f90`, `test/check_viz.f90` #29, runnable `example/embed_heat_demo.f90`): generic `real32`/`real64` `swirl_save_png`, `swirl_movie_open/frame/close`, and `swirl_live_open/draw/close` (with automatic zero-ESC plain fallback for HPC batch logs), tested permanently in CI including `check_hygiene` coverage of `example/`.
+- 2D Boussinesq Rayleigh-Taylor instability solver (`src/core/swirltran_rt.f90`, `test/check_rt.f90` #30, `--preset rt`, `--atwood A`, `scenarios/rt.nml`, Act IV of 11-act `--art`): heavy-over-light MAC DCT solver with exact hydrostatic-mean subtraction in `real64` and iterative refinement (`div_sf <= 1e-6`), verified against Chandrasekhar (1961) viscous linear growth (`rel_err = 4.84%`, `dmass = 2.9e-9`), mushroom plume mixing-width growth, and bit-exact determinism.
+- HiDPI/OLED/CRT visual polish: added `--scale ultra` (`320x192`), raised `--scale auto` cap to `640x384`, added `hurdat_overlay_track` radar breadcrumb trail + north-up framing to `--hurdat2`, visually verified `swirltran-smoke-anim.png`, `swirltran-rt.png`, `swirltran-rt-anim.png`, and `swirltran-patricia-anim.png`, and upgraded [README.md](README.md) with a 2x2 live looping pure-Fortran APNG hero gallery.
+
 ## Path to `v1.0.0` (Issue #41)
 
-All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-20) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
+All technical, numerical, cross-OS, multi-compiler, and real-terminal verification gates (Waves 0-21) are complete on green `main`. Remaining steps are maintainer release actions tracked in Issue #41:
 1. Bump `version = "1.0.0"` in `fpm.toml` and `CITATION.cff`, tag `v1.0.0`, and let [.github/workflows/release.yml](.github/workflows/release.yml) publish verified Linux x86_64, macOS arm64, and Windows x86_64 archives + `SHA256SUMS.txt`.
 2. Submit `swirltran` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the ready-to-submit templates in [docs/packaging.md](docs/packaging.md).
 
