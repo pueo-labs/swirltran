@@ -7,10 +7,6 @@
 
 **Where 1957 atmospheric physics meets luminous CRT and 4K OLED phosphor art.** A verified fluid & global weather simulator, 3D spinning Earth viewer with SimCity-style planetary disasters, public-data lab, reusable `fpm` library, and multi-resolution hardware benchmark written in **100% standard Fortran 2018** with zero external dependencies.
 
-| 3D Global Weather (`swirltran earth`) | Planetary Disasters (`swirltran earth --disaster all`) |
-|---|---|
-| ![swirltran 3D Spinning Earth Global Weather Viewer](docs/media/swirltran-earth-globe.png) | ![swirltran 3D Earth Planetary Disasters](docs/media/swirltran-earth-disasters.png) |
-
 | Amber smoke (`swirltran smoke`) | Kelvin-Helmholtz (`swirltran kh`) | Rayleigh-Taylor (`swirltran rt`) |
 |---|---|---|
 | ![swirltran amber smoke animation](docs/media/swirltran-smoke-anim.png) | ![swirltran Kelvin-Helmholtz animation](docs/media/swirltran-kh-anim.png) | ![swirltran Rayleigh-Taylor animation](docs/media/swirltran-rt-anim.png) |
@@ -18,6 +14,10 @@
 | Gulf Stream (`swirltran gyre`) | Jupiter GRS (`swirltran jupiter`) | NOAA Hurricane Patricia (`swirltran hurdat2`) |
 |---|---|---|
 | ![swirltran Gulf Stream animation](docs/media/swirltran-gyre-anim.png) | ![swirltran Jupiter animation](docs/media/swirltran-jupiter-anim.png) | ![swirltran Hurricane Patricia animation](docs/media/swirltran-patricia-anim.png) |
+
+| 3D Global Weather (`swirltran earth`) | Planetary Disasters (`swirltran earth --disaster all`) |
+|---|---|
+| ![swirltran 3D Spinning Earth Global Weather Viewer](docs/media/swirltran-earth-globe.png) | ![swirltran 3D Earth Planetary Disasters](docs/media/swirltran-earth-disasters.png) |
 
 *Every PNG and looping 24-bit APNG above was computed and encoded directly by `swirltran`'s pure Fortran 2018 solvers, perceptual OKLab pipeline, and zero-dependency PNG/APNG/SDF engine. See [docs/gallery.md](docs/gallery.md) and [docs/studio.md](docs/studio.md).*
 
