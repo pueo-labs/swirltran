@@ -31,9 +31,12 @@ Download a clean-host-verified prebuilt binary from [GitHub Releases](https://gi
 ```sh
 fpm install --profile release   # installs `swirltran` to ~/.local/bin (or run via `fpm run --profile release -- ...`)
 
-# Launch the 2026+ interactive 12-scene Phosphor Studio
-# Auto-detects 24-bit truecolor & fits your terminal (Tab = Command Palette, arrows = switch, mouse = stir)
+# Launch the 2026+ interactive 12-scene Phosphor Studio (auto-hiding Cinema HUD, Tab = menu)
 swirltran play
+
+# 3D Spinning Global Weather Viewer + SimCity-Style Planetary Disasters!
+swirltran earth                     # live keys: p=Globe/Map, l=Wind/Clouds/Temp/Vort, 1-6=Disasters!, x=Random, c=Clear
+swirltran earth --disaster all      # unleash Asteroid Lamb shockwave, Hypercane, Supervolcano, Carrington Aurora & Tsunami!
 
 # Simultaneous 4-PDE Quad-Physics Command Wall (4 live solvers x 4 OKLab palettes in 1 window)
 swirltran quad
@@ -57,7 +60,11 @@ swirltran open my_field.npy
 
 Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `swirltran list` to browse all 12 solvers and bundled datasets, or `python tools/swirltran_fetch.py list` for extensible Hugging Face (*The Well*, *PDEBench*, *WeatherBench 2 / ERA5*), NOAA, and local home data adapters. Every classic `--preset`, `--demo`, and `--art` flag remains 100% supported for scripts and CI. Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
-## 2026+ Modern Terminal Studio & 4-PDE Quad Wall (Built for 4K OLED & Retro CRT)
+## 3D Spinning Global Weather Viewer, Planetary Disasters & 4-PDE Quad Wall (4K OLED & Retro CRT)
+
+| Global Weather Viewer (`swirltran earth`) | Planetary Disasters (`swirltran earth --disaster all`) |
+|---|---|
+| ![swirltran 3D Spinning Earth Global Weather Viewer rendered in 100% pure Fortran 2018](docs/media/swirltran-earth-globe.png) | ![swirltran 3D Earth Planetary Disasters: Asteroid Lamb shockwave, Hypercane, Supervolcano, Carrington Aurora and Mega-Tsunami](docs/media/swirltran-earth-disasters.png) |
 
 ![swirltran simultaneous 4-PDE Quad-Physics Command Wall in 4 independent OKLab palettes rendered in 100% pure Fortran 2018](docs/media/swirltran-quad-showcase.png)
 
@@ -87,10 +94,11 @@ call swirl_live_open(view, nx, ny, st, theme='p39')   ! auto-falls back to zero-
 
 Run the included external-user example directly: `fpm run --profile release --example embed_heat_demo`.
 
-## Verified Physics & Public Data Lab (33 Pure-Fortran Test Suites)
+## Verified Physics & Public Data Lab (34 Pure-Fortran Test Suites)
 
 | Domain | Commands | Verified Oracles & Real Public Datasets (Zero API Keys) |
 |---|---|---|
+| Global Weather Earth | `swirltran earth`, `weather`, `globe` | Exact Williamson (1992) Rossby-Haurwitz spherical jet (`div_S = 0`), antisymmetric Coriolis (`NH CCW` / `SH CW`), built-in world coastlines, 3D Globe + 2D Map, ERA5/Open-Meteo draping |
 | Incompressible CFD | `swirltran smoke`, `karman`, `lbm` | Ghia-Ghia-Shin (1982) cavity `Re=100` (`0.15%` L2) & `Re=400` (`0.71%` L2); `St = 0.1737`; LBM vs MAC onset (`0.25%`) |
 | Convection & Clouds | `swirltran thermal`, `clouds` | Exact discrete MAC `Ra_c^h` onset (`0.24%`); Bolton/Newton moist adiabat (`0.058 K`, `q_t` drift `7.8e-17`) |
 | Stratified Instabilities | `swirltran kh`, `rt` | Miles-Howard `Ri_c = 1/4` (`72.3x` vs `1.00x`); Chandrasekhar (1961) viscous RT growth (`4.84%`, `dmass = 2.9e-9`) |

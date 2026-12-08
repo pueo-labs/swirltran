@@ -34,7 +34,7 @@ module swirltran_tui
   public :: tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test
   public :: tui_build_status_bar, tui_build_palette_overlay
   public :: tui_write_frame_with_chrome
-  public :: tui_write_welcome, tui_write_catalog, tui_write_help
+  public :: tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
 
   integer, parameter :: TUI_TAB_SCENES = 1
   integer, parameter :: TUI_TAB_LOOK   = 2
@@ -679,12 +679,12 @@ contains
       write(unit_no, '(a)') ''
       write(unit_no, '(a,a)') '  display: ', trim(cap_str)
       write(unit_no, '(a)') '  quick launch:'
-      write(unit_no, '(a)') '    swirltran play                  12-scene interactive studio (Tab menu)'
-      write(unit_no, '(a)') '    swirltran jupiter               Jupiter Great Red Spot + drifters'
+      write(unit_no, '(a)') '    swirltran play                  12-scene OLED/CRT studio (auto-hide HUD, Tab)'
+      write(unit_no, '(a)') '    swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
+      write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
       write(unit_no, '(a)') '    swirltran crysis                "Can It Run Swirltran?" Retro -> 4K bench'
       write(unit_no, '(a)') '    swirltran open <file|dir>       Open .npy, .csv, .asc, NOAA, or scene pack'
-      write(unit_no, '(a)') '    swirltran jupiter --4k out.png  Export silky 4K UHD pure-Fortran wallpaper'
-      write(unit_no, '(a)') '    swirltran list  /  --help       Browse all 12 solvers & datasets'
+      write(unit_no, '(a)') '    swirltran help [topic]          Focused guides: scenes, studio, optics, data'
       write(unit_no, '(a)') ''
       return
     end if
@@ -724,6 +724,8 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran play', 'Interactive 12-scene studio (Tab menu)')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
+         'swirltran earth', '3D spinning Global Weather Viewer')
+    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran quad', '4-PDE live multi-palette Command Wall')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran crysis', '"Can It Run Swirltran?" Retro -> 4K bench')
@@ -734,7 +736,7 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran hurdat2', 'NOAA Hurricane Patricia / Katrina lab')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran list', 'Browse all 12 solvers & datasets')
+         'swirltran list / help [topic]', 'Catalog & guides (scenes/studio/data)')
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_BL // repeat(BOX_H, W) // &
          BOX_BR // reset_seq(color_mode)
     write(unit_no, '(a)') ''
@@ -789,86 +791,248 @@ contains
     write(unit_no, '(a)') ''
   end subroutine tui_write_catalog
 
-  !> Render the clean, scannable 2026+ `--help` output.
-  subroutine tui_write_help(unit_no, color_mode, version_str)
+  !> Render accessible, scannable 2026+ `--help` / `swirltran help [topic]` output.
+  !> Default fits comfortably in one screen; topics (`scenes`, `studio`, `keys`,
+  !> `optics`, `bench`, `data`, `all`) provide focused recipes. Zero-ESC safe in MODE_PLAIN.
+  subroutine tui_write_help(unit_no, color_mode, version_str, topic)
     integer, intent(in) :: unit_no, color_mode
     character(len=*), intent(in) :: version_str
+    character(len=*), intent(in), optional :: topic
     type(palette_lut_t) :: lut_a
     type(status_t) :: lst
-    integer :: acc(3), mid(3), dim_c(3), bg_c(3), pfg(3), txt(3)
+    integer :: acc(3), mid(3), dim_c(3), bg_c(3), pfg(3), txt(3), i, ic
+    character(len=24) :: tlow
 
     call palette_init(lut_a, THEME_AMBER, lst)
     call palette_ui_colors(lut_a, acc, mid, dim_c, bg_c, pfg, txt)
 
+    tlow = ''
+    if (present(topic)) then
+      do i = 1, min(len_trim(topic), len(tlow))
+        ic = iachar(topic(i:i))
+        if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+          tlow(i:i) = achar(ic + 32)
+        else
+          tlow(i:i) = topic(i:i)
+        end if
+      end do
+    end if
+
     if (color_mode == MODE_PLAIN) then
       write(unit_no, '(a,a,a)') 'swirltran ', trim(version_str), &
-           ' - fluid & weather simulator and data lab in 100% Fortran 2018'
+           ' - fluid and weather simulator in 100% standard Fortran 2018'
     else
       write(unit_no, '(a)') bold_seq(color_mode) // fg_seq(color_mode, acc) // &
            'swirltran ' // trim(version_str) // reset_seq(color_mode) // &
-           ' - fluid & weather simulator and data lab in 100% Fortran 2018'
+           ' - fluid and weather simulator in 100% standard Fortran 2018'
     end if
-    write(unit_no, '(a)') 'Usage: swirltran [command|scene] [options]   (or: fpm run --profile release -- ...)'
+    write(unit_no, '(a)') 'Usage: swirltran [command|scene] [options]'
     write(unit_no, '(a)') ''
-    call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
-    write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-    write(unit_no, '(a)') '  play | studio | --art   Launch 12-scene interactive phosphor studio (Tab = Command Palette)'
-    write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall (4 live OKLab palettes)'
-    write(unit_no, '(a)') '  <scene>                 Jump straight into: jupiter, gyre, rt, kh, smoke, clouds, thermal,'
-    write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
-    write(unit_no, '(a)') '  crysis | bench          "Can It Run Swirltran?" Retro -> 4K ladder or custom benchmark'
-    write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01 pack, HURDAT2, buoy, or solar'
-    write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc directly into verified SWRLPK01 pack'
-    write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space-weather archives'
-    write(unit_no, '(a)') '  list | themes           Browse all 12 solvers, datasets, or OKLab phosphor ramps'
-    write(unit_no, '(a)') ''
-    call write_section_hdr(unit_no, color_mode, acc, 'Studio & Display Options:')
-    write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (live key: t)'
-    write(unit_no, '(a)') '  --display PROFILE       oled (true black), crt (halation+scanlines), vector, lcd (live: d)'
-    write(unit_no, '(a)') '  --scale S               retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
-    write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) and FPS (30)'
-    write(unit_no, '(a)') '  --4k PATH.png / --cinema  Smooth bilinear HiDPI / 4K UHD pure-Fortran PNG wallpaper export'
-    write(unit_no, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifters (live key: o)'
-    write(unit_no, '(a)') '  --menu / --lock         Open Command Palette on launch / stay on active scene in studio'
-    write(unit_no, '(a)') '  --act-sec S             Base dwell seconds per act in gallery auto-cycle (default 14)'
-    write(unit_no, '(a)') '  --hud / --no-hud        Show (default on live TTY) or hide bottom studio status bar'
-    write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain   (--plain = zero-ESC screen-reader)'
-    write(unit_no, '(a)') '  --afterglow MS          Phosphor persistence time constant in ms (rate-independent)'
-    write(unit_no, '(a)') '  --hysteresis K / --decay L  LUT flicker threshold 0..64 (default 4) / raw decay 0..0.99'
-    write(unit_no, '(a)') '  --no-sync / --no-alt    Disable DEC 2026 synchronized output or alternate screen'
-    write(unit_no, '(a)') ''
-    call write_section_hdr(unit_no, color_mode, acc, 'Physics Solvers & Parameters (100% Backward-Compatible Flags):')
-    write(unit_no, '(a)') '  --demo smoke|clouds|lbm|noise     --preset thermal|karman|cyclone|kh|rt|fujiwhara|gyre|...'
-    write(unit_no, '(a)') '  --scenario FILE.nml     Load versioned &swirltran_scenario namelist file'
-    write(unit_no, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers (thermal, lbm)'
-    write(unit_no, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone, gyre, jupiter)'
-    write(unit_no, '(a)') '  --ri R / --atwood A     Richardson (kh) & Atwood number (rt, default 0.25)'
-    write(unit_no, '(a)') '  --advection A           bilinear or maccormack (default maccormack)'
-    write(unit_no, '(a)') '  --pressure P            dct, loop, sor, fft, or mg (default dct)'
-    write(unit_no, '(a)') '  --seconds S / --frames N  Bound duration (default: continuous on live color TTY)'
-    write(unit_no, '(a)') '  --interactive           Force live POSIX keys & SGR 1006 mouse tracking'
-    write(unit_no, '(a)') '  --record-input / --replay-input FILE  Record or deterministically replay input logs'
-    write(unit_no, '(a)') '  --screenshot PATH.png   Write zero-dependency pure-Fortran PNG of final frame'
-    write(unit_no, '(a)') '  --record-apng PATH.png  Stream zero-dep APNG (smoke, rt, gyre, jupiter, --hurdat2, --art)'
-    write(unit_no, '(a)') ''
-    call write_section_hdr(unit_no, color_mode, acc, 'Public Geophysical & Space-Weather Data (Offline, Zero Network):')
-    write(unit_no, '(a)') '  --hurdat2 FILE.txt      NOAA HURDAT2 cyclone engine (--storm ID|NAME, --out, --record-apng)'
-    write(unit_no, '(a)') '  --buoy FILE.txt         NOAA NDBC ocean buoy wave-power & sea-state analyzer (kW/m)'
-    write(unit_no, '(a)') '  --solar FILE.txt        NOAA SWPC geomagnetic indices (Kp/Ap, G0-G5 storm scale, aurora)'
-    write(unit_no, '(a)') '  --terrain FILE.asc      Load real ESRI ASCII Grid (.asc) into tsunami or smoke'
-    write(unit_no, '(a)') '  --import-asc / --import-npy / --import-csv FILE --out DIR  Compile local data to SWRLPK01'
-    write(unit_no, '(a)') '  --replay DIR|FILE       Replay SWRLPK01 pack, .npy, .csv, or .asc (--query / --query-latlon)'
-    write(unit_no, '(a)') '  --analyze-pack DIR      Quantitative Marshall-Palmer radar/orography report'
-    write(unit_no, '(a)') '  --gen-scene CASE --out DIR  Generate synthetic SWRLPK01 pack'
-    write(unit_no, '(a)') ''
-    call write_section_hdr(unit_no, color_mode, acc, 'Benchmarks & Verification:')
-    write(unit_no, '(a)') '  crysis / --can-it-run   6-tier Retro -> 4K MAC + LBM ladder (--max-tier N, --screenshot card.png)'
-    write(unit_no, '(a)') '  --bench / --bench-sweep / --bench-all  MAC & LBM multi-variant benchmark (--solver)'
-    write(unit_no, '(a)') '  --steps N / --reps N / --jsonl PATH    Benchmark steps, reps >= 5, and JSONL export'
-    write(unit_no, '(a)') '  --headless / --stats    Zero-ESC 1957 run summary or frame-time & byte-budget telemetry'
-    write(unit_no, '(a)') '  --sha256 FILE / --verify-png FILE.png  Pure-Fortran FIPS 180-4 SHA-256 & PNG CRC verifier'
-    write(unit_no, '(a)') '  --list / --palette-test / --capture-readme / --version / --mode swirl|white'
+
+    select case (trim(tlow))
+    case ('scenes')
+      call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
+      write(unit_no, '(a)') '  play / studio           12-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  earth / weather / globe 3D spinning Earth & 2D World Map + SimCity Disasters (1-6)'
+      write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
+      write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
+      write(unit_no, '(a)') '  gyre                    Gulf Stream Stommel double-gyre + drifters'
+      write(unit_no, '(a)') '  rt / kh                 Rayleigh-Taylor plumes / Kelvin-Helmholtz shear billows'
+      write(unit_no, '(a)') '  smoke / clouds / lbm    MAC smoke plume / moist cumulus / SIMD Lattice Boltzmann'
+      write(unit_no, '(a)') '  thermal / karman        Rayleigh-Benard convection / von Karman vortex street'
+      write(unit_no, '(a)') '  cyclone / fujiwhara     Rossby beta-plane cyclone / twin-cyclone merger'
+      write(unit_no, '(a)') '  shallow-water / tsunami Rotating shallow water / terrain tsunami (--terrain .asc)'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Examples:')
+      write(unit_no, '(a)') '  swirltran quad'
+      write(unit_no, '(a)') '  swirltran earth --disaster all  Unleash Meteor, Hypercane, Volcano, Solar & Tsunami'
+      write(unit_no, '(a)') '  swirltran jupiter --4k jupiter_4k.png'
+      write(unit_no, '(a)') '  swirltran tsunami --terrain scenarios/cascadia_trench.asc'
+      return
+
+    case ('studio', 'keys', 'controls')
+      call write_section_hdr(unit_no, color_mode, acc, 'Live Controls & Auto-Hiding Cinema HUD:')
+      write(unit_no, '(a)') '  By default, the bottom status bar appears for 4 seconds on launch or input,'
+      write(unit_no, '(a)') '  then fades cleanly away into pure borderless OLED fluid art.'
+      write(unit_no, '(a)') ''
+      write(unit_no, '(a)') '  Tab  or  /              Open/close floating Command Palette (Scenes/Look/Keys)'
+      write(unit_no, '(a)') '  h                       Cycle HUD: Auto-Hide (4s) -> Pinned -> Placard -> Zen'
+      write(unit_no, '(a)') '  Left / Right  or  n     Switch to previous / next physics scene'
+      write(unit_no, '(a)') '  t  /  d                 Cycle 7 OKLab palettes / 4 display optics profiles'
+      write(unit_no, '(a)') '  o  /  v  /  r           Toggle RK2 drifters / inject vortex pulse / reset'
+      write(unit_no, '(a)') '  Space  /  .  /  [ ]     Pause / single-step / adjust live speed (10..60 fps)'
+      write(unit_no, '(a)') '  s  /  ?  /  q           Save PNG snapshot / Controls help / clean quit'
+      write(unit_no, '(a)') '  Mouse Left-Drag         Stir fluid or spin vortices live; click HUD buttons'
+      write(unit_no, '(a)') ''
+      write(unit_no, '(a)') '  Earth Viewer: p (Globe/Map)  l (Wind/Clouds/Temp/Vort)  1-6 (Disasters!)  x (Rand)  c (Clear)'
+      write(unit_no, '(a)') '  Flags: --hud (pin HUD) | --no-hud (always hidden) | --plain or NO_COLOR=1'
+      return
+
+    case ('optics', 'themes', '4k')
+      call write_section_hdr(unit_no, color_mode, acc, 'OKLab Palettes, 4K OLED Optics & Cinema Export:')
+      write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
+      write(unit_no, '(a)') '  --display PROFILE       oled (true [0,0,0] black), crt (halation+scanlines),'
+      write(unit_no, '(a)') '                          vector (Tektronix storage scope), lcd (daylight toe)'
+      write(unit_no, '(a)') '  --scale S               retro | small | medium | large | ultra |'
+      write(unit_no, '(a)') '                          720p | 1080p | 1440p | 4k | auto (fits terminal)'
+      write(unit_no, '(a)') '  --4k PATH.png           Export smooth bilinear 3840x2160 4K UHD wallpaper PNG'
+      write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bilinear 1080p cinema PNG'
+      write(unit_no, '(a)') '  --record-apng PATH.png  Stream zero-dependency pure-Fortran Animated PNG'
+      write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain (zero-ESC accessible)'
+      return
+
+    case ('bench', 'crysis')
+      call write_section_hdr(unit_no, color_mode, acc, '"Can It Run Swirltran?" & Multi-Resolution Benchmarks:')
+      write(unit_no, '(a)') '  swirltran crysis                  6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
+      write(unit_no, '(a)') '  swirltran crysis --max-tier 4     Run up to 1080p FHD (1=Retro..6=4K)'
+      write(unit_no, '(a)') '  swirltran crysis --screenshot F   Export pure-Fortran Benchmark Scorecard PNG'
+      write(unit_no, '(a)') '  swirltran crysis --jsonl out.jsonl  Export strict machine-readable JSONL rows'
+      write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
+      write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
+      write(unit_no, '(a)') '  Options: --solver mac|lbm|both  --steps N  --reps N (>= 5)  --size WxH'
+      return
+
+    case ('data', 'open', 'datasets')
+      call write_section_hdr(unit_no, color_mode, acc, 'Universal Offline Data Lab (Zero Network in Fortran):')
+      write(unit_no, '(a)') '  swirltran open <file|dir>         Auto-detect and open .npy, .csv, .tsv, .asc,'
+      write(unit_no, '(a)') '                                    SWRLPK01 packs, NOAA HURDAT2, buoy, or solar'
+      write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .npy, .csv, or .asc to SWRLPK01 pack'
+      write(unit_no, '(a)') '  swirltran hurdat2 [--storm NAME]  NOAA hurricane ACE, RI, Holland 1980 tracks'
+      write(unit_no, '(a)') '  swirltran buoy  /  solar          NOAA NDBC wave power / SWPC aurora indices'
+      write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
+      write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Hugging Face & Big-Dataset Adapter Hub (outside Fortran):')
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py list     Browse The Well, PDEBench, ERA5, NOAA'
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py convert slice.h5 --adapter hf-the-well --out D'
+      return
+
+    case ('all', 'full')
+      call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
+      write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
+      write(unit_no, '(a)') '  play | studio | --art   12-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
+      write(unit_no, '(a)') '  <scene>                 jupiter, gyre, rt, kh, smoke, clouds, thermal,'
+      write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
+      write(unit_no, '(a)') '  crysis | bench          "Can It Run Swirltran?" Retro -> 4K ladder or bench'
+      write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01, HURDAT2/buoy/solar'
+      write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc into verified SWRLPK01 pack'
+      write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space weather'
+      write(unit_no, '(a)') '  list | themes | help    Browse catalog, inspect OKLab ramps, or topic help'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Studio, Display & Accessibility Options:')
+      write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (key: t)'
+      write(unit_no, '(a)') '  --display PROFILE       oled, crt, vector, lcd (key: d)'
+      write(unit_no, '(a)') '  --scale S               retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
+      write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) & FPS'
+      write(unit_no, '(a)') '  --4k PATH / --cinema    Smooth bilinear 4K UHD (3840x2160) or 1080p PNG export'
+      write(unit_no, '(a)') '  --particles / --menu / --lock / --act-sec S'
+      write(unit_no, '(a)') '  --hud / --no-hud        Pin HUD always-on or hide completely (default: auto-hide)'
+      write(unit_no, '(a)') '  --color MODE / --plain  auto|truecolor|256|plain (NO_COLOR=1 = zero-ESC safe)'
+      write(unit_no, '(a)') '  --afterglow MS / --hysteresis K / --decay L / --no-sync / --no-alt'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Physics, Data & Verification Flags:')
+      write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
+      write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
+      write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
+      write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --verify-png F --sha256 F'
+      write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
+      write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
+      write(unit_no, '(a)') '  --gen-scene CASE --out DIR  --bench / --bench-sweep / --bench-all --jsonl F'
+      write(unit_no, '(a)') '  --crysis [--max-tier 1..6] --steps N --reps N --headless --stats --version'
+      return
+
+    case default
+      ! Breathable, 1-screen accessible quickstart grouped by human intent.
+      call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
+      write(unit_no, '(a)') '  swirltran play                  12-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
+      write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
+      write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, gyre, rt, kh, lbm...'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
+      write(unit_no, '(a)') '  swirltran crysis                "Can It Run Swirltran?" Retro -> 4K UHD ladder'
+      write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export silky 3840x2160 pure-Fortran PNG'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
+      write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .npy, .csv, .asc, SWRLPK01, NOAA'
+      write(unit_no, '(a)') '  swirltran hurdat2 / buoy / solar  Analyze bundled NOAA public archives'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Key Controls & Accessibility:')
+      write(unit_no, '(a)') '  Live keys:  Tab (menu)  h (auto-hide/pin/zen HUD)  t (theme)  d (optics)'
+      write(unit_no, '(a)') '              Left/Right (scene)  Space (pause)  s (snap)  ? (help)  q (quit)'
+      write(unit_no, '(a)') '  Accessible: set NO_COLOR=1 or --plain for zero-ESC screen-reader prose.'
+      write(unit_no, '(a)') ''
+      call write_section_hdr(unit_no, color_mode, acc, 'Topic Help (Focused Guides):')
+      write(unit_no, '(a)') '  swirltran help scenes           All 12 verified physics scenes'
+      write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
+      write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
+      write(unit_no, '(a)') '  swirltran help bench            "Can It Run Swirltran?" ladder and JSONL'
+      write(unit_no, '(a)') '  swirltran help data             .npy/.csv ingest and Hugging Face adapters'
+      write(unit_no, '(a)') '  swirltran help all              Complete CLI flag reference (or --help-all)'
+    end select
   end subroutine tui_write_help
+
+  !> Suggest closest valid swirltran command/scene for a typo (Levenshtein <= 2).
+  pure function tui_suggest_command(raw_tok) result(best_cmd)
+    character(len=*), intent(in) :: raw_tok
+    character(len=20) :: best_cmd
+    integer, parameter :: N_CMDS = 29
+    character(len=16), parameter :: CMDS(N_CMDS) = [ &
+         'play            ', 'earth           ', 'weather         ', 'globe           ', &
+         'quad            ', 'studio          ', 'jupiter         ', &
+         'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
+         'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
+         'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
+         'crysis          ', 'bench           ', 'open            ', 'import          ', &
+         'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
+         'themes          ', 'help            ' ]
+    character(len=32) :: low
+    integer :: i, ic, k, d, best_d
+
+    best_cmd = ''
+    low = ''
+    do i = 1, min(len_trim(raw_tok), len(low))
+      ic = iachar(raw_tok(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else
+        low(i:i) = raw_tok(i:i)
+      end if
+    end do
+    if (len_trim(low) < 2) return
+
+    best_d = 3
+    do k = 1, N_CMDS
+      d = edit_distance_ascii(trim(low), trim(CMDS(k)))
+      if (d < best_d) then
+        best_d = d
+        best_cmd = trim(CMDS(k))
+      end if
+    end do
+    if (best_d > 2) best_cmd = ''
+  end function tui_suggest_command
+
+  pure function edit_distance_ascii(a, b) result(dist)
+    character(len=*), intent(in) :: a, b
+    integer :: dist, la, lb, i, j, cost
+    integer :: prev(0:32), cur(0:32)
+
+    la = min(32, len(a))
+    lb = min(32, len(b))
+    do j = 0, lb
+      prev(j) = j
+    end do
+    do i = 1, la
+      cur(0) = i
+      do j = 1, lb
+        cost = merge(0, 1, a(i:i) == b(j:j))
+        cur(j) = min(prev(j) + 1, min(cur(j - 1) + 1, prev(j - 1) + cost))
+      end do
+      prev(0:lb) = cur(0:lb)
+    end do
+    dist = prev(lb)
+  end function edit_distance_ascii
 
   !--- Internal helpers -------------------------------------------------------
 
@@ -971,7 +1135,7 @@ contains
     case (6); left_txt = 'v  /  r';            right_txt = 'Inject vortex pulse / reset scene'
     case (7); left_txt = '[  /  ]  /  a';      right_txt = 'Slower / faster FPS / lock gallery'
     case (8); left_txt = 's';                  right_txt = 'Save WYSIWYG pure-Fortran PNG snap'
-    case (9); left_txt = 'h  /  ?';            right_txt = 'Cycle status bar (Studio/Eq/Zen) / Help'
+    case (9); left_txt = 'h  /  ?';            right_txt = 'HUD (Auto-Hide/Pin/Placard/Zen) / Help'
     case (10); left_txt = 'Mouse Left-Drag';   right_txt = 'Stir fluid or spin vortices live'
     case (11); left_txt = 'Mouse Right-Drag';  right_txt = 'Paint solid walls (smoke) / counter-spin'
     case (12); left_txt = 'q  /  Ctrl-C';      right_txt = 'Cleanly restore terminal and quit'
