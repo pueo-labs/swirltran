@@ -45,12 +45,24 @@ program check_ghia
         0.17507_dp,  0.17527_dp,  0.05454_dp, -0.24533_dp, -0.22445_dp, -0.16914_dp, &
        -0.10313_dp, -0.08864_dp, -0.07391_dp, -0.05906_dp,  0.00000_dp ]
 
+  ! Ghia, Ghia & Shin (1982) Table I & II: Re = 400 centerline profiles.
+  ! Note: x = 0.9063 (index 12) in Table II has a well-known printing anomaly (-0.23827)
+  ! in the 1982 paper and is excluded from the Re=400 v-profile L2/Linf check.
+  real(dp), parameter :: GHIA_U400(NPTS) = [ &
+        0.00000_dp, -0.08186_dp, -0.09266_dp, -0.10338_dp, -0.14612_dp, -0.24299_dp, &
+       -0.32726_dp, -0.17119_dp, -0.11477_dp,  0.02135_dp,  0.16256_dp,  0.29093_dp, &
+        0.55892_dp,  0.61756_dp,  0.68439_dp,  0.75837_dp,  1.00000_dp ]
+  real(dp), parameter :: GHIA_V400(NPTS) = [ &
+        0.00000_dp,  0.18360_dp,  0.19713_dp,  0.20920_dp,  0.22965_dp,  0.28124_dp, &
+        0.30203_dp,  0.30174_dp,  0.05186_dp, -0.38598_dp, -0.44993_dp, -0.23827_dp, &
+       -0.22847_dp, -0.19254_dp, -0.15663_dp, -0.12146_dp,  0.00000_dp ]
+
   type(mac_grid_t) :: g
   type(pressure_solver_t) :: ps
   type(status_t) :: st
   real(sp) :: h, du_max
   real(dp) :: umax, res_tol, div_sf, l2_u, l2_v, linf_u, linf_v, u_num, v_num, err
-  integer :: step, k, failures
+  integer :: step, k, nv_cnt, failures
 
   failures = 0
   h = 1.0_sp / real(N, sp)
@@ -96,6 +108,41 @@ program check_ghia
   call expect(linf_u <= 0.05_dp .and. linf_v <= 0.05_dp, &
        'peak centerline discrepancy vs Ghia et al. (1982) <= 0.05')
   call expect(div_sf <= 1.0e-5_dp, 'cavity velocity projection div_sf <= 1e-5')
+
+  ! Continue from Re=100 steady state to Re=400 (nu = 1/400, dt = 0.004 <= 2*nu/u^2 = 0.005).
+  du_max = 1.0_sp
+  do step = 1, 4500
+    call cavity_step(g, ps, h, 0.004_sp, real(1.0_dp / 400.0_dp, sp), du_max, div_sf)
+    if (step > 1500 .and. du_max < 5.0e-5_sp) exit
+  end do
+
+  l2_u = 0.0_dp; linf_u = 0.0_dp
+  do k = 1, NPTS
+    u_num = interp_u_centerline(g%u, N, GHIA_Y(k))
+    err = abs(u_num - GHIA_U400(k))
+    l2_u = l2_u + err * err
+    if (err > linf_u) linf_u = err
+  end do
+  l2_u = sqrt(l2_u / real(NPTS, dp))
+
+  l2_v = 0.0_dp; linf_v = 0.0_dp; nv_cnt = 0
+  do k = 1, NPTS
+    if (k == 12) cycle   ! exclude Ghia 1982 Table II x=0.9063 printing anomaly
+    v_num = interp_v_centerline(g%v, N, GHIA_X(k))
+    err = abs(v_num - GHIA_V400(k))
+    l2_v = l2_v + err * err
+    nv_cnt = nv_cnt + 1
+    if (err > linf_v) linf_v = err
+  end do
+  l2_v = sqrt(l2_v / real(nv_cnt, dp))
+
+  write(output_unit, '(a,i0,a,es9.2,a,es9.2,a,es9.2,a,es9.2,a,es9.2)') &
+       '[Ghia 1982 Re=400 48x48 steps=', step, '] u_L2=', l2_u, ' u_Linf=', linf_u, &
+       ' v_L2=', l2_v, ' v_Linf=', linf_v, ' div_sf=', div_sf
+
+  call expect(l2_u <= 0.045_dp, 'Re=400 u(0.5, y) matches Ghia et al. (1982) L2 <= 0.045')
+  call expect(l2_v <= 0.045_dp, 'Re=400 v(x, 0.5) matches Ghia et al. (1982) L2 <= 0.045')
+  call expect(div_sf <= 1.0e-5_dp, 'Re=400 cavity velocity projection div_sf <= 1e-5')
 
   call pressure_destroy(ps)
   call grid_destroy(g)

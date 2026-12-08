@@ -15,7 +15,7 @@ program check_swe
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_poincare_wave, swe_init_geostrophic_bump, &
-       swe_inject_drop, swe_diagnostics, swe_checksum
+       swe_init_shoaling_test, swe_inject_drop, swe_diagnostics, swe_checksum
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -24,6 +24,7 @@ program check_swe
   failures = 0
   call test_poincare_dispersion()
   call test_inviscid_conservation_and_geostrophic_adjustment()
+  call test_well_balanced_and_greens_law_shoaling()
   call test_swe_determinism_and_guards()
 
   if (failures == 0) then
@@ -121,6 +122,52 @@ contains
     call expect(minval(sim%h) > 0.0_dp, 'swe_inject_drop preserves positive water depth')
     call swe_destroy(sim)
   end subroutine test_inviscid_conservation_and_geostrophic_adjustment
+
+  !> Verify lake-at-rest well-balancedness (<= 1e-13) and Green's Law shoaling
+  !> (eta ~ H^(-1/4)) over a 4:1 submerged continental shelf.
+  subroutine test_well_balanced_and_greens_law_shoaling()
+    type(swe_sim_t) :: s_rest, s_wave
+    type(swe_diag_t) :: d0, d1
+    type(status_t) :: st
+    real(dp) :: max_u_rest, max_eta_rest, mass_err, peak_shelf, amp0, gain
+    integer :: step, i1, i2
+
+    ! 1. Exact lake-at-rest over steep 4:1 shelf topography.
+    call swe_init(s_rest, 64, 16, 0.5_dp * PI_DP, 2.0_dp, 4.0_dp, 1.5_dp, 0.0_dp, 0.008_dp, st)
+    call expect(status_is_ok(st), 'swe_init lake-at-rest shelf')
+    call swe_init_shoaling_test(s_rest, 0.0_dp)
+    do step = 1, 50
+      call swe_step(s_rest)
+    end do
+    max_u_rest = max(maxval(abs(s_rest%u)), maxval(abs(s_rest%v)))
+    max_eta_rest = maxval(abs((s_rest%h + s_rest%b) - s_rest%h0))
+    call expect(max_u_rest <= 1.0e-13_dp .and. max_eta_rest <= 1.0e-13_dp, &
+         'variable-bathymetry Sadourny C-grid is exact lake-at-rest well-balanced')
+    call swe_destroy(s_rest)
+
+    ! 2. Green's Law shoaling: wave climbing from H=2.0 to H=0.5 amplifies (~4^(1/4)=1.414).
+    amp0 = 0.02_dp
+    call swe_init(s_wave, 128, 16, 0.25_dp * PI_DP, 2.0_dp, 4.0_dp, 0.0_dp, 0.0_dp, 0.006_dp, st)
+    call expect(status_is_ok(st), 'swe_init Green''s Law shoaling')
+    call swe_init_shoaling_test(s_wave, amp0)
+    d0 = swe_diagnostics(s_wave)
+    i1 = nint(0.58_dp * real(s_wave%nx, dp))
+    i2 = nint(0.84_dp * real(s_wave%nx, dp))
+    peak_shelf = 0.0_dp
+    do step = 1, 260
+      call swe_step(s_wave)
+      peak_shelf = max(peak_shelf, maxval((s_wave%h(i1:i2, :) + s_wave%b(i1:i2, :)) - s_wave%h0))
+    end do
+    d1 = swe_diagnostics(s_wave)
+    mass_err = abs(d1%mass - d0%mass) / max(1.0e-30_dp, abs(d0%mass))
+    gain = peak_shelf / amp0
+    write(output_unit, '(a,es9.2,a,f6.3,a,es9.2)') &
+         '[Bathymetry SWE] lake_rest=', max_eta_rest, ' shoal_gain=', gain, ' dM/M=', mass_err
+    call expect(mass_err <= 1.0e-13_dp, 'variable-bathymetry shoaling conserves mass <= 1e-13')
+    call expect(gain >= 1.18_dp .and. gain <= 1.55_dp, &
+         'continental shelf shoaling matches Green''s Law amplification (H1/H2)^(1/4)')
+    call swe_destroy(s_wave)
+  end subroutine test_well_balanced_and_greens_law_shoaling
 
   subroutine test_swe_determinism_and_guards()
     type(swe_sim_t) :: s1, s2, sbad
