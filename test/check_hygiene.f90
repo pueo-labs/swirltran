@@ -68,11 +68,11 @@ program check_hygiene
   end if
   tmp_list = 'swirltran_hygiene_files.tmp'
   call execute_command_line( &
-       'git ls-files src app test fpm.toml > ' // trim(tmp_list) // ' 2>' // trim(null_dev), &
+       'git ls-files src app test example fpm.toml > ' // trim(tmp_list) // ' 2>' // trim(null_dev), &
        wait=.true., exitstat=ex_st, cmdstat=cmd_st)
   if ((cmd_st /= 0 .or. ex_st /= 0) .and. (.not. is_win)) then
     call execute_command_line( &
-         'find src app test -type f > ' // trim(tmp_list) // ' 2>/dev/null', &
+         'find src app test example -type f > ' // trim(tmp_list) // ' 2>/dev/null', &
          wait=.true., exitstat=ex_st, cmdstat=cmd_st)
   end if
 
@@ -192,7 +192,7 @@ contains
     bad = .false.
     if (index(c, 'swirltran_ansi') > 0 .or. index(c, 'swirltran_render') > 0 .or. &
         index(c, 'swirltran_plain') > 0 .or. index(c, 'swirltran_tty') > 0 .or. &
-        index(c, 'swirltran_extras') > 0) bad = .true.
+        index(c, 'swirltran_live') > 0 .or. index(c, 'swirltran_extras') > 0) bad = .true.
     if (index(c, 'execute_command_line') > 0) bad = .true.
     if (index(c, 'get_environment_variable') > 0) bad = .true.
     if (index(c, 'achar(27)') > 0) bad = .true.

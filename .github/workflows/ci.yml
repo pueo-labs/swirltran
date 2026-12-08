@@ -88,8 +88,13 @@ jobs:
           fpm run --profile release -- --scenario scenarios/kh.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/fujiwhara.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/gyre.nml --headless --size 64x32 --frames 15
+          fpm run --profile release -- --scenario scenarios/rt.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/shallow_water.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/tsunami.nml --headless --size 64x32 --frames 15
+          fpm run --profile release --example embed_heat_demo
+          fpm run --profile release -- --verify-png embed_heat_final.png
+          fpm run --profile release -- --verify-png embed_heat_anim.png
+          rm -f embed_heat_final.png embed_heat_anim.png
           fpm run --profile release -- --demo smoke --terrain scenarios/mars_valles_marineris.asc --headless --size 64x32 --frames 8
           fpm run --profile release -- --hurdat2 scenarios/hurdat2_legends.txt
           fpm run --profile release -- --hurdat2 scenarios/hurdat2_legends.txt --storm PATRICIA --size 96x64 --screenshot /tmp/patricia.png --record-apng /tmp/patricia_anim.png
@@ -116,10 +121,12 @@ jobs:
           for png in docs/media/swirltran-amber.png docs/media/swirltran-green.png \
                      docs/media/swirltran-thermal.png docs/media/swirltran-clouds.png \
                      docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
-                     docs/media/swirltran-kh.png docs/media/swirltran-fujiwhara.png \
+                     docs/media/swirltran-kh.png docs/media/swirltran-rt.png \
+                     docs/media/swirltran-fujiwhara.png \
                      docs/media/swirltran-gyre.png docs/media/swirltran-swe.png \
                      docs/media/swirltran-palettes.png docs/media/swirltran-kh-anim.png \
-                     docs/media/swirltran-gyre-anim.png; do
+                     docs/media/swirltran-rt-anim.png docs/media/swirltran-gyre-anim.png \
+                     docs/media/swirltran-patricia-anim.png; do
             fpm run --profile release -- --verify-png "$png"
           done
 

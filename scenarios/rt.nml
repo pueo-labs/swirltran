@@ -1,0 +1,11 @@
+&swirltran_scenario
+  format_version = 1
+  mode = 'rt'
+  theme = 'amber'
+  nx = 160
+  ny = 96
+  fps = 30
+  frames = 180
+  hysteresis = 4
+  afterglow_ms = 220.0
+/
