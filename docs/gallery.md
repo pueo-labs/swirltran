@@ -54,7 +54,7 @@ directly by its zero-dependency Fortran PNG/APNG encoder
 
 Top to bottom:
 1. `amber` (P3 warm amber phosphor, default, `240 ms` CRT afterglow, `[0,0,0]` OLED black)
-2. `green` (P1 classic green phosphor, `190 ms` CRT afterglow, `[0,0,0]` OLED black)
+2. `green` (P1 classic green phosphor, `220 ms` CRT afterglow, `[0,0,0]` OLED black)
 3. `p31` (bright high-contrast green oscilloscope phosphor, `130 ms` CRT afterglow, `[0,0,0]` OLED black)
 4. `p39` (long-persistence green radar phosphor, `550 ms` CRT afterglow, `[0,0,0]` OLED black)
 5. `thermal` (sequential cool-to-warm luminance ramp, `180 ms` afterglow, `[0,0,0]` OLED black)

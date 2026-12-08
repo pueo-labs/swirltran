@@ -31,7 +31,7 @@ Requires a Fortran 2018 compiler (**gfortran 15+** or **LLVM Flang 21+**) and [f
 ```sh
 fpm build && fpm test
 
-# Endless 12-act CRT/OLED phosphor gallery (mouse stirring + keys 1-9, 0, -, =, ?, m, o, t, v, s, h, q)
+# Endless 12-act CRT/OLED phosphor gallery (mouse stirring + keys 1-9, 0, -, =, d, p, ., m, o, t, v, s, h, ?, q)
 COLORTERM=truecolor fpm run --profile release -- --art --scale auto
 
 # Individual live solvers (continuous in interactive terminals; scales from 80x24 up to 4K/OLED via --scale ultra/auto)
@@ -40,13 +40,17 @@ COLORTERM=truecolor fpm run --profile release -- --preset gyre --theme thermal -
 COLORTERM=truecolor fpm run --profile release -- --preset rt --theme p31 --particles --hud
 ```
 
-Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose. Native Windows Terminal (`WT_SESSION`) auto-enables 24-bit truecolor. Prebuilt static Linux x86_64, macOS arm64, and Windows x86_64 archives publish on tagged releases via [.github/workflows/release.yml](.github/workflows/release.yml) ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
+Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose. Native Windows Terminal (`WT_SESSION`) auto-enables 24-bit truecolor. Prebuilt clean-host-verified static Linux x86_64, bundled macOS arm64, and static Windows x86_64 archives with `SHA256SUMS.txt` are published on [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
 ## Built for OLED, CRT, and HiDPI terminals
 
+| OLED true `[0,0,0]` black (`--display oled`) | CRT halation + scanlines (`--display crt`) | Tektronix storage scope (`--display vector`) |
+|---|---|---|
+| ![swirltran Jupiter OLED true-black phosphor render](docs/media/swirltran-jupiter.png) | ![swirltran Jupiter CRT halation and scanlines render](docs/media/swirltran-jupiter-crt.png) | ![swirltran Jupiter Tektronix vector storage-tube render](docs/media/swirltran-jupiter-vector.png) |
+
 - **True pixel-off OLED black and physical display optics (`--display oled|crt|vector|lcd`, live `d` key):** all 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`) start at exact `[0, 0, 0]` (`idx256 = 16`, pixels completely off on OLED), while `--display crt` adds 2D Gaussian electron-beam halation, physical current-modulated scanlines, and off-axis tube vignette; `--display vector` renders Tektronix 4010 storage-tube glowing filaments; and `--display lcd` applies a BT.1886 shadow-toe lift for daylight matte panels. Each phosphor tube carries its authentic afterglow time constant (`P31 = 130 ms` to `P39 = 550 ms`) with DEC 2026 synchronized frames ([docs/display-optics.md](docs/display-optics.md)).
 - **Physics-adaptive continuous live visuals:** live interactive runs never stop after a short fixed loop. Driven flows (`smoke`, `thermal`, `clouds`, `karman`, `cyclone`, `gyre`, `jupiter`, `lbm`) run indefinitely, while transient instabilities (`kh`, `rt`, `fujiwhara`, `tsunami`) monitor live domain activity and smoothly re-seed or perform a zero-jump transition right after climax (batch/headless/non-TTY runs remain strictly finite).
-- **80x24 to 4K scaling and tactile controls:** UTF-8 half-blocks (`▀`) scale from `--scale small` (`80x48`) through `medium` (`160x96`), `large` (`240x120`), `ultra` (`320x192`), terminal-fitted `auto` (up to `640x384`), and `--size WxH` up to `2048x2048`. SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside live observable cycling (`m`), fluorescent RK2 Lagrangian drifters (`o`), pulses (`v`), unfaded PNG snaps (`s`), streaming APNG capture (`--record-apng`), and live help (`?`).
+- **80x24 to 4K scaling and tactile controls:** UTF-8 half-blocks (`▀`) scale from `--scale small` (`80x48`) through `medium` (`160x96`), `large` (`240x120`), `ultra` (`320x192`), terminal-fitted `auto` (up to `640x384`), and `--size WxH` up to `2048x2048`. SGR 1006 mouse left-drag stirs fluid/vortices across 9 solvers (right-drag paints obstacles in `smoke`), alongside live display optics cycling (`d`), pause/single-step (`p`, `.`), observable cycling (`m`), fluorescent RK2 Lagrangian drifters (`o`), pulses (`v`), WYSIWYG PNG snaps (`s`), streaming APNG capture (`--record-apng`), and live help (`?`).
 
 ## Embed in your own Fortran project (3 lines, zero dependencies)
 
