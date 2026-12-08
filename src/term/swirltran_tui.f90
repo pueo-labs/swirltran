@@ -724,7 +724,7 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran play', 'Interactive 12-scene studio (Tab menu)')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran jupiter', 'Jupiter Great Red Spot + Rhines jets')
+         'swirltran quad', '4-PDE live multi-palette Command Wall')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran crysis', '"Can It Run Swirltran?" Retro -> 4K bench')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
@@ -813,6 +813,7 @@ contains
     call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
     write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
     write(unit_no, '(a)') '  play | studio | --art   Launch 12-scene interactive phosphor studio (Tab = Command Palette)'
+    write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall (4 live OKLab palettes)'
     write(unit_no, '(a)') '  <scene>                 Jump straight into: jupiter, gyre, rt, kh, smoke, clouds, thermal,'
     write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
     write(unit_no, '(a)') '  crysis | bench          "Can It Run Swirltran?" Retro -> 4K ladder or custom benchmark'

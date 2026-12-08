@@ -14,12 +14,13 @@ program swirltran_main
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_P39, &
        THEME_THERMAL, THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, &
        DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, &
-       NUM_DISPLAY_PROFILES, palette_lut_t, palette_init, &
+       NUM_DISPLAY_PROFILES, palette_lut_t, palette_init, quantize_level, &
        palette_theme_from_name, palette_theme_name, &
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, write_cinema_png, write_bench_card_png, &
+       write_quad_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -97,8 +98,10 @@ program swirltran_main
   use swirltran_buoy, only: buoy_stats_t, buoy_analyze_file, buoy_write_report
   use swirltran_space, only: space_stats_t, space_analyze_file, space_write_report
   use swirltran_sha256, only: sha256_file
-  use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
-       detect_color_mode, bg_seq, reset_seq, density_char, &
+  use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
+       BOX_H, BOX_V, GLYPH_DOT, GLYPH_MIDDOT, &
+       detect_color_mode, fg_seq, bg_seq, fg_bg_seq, reset_seq, clear_eol_seq, &
+       sync_start, sync_end, cursor_home, cursor_move_seq, density_char, &
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
        renderer_set_theme, renderer_set_decay, renderer_set_display, &
@@ -134,7 +137,7 @@ program swirltran_main
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, run_crysis, cinema_mode
+  logical :: run_bench, bench_sweep, run_crysis, run_quad, cinema_mode
   logical :: size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
@@ -200,6 +203,7 @@ program swirltran_main
   run_bench = .false.
   bench_sweep = .false.
   run_crysis = .false.
+  run_quad = .false.
   cinema_mode = .false.
   cinema_w = 1920
   cinema_h = 1080
@@ -328,7 +332,13 @@ program swirltran_main
   end if
 
   if (.not. afterglow_explicit) then
-    if (art_mode) then
+    if (run_quad) then
+    call run_quad_mode(mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
+         headless, interactive_on, trim(screenshot_path))
+    stop
+  end if
+
+  if (art_mode) then
       afterglow_ms = palette_default_afterglow_ms(THEME_AMBER)
     else if (trim(display_arg) == 'crt' .or. trim(display_arg) == 'tube' .or. &
              trim(display_arg) == 'phosphor') then
@@ -535,9 +545,15 @@ program swirltran_main
     stop
   end if
 
+  if (run_quad) then
+    call run_quad_mode(mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
+         headless, interactive_on, trim(screenshot_path))
+    stop
+  end if
+
   if (art_mode) then
-    nx_art = max(16, min(512, nx - mod(nx, 2)))
-    ny_art = max(16, min(512, ny - mod(ny, 2)))
+    nx_art = max(16, min(4096, nx - mod(nx, 2)))
+    ny_art = max(16, min(4096, ny - mod(ny, 2)))
     call run_art_mode(mode, nx_art, ny_art, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
          decay_lambda, trim(screenshot_path), trim(apng_path), particles_on, &
@@ -840,6 +856,8 @@ contains
         solver_arg = 'both'
       case ('--crysis', '--can-it-run', '--ladder')
         run_crysis = .true.
+      case ('--quad', '--showcase')
+        run_quad = .true.
       case ('--max-tier')
         i = i + 1
         if (i > argc) then
@@ -1336,6 +1354,8 @@ contains
       solver_arg = 'both'
     case ('crysis', 'can-it-run', 'ladder')
       run_crysis = .true.
+    case ('quad', 'showcase', 'wall')
+      run_quad = .true.
     case ('open', 'view', 'replay')
       if (arg_i >= argc) then
         write(error_unit, '(a)') 'open requires a file (.npy, .csv, .asc, NOAA .txt) or scene-pack directory'
@@ -5483,6 +5503,239 @@ contains
 
     deallocate(jrows)
   end subroutine run_crysis_cli
+
+  !> Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`):
+  !> Evolves Jupiter Zonal Jets (Amber), Gulf Stream Double-Gyre (Thermal),
+  !> Rayleigh-Taylor Plumes (P31 Green), and Kelvin-Helmholtz Billows (Ice)
+  !> concurrently in 100% standard Fortran 2018 with 4 independent OKLab palettes.
+  subroutine run_quad_mode(color_mode, req_w, req_h, target_fps, dur_sec, &
+       nframes_opt, sync_on, skip_alt, is_headless, live_keys, cap_path)
+    integer, intent(in) :: color_mode, req_w, req_h, target_fps, dur_sec, nframes_opt
+    logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
+    character(len=*), intent(in) :: cap_path
+    integer :: pw, ph, nsteps, f, i, j, row_c, col_c, ios
+    integer :: idx_t, idx_b, c_top(3), c_bot(3), div_col(3)
+    type(jupiter_sim_t) :: jup
+    type(gyre_sim_t) :: gyr
+    type(rt_sim_t) :: rts
+    type(kh_sim_t) :: khs
+    type(particle_cloud_t) :: pc_j, pc_g
+    type(palette_lut_t) :: lut1, lut2, lut3, lut4
+    type(tty_state_t) :: tty
+    type(tty_event_t) :: ev
+    type(status_t) :: rst, tty_st
+    real(sp), allocatable :: f1(:, :), f2(:, :), f3(:, :), f4(:, :)
+    character(len=:), allocatable :: frame_buf
+    character(len=96) :: footer_s
+    character(len=16) :: mcups_s
+    integer(i64) :: c_rate, c_t0, c_now, c_target
+    real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s, h_j, dt_j, nu4_j
+    logical :: paused, do_step, quit_now, is_cont
+
+    ! Per-panel resolution (compact & silky in live 2x2 terminal, or high-detail for PNG).
+    pw = max(64, min(160, (req_w / 2) - mod(req_w / 2, 2)))
+    ph = max(36, min(96, (req_h / 2) - mod(req_h / 2, 2)))
+    if (len_trim(cap_path) > 0 .and. (is_headless .or. nframes_opt > 0)) then
+      pw = 160; ph = 96
+    end if
+
+    h_j = 6.283185307179586_dp / real(ph, dp)
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    nu4_j = 0.9375_dp * h_j**4
+    call jupiter_init(jup, pw, ph, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, rst)
+    if (status_is_ok(rst)) call jupiter_init_great_red_spot(jup, 42_i64)
+    if (status_is_ok(rst)) call gyre_init(gyr, pw, ph, 1.0_dp, 22.0_dp, 0.35_dp, 1.5e-4_dp, &
+         1.0_dp, 0.004_dp, rst)
+    if (status_is_ok(rst)) call gyre_init_double_gyre(gyr)
+    if (status_is_ok(rst)) call rt_init(rts, pw, ph, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, rst)
+    if (status_is_ok(rst)) call rt_init_multimode(rts)
+    if (status_is_ok(rst)) call kh_init(khs, pw, ph, 0.04_dp, 0.008_sp, rst, &
+         nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
+    if (status_is_ok(rst)) call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+
+    call particles_init(pc_j, 140, pw, ph, 99_i64, max_age=200)
+    call particles_init(pc_g, 140, pw, ph, 177_i64, max_age=200)
+    call palette_init(lut1, THEME_AMBER, rst)
+    call palette_init(lut2, THEME_THERMAL, rst)
+    call palette_init(lut3, THEME_P31, rst)
+    call palette_init(lut4, THEME_ICE, rst)
+    allocate(f1(pw, ph), f2(pw, ph), f3(pw, ph), f4(pw, ph))
+
+    ! Warm up all 4 solvers to rich physical structure.
+    do f = 1, 90
+      call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
+      call gyre_step(gyr)
+      if (f > 20) call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+      call rt_step(rts)
+      call kh_step(khs)
+    end do
+    do f = 1, 70
+      call gyre_step(gyr); call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+      call kh_step(khs)
+      call rt_step(rts)
+    end do
+
+    is_cont = (.not. is_headless) .and. (nframes_opt <= 0) .and. (len_trim(cap_path) == 0) .and. &
+              (color_mode /= MODE_PLAIN)
+    if (nframes_opt > 0) then
+      nsteps = nframes_opt
+    else if (len_trim(cap_path) > 0 .or. is_headless) then
+      nsteps = 15
+    else
+      nsteps = max(1, target_fps * dur_sec)
+    end if
+
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      if (live_keys) call tty_enter_raw(tty, tty_st)
+    end if
+
+    call system_clock(c_t0, c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
+    div_col = [48, 54, 68]
+    paused = .false.; quit_now = .false.; f = 0
+
+    do while ((is_cont .or. f < nsteps) .and. (.not. quit_now))
+      do_step = .false.
+      if (live_keys .and. tty%raw_active .and. (.not. is_headless)) then
+        do
+          call tty_poll_event(tty, ev)
+          if (ev%kind /= EV_KEY) exit
+          if (ev%key_code == iachar('q') .or. ev%key_code == iachar('Q') .or. &
+              ev%key_code == 3 .or. ev%key_code == KEY_ESC) then
+            quit_now = .true.
+          else if (ev%key_code == KEY_SPACE .or. ev%key_code == iachar('p')) then
+            paused = .not. paused
+          else if (ev%key_code == iachar('.')) then
+            paused = .true.; do_step = .true.
+          else if (ev%key_code == iachar('r') .or. ev%key_code == iachar('R')) then
+            call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
+            call gyre_init_double_gyre(gyr)
+            call rt_init_multimode(rts)
+            call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+          end if
+        end do
+      end if
+
+      if ((.not. paused) .or. do_step) then
+        f = f + 1
+        call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
+        call gyre_step(gyr);    call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+        call rt_step(rts)
+        call kh_step(khs)
+        if (mod(f, 220) == 0) then
+          call rt_init_multimode(rts)
+          call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+        end if
+      end if
+
+      call jupiter_display_field(jup, f1, signed_mode=.false.)
+      call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
+      call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
+      call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
+      call rt_display_field(rts, f3)
+      call kh_display_field(khs, f4)
+
+      if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+        frame_buf = ''
+        if (sync_on) frame_buf = sync_start()
+        frame_buf = frame_buf // cursor_home()
+        ! Render top pair (Jupiter Amber | Gulf Stream Thermal).
+        do row_c = 1, ph / 2
+          j = 2 * row_c - 1
+          do i = 1, pw
+            idx_t = quantize_level(f1(i, j))
+            idx_b = quantize_level(f1(i, j + 1))
+            frame_buf = frame_buf // fg_bg_seq(color_mode, lut1%rgb(:, idx_t), lut1%rgb(:, idx_b)) // HALF_BLOCK
+          end do
+          frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V
+          do i = 1, pw
+            idx_t = quantize_level(f2(i, j))
+            idx_b = quantize_level(f2(i, j + 1))
+            frame_buf = frame_buf // fg_bg_seq(color_mode, lut2%rgb(:, idx_t), lut2%rgb(:, idx_b)) // HALF_BLOCK
+          end do
+          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+        end do
+        ! Horizontal separator.
+        col_c = 2 * pw + 1
+        frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // &
+             repeat(BOX_H, col_c) // reset_seq(color_mode) // achar(10)
+        ! Render bottom pair (Rayleigh-Taylor P31 Green | Kelvin-Helmholtz Ice).
+        do row_c = 1, ph / 2
+          j = 2 * row_c - 1
+          do i = 1, pw
+            idx_t = quantize_level(f3(i, j))
+            idx_b = quantize_level(f3(i, j + 1))
+            frame_buf = frame_buf // fg_bg_seq(color_mode, lut3%rgb(:, idx_t), lut3%rgb(:, idx_b)) // HALF_BLOCK
+          end do
+          frame_buf = frame_buf // fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V
+          do i = 1, pw
+            idx_t = quantize_level(f4(i, j))
+            idx_b = quantize_level(f4(i, j + 1))
+            frame_buf = frame_buf // fg_bg_seq(color_mode, lut4%rgb(:, idx_t), lut4%rgb(:, idx_b)) // HALF_BLOCK
+          end do
+          frame_buf = frame_buf // reset_seq(color_mode) // achar(10)
+        end do
+        call system_clock(c_now)
+        elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
+        fps_now = real(f, dp) / elapsed_s
+        write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL  (', pw, 'x', ph, &
+             ' x4)  ', fps_now, ' fps   Space:pause  r:reset  q:quit'
+        c_top = [246, 178, 66]; c_bot = [10, 12, 18]
+        frame_buf = frame_buf // fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
+             trim(footer_s) // clear_eol_seq(color_mode) // reset_seq(color_mode)
+        if (sync_on) frame_buf = frame_buf // sync_end()
+        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf
+        flush(output_unit)
+
+        c_target = c_t0 + int(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call tty_restore(tty, output_unit)
+    end if
+
+    call system_clock(c_now)
+    elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
+    mcups_est = (4.0_dp * real(pw * ph, dp) * real(max(1, f), dp) * 1.0e-6_dp) / elapsed_s
+
+    if (len_trim(cap_path) > 0) then
+      write(mcups_s, '(f6.1)') mcups_est
+      write(footer_s, '(a,i0,a,i0,a,a,a)') '4 concurrent PDEs (', pw, 'x', ph, &
+           ' x4) ~ 4 OKLab palettes ~ ', trim(adjustl(mcups_s)), ' M cells/s ~ zero deps'
+      call write_quad_showcase_png(trim(cap_path), pw, ph, f1, f2, f3, f4, &
+           THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
+           'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
+           'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
+           'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
+           'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
+           trim(footer_s), rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved quad showcase PNG: ', trim(cap_path)
+    end if
+
+    if (is_headless .or. color_mode == MODE_PLAIN) then
+      write(output_unit, '(a,i0,a,i0,a,i0,a,f6.2,a)') &
+           'quad 4-PDE wall: ', pw, 'x', ph, ' x4 solvers  steps=', f, &
+           '  combined=', mcups_est, ' M cells/s'
+    end if
+
+    deallocate(f1, f2, f3, f4)
+    call particles_destroy(pc_j); call particles_destroy(pc_g)
+    call jupiter_destroy(jup); call gyre_destroy(gyr)
+    call rt_destroy(rts); call kh_destroy(khs)
+  end subroutine run_quad_mode
 
   !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
   subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &

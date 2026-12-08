@@ -35,6 +35,9 @@ fpm install --profile release   # installs `swirltran` to ~/.local/bin (or run v
 # Auto-detects 24-bit truecolor & fits your terminal (Tab = Command Palette, arrows = switch, mouse = stir)
 swirltran play
 
+# Simultaneous 4-PDE Quad-Physics Command Wall (4 live solvers x 4 OKLab palettes in 1 window)
+swirltran quad
+
 # Or jump straight into any live simulation (zero env vars, Tab menu + drifters + modern status bar)
 swirltran jupiter
 swirltran gyre --theme thermal
@@ -54,9 +57,11 @@ swirltran open my_field.npy
 
 Run `swirltran` with no arguments for the interactive OKLab welcome dashboard, `swirltran list` to browse all 12 solvers and bundled datasets, or `python tools/swirltran_fetch.py list` for extensible Hugging Face (*The Well*, *PDEBench*, *WeatherBench 2 / ERA5*), NOAA, and local home data adapters. Every classic `--preset`, `--demo`, and `--art` flag remains 100% supported for scripts and CI. Set `NO_COLOR=1` or `--plain` for zero-ESC screen-reader and batch-log prose ([docs/packaging.md](docs/packaging.md), [CHANGELOG.md](CHANGELOG.md)).
 
-## 2026+ Modern Terminal Studio, Built for OLED & CRT
+## 2026+ Modern Terminal Studio & 4-PDE Quad Wall (Built for 4K OLED & Retro CRT)
 
-![swirltran 1.0 pure-Fortran 2026+ Studio Command Palette and status bar over live Jupiter zonal jets](docs/media/swirltran-studio-tui.png)
+![swirltran simultaneous 4-PDE Quad-Physics Command Wall in 4 independent OKLab palettes rendered in 100% pure Fortran 2018](docs/media/swirltran-quad-showcase.png)
+
+![swirltran 1.1 pure-Fortran 2026+ Studio Command Palette and status bar over live Jupiter zonal jets](docs/media/swirltran-studio-tui.png)
 
 | OLED true `[0,0,0]` black (`--display oled`) | CRT halation + scanlines (`--display crt`) | Tektronix storage scope (`--display vector`) |
 |---|---|---|
@@ -100,17 +105,17 @@ CI-verified under default, strict `-std=f2018 -pedantic -Wall -Wextra`, and debu
 
 ![swirltran pure-Fortran Can It Run Swirltran hardware benchmark scorecard](docs/media/swirltran-bench-card.png)
 
-Run `swirltran crysis` (or `swirltran crysis --screenshot bench_card.png --jsonl bench.jsonl`) to test your hardware across 6 calibrated resolution tiers from classic `160x96` CRT up to `4K UHD (3840x2160)` on both MAC RB-SOR20 Navier-Stokes and D2Q9+D2Q5 Thermal LBM. Measured on **AMD Ryzen 9 5950X** (`gfortran 16.2.0 -std=f2018 -O3`, 1 CPU thread, `23.7 GB/s` triad) vs **NVIDIA GeForce RTX 4090 24 GB** (`903.2 GB/s` triad, exact same MAC/LBM equations GPU roofline reference):
+Run `swirltran crysis` (or `swirltran crysis --screenshot bench_card.png --jsonl bench.jsonl`) to test your hardware across 6 calibrated resolution tiers from classic `160x96` CRT up to `4K UHD (3840x2160)` on both MAC RB-SOR20 Navier-Stokes (L2-cache temporal wavefront blocked) and D2Q9+D2Q5 Thermal LBM (branch-free boundary-peeled SIMD `do concurrent`). Measured on **AMD Ryzen 9 5950X** (`gfortran 16.2.0 -std=f2018 -O3 -march=native`, 1 CPU thread, `25.0 GB/s` triad) vs **NVIDIA GeForce RTX 4090 24 GB** (`903.2 GB/s` triad, exact same MAC/LBM equations GPU roofline reference):
 
 | Tier | Grid (Cells) | Ryzen 9 5950X 1T (MAC / LBM FPS) | RTX 4090 GPU (MAC / LBM FPS) | 4090 Speedup (MAC / LBM) |
 |---|---:|---:|---:|---:|
-| **Retro CRT** | `160x96` (15.4K) | `5,682.5` / `2,402.5 fps` | `1,603.5` / `122,621.2 fps` | `0.28x` (launch-bound) / `51.0x` |
-| **Ref 512** | `512x512` (262K) | `340.9` / `79.6 fps` | `1,556.7` / `82,829.7 fps` | `4.6x` / `1,041x` (72 MB L2) |
-| **720p HD** | `1280x720` (0.92M) | `96.7` / `20.1 fps` | `1,480.4` / `9,205.9 fps` | `15.3x` / `458x` |
-| **1080p FHD** | `1920x1080` (2.07M) | `30.2` / `8.5 fps` | `1,276.3` / `3,517.9 fps` | `42.3x` / `414x` |
-| **1440p QHD** | `2560x1440` (3.69M) | `17.3` / `4.5 fps` | `935.7` / `2,015.1 fps` | `54.1x` / `448x` |
-| **4K UHD** | `3840x2160` (8.29M) | `6.2` / `2.1 fps` | **`567.1` / `901.0 fps`** | **`91.5x` / `429x`** |
-| **SwirlMark** | Composite | **`466` (`1080P FHD CRUISER`)** | **`45,222` (`4K EXASCALE READY`)** | **`97.0x`** |
+| **Retro CRT** | `160x96` (15.4K) | `4,942.7` / `12,703.3 fps` | `1,603.5` / `122,621.2 fps` | `0.32x` (launch-bound) / `9.7x` |
+| **Ref 512** | `512x512` (262K) | `262.1` / `402.0 fps` | `1,556.7` / `82,829.7 fps` | `5.9x` / `206x` (72 MB L2) |
+| **720p HD** | `1280x720` (0.92M) | `77.7` / `109.6 fps` | `1,480.4` / `9,205.9 fps` | `19.1x` / `84.0x` |
+| **1080p FHD** | `1920x1080` (2.07M) | `33.4` / `49.1 fps` | `1,276.3` / `3,517.9 fps` | `38.2x` / `71.6x` |
+| **1440p QHD** | `2560x1440` (3.69M) | `17.4` / `28.8 fps` | `935.7` / `2,015.1 fps` | `53.8x` / `70.0x` |
+| **4K UHD** | `3840x2160` (8.29M) | `7.7` / `12.5 fps` | **`567.1` / `901.0 fps`** | **`73.6x` / `72.1x`** |
+| **SwirlMark** | Composite | **`924` (`1080P FHD CRUISER`)** | **`45,222` (`4K EXASCALE READY`)** | **`48.9x`** |
 
 ### CPU, coarray, and multi-compiler benchmarks (`512x512`, zero `!$omp` in source)
 

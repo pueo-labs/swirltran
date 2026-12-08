@@ -17,7 +17,7 @@ module swirltran_png
   public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
-  public :: write_cinema_png, write_bench_card_png
+  public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
 
@@ -1274,6 +1274,154 @@ contains
     deallocate(img)
   end subroutine write_bench_card_png
 
+  !> Render a pure-Fortran 2x2 Simultaneous 4-PDE Quad-Physics Command Wall PNG
+  !> showcasing 4 live solvers in 4 independent OKLab phosphor palettes with SDF typography.
+  subroutine write_quad_showcase_png(path, nx, ny, f1, f2, f3, f4, t1, t2, t3, t4, &
+       lbl1, eq1, lbl2, eq2, lbl3, eq3, lbl4, eq4, footer_txt, st)
+    character(len=*), intent(in) :: path, lbl1, eq1, lbl2, eq2, lbl3, eq3, lbl4, eq4, footer_txt
+    integer, intent(in) :: nx, ny, t1, t2, t3, t4
+    real(sp), intent(in) :: f1(nx, ny), f2(nx, ny), f3(nx, ny), f4(nx, ny)
+    type(status_t), intent(out) :: st
+    integer, parameter :: IMG_W = 1120, IMG_H = 688, PW = 528, PH = 276
+    integer, allocatable :: img(:, :, :)
+    integer :: x, y
+    real(sp) :: dx_n, dy_n, glow_bg, adv_x, tw
+    integer :: bg0(3), acc(3), acc_hi(3), glow_c(3), mid(3), txt_hi(3), txt_dim(3), div_c(3)
+
+    st = status_ok()
+    if (nx < 8 .or. ny < 8) then
+      st = status_fail(STAT_INVALID_ARG, 'write_quad_showcase_png: grid too small')
+      return
+    end if
+
+    bg0     = [  7,   9,  14]
+    acc     = [246, 178,  66]
+    acc_hi  = [255, 214, 130]
+    glow_c  = [232, 134,  34]
+    mid     = [194, 140,  72]
+    txt_hi  = [238, 241, 248]
+    txt_dim = [148, 156, 174]
+    div_c   = [ 40,  45,  58]
+
+    allocate(img(3, IMG_W, IMG_H))
+    do y = 1, IMG_H
+      dy_n = real(y, sp) / real(IMG_H, sp) - 0.10_sp
+      do x = 1, IMG_W
+        dx_n = real(x, sp) / real(IMG_W, sp) - 0.50_sp
+        glow_bg = exp(-5.0_sp * (dx_n * dx_n * 1.4_sp + dy_n * dy_n * 3.0_sp))
+        img(1, x, y) = min(255, bg0(1) + nint(28.0_sp * glow_bg))
+        img(2, x, y) = min(255, bg0(2) + nint(17.0_sp * glow_bg))
+        img(3, x, y) = min(255, bg0(3) + nint( 8.0_sp * glow_bg))
+      end do
+    end do
+
+    ! Header bar.
+    call draw_glow_dot(img, IMG_W, IMG_H, 32.0_sp, 35.0_sp, 4.4_sp, 13.0_sp, acc_hi, glow_c)
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, 28.0_sp, 14.5_sp, 0.090_sp, 'swirltran', txt_hi, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp + adv_x + 10.0_sp, 28.0_sp, 14.5_sp, 0.070_sp, &
+         'quad-physics command wall', acc, adv_x)
+
+    tw = measure_sdf_text('4 LIVE PDEs ~ 4 OKLAB PALETTES ~ 100% FORTRAN 2018', 10.0_sp)
+    call draw_sdf_rrect(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 22.0_sp, 22.0_sp, &
+         tw + 22.0_sp, 24.0_sp, 6.0_sp, [18, 22, 32], 0.92_sp, mid, 0.55_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 11.0_sp, 29.0_sp, &
+         10.0_sp, 0.072_sp, '4 LIVE PDEs ~ 4 OKLAB PALETTES ~ 100% FORTRAN 2018', acc_hi, adv_x)
+
+    ! 4 simultaneously evolved PDE viewports in 2x2 rounded glass frames.
+    call draw_quad_panel(img, IMG_W, IMG_H, 24,  66, PW, PH, f1, nx, ny, t1, lbl1, eq1, st)
+    if (status_is_ok(st)) call draw_quad_panel(img, IMG_W, IMG_H, 568,  66, PW, PH, f2, nx, ny, t2, lbl2, eq2, st)
+    if (status_is_ok(st)) call draw_quad_panel(img, IMG_W, IMG_H, 24, 358, PW, PH, f3, nx, ny, t3, lbl3, eq3, st)
+    if (status_is_ok(st)) call draw_quad_panel(img, IMG_W, IMG_H, 568, 358, PW, PH, f4, nx, ny, t4, lbl4, eq4, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(img); return
+    end if
+
+    ! Sleek bottom telemetry strip.
+    do x = 24, IMG_W - 24
+      call blend_pixel(img, IMG_W, IMG_H, x, IMG_H - 38, div_c, 0.85_sp)
+    end do
+    call draw_glow_dot(img, IMG_W, IMG_H, 32.0_sp, real(IMG_H - 19, sp), 3.4_sp, 9.0_sp, acc_hi, glow_c)
+    call draw_sdf_text(img, IMG_W, IMG_H, 46.0_sp, real(IMG_H - 24, sp), 10.2_sp, 0.070_sp, &
+         trim(footer_txt), txt_dim, adv_x)
+    tw = measure_sdf_text('swirltran quad ~ swirltran crysis', 10.2_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw, real(IMG_H - 24, sp), &
+         10.2_sp, 0.076_sp, 'swirltran quad ~ swirltran crysis', mid, adv_x)
+
+    call write_rgb_png(path, img, IMG_W, IMG_H, st)
+    deallocate(img)
+  end subroutine write_quad_showcase_png
+
+  subroutine draw_quad_panel(img, img_w, img_h, x0, y0, pw, ph, fld, nx, ny, theme_id, lbl, eq, st)
+    integer, intent(in) :: img_w, img_h, x0, y0, pw, ph, nx, ny, theme_id
+    integer, intent(inout) :: img(3, img_w, img_h)
+    real(sp), intent(in) :: fld(nx, ny)
+    character(len=*), intent(in) :: lbl, eq
+    type(status_t), intent(out) :: st
+    type(palette_lut_t) :: lut
+    integer :: lx, ly, px, py, ix0, iy0, ix1, iy1, idx, rgb(3), acc(3), acc_hi(3), bd_c(3)
+    real(sp) :: fx, fy, tx, ty, val, d, cov_in, cov_bd, dx_n, dy_n, vig, tw, adv_x
+
+    call palette_init(lut, theme_id, st)
+    if (.not. status_is_ok(st)) return
+
+    acc    = lut%rgb(:, 215)
+    acc_hi = lut%rgb(:, 248)
+    bd_c   = lut%rgb(:, 135)
+
+    do ly = 0, ph - 1
+      py = y0 + ly
+      fy = 1.0_sp + real(ly, sp) * real(ny - 1, sp) / real(ph - 1, sp)
+      iy0 = max(1, min(ny, int(fy)))
+      iy1 = min(ny, iy0 + 1)
+      ty = fy - real(iy0, sp)
+      dy_n = (real(ly, sp) / real(ph, sp) - 0.5_sp) * 2.0_sp
+      do lx = 0, pw - 1
+        px = x0 + lx
+        d = sdf_rrect(real(px, sp), real(py, sp), real(x0, sp), real(y0, sp), &
+                      real(pw, sp), real(ph, sp), 10.0_sp)
+        cov_in = max(0.0_sp, min(1.0_sp, 0.5_sp - d))
+        if (cov_in > 0.001_sp) then
+          fx = 1.0_sp + real(lx, sp) * real(nx - 1, sp) / real(pw - 1, sp)
+          ix0 = max(1, min(nx, int(fx)))
+          ix1 = min(nx, ix0 + 1)
+          tx = fx - real(ix0, sp)
+          val = (1.0_sp - tx) * (1.0_sp - ty) * fld(ix0, iy0) + &
+                tx            * (1.0_sp - ty) * fld(ix1, iy0) + &
+                (1.0_sp - tx) * ty            * fld(ix0, iy1) + &
+                tx            * ty            * fld(ix1, iy1)
+          idx = quantize_level(val)
+          rgb = lut%rgb(:, idx)
+          dx_n = (real(lx, sp) / real(pw, sp) - 0.5_sp) * 2.0_sp
+          vig = max(0.82_sp, 1.0_sp - 0.14_sp * (dx_n * dx_n * 0.65_sp + dy_n * dy_n * 0.85_sp))
+          rgb = max(0, min(255, nint(real(rgb, sp) * vig)))
+          call blend_pixel(img, img_w, img_h, px, py, rgb, cov_in)
+        end if
+        cov_bd = max(0.0_sp, min(1.0_sp, 1.15_sp - abs(d + 0.4_sp)))
+        if (cov_bd > 0.001_sp) then
+          call blend_pixel(img, img_w, img_h, px, py, bd_c, cov_bd * 0.80_sp)
+        end if
+      end do
+    end do
+
+    ! Top-left frosted title pill.
+    tw = measure_sdf_text(trim(lbl), 11.0_sp)
+    call draw_sdf_rrect(img, img_w, img_h, real(x0 + 12, sp), real(y0 + 12, sp), &
+         tw + 32.0_sp, 24.0_sp, 6.0_sp, [9, 11, 17], 0.84_sp, bd_c, 0.65_sp)
+    call draw_glow_dot(img, img_w, img_h, real(x0 + 23, sp), real(y0 + 24, sp), &
+         3.2_sp, 8.5_sp, acc_hi, acc)
+    call draw_sdf_text(img, img_w, img_h, real(x0 + 34, sp), real(y0 + 18, sp), &
+         11.0_sp, 0.084_sp, trim(lbl), [240, 243, 250], adv_x)
+
+    ! Bottom-right frosted PDE equation pill.
+    if (len_trim(eq) > 0) then
+      tw = measure_sdf_text(trim(eq), 9.6_sp)
+      call draw_sdf_rrect(img, img_w, img_h, real(x0 + pw - 12, sp) - tw - 16.0_sp, &
+           real(y0 + ph - 32, sp), tw + 16.0_sp, 20.0_sp, 5.0_sp, [9, 11, 17], 0.80_sp, bd_c, 0.45_sp)
+      call draw_sdf_text(img, img_w, img_h, real(x0 + pw - 12, sp) - tw - 8.0_sp, &
+           real(y0 + ph - 27, sp), 9.6_sp, 0.068_sp, trim(eq), acc_hi, adv_x)
+    end if
+  end subroutine draw_quad_panel
+
   pure subroutine blend_pixel(img, w, h, x, y, col, alpha)
     integer, intent(in) :: w, h, x, y, col(3)
     integer, intent(inout) :: img(3, w, h)
@@ -1881,6 +2029,11 @@ contains
       d = min(d_pt(x, y, 0.36_sp, 0.42_sp), d_pt(x, y, 0.36_sp, 0.92_sp)) - 0.02_sp
     case ('-')
       d = d_seg(x, y, 0.14_sp, 0.56_sp, 0.58_sp, 0.56_sp)
+    case ('=')
+      d = min(d_seg(x, y, 0.12_sp, 0.42_sp, 0.60_sp, 0.42_sp), &
+              d_seg(x, y, 0.12_sp, 0.68_sp, 0.60_sp, 0.68_sp))
+    case ('_')
+      d = d_seg(x, y, 0.08_sp, 1.04_sp, 0.64_sp, 1.04_sp)
     case ('/')
       d = d_seg(x, y, 0.56_sp, 0.04_sp, 0.16_sp, 1.02_sp)
     case ('|')

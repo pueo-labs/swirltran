@@ -164,8 +164,8 @@ contains
     integer :: i, j
 
     st = status_ok()
-    if (nx < 8 .or. ny < 8 .or. nx > 512 .or. ny > 512) then
-      st = status_fail(STAT_INVALID_ARG, 'vort_init: nx, ny must be in 8..512')
+    if (nx < 8 .or. ny < 8 .or. nx > 4096 .or. ny > 4096) then
+      st = status_fail(STAT_INVALID_ARG, 'vort_init: nx, ny must be in 8..4096')
       return
     end if
     if (.not. (ieee_is_finite(ly) .and. ieee_is_finite(beta) .and. &

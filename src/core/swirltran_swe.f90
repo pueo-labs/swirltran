@@ -71,8 +71,8 @@ contains
     type(status_t), intent(out) :: st
 
     st = status_ok()
-    if (nx < 8 .or. ny < 8 .or. nx > 512 .or. ny > 512) then
-      st = status_fail(STAT_INVALID_ARG, 'swe_init: nx, ny must be in 8..512')
+    if (nx < 8 .or. ny < 8 .or. nx > 4096 .or. ny > 4096) then
+      st = status_fail(STAT_INVALID_ARG, 'swe_init: nx, ny must be in 8..4096')
       return
     end if
     if (.not. ieee_is_finite(ly) .or. .not. ieee_is_finite(h0) .or. &
