@@ -76,15 +76,18 @@ jobs:
           fpm run --profile release -- --preset cyclone --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset kh --headless --size 96x48 --frames 40
           fpm run --profile release -- --preset fujiwhara --headless --size 96x64 --frames 40
+          fpm run --profile release -- --preset gyre --particles --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset shallow-water --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
-          fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
-          fpm run --profile release -- --art --headless --scale small --frames 36
+          fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
+          fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 20
+          fpm run --profile release -- --art --headless --scale small --frames 40
           fpm run --profile release -- --bench --scale small --steps 5 --reps 5
           fpm run --profile release -- --scenario scenarios/karman.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/kh.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/fujiwhara.nml --headless --size 64x32 --frames 15
+          fpm run --profile release -- --scenario scenarios/gyre.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/shallow_water.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --scenario scenarios/tsunami.nml --headless --size 64x32 --frames 15
           fpm run --profile release -- --demo smoke --headless --size 64x40 --frames 10 --record-apng /tmp/smoke_anim.png
@@ -107,8 +110,9 @@ jobs:
                      docs/media/swirltran-thermal.png docs/media/swirltran-clouds.png \
                      docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
                      docs/media/swirltran-kh.png docs/media/swirltran-fujiwhara.png \
-                     docs/media/swirltran-swe.png docs/media/swirltran-palettes.png \
-                     docs/media/swirltran-kh-anim.png; do
+                     docs/media/swirltran-gyre.png docs/media/swirltran-swe.png \
+                     docs/media/swirltran-palettes.png docs/media/swirltran-kh-anim.png \
+                     docs/media/swirltran-gyre-anim.png; do
             fpm run --profile release -- --verify-png "$png"
           done
 
@@ -371,7 +375,8 @@ jobs:
           fpm run -- --list
           fpm run -- --sha256 fpm.toml
           fpm run --profile release -- --preset shallow-water --headless --size 64x32 --frames 20
-          fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
+          fpm run --profile release -- --preset gyre --particles --headless --size 64x32 --frames 20
+          fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
 
   flang-verify:
     name: LLVM Flang (2nd Fortran 2018 compiler) build, test, 300 KB write check, and do concurrent parallel bench

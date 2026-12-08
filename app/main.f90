@@ -7,7 +7,8 @@ program swirltran_main
        compiler_version, compiler_options
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_status, only: STAT_HYGIENE_FAIL, status_t, status_ok, &
+       status_fail, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
@@ -45,14 +46,21 @@ program swirltran_main
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
        swe_stir, swe_diagnostics, swe_display_field, swe_checksum
+  use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
+       GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
+       gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
+       gyre_display_field, gyre_view_name, gyre_checksum
+  use swirltran_particles, only: particle_cloud_t, particles_init, &
+       particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_clear, input_log_append, &
        input_log_read, input_log_write, input_log_poll_frame
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-       ART_ACT_CYCLONE, ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_PLACARD, &
-       ART_CAPTION_CONTROLS, art_act_t, scale_resolve_dims, art_get_act, &
-       art_fade_envelope, art_act_seed, art_format_placard
+       ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_SWE, ART_ACT_LBM, &
+       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, &
+       scale_resolve_dims, art_get_act, art_fade_envelope, art_act_seed, &
+       art_format_placard
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -88,7 +96,7 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
-  logical :: has_query_ij, has_query_ll
+  logical :: has_query_ij, has_query_ll, particles_on, beta_set
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
   integer :: bench_steps, bench_reps, act_seconds
   integer :: query_ix, query_iy, replay_field, query_frame
@@ -141,6 +149,8 @@ program swirltran_main
   art_mode = .false.
   has_query_ij = .false.
   has_query_ll = .false.
+  particles_on = .false.
+  beta_set = .false.
   fps = 30
   seconds = 60
   act_seconds = 12
@@ -183,9 +193,10 @@ program swirltran_main
     if (max_frames < 0) max_frames = scfg%frames
     hysteresis = scfg%hysteresis
     ra_val = scfg%ra; pr_val = scfg%pr; re_val = scfg%re; beta_val = scfg%beta; ri_val = scfg%ri
+    beta_set = .true.
     if (afterglow_ms <= 0.0_sp) afterglow_ms = scfg%afterglow_ms
     select case (trim(scfg%mode))
-    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'shallow-water', 'swe', 'tsunami')
+    case ('thermal', 'karman', 'cyclone', 'kh', 'fujiwhara', 'gyre', 'shallow-water', 'swe', 'tsunami')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -324,7 +335,7 @@ program swirltran_main
   if (art_mode) then
     call run_art_mode(mode, nx, ny, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
-         decay_lambda, trim(screenshot_path), trim(apng_path))
+         decay_lambda, trim(screenshot_path), trim(apng_path), particles_on)
     stop
   end if
 
@@ -353,6 +364,12 @@ program swirltran_main
       call run_fujiwhara_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
+      stop
+    else if (trim(preset_name) == 'gyre') then
+      call run_gyre_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
+           beta_val, beta_set, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           trim(apng_path), particles_on)
       stop
     else if (trim(preset_name) == 'shallow-water' .or. trim(preset_name) == 'swe') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -406,7 +423,7 @@ program swirltran_main
          adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
          want_stats, interactive_on, hysteresis, decay_lambda, &
          trim(screenshot_path), trim(apng_path), trim(record_input_path), &
-         trim(replay_input_path), trim(terrain_path))
+         trim(replay_input_path), trim(terrain_path), particles_on)
     stop
   else if (trim(demo_name) == 'clouds') then
     call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -473,6 +490,8 @@ contains
         headless = .true.
       case ('--interactive')
         interactive_on = .true.
+      case ('--particles')
+        particles_on = .true.
       case ('--scenario')
         i = i + 1
         if (i > argc) then
@@ -726,7 +745,8 @@ contains
       case ('--preset')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--preset requires thermal|karman|cyclone|kh|fujiwhara|shallow-water|tsunami'
+          write(error_unit, '(a)') &
+               '--preset requires thermal|karman|cyclone|kh|fujiwhara|gyre|shallow-water|tsunami'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -766,6 +786,7 @@ contains
           write(error_unit, '(a)') '--beta must be finite and in [-1e4, 1e4]'
           parsed_ok = .false.; return
         end if
+        beta_set = .true.
       case ('--ra')
         i = i + 1
         if (i > argc) then
@@ -922,12 +943,14 @@ contains
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') 'Usage: fpm run -- [options]'
     write(output_unit, '(a)') '  (no args)               Show OKLab phosphor test pattern'
-    write(output_unit, '(a)') '  --art                   9-act CRT museum gallery (n:next t:theme v:vortex s:snap h:placard q:quit)'
+    write(output_unit, '(a)') &
+         '  --art                   10-act CRT gallery (0-9:act n:next o:drifters m:view t:theme v:pulse s:snap q:quit)'
     write(output_unit, '(a)') '  --act-sec S             Seconds per exhibit act in --art (default 12)'
+    write(output_unit, '(a)') '  --particles             Enable RK2 Lagrangian fluorescent drifter overlay (live toggle: o)'
     write(output_unit, '(a)') '  --scale S               QoL size preset: small|medium|large|auto'
     write(output_unit, '(a)') '  --bench-all             Run full MAC + LBM multi-variant benchmark sweep'
     write(output_unit, '(a)') '  --demo smoke|clouds|lbm|noise  Run MAC smoke, clouds, LBM, or noise demo'
-    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|shallow-water|tsunami  Physics preset'
+    write(output_unit, '(a)') '  --preset thermal|karman|cyclone|kh|fujiwhara|gyre|shallow-water|tsunami  Physics preset'
     write(output_unit, '(a)') '  --scenario FILE.nml     Load versioned Fortran namelist scenario file'
     write(output_unit, '(a)') '  --replay DIR            Replay an offline scene pack (fixed scale, provenance, zero network)'
     write(output_unit, '(a)') '  --analyze-pack DIR      Quantitative Fortran radar/orography analysis on offline scene pack'
@@ -940,7 +963,7 @@ contains
     write(output_unit, '(a)') '  --record-input FILE     Record interactive keys to SWIRLTRAN_INPUT_V1 log'
     write(output_unit, '(a)') '  --replay-input FILE     Deterministically replay recorded input events'
     write(output_unit, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers for thermal/lbm'
-    write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone)'
+    write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone/gyre)'
     write(output_unit, '(a)') '  --ri R                  Richardson number for Kelvin-Helmholtz (--preset kh, default 0.04)'
     write(output_unit, '(a)') '  --solver mac|lbm|both   Benchmark solver backend (default mac)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
@@ -970,7 +993,7 @@ contains
     write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
     write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
     write(output_unit, '(a)') '  --screenshot PATH.png   Write pure-Fortran PNG capture of final frame'
-    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep Animated PNG (APNG) from smoke or --art'
+    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep Animated PNG (APNG) from smoke, gyre, or --art'
     write(output_unit, '(a)') '  --capture-readme        Generate docs/media/ showcase PNG captures'
     write(output_unit, '(a)') '  --list                  List all demos, presets, themes, scales, and controls'
     write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
@@ -981,12 +1004,14 @@ contains
     write(output_unit, '(a)') 'swirltran 0.9.0 catalog (100% standard Fortran 2018)'
     write(output_unit, '(a)') ''
     write(output_unit, '(a)') '  Demos (--demo):    smoke | clouds | lbm | noise'
-    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | shallow-water | tsunami'
+    write(output_unit, '(a)') '  Presets (--preset): thermal | karman | cyclone | kh | fujiwhara | gyre | shallow-water | tsunami'
     write(output_unit, '(a)') &
-         '  Museum (--art):    9-act CRT gallery (1-9 act, n next, m view, t theme, v pulse, s snap, q quit)'
+         '  Museum (--art):    10-act CRT gallery (0-9 act, n next, o drifters, m view, t theme, v pulse, s snap, q quit)'
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | auto'
-    write(output_unit, '(a)') '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,shallow_water}.nml'
+    write(output_unit, '(a)') &
+         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,fujiwhara,gyre,shallow_water}.nml'
+    write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench}.asc (--terrain FILE.asc)'
     write(output_unit, '(a)') '  Pointer (SGR 1006): left-drag stirs fluid/vortices; right-drag paints obstacles (smoke)'
     write(output_unit, '(a)') &
          '  Data (pure F18):   --import-asc FILE.asc --out DIR | --terrain FILE.asc | --analyze-pack DIR'
@@ -995,7 +1020,7 @@ contains
 
   subroutine print_version()
     write(output_unit, '(a)') &
-         'swirltran 0.9.0 (Wave 18: real-terrain .asc flow, multi-compiler + 3-terminal verified, pure APNG)'
+         'swirltran 0.9.0 (Wave 19: Stommel/Munk ocean double-gyre, RK2 drifters, 10-act CRT gallery)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -1181,16 +1206,96 @@ contains
       error stop 1
     end if
 
+    ! Capture Wave 19 wind-driven ocean double-gyre / Gulf Stream + drifters (PNG & APNG).
+    call capture_gyre_readme(cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
-         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,swe,palettes,kh-anim}.png'
+         'captured docs/media/swirltran-{amber,green,thermal,clouds,karman,cyclone,kh,fujiwhara,gyre,swe,palettes}.png + APNGs'
   end subroutine run_capture_readme
+
+  subroutine capture_gyre_readme(cst)
+    type(status_t), intent(out) :: cst
+    type(gyre_sim_t) :: gsim
+    type(gyre_diag_t) :: dg
+    type(particle_cloud_t) :: pc
+    type(apng_writer_t) :: aw
+    type(status_t) :: fst
+    real(sp), allocatable :: gdisp(:, :)
+    integer :: step, f
+
+    ! 1. Crisp 160x96 meandering Gulf Stream double-gyre + subtle glowing drifters.
+    call gyre_init(gsim, 160, 96, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+         2.0e-3_dp, 11.0_dp, 0.004_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    if (.not. status_is_ok(cst)) return
+    call gyre_init_double_gyre(gsim)
+    call particles_init(pc, 140, 160, 96, 99_i64, max_age=200)
+    do step = 1, 380
+      call gyre_step(gsim)
+      if (step > 100) call particles_step_psi(pc, gsim%psi, 160, 96, gsim%h, 0.004_dp, periodic=.false.)
+    end do
+    call gyre_diagnostics(gsim, dg)
+    if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke <= 0.01_dp .or. dg%ke > 500.0_dp) then
+      call particles_destroy(pc); call gyre_destroy(gsim)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre state non-finite or unstable')
+      return
+    end if
+    allocate(gdisp(160, 96))
+    call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
+    call particles_splat(pc, gdisp, 160, 96, flip_y=.true., gain=0.28_sp)
+    call write_field_png('docs/media/swirltran-gyre.png', gdisp, 160, 96, THEME_THERMAL, 3, cst)
+    deallocate(gdisp)
+    call particles_destroy(pc)
+    call gyre_destroy(gsim)
+    if (.not. status_is_ok(cst)) return
+
+    ! 2. 18-frame 128x80 looping pure-Fortran APNG of meandering Gulf Stream + drifters.
+    call gyre_init(gsim, 128, 80, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+         2.0e-3_dp, 11.0_dp, 0.004_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    if (.not. status_is_ok(cst)) return
+    call gyre_init_double_gyre(gsim)
+    call particles_init(pc, 120, 128, 80, 101_i64, max_age=180)
+    call apng_begin(aw, 'docs/media/swirltran-gyre-anim.png', 128, 80, 1, 10, cst)
+    if (.not. status_is_ok(cst)) then
+      call particles_destroy(pc); call gyre_destroy(gsim); return
+    end if
+    allocate(gdisp(128, 80))
+    do step = 1, 240
+      call gyre_step(gsim)
+      if (step > 60) call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.004_dp, periodic=.false.)
+    end do
+    do f = 1, 18
+      do step = 1, 12
+        call gyre_step(gsim)
+        call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.004_dp, periodic=.false.)
+      end do
+      call gyre_diagnostics(gsim, dg)
+      if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke > 500.0_dp) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre state non-finite or unstable')
+        exit
+      end if
+      call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
+      call particles_splat(pc, gdisp, 128, 80, flip_y=.true., gain=0.28_sp)
+      call apng_add_field_frame(aw, gdisp, THEME_THERMAL, cst)
+      if (.not. status_is_ok(cst)) exit
+    end do
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
+    deallocate(gdisp)
+    call particles_destroy(pc)
+    call gyre_destroy(gsim)
+  end subroutine capture_gyre_readme
 
   subroutine capture_kh_apng_readme(cst)
     type(status_t), intent(out) :: cst
     type(kh_sim_t) :: ksim
     type(apng_writer_t) :: aw
+    type(status_t) :: fst
     real(sp), allocatable :: kdisp(:, :)
     integer :: step, f
 
@@ -1214,7 +1319,8 @@ contains
       call apng_add_field_frame(aw, kdisp, THEME_THERMAL, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    if (status_is_ok(cst)) call apng_finish(aw, cst)
+    call apng_finish(aw, fst)
+    if (status_is_ok(cst)) cst = fst
     deallocate(kdisp)
     call kh_destroy(ksim)
   end subroutine capture_kh_apng_readme
@@ -1646,19 +1752,20 @@ contains
     call convect_destroy(sim)
   end subroutine run_thermal_preset
 
-  !> Run the Wave 2/7/15/18 2D MAC smoke simulation with live mouse/keys, views, APNG, and --terrain.
+  !> Run the Wave 2/7/15/18/19 2D MAC smoke simulation with mouse/keys, views, drifters, APNG, and --terrain.
   subroutine run_smoke_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, adv_s, pres_m, sync_on, hud_on, skip_alt, is_headless, &
        print_stats, live_keys, hyst, decay, cap_path, apng_out, rec_path, &
-       rep_path, terr_path)
+       rep_path, terr_path, part_init)
     integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt
     integer, intent(in) :: adv_s, pres_m, hyst
     character(len=*), intent(in) :: cap_path, apng_out, rec_path, rep_path, terr_path
-    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, part_init
     real(sp), intent(in) :: decay
 
     type(smoke_sim_t) :: sim
     type(asc_grid_t) :: ag
+    type(particle_cloud_t) :: pc
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
@@ -1674,7 +1781,7 @@ contains
     real(dp) :: max_div, target_dt_s
     real(sp) :: gx, gy, prev_gx, prev_gy, vx, vy
     logical :: paused, do_step, got_key, ok_app, use_rep, use_rec, cur_hud
-    logical :: has_prev_mouse, do_apng
+    logical :: has_prev_mouse, do_apng, show_part
 
     if (nframes_opt > 0) then
       nframes = nframes_opt
@@ -1689,6 +1796,8 @@ contains
     has_prev_mouse = .false.
     prev_gx = 0.5_sp; prev_gy = 0.5_sp
     do_apng = (len_trim(apng_out) > 0)
+    show_part = part_init
+    call particles_init(pc, 180, w, h, 42_i64, max_age=140)
     use_rep = (len_trim(rep_path) > 0)
     use_rec = (len_trim(rec_path) > 0)
     call input_log_clear(rec_log)
@@ -1800,6 +1909,8 @@ contains
           call smoke_stir(sim, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
         else if (key_code == iachar('m')) then
           view_mode = mod(view_mode, SMOKE_VIEW_PRES) + 1
+        else if (key_code == iachar('o')) then
+          show_part = .not. show_part
         else if (key_code == iachar('h')) then
           cur_hud = .not. cur_hud
         else if (key_code == iachar('t') .and. (.not. is_headless)) then
@@ -1810,10 +1921,13 @@ contains
 
       if (do_step) then
         call smoke_step(sim)
+        if (show_part) call particles_step_mac(pc, sim%grid%u, sim%grid%v, w, h, &
+             sim%grid%h, sim%dt, periodic=.false.)
         steps_done = steps_done + 1
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call smoke_display_field(sim, disp, view_mode)
+      if (show_part) call particles_splat(pc, disp, w, h, flip_y=.false., gain=0.45_sp)
       if (do_apng) then
         call apng_add_field_frame(aw, disp, cur_tid, ast)
         if (.not. status_is_ok(ast)) exit
@@ -1879,7 +1993,7 @@ contains
     if (is_headless .or. print_stats) then
       srec%scenario = 'smoke_plume'
       srec%advection = merge('bilinear  ', 'maccormack', adv_s == ADV_BILINEAR)
-      select case (pres_m)
+      select case (sim%pres_method)
       case (PRES_EXACT_DCT);  srec%pressure = 'exact_dct'
       case (PRES_EXACT_LOOP); srec%pressure = 'exact_loop'
       case (PRES_FFT_DCT);    srec%pressure = 'fft_dct'
@@ -1902,6 +2016,7 @@ contains
       if (.not. status_is_ok(rst)) write(error_unit, '(a)') trim(rst%message)
     end if
     deallocate(disp)
+    call particles_destroy(pc)
     call smoke_destroy(sim)
   end subroutine run_smoke_demo
 
@@ -2376,6 +2491,218 @@ contains
     call vort_destroy(sim)
   end subroutine run_fujiwhara_preset
 
+  !> Run Wave 19 wind-driven ocean double-gyre & western boundary current (--preset gyre)
+  !> with live SGR 1006 eddy stirring, views (m), Lagrangian drifters (o), and APNG export.
+  subroutine run_gyre_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, beta_in, beta_explicit, sync_on, hud_on, skip_alt, is_headless, &
+       print_stats, live_keys, hyst, decay, cap_path, apng_out, part_init)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    real(dp), intent(in) :: beta_in
+    logical, intent(in) :: beta_explicit, sync_on, hud_on, skip_alt, is_headless
+    logical, intent(in) :: print_stats, live_keys, part_init
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out
+
+    type(gyre_sim_t) :: sim
+    type(gyre_diag_t) :: dg
+    type(particle_cloud_t) :: pc
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(tty_event_t) :: ev
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, view_mode, key_code, ev_i
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    real(dp) :: target_dt_s, beta_use, h_gyre, dt_gyre, nu_gyre
+    real(sp) :: gx, gy
+    logical :: paused, do_step, cur_hud, quit_now, got_key, show_part, do_apng
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    beta_use = merge(beta_in, 18.0_dp, beta_explicit)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    view_mode = GYRE_VIEW_JET
+    show_part = part_init
+    do_apng = (len_trim(apng_out) > 0)
+    ast = status_ok()
+
+    h_gyre = 3.14159265358979323846_dp / real(h + 1, dp)
+    nu_gyre = 2.0e-3_dp
+    ! Enforce RK4 advective (CFL), diffusive (8*nu*dt/h^2 <= 2), and Rossby wave stability.
+    dt_gyre = min(0.005_dp, 0.12_dp * h_gyre, 0.25_dp * h_gyre * h_gyre / nu_gyre, &
+                  1.5_dp / max(1.0_dp, abs(beta_use) * 0.5_dp))
+    call gyre_init(sim, w, h, 3.14159265358979323846_dp, beta_use, 0.18_dp, &
+         nu_gyre, 11.0_dp, dt_gyre, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call gyre_init_double_gyre(sim)
+    call particles_init(pc, 220, w, h, 99_i64, max_age=180)
+    allocate(disp(w, h))
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=3)
+      if (.not. status_is_ok(rst)) then
+        call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    do f = 1, nframes
+      got_key = .false.; key_code = 0
+      if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
+        do ev_i = 1, 32
+          call tty_poll_event(tty, ev)
+          if (ev%kind == EV_KEY) then
+            got_key = .true.; key_code = ev%key_code
+            if (key_code == iachar('q') .or. key_code == 3) exit
+          else if (ev%kind == EV_MOUSE) then
+            if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
+                iand(ev%mouse_btn, 3) /= 3) then
+              gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+              gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+              call gyre_stir(sim, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+            end if
+          else
+            exit
+          end if
+        end do
+      end if
+      do_step = .not. paused
+      if (got_key) then
+        if (key_code == iachar('q') .or. key_code == 3) then
+          quit_now = .true.
+        else if (key_code == iachar('p')) then
+          paused = .not. paused; do_step = .not. paused
+        else if (key_code == iachar('.')) then
+          do_step = .true.
+        else if (key_code == iachar('m')) then
+          view_mode = mod(view_mode, GYRE_VIEW_PSI) + 1
+        else if (key_code == iachar('o')) then
+          show_part = .not. show_part
+        else if (key_code == iachar('h')) then
+          cur_hud = .not. cur_hud
+        else if (key_code == iachar('v') .or. key_code == iachar('+')) then
+          call gyre_inject_eddy(sim)
+        else if (key_code == iachar('t') .and. (.not. is_headless)) then
+          cur_tid = mod(cur_tid, NUM_THEMES) + 1
+          call renderer_set_theme(r, cur_tid, rst)
+        end if
+      end if
+      if (quit_now) exit
+
+      if (do_step) then
+        call gyre_step(sim)
+        call gyre_step(sim)
+        if (show_part) call particles_step_psi(pc, sim%psi, w, h, sim%h, 2.0_dp * sim%dt, periodic=.false.)
+        steps_done = steps_done + 2
+      end if
+      call gyre_display_field(sim, disp, view_mode, signed_mode=(cur_tid == THEME_ANOMALY))
+      if (show_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.30_sp)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast)
+        if (.not. status_is_ok(ast)) exit
+      end if
+
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call gyre_diagnostics(sim, dg)
+            write(hud, '(a,a,a,f5.1,a,f5.2,a,i0)') &
+                 ' gyre [', trim(gyre_view_name(view_mode)), '] beta=', beta_use, &
+                 ' W/E=', dg%west_east_ratio, ' step=', steps_done
+          end if
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        do
+          call system_clock(c_now)
+          if (c_now >= c_target) exit
+        end do
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, ast)
+        call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast)) then
+        call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+      if (.not. status_is_ok(fst)) then
+        call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(fst%message); error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    if (is_headless .or. print_stats) then
+      call gyre_diagnostics(sim, dg)
+      srec%scenario = 'preset_gyre'
+      srec%advection = 'arakawa_rk4'
+      srec%pressure = 'dst1_exact'
+      srec%nx = w; srec%ny = h; srec%steps = sim%step_count
+      srec%max_div_sf = 0.0_dp
+      srec%ke = dg%ke; srec%enstrophy = dg%enstrophy
+      srec%nu_phys = sim%nu; srec%checksum = gyre_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (dg%ke > 0.0_dp .and. dg%west_east_ratio > 1.0_dp)
+      call write_run_summary(output_unit, srec)
+    end if
+    deallocate(disp)
+    call particles_destroy(pc)
+    call gyre_destroy(sim)
+  end subroutine run_gyre_preset
+
   !> Run Wave 14/16/18 rotating shallow-water or variable-bathymetry tsunami preset.
   subroutine run_swe_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
@@ -2397,7 +2724,7 @@ contains
     character(len=160) :: hud
     integer :: nframes, f, plain_stride, cur_tid, steps_done
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
-    real(dp) :: target_dt_s
+    real(dp) :: target_dt_s, dx_swe, dt_swe
     logical :: paused, do_step, cur_hud, quit_now, pulse_req
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
@@ -2406,10 +2733,13 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    ! Enforce gravity-wave CFL (sqrt(g*1.5*h0)*dt/dx <= 0.45) for arbitrary grid sizes.
+    dx_swe = 6.283185307179586_dp / real(h, dp)
+    dt_swe = min(0.008_dp, 0.45_dp * dx_swe / sqrt(9.81_dp * 1.5_dp))
     if (is_tsunami) then
-      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 0.8_dp, 3.0e-4_dp, 0.008_dp, rst)
+      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 0.8_dp, 3.0e-4_dp, dt_swe, rst)
     else
-      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, 0.008_dp, rst)
+      call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, dt_swe, rst)
     end if
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -2468,8 +2798,9 @@ contains
           hud = ''
           if (cur_hud) then
             dg = swe_diagnostics(sim)
-            write(hud, '(a,f6.3,a,f6.3,a,i0)') &
-                 ' shallow-water f=2.0 eta_max=', dg%max_eta, ' KE=', dg%ke, ' step=', steps_done
+            write(hud, '(a,a,a,f4.1,a,f6.3,a,f6.3,a,i0)') &
+                 ' ', trim(merge('tsunami      ', 'shallow-water', is_tsunami)), &
+                 ' f=', sim%f_cor, ' eta_max=', dg%max_eta, ' KE=', dg%ke, ' step=', steps_done
           end if
           call renderer_build_frame(r, disp, hud, rst)
           if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
@@ -2743,9 +3074,9 @@ contains
   !> per-cycle seeds, endless loop by default, and quiet equation placards.
   subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
        act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
-       hyst, decay, cap_path, apng_out)
+       hyst, decay, cap_path, apng_out, part_init)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
-    logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys
+    logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys, part_init
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path, apng_out
 
@@ -2755,8 +3086,10 @@ contains
     type(moist_sim_t) :: s_cloud
     type(karman_sim_t) :: s_karm
     type(vort_sim_t) :: s_vort
+    type(gyre_sim_t) :: s_gyre
     type(swe_sim_t) :: s_swe
     type(lbm_sim_t) :: s_lbm
+    type(particle_cloud_t) :: pc
     type(art_act_t) :: act
     type(renderer_t) :: r
     type(tty_state_t) :: tty
@@ -2773,6 +3106,7 @@ contains
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy
     logical :: paused, got_key, quit_now, next_act, endless, has_prev_mouse, do_apng
+    logical :: show_part, act_part
 
     endless = .false.
     if (nframes_opt > 0) then
@@ -2804,8 +3138,10 @@ contains
     has_prev_mouse = .false.
     prev_gx = 0.5_sp; prev_gy = 0.5_sp
     do_apng = (len_trim(apng_out) > 0)
+    show_part = part_init
     mid_x = max(1, w / 2)
     cur_tid = THEME_AMBER
+    call particles_init(pc, 180, w, h, 42_i64, max_age=150)
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2905,6 +3241,15 @@ contains
           call vort_init_cyclone_preset(s_vort)
           do ws = 1, w_steps; call vort_step(s_vort); end do
         end if
+      case (ART_ACT_GYRE)
+        nu_lbm = 3.14159265358979323846_dp / real(h + 1, dp)
+        tau_f = min(0.005_dp, 0.12_dp * nu_lbm, 0.25_dp * nu_lbm * nu_lbm / 2.0e-3_dp)
+        call gyre_init(s_gyre, w, h, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+             2.0e-3_dp, 11.0_dp, tau_f, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+        if (status_is_ok(rst)) then
+          call gyre_init_double_gyre(s_gyre)
+          do ws = 1, w_steps; call gyre_step(s_gyre); end do
+        end if
       case (ART_ACT_SWE)
         call swe_init(s_swe, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, &
              4.0e-4_dp, 0.008_dp, rst)
@@ -2937,39 +3282,48 @@ contains
       ! Rebase per-act pacing clock after warmup so frame pacing never fast-forwards.
       call system_clock(c_target)
       next_act = .false.
+      act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE)
       do f_act = 1, act_frames
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
 
         got_key = .false.; key_code = 0
         if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
-          call tty_poll_event(tty, ev)
-          if (ev%kind == EV_KEY) then
-            got_key = .true.; key_code = ev%key_code
-          else if (ev%kind == EV_MOUSE) then
-            if (ev%mouse_press) then
-              gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
-              gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
-              if (has_prev_mouse) then
-                vx = 16.0_sp * (gx - prev_gx)
-                vy = 16.0_sp * (gy - prev_gy)
+          do ws = 1, 32
+            call tty_poll_event(tty, ev)
+            if (ev%kind == EV_KEY) then
+              got_key = .true.; key_code = ev%key_code
+              if (key_code == iachar('q') .or. key_code == 3) exit
+            else if (ev%kind == EV_MOUSE) then
+              if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
+                  iand(ev%mouse_btn, 3) /= 3) then
+                gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
+                gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
+                if (has_prev_mouse) then
+                  vx = 16.0_sp * (gx - prev_gx)
+                  vy = 16.0_sp * (gy - prev_gy)
+                else
+                  vx = 0.0_sp; vy = -1.2_sp
+                end if
+                select case (act%solver_kind)
+                case (ART_ACT_SMOKE)
+                  call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
+                case (ART_ACT_KH)
+                  call kh_stir(s_kh, gx, gy, vx, vy)
+                case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+                  call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                case (ART_ACT_GYRE)
+                  call gyre_stir(s_gyre, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                case (ART_ACT_SWE)
+                  call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                end select
+                prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
               else
-                vx = 0.0_sp; vy = -1.2_sp
+                has_prev_mouse = .false.
               end if
-              select case (act%solver_kind)
-              case (ART_ACT_SMOKE)
-                call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
-              case (ART_ACT_KH)
-                call kh_stir(s_kh, gx, gy, vx, vy)
-              case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-                call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-              case (ART_ACT_SWE)
-                call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-              end select
-              prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
             else
-              has_prev_mouse = .false.
+              exit
             end if
-          end if
+          end do
         end if
         if (got_key) then
           if (key_code == iachar('q') .or. key_code == 3) then
@@ -2979,10 +3333,16 @@ contains
           else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
             jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
             next_act = .true.; exit
+          else if (key_code == iachar('0')) then
+            jump_act = ART_NUM_ACTS
+            next_act = .true.; exit
           else if (key_code == iachar('p')) then
             paused = .not. paused
           else if (key_code == iachar('m')) then
             smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
+          else if (key_code == iachar('o')) then
+            act_part = .not. act_part
+            show_part = act_part
           else if (key_code == iachar('h')) then
             caption_mode = mod(caption_mode + 1, 3)
           else if (key_code == iachar('t') .and. (.not. is_headless)) then
@@ -2998,6 +3358,8 @@ contains
               s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
             case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
               call vort_inject_pulse(s_vort)
+            case (ART_ACT_GYRE)
+              call gyre_inject_eddy(s_gyre)
             case (ART_ACT_SWE)
               call swe_inject_drop(s_swe)
             end select
@@ -3012,11 +3374,21 @@ contains
 
         select case (act%solver_kind)
         case (ART_ACT_SMOKE)
-          if (.not. paused) call smoke_step(s_smoke)
+          if (.not. paused) then
+            call smoke_step(s_smoke)
+            if (act_part) call particles_step_mac(pc, s_smoke%grid%u, s_smoke%grid%v, &
+                 w, h, s_smoke%grid%h, s_smoke%dt, periodic=.false.)
+          end if
           call smoke_display_field(s_smoke, disp, smoke_view)
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.false., gain=0.40_sp)
         case (ART_ACT_KH)
-          if (.not. paused) call kh_step(s_kh)
+          if (.not. paused) then
+            call kh_step(s_kh)
+            if (act_part) call particles_step_mac(pc, s_kh%grid%u, s_kh%grid%v, &
+                 w, h, s_kh%grid%h, s_kh%dt, periodic=.true.)
+          end if
           call kh_display_field(s_kh, disp)
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
         case (ART_ACT_THERMAL)
           if (.not. paused) call convect_step(s_therm)
           call convect_temperature_field(s_therm, disp)
@@ -3024,14 +3396,31 @@ contains
           if (.not. paused) call moist_step(s_cloud)
           call moist_display_field(s_cloud, disp)
         case (ART_ACT_FUJIWHARA)
-          if (.not. paused) call vort_step(s_vort)
+          if (.not. paused) then
+            call vort_step(s_vort)
+            if (act_part) call particles_step_psi(pc, s_vort%psi, w, h, s_vort%h, s_vort%dt, periodic=.true.)
+          end if
           call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
         case (ART_ACT_KARMAN)
           if (.not. paused) call karman_step(s_karm)
           call karman_display_field(s_karm, disp)
         case (ART_ACT_CYCLONE)
-          if (.not. paused) call vort_step(s_vort)
+          if (.not. paused) then
+            call vort_step(s_vort)
+            if (act_part) call particles_step_psi(pc, s_vort%psi, w, h, s_vort%h, s_vort%dt, periodic=.true.)
+          end if
           call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
+        case (ART_ACT_GYRE)
+          if (.not. paused) then
+            call gyre_step(s_gyre)
+            call gyre_step(s_gyre)
+            if (act_part) call particles_step_psi(pc, s_gyre%psi, w, h, s_gyre%h, 2.0_dp * s_gyre%dt, periodic=.false.)
+          end if
+          call gyre_display_field(s_gyre, disp, mod(smoke_view - 1, GYRE_VIEW_PSI) + 1, &
+               signed_mode=(cur_tid == THEME_ANOMALY))
+          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.30_sp)
         case (ART_ACT_SWE)
           if (.not. paused) call swe_step(s_swe)
           call swe_display_field(s_swe, disp, signed_mode=(cur_tid == THEME_ANOMALY))
@@ -3084,6 +3473,7 @@ contains
       case (ART_ACT_CLOUDS);             call moist_destroy(s_cloud)
       case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
       case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
+      case (ART_ACT_GYRE);               call gyre_destroy(s_gyre)
       case (ART_ACT_SWE);                call swe_destroy(s_swe)
       case default;                      call lbm_destroy(s_lbm)
       end select
@@ -3116,6 +3506,7 @@ contains
            ' wall=', wall_ms, ' ms'
     end if
     deallocate(disp)
+    call particles_destroy(pc)
   end subroutine run_art_mode
 
   !> Run Wave 6 headless benchmark suite (MAC, LBM, or both; single grid or sweep).
@@ -3669,31 +4060,50 @@ contains
     deallocate(tmp)
   end subroutine percentiles
 
-  recursive subroutine quicksort_dp(a, lo, hi)
+  !> Iterative in-place heapsort: guaranteed O(N log N) time and O(1) stack depth.
+  pure subroutine quicksort_dp(a, lo, hi)
     real(dp), intent(inout) :: a(:)
     integer, intent(in) :: lo, hi
-    integer :: i, j
-    real(dp) :: pivot, tmp
+    integer :: n, start, root, child, swap_idx, end_idx
+    real(dp) :: tmp
 
-    if (lo >= hi) return
-    pivot = a((lo + hi) / 2)
-    i = lo
-    j = hi
-    do
-      do while (a(i) < pivot)
-        i = i + 1
+    n = hi - lo + 1
+    if (n <= 1) return
+    do start = n / 2, 1, -1
+      root = start
+      do while (2 * root <= n)
+        child = 2 * root
+        swap_idx = root
+        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
+        if (child + 1 <= n) then
+          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
+        end if
+        if (swap_idx == root) exit
+        tmp = a(lo + root - 1)
+        a(lo + root - 1) = a(lo + swap_idx - 1)
+        a(lo + swap_idx - 1) = tmp
+        root = swap_idx
       end do
-      do while (a(j) > pivot)
-        j = j - 1
-      end do
-      if (i <= j) then
-        tmp = a(i); a(i) = a(j); a(j) = tmp
-        i = i + 1; j = j - 1
-      end if
-      if (i > j) exit
     end do
-    if (lo < j) call quicksort_dp(a, lo, j)
-    if (i < hi) call quicksort_dp(a, i, hi)
+    do end_idx = n, 2, -1
+      tmp = a(lo)
+      a(lo) = a(lo + end_idx - 1)
+      a(lo + end_idx - 1) = tmp
+      root = 1
+      do while (2 * root <= end_idx - 1)
+        child = 2 * root
+        swap_idx = root
+        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
+        if (child + 1 <= end_idx - 1) then
+          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
+        end if
+        if (swap_idx == root) exit
+        tmp = a(lo + root - 1)
+        a(lo + root - 1) = a(lo + swap_idx - 1)
+        a(lo + swap_idx - 1) = tmp
+        root = swap_idx
+      end do
+    end do
   end subroutine quicksort_dp
 
 end program swirltran_main

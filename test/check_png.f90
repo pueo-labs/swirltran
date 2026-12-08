@@ -102,6 +102,14 @@ program check_png
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 
+  ! 6. Zero-frame APNG must fail apng_finish cleanly (no invalid 0-frame file).
+  call apng_begin(aw, TMP_PNG, 16, 12, 1, 10, st)
+  call expect(status_is_ok(st), 'apng_begin for 0-frame test succeeded')
+  call apng_finish(aw, st)
+  call expect(.not. status_is_ok(st), 'apng_finish rejects 0-frame APNG cleanly')
+  open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_png: ', failures, ' failed'
     error stop 1

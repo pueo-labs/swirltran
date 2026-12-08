@@ -183,9 +183,16 @@ contains
     integer :: n, env_st, ex_st, cmd_st, u, ios
     integer(i64) :: clk, r1, r2
     type(rng_t) :: g
-    logical :: fexist
+    character(len=32) :: os_val
+    integer :: os_len
 
     st = status_ok()
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) then
+      st = status_fail(STAT_IO_ERROR, 'Interactive POSIX tty unavailable on native Windows')
+      return
+    end if
     call get_environment_variable('TMPDIR', tmpdir, length=n, status=env_st)
     if (env_st /= 0 .or. n <= 0) then
       tmpdir = '/tmp'
@@ -201,15 +208,12 @@ contains
     write(rand_tag, '(z8.8,a,z8.8)') r1, '_', r2
     save_path = trim(tmpdir) // '/swirltran_tty_' // trim(rand_tag) // '.tmp'
 
-    cmd = "umask 077 && set -C && stty -g < /dev/tty > '" // &
+    ! Capture stty -g in memory first so noclobber (set -C) never creates or deletes
+    ! a pre-existing file if stty fails or if save_path already exists.
+    cmd = "umask 077 && set -C && s=$(stty -g < /dev/tty 2>/dev/null) && printf '%s\n' ""$s"" > '" // &
          trim(save_path) // "' 2>/dev/null"
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) then
-      inquire(file=trim(save_path), exist=fexist)
-      if (fexist) then
-        open(newunit=u, file=trim(save_path), status='old', iostat=ios)
-        if (ios == 0) close(u, status='delete', iostat=ios)
-      end if
       st = status_fail(STAT_IO_ERROR, 'No POSIX tty available for stty -g')
       return
     end if
@@ -282,6 +286,7 @@ contains
     type(tty_event_t), intent(out) :: ev
     integer :: i, field_idx, acc, d, vals(3)
     character(len=1) :: ch, fin
+    logical :: has_digit
 
     ev = tty_event_t()
     if (nlen < 9 .or. nlen > 32 .or. nlen > len(seq)) return
@@ -292,21 +297,24 @@ contains
     vals = -1
     field_idx = 1
     acc = 0
+    has_digit = .false.
     do i = 4, nlen - 1
       ch = seq(i:i)
       if (ch == ';') then
-        if (field_idx >= 3) return
+        if (field_idx >= 3 .or. (.not. has_digit)) return
         vals(field_idx) = acc
         field_idx = field_idx + 1
         acc = 0
+        has_digit = .false.
       else
         d = iachar(ch) - iachar('0')
         if (d < 0 .or. d > 9) return
         if (acc > 10000) return
         acc = acc * 10 + d
+        has_digit = .true.
       end if
     end do
-    if (field_idx /= 3) return
+    if (field_idx /= 3 .or. (.not. has_digit)) return
     vals(3) = acc
     if (vals(1) < 0 .or. vals(1) > 255) return
     if (vals(2) < 1 .or. vals(2) > 4096) return

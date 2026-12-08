@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 18, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 19, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -28,10 +28,12 @@ src/
     swirltran_lbm.f90            ! Pull-fused SoA D2Q9 + D2Q5 Lattice Boltzmann (K12)
     swirltran_karman.f90         ! Masked cylinder von Karman vortex street (--preset karman)
     swirltran_vorticity.f90      ! Barotropic beta-plane cyclone & Fujiwhara merger (K14)
+    swirltran_gyre.f90           ! Stommel/Munk wind-driven ocean double-gyre & Gulf Stream
+    swirltran_particles.f90      ! RK2 Lagrangian fluorescent particle drifter advector
     swirltran_kh.f90             ! Stratified double-shear Kelvin-Helmholtz billows (--preset kh)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + triad BW + JSONL
-    swirltran_modes.f90          ! --scale presets and 9-act museum --art choreography
+    swirltran_modes.f90          ! --scale presets and 10-act museum --art choreography
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
     swirltran_scene_display.f90  ! Fixed physical scales, provenance.nml, no-cov, cell query
@@ -48,9 +50,9 @@ src/
 app/
   main.f90                       ! CLI dispatch, terminal lifecycle guard, --art, solvers, bench
   scene_gen.f90                  ! Standalone offline pure-Fortran scene-pack generator
-scenarios/                       ! Versioned .nml presets + sample cascade_ridge.asc terrain
+scenarios/                       ! Versioned .nml presets + cascade_ridge.asc / cascadia_trench.asc
 test/
-  check_*.f90                    ! 24 pure-Fortran unit, oracle, convergence & hygiene suites
+  check_*.f90                    ! 26 pure-Fortran unit, oracle, convergence & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 
