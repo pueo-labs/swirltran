@@ -58,20 +58,32 @@ LANDMARKS = [
 ]
 
 
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+
+
 def fetch_verified(url: str, cache_path: Path, expected_sha256: str) -> bytes:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     if cache_path.exists():
         data = cache_path.read_bytes()
-    else:
-        req = urllib.request.Request(url, headers={"User-Agent": "swirltran-archive-tool/1.0"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = resp.read()
-        cache_path.write_bytes(data)
+        got = hashlib.sha256(data).hexdigest()
+        if got != expected_sha256:
+            raise RuntimeError(
+                f"SHA-256 mismatch for cached {cache_path.name}: got {got}, expected {expected_sha256}"
+            )
+        return data
+    req = urllib.request.Request(url, headers={"User-Agent": "swirltran-archive-tool/1.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = resp.read(MAX_ARCHIVE_BYTES + 1)
+    if len(data) > MAX_ARCHIVE_BYTES:
+        raise RuntimeError(f"Download exceeds {MAX_ARCHIVE_BYTES} byte safety cap: {url}")
     got = hashlib.sha256(data).hexdigest()
     if got != expected_sha256:
         raise RuntimeError(
             f"SHA-256 mismatch for {cache_path.name}: got {got}, expected {expected_sha256}"
         )
+    tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
+    tmp_path.write_bytes(data)
+    tmp_path.replace(cache_path)
     return data
 
 
@@ -86,39 +98,57 @@ def decode_katx_lowest_ref(raw: bytes):
         if blk_len == 0:
             break
         nbytes = abs(blk_len)
+        if pos + nbytes > len(raw):
+            raise RuntimeError("Truncated NEXRAD block")
         chunk = raw[pos : pos + nbytes]
         pos += nbytes
-        data = bz2.decompress(chunk) if chunk[:2] == b"BZ" else chunk
+        if chunk[:2] == b"BZ":
+            dec = bz2.BZ2Decompressor()
+            data = dec.decompress(chunk, max_length=MAX_ARCHIVE_BYTES + 1)
+            if len(data) > MAX_ARCHIVE_BYTES:
+                raise RuntimeError("NEXRAD decompressed block exceeds safety cap")
+        else:
+            data = chunk
         off = 0
         while off + 28 <= len(data):
             msz_hw, _, mtype, _, _, _, _, _ = struct.unpack(">HBBHHIHH", data[off + 12 : off + 28])
             if mtype == 31:
                 mbytes = msz_hw * 2
-                m = data[off + 28 : off + 12 + mbytes]
+                end_m = off + 12 + mbytes
+                if end_m > len(data) or mbytes < 48:
+                    break
+                m = data[off + 28 : end_m]
+                if len(m) < 32:
+                    break
                 col_ms, col_date, _, az_ang = struct.unpack(">IHHf", m[4:16])
                 _, _, _, _, _, el_num, _, el_ang = struct.unpack(">BBHBBBBf", m[16:28])
                 if el_num == 1:
                     if vol_date is None:
                         vol_date, vol_ms = col_date, col_ms
                     nblk, = struct.unpack(">H", m[30:32])
+                    if 32 + 4 * nblk > len(m):
+                        break
                     ptrs = struct.unpack(f">{nblk}I", m[32 : 32 + 4 * nblk])
                     lat = lon = elev_m = None
                     for p in ptrs:
                         if p == 0 or p + 4 > len(m):
                             continue
                         tag = m[p : p + 4]
-                        if tag == b"RVOL":
+                        if tag == b"RVOL" and p + 20 <= len(m):
                             lat, lon, site_h, feed_h = struct.unpack(">ffhH", m[p + 8 : p + 20])
                             elev_m = site_h + feed_h
-                        elif tag == b"DREF":
+                        elif tag == b"DREF" and p + 28 <= len(m):
                             ng, fg, gs, _, _, _, _, sc, of = struct.unpack(
                                 ">HHHHHBBff", m[p + 8 : p + 28]
                             )
-                            gates = m[p + 28 : p + 28 + ng]
-                            radials.append((az_ang, el_ang, fg, gs, sc, of, gates, lat, lon, elev_m))
+                            if p + 28 + ng <= len(m):
+                                gates = m[p + 28 : p + 28 + ng]
+                                radials.append((az_ang, el_ang, fg, gs, sc, of, gates, lat, lon, elev_m))
                 off += 12 + max(mbytes, 16)
             else:
                 off += 2432
+    if vol_date is None or vol_ms is None or not radials:
+        raise RuntimeError("No valid NEXRAD lowest-elevation reflectivity radials decoded")
     radials.sort(key=lambda r: r[0])
     t_utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(
         days=vol_date - 1, milliseconds=vol_ms
@@ -127,23 +157,38 @@ def decode_katx_lowest_ref(raw: bytes):
 
 
 def decode_rgb_png(data: bytes):
+    if len(data) < 8 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise RuntimeError("Invalid PNG signature")
     pos = 8
     idat = bytearray()
     w = h = bd = ct = 0
-    while pos < len(data):
+    while pos + 12 <= len(data):
         ln, = struct.unpack(">I", data[pos : pos + 4])
+        if pos + 12 + ln > len(data):
+            raise RuntimeError("Truncated PNG chunk")
         ctype = data[pos + 4 : pos + 8]
         pay = data[pos + 8 : pos + 8 + ln]
         if ctype == b"IHDR":
+            if ln < 13:
+                raise RuntimeError("Malformed PNG IHDR")
             w, h, bd, ct = struct.unpack(">IIBB", pay[:10])
         elif ctype == b"IDAT":
+            if len(idat) + ln > MAX_ARCHIVE_BYTES:
+                raise RuntimeError("PNG IDAT exceeds safety cap")
             idat.extend(pay)
         elif ctype == b"IEND":
             break
         pos += 12 + ln
+    if w <= 0 or h <= 0 or bd != 8 or ct not in (2, 6):
+        raise RuntimeError(f"Unsupported PNG format: {w}x{h} bd={bd} ct={ct}")
     bpp = 3 if ct == 2 else 4
-    raw = zlib.decompress(bytes(idat))
+    zdec = zlib.decompressobj()
+    raw = zdec.decompress(bytes(idat), MAX_ARCHIVE_BYTES + 1)
+    if len(raw) > MAX_ARCHIVE_BYTES:
+        raise RuntimeError("PNG decompressed raster exceeds safety cap")
     stride = w * bpp + 1
+    if len(raw) < h * stride:
+        raise RuntimeError("Truncated PNG scanline buffer")
     rows = []
     prev = bytearray(w * bpp)
     for y in range(h):

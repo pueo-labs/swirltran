@@ -24,13 +24,19 @@ contains
     real(sp), intent(inout) :: q(1:nx, 1:ny), q_tmp(1:nx, 1:ny)
     integer, intent(in) :: mask(1:nx, 1:ny)
     real(sp), intent(in) :: h, dt, kappa
-    real(sp) :: d_total, d_sub, s
+    integer, parameter :: MAX_DIFF_SUBSTEPS = 256
+    real(sp) :: d_total, d_sub, s, req_sub
     integer :: nsub, sub, i, j, im, ip, jm, jp
 
-    if (kappa <= 0.0_sp .or. dt <= 0.0_sp) return
+    if (kappa <= 0.0_sp .or. dt <= 0.0_sp .or. h <= 1.0e-12_sp) return
     d_total = kappa * dt / (h * h)
-    nsub = max(1, ceiling(d_total / 0.20_sp))
-    d_sub = d_total / real(nsub, sp)
+    req_sub = d_total / 0.20_sp
+    if (req_sub >= real(MAX_DIFF_SUBSTEPS, sp)) then
+      nsub = MAX_DIFF_SUBSTEPS
+    else
+      nsub = max(1, ceiling(req_sub))
+    end if
+    d_sub = min(0.20_sp, d_total / real(nsub, sp))
 
     do sub = 1, nsub
       if (bc == BC_WALL) then
@@ -75,13 +81,19 @@ contains
     real(sp), intent(inout) :: u_tmp(0:nx, 1:ny), v_tmp(1:nx, 0:ny)
     integer, intent(in) :: mask(1:nx, 1:ny)
     real(sp), intent(in) :: h, dt, nu
-    real(sp) :: d_total, d_sub, um, up, vm, vp
+    integer, parameter :: MAX_DIFF_SUBSTEPS = 256
+    real(sp) :: d_total, d_sub, um, up, vm, vp, req_sub
     integer :: nsub, sub, i, j, im, ip, jm, jp
 
-    if (nu <= 0.0_sp .or. dt <= 0.0_sp) return
+    if (nu <= 0.0_sp .or. dt <= 0.0_sp .or. h <= 1.0e-12_sp) return
     d_total = nu * dt / (h * h)
-    nsub = max(1, ceiling(d_total / 0.20_sp))
-    d_sub = d_total / real(nsub, sp)
+    req_sub = d_total / 0.20_sp
+    if (req_sub >= real(MAX_DIFF_SUBSTEPS, sp)) then
+      nsub = MAX_DIFF_SUBSTEPS
+    else
+      nsub = max(1, ceiling(req_sub))
+    end if
+    d_sub = min(0.20_sp, d_total / real(nsub, sp))
 
     do sub = 1, nsub
       u_tmp = u

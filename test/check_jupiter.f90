@@ -19,6 +19,7 @@ program check_jupiter
 
   failures = 0
   call test_exact_biharmonic_damping()
+  call test_rossby_wave_dispersion_and_odd_dft()
   call test_rhines_1975_zonal_jet_emergence()
   call test_great_red_spot_determinism()
 
@@ -69,6 +70,61 @@ contains
     call jupiter_destroy(sim)
   end subroutine test_exact_biharmonic_damping
 
+  !> Exact discrete Rossby wave dispersion oracle on an odd-dimension grid (31x29):
+  !> verifies odd-n real-DFT orthonormality AND linear phase propagation
+  !> omega = -beta * (sin(kx*h)/h) / K^2 for a small-amplitude planetary wave.
+  subroutine test_rossby_wave_dispersion_and_odd_dft()
+    type(jupiter_sim_t) :: sim
+    type(status_t) :: st
+    integer, parameter :: NX = 31, NY = 29
+    real(dp) :: beta_v, dt, h, kx_d, kx2, ky2, omega, t_tot, x, y, err_max, z_ex
+    real(dp) :: gram_x(NX, NX), gram_y(NY, NY), ortho_err
+    integer :: i, j, step
+
+    beta_v = 12.0_dp
+    dt = 0.01_dp
+    call jupiter_init(sim, NX, NY, 2.0_dp * PI_DP, beta_v, 0.0_dp, 0.0_dp, dt, st)
+    call expect(status_is_ok(st), 'jupiter_init succeeds on odd grid (31x29)')
+    if (.not. status_is_ok(st)) return
+
+    ! Verify odd-n orthonormal DFT basis T * T^T = I.
+    gram_x = matmul(sim%tx, transpose(sim%tx))
+    gram_y = matmul(sim%ty, transpose(sim%ty))
+    do i = 1, NX; gram_x(i, i) = gram_x(i, i) - 1.0_dp; end do
+    do j = 1, NY; gram_y(j, j) = gram_y(j, j) - 1.0_dp; end do
+    ortho_err = max(maxval(abs(gram_x)), maxval(abs(gram_y)))
+    call expect(ortho_err <= 1.0e-13_dp, 'odd-n real-DFT basis matrices are orthonormal to <= 1e-13')
+
+    ! Seed small-amplitude Rossby wave (amp = 1e-5 so nonlinear J ~ 1e-10).
+    call jupiter_init_eigenmode(sim, mx=2, my=1, amp=1.0e-5_dp)
+    do step = 1, 60
+      call jupiter_step(sim)
+    end do
+
+    h = sim%h
+    kx_d = sin(2.0_dp * PI_DP * 2.0_dp / real(NX, dp)) / h
+    kx2 = 4.0_dp * sin(PI_DP * 2.0_dp / real(NX, dp))**2 / (h * h)
+    ky2 = 4.0_dp * sin(PI_DP * 1.0_dp / real(NY, dp))**2 / (h * h)
+    omega = -beta_v * kx_d / (kx2 + ky2)
+    t_tot = 60.0_dp * dt
+
+    err_max = 0.0_dp
+    do j = 1, NY
+      y = real(j - 1, dp) * h
+      do i = 1, NX
+        x = real(i - 1, dp) * h
+        z_ex = 1.0e-5_dp * cos(2.0_dp * PI_DP * 2.0_dp * x / sim%lx - omega * t_tot) * &
+                           cos(2.0_dp * PI_DP * 1.0_dp * y / sim%ly)
+        err_max = max(err_max, abs(sim%zeta(i, j) - z_ex))
+      end do
+    end do
+    write(output_unit, '(a,es9.2,a,es9.2)') &
+         '[Jupiter Rossby 31x29] ortho_err=', ortho_err, '  phase_rel_err=', err_max / 1.0e-5_dp
+    call expect(err_max / 1.0e-5_dp <= 1.0e-4_dp, &
+         'linear Rossby wave propagates westward at exact discrete dispersion speed')
+    call jupiter_destroy(sim)
+  end subroutine test_rossby_wave_dispersion_and_odd_dft
+
   !> Rhines (1975) zonostrophic turbulence test: starting from identical isotropic
   !> random-phase eddies (E_u/E_total ~ 0.50), beta > 0 spontaneously organizes
   !> energy into alternating East-West zonal jets (higher zonal_frac than beta = 0).
@@ -91,7 +147,7 @@ contains
     call jupiter_init_isotropic(s_iso, 777_i64, 1.4_dp)
     call jupiter_diagnostics(s_beta, d0)
 
-    do step = 1, 220
+    do step = 1, 420
       call jupiter_step(s_beta)
       call jupiter_step(s_iso)
     end do

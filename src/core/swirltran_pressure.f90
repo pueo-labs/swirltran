@@ -309,15 +309,27 @@ contains
         ps%last_iters = 1
       end if
     case (PRES_EXACT_LOOP)
-      call solve_exact_loops(ps, p)
-      ps%last_iters = 1
+      if (nfluid < ps%nx * ps%ny .and. ps%bc == BC_WALL) then
+        tol_res = 1.0e-5_dp
+        if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
+        call solve_rb_sor(ps, mask, p, tol_res)
+      else
+        call solve_exact_loops(ps, p)
+        ps%last_iters = 1
+      end if
     case (PRES_RB_SOR)
       tol_res = 1.0e-5_dp
       if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
       call solve_rb_sor(ps, mask, p, tol_res)
     case (PRES_FFT_DCT)
-      call solve_fft_dct(ps, p)
-      ps%last_iters = 1
+      if (nfluid < ps%nx * ps%ny .and. ps%bc == BC_WALL) then
+        tol_res = 1.0e-5_dp
+        if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
+        call solve_rb_sor(ps, mask, p, tol_res)
+      else
+        call solve_fft_dct(ps, p)
+        ps%last_iters = 1
+      end if
     case (PRES_MG_V22)
       tol_res = 1.0e-5_dp
       if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)

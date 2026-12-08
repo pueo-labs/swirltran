@@ -13,6 +13,7 @@
 !>   - Peak & mean planetary Kp and Ap, active (Kp >= 4) and storm (Kp >= 5)
 !>     3-hour interval counts, storm day count, and peak storm dates.
 module swirltran_space
+  use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
@@ -28,6 +29,7 @@ module swirltran_space
   public :: space_analyze_file, space_write_report
 
   integer, parameter :: SPACE_MAX_DAYS = 100000
+  integer, parameter :: SPACE_MAX_LINES = 1000000
   integer, parameter :: SPACE_MAX_TOKS = 40
 
   type :: space_stats_t
@@ -89,7 +91,7 @@ contains
   end function noaa_g_label
 
   !> Equatorward auroral oval geomagnetic latitude [deg] from planetary Kp
-  !> (Feldstein-Starkov linear relation: 67.0 - 2.3 * Kp, clamped to [35, 67]).
+  !> (Feldstein-Starkov linear relation: 67.0 - 2.3 * Kp for Kp in [0, 9]).
   pure function aurora_equatorward_lat(kp) result(lat_deg)
     real(dp), intent(in) :: kp
     real(dp) :: lat_deg, k_clamp
@@ -99,7 +101,7 @@ contains
       return
     end if
     k_clamp = max(0.0_dp, min(9.0_dp, kp))
-    lat_deg = max(35.0_dp, 67.0_dp - 2.3_dp * k_clamp)
+    lat_deg = 67.0_dp - 2.3_dp * k_clamp
   end function aurora_equatorward_lat
 
   pure subroutine strip_cr_space(line)
@@ -192,19 +194,36 @@ contains
     ok = .true.
   end subroutine parse_strict_real
 
-  pure function space_days_in_month(yr, mo) result(dim)
+  pure function space_days_in_month(yr, mo) result(n_days)
     integer, intent(in) :: yr, mo
-    integer :: dim
+    integer :: n_days
     logical :: is_leap
     select case (mo)
-    case (1, 3, 5, 7, 8, 10, 12); dim = 31
-    case (4, 6, 9, 11);           dim = 30
+    case (1, 3, 5, 7, 8, 10, 12); n_days = 31
+    case (4, 6, 9, 11);           n_days = 30
     case (2)
       is_leap = (mod(yr, 4) == 0 .and. (mod(yr, 100) /= 0 .or. mod(yr, 400) == 0))
-      dim = merge(29, 28, is_leap)
-    case default;                 dim = 0
+      n_days = merge(29, 28, is_leap)
+    case default;                 n_days = 0
     end select
   end function space_days_in_month
+
+  !> Verify middle mid/high-latitude DGD columns contain only safe numeric/packed chars.
+  pure function is_safe_dgd_mid_tok(tok) result(ok)
+    character(len=*), intent(in) :: tok
+    logical :: ok
+    integer :: n, i
+    character(len=1) :: ch
+
+    ok = .false.
+    n = len_trim(tok)
+    if (n < 1 .or. n > 24) return
+    do i = 1, n
+      ch = tok(i:i)
+      if ((ch < '0' .or. ch > '9') .and. ch /= '-' .and. ch /= '+' .and. ch /= '.') return
+    end do
+    ok = .true.
+  end function is_safe_dgd_mid_tok
 
   pure subroutine split_ws_space(line, max_t, toks, nt, overflow)
     character(len=*), intent(in) :: line
@@ -246,7 +265,7 @@ contains
     type(space_stats_t), intent(out) :: ss
     type(status_t), intent(out) :: st
 
-    integer :: u, ios, nt, yr, mo, dy, ap_val, k, first_char
+    integer :: u, ios, nt, yr, mo, dy, ap_val, k, first_char, n_lines, nread
     character(len=512) :: line
     character(len=24) :: toks(SPACE_MAX_TOKS)
     character(len=16) :: date_str
@@ -275,25 +294,55 @@ contains
 
     sum_kp = 0.0_dp
     sum_ap = 0.0_dp
+    n_lines = 0
     do
-      read(u, '(a)', iostat=ios) line
-      if (ios < 0) exit
-      if (ios > 0) then
+      line = ''
+      nread = 0
+      read(u, '(a)', advance='no', size=nread, iostat=ios) line
+      if (ios == iostat_end .and. nread == 0) exit
+      if (ios == 0) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: line exceeds 512 chars'); return
+      end if
+      if (ios /= iostat_eor .and. ios /= iostat_end) then
         close(u); st = status_fail(STAT_IO_ERROR, 'space_analyze_file: read error'); return
       end if
+      n_lines = n_lines + 1
+      if (n_lines > SPACE_MAX_LINES) then
+        close(u); st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: file exceeds max line limit'); return
+      end if
       call strip_cr_space(line)
-      if (len_trim(line) == 0) cycle
+      if (len_trim(line) == 0) then
+        if (ios == iostat_end) exit
+        cycle
+      end if
       first_char = verify(line, ' ' // achar(9))
-      if (first_char == 0) cycle
-      if (line(first_char:first_char) == '#' .or. line(first_char:first_char) == ':') cycle
+      if (first_char == 0) then
+        if (ios == iostat_end) exit
+        cycle
+      end if
+      if (line(first_char:first_char) == '#' .or. line(first_char:first_char) == ':') then
+        if (ios == iostat_end) exit
+        cycle
+      end if
 
       call split_ws_space(line, SPACE_MAX_TOKS, toks, nt, overflow)
-      if (overflow .or. nt < 12) then
+      if (overflow .or. nt < 14) then
         close(u)
         st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: malformed SWPC DGD row')
         return
       end if
-      if (ss%n_days >= SPACE_MAX_DAYS) exit
+      do k = 4, nt - 9
+        if (.not. is_safe_dgd_mid_tok(toks(k))) then
+          close(u)
+          st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: invalid mid/high-lat column token')
+          return
+        end if
+      end do
+      if (ss%n_days >= SPACE_MAX_DAYS) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: exceeds SPACE_MAX_DAYS')
+        return
+      end if
 
       call parse_strict_uint(toks(1), 4, yr, ok_y)
       call parse_strict_uint(toks(2), 2, mo, ok_m)
@@ -341,7 +390,7 @@ contains
           close(u); st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: invalid planetary Kp'); return
         end if
         if (kp_val < -0.5_dp) then
-          if (abs(kp_val + 1.0_dp) > 0.05_dp) then
+          if (abs(kp_val + 1.0_dp) > 1.0e-6_dp) then
             close(u); st = status_fail(STAT_FORMAT_ERROR, 'space_analyze_file: out-of-range negative Kp'); return
           end if
           cycle
@@ -363,6 +412,7 @@ contains
         end if
       end do
       if (day_storm) ss%n_storm_days = ss%n_storm_days + 1
+      if (ios == iostat_end) exit
     end do
     close(u)
 

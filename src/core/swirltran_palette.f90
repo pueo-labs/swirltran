@@ -48,12 +48,16 @@ module swirltran_palette
 
 contains
 
-  !> Hand-written sign-safe cube root in dp: exp/log seed + 3 Newton steps.
+  !> Hand-written sign-safe cube root in dp: exp/log seed + 3 overflow-safe Newton steps.
   pure elemental function cbrt_dp(x) result(y)
     real(dp), intent(in) :: x
     real(dp) :: y, ax
     integer :: i
 
+    if (.not. ieee_is_finite(x)) then
+      y = 0.0_dp
+      return
+    end if
     if (x == 0.0_dp) then
       y = 0.0_dp
       return
@@ -61,7 +65,7 @@ contains
     ax = abs(x)
     y = exp(log(ax) / 3.0_dp)
     do i = 1, 3
-      y = y - (y * y * y - ax) / (3.0_dp * y * y)
+      y = (2.0_dp * y + (ax / y) / y) / 3.0_dp
     end do
     y = sign(y, x)
   end function cbrt_dp
@@ -251,8 +255,10 @@ contains
       ic = iachar(name(i:i))
       if (ic >= iachar('A') .and. ic <= iachar('Z')) then
         low(i:i) = achar(ic + 32)
-      else
+      else if (ic >= 32 .and. ic <= 126) then
         low(i:i) = name(i:i)
+      else
+        low(i:i) = '?'
       end if
     end do
 
@@ -275,7 +281,7 @@ contains
     case default
       theme_id = THEME_AMBER
       st = status_fail(STAT_INVALID_ARG, &
-           'Unknown theme: ' // trim(name) // &
+           'Unknown theme: ' // trim(low) // &
            ' (valid: amber, green, p31, p39, thermal, ice, anomaly)')
     end select
   end subroutine palette_theme_from_name

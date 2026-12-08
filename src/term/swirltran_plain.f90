@@ -4,7 +4,8 @@
 !> graphics. Produces short, rule-based sentences from fixed templates over
 !> field diagnostics.
 module swirltran_plain
-  use swirltran_kinds, only: sp, dp
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use swirltran_kinds, only: sp, dp, i64
   implicit none
   private
 
@@ -17,21 +18,27 @@ contains
     integer, intent(in) :: step, nx, ny
     real(sp), intent(in) :: field(nx, ny)
     character(len=*), intent(out) :: line
-    real(dp) :: mean_v, max_v, active_pct, m_clamped, p_clamped
-    integer :: i, j, active_cnt, ntot
+    character(len=160) :: buf
+    real(dp) :: mean_v, max_v, active_pct, m_clamped, p_clamped, vf
+    integer :: i, j, ios
+    integer(i64) :: active_cnt, ntot
 
     mean_v = 0.0_dp
     max_v = 0.0_dp
-    active_cnt = 0
-    ntot = nx * ny
+    active_cnt = 0_i64
+    ntot = 0_i64
     do j = 1, ny
       do i = 1, nx
-        mean_v = mean_v + real(field(i, j), dp)
-        if (real(field(i, j), dp) > max_v) max_v = real(field(i, j), dp)
-        if (field(i, j) > 0.25_sp) active_cnt = active_cnt + 1
+        if (ieee_is_finite(field(i, j))) then
+          vf = real(field(i, j), dp)
+          ntot = ntot + 1_i64
+          mean_v = mean_v + vf
+          if (vf > max_v) max_v = vf
+          if (vf > 0.25_dp) active_cnt = active_cnt + 1_i64
+        end if
       end do
     end do
-    if (ntot > 0) then
+    if (ntot > 0_i64) then
       mean_v = mean_v / real(ntot, dp)
       active_pct = 100.0_dp * real(active_cnt, dp) / real(ntot, dp)
     else
@@ -40,19 +47,20 @@ contains
     m_clamped = max(-99.99_dp, min(999.99_dp, mean_v))
     p_clamped = max(-99.99_dp, min(999.99_dp, max_v))
 
-    line = ''
+    buf = ''
     if (max_v < 0.20_dp) then
-      write(line, '(a,i0,a,f6.2,a,f6.2,a)') &
+      write(buf, '(a,i0,a,f6.2,a,f6.2,a)', iostat=ios) &
            'Step ', step, ': field calm, mean ', m_clamped, ', peak ', p_clamped, '.'
     else if (max_v < 0.70_dp) then
-      write(line, '(a,i0,a,i0,a,f6.2,a,f6.2,a)') &
+      write(buf, '(a,i0,a,i0,a,f6.2,a,f6.2,a)', iostat=ios) &
            'Step ', step, ': moderate activity across ', nint(active_pct), &
            '% of grid, mean ', m_clamped, ', peak ', p_clamped, '.'
     else
-      write(line, '(a,i0,a,f6.2,a,i0,a,f6.2,a)') &
+      write(buf, '(a,i0,a,f6.2,a,i0,a,f6.2,a)', iostat=ios) &
            'Step ', step, ': strong plume peak ', p_clamped, ', active across ', &
            nint(active_pct), '% of grid, mean ', m_clamped, '.'
     end if
+    line = buf
   end subroutine plain_field_sentence
 
   !> Write one append-only plain sentence to unit_no.
@@ -60,10 +68,11 @@ contains
     integer, intent(in) :: unit_no, step, nx, ny
     real(sp), intent(in) :: field(nx, ny)
     character(len=160) :: line
+    integer :: ios
 
     call plain_field_sentence(step, field, nx, ny, line)
-    write(unit_no, '(a)') trim(line)
-    flush(unit_no)
+    write(unit_no, '(a)', iostat=ios) trim(line)
+    if (ios == 0) flush(unit_no, iostat=ios)
   end subroutine plain_write_sentence
 
 end module swirltran_plain

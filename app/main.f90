@@ -1,4 +1,5 @@
-!> swirltran CLI: phosphor test pattern, palette inspection, and Wave 1 noise demo.
+!> swirltran CLI: 100% standard Fortran 2018 fluid & weather simulator,
+!> geophysical data lab, CRT phosphor gallery, and numerical benchmark.
 !>
 !> Pure standard Fortran 2018. Owns terminal lifecycle and guarantees clean
 !> cursor, colour, and alternate-screen restoration on normal and error exits.
@@ -66,8 +67,9 @@ program swirltran_main
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
        ART_ACT_SWE, ART_ACT_LBM, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
-       art_act_seed, art_format_placard
+       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
+       art_act_frames, art_fade_envelope, art_act_seed, art_format_placard, &
+       activity_reset, activity_update
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_read_provenance, &
@@ -109,8 +111,8 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, size_set, seconds_set, interactive_on, art_mode
-  logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
-  integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method
+  logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set, continuous_vis
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, act_seconds
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
@@ -171,7 +173,7 @@ program swirltran_main
   out_dir_set = .false.
   fps = 30
   seconds = 60
-  act_seconds = 12
+  act_seconds = 14
   max_frames = -1
   nx = 160
   ny = 96
@@ -307,6 +309,14 @@ program swirltran_main
   mode = detect_color_mode()
   if (force_plain) mode = MODE_PLAIN
 
+  ! Interactive live color terminals run continuously until 'q'/Ctrl-C unless
+  ! bounded by --seconds, --frames, --headless, --stats, --plain, or capture/log flags.
+  continuous_vis = (.not. headless) .and. (.not. seconds_set) .and. (max_frames <= 0) .and. &
+       (.not. want_stats) .and. (len_trim(screenshot_path) == 0) .and. &
+       (len_trim(apng_path) == 0) .and. (len_trim(record_input_path) == 0) .and. &
+       (len_trim(replay_input_path) == 0) .and. (mode /= MODE_PLAIN)
+  if (continuous_vis) interactive_on = .true.
+
   call palette_theme_from_name(theme_arg, theme_id, st)
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
@@ -369,7 +379,9 @@ program swirltran_main
   end if
 
   if (art_mode) then
-    call run_art_mode(mode, nx, ny, fps, seconds, seconds_set, act_seconds, max_frames, &
+    nx_art = max(16, min(512, nx - mod(nx, 2)))
+    ny_art = max(16, min(512, ny - mod(ny, 2)))
+    call run_art_mode(mode, nx_art, ny_art, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
          decay_lambda, trim(screenshot_path), trim(apng_path), particles_on)
     stop
@@ -432,7 +444,7 @@ program swirltran_main
            .true., trim(terrain_path))
       stop
     else
-      write(error_unit, '(a,a)') 'Unknown --preset: ', trim(preset_name)
+      write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
       error stop 2
     end if
   end if
@@ -449,7 +461,7 @@ program swirltran_main
     case ('maccormack')
       adv_scheme = ADV_MACCORMACK
     case default
-      write(error_unit, '(a,a)') 'Unknown --advection: ', trim(adv_arg)
+      write(error_unit, '(a,a)') 'Unknown --advection: ', scene_sanitize_ascii(adv_arg)
       error stop 2
     end select
     select case (trim(pres_arg))
@@ -464,7 +476,7 @@ program swirltran_main
     case ('mg')
       pres_method = PRES_MG_V22
     case default
-      write(error_unit, '(a,a)') 'Unknown --pressure: ', trim(pres_arg)
+      write(error_unit, '(a,a)') 'Unknown --pressure: ', scene_sanitize_ascii(pres_arg)
       error stop 2
     end select
     call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
@@ -484,7 +496,7 @@ program swirltran_main
          interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
     stop
   else if (trim(demo_name) /= 'noise') then
-    write(error_unit, '(a,a)') 'Unknown --demo target: ', trim(demo_name)
+    write(error_unit, '(a,a)') 'Unknown --demo target: ', scene_sanitize_ascii(demo_name)
     error stop 2
   end if
 
@@ -1020,7 +1032,7 @@ contains
         ny = h_val
         size_set = .true.
       case default
-        write(error_unit, '(a,a)') 'Unknown argument: ', trim(arg)
+        write(error_unit, '(a,a)') 'Unknown argument: ', scene_sanitize_ascii(arg)
         parsed_ok = .false.; return
       end select
       i = i + 1
@@ -1057,7 +1069,7 @@ contains
     write(output_unit, '(a)') '  --record-input FILE     Record interactive keys to SWIRLTRAN_INPUT_V1 log'
     write(output_unit, '(a)') '  --replay-input FILE     Deterministically replay recorded input events'
     write(output_unit, '(a)') '  --ra R / --pr P         Rayleigh & Prandtl numbers for thermal/lbm'
-    write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone/gyre)'
+    write(output_unit, '(a)') '  --re R / --beta B       Reynolds (karman) & beta-plane gradient (cyclone/gyre/jupiter)'
     write(output_unit, '(a)') '  --ri R / --atwood A     Richardson (--preset kh) & Atwood (--preset rt, default 0.25)'
     write(output_unit, '(a)') '  --solver mac|lbm|both   Benchmark solver backend (default mac)'
     write(output_unit, '(a)') '  --bench                 Run Wave 3 headless benchmark (loop/array/do concurrent)'
@@ -1069,7 +1081,7 @@ contains
     write(output_unit, '(a)') '  --pressure P            dct, loop, sor, fft, or mg (default dct)'
     write(output_unit, '(a)') '  --headless              Zero ANSI escapes, print 1957-style run summary'
     write(output_unit, '(a)') '  --gen-scene CASE        Write offline scene pack (taylor_green|ridge_split|puget_sound_pscz|...)'
-    write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene'
+    write(output_unit, '(a)') '  --out DIR               Output directory for --gen-scene, --import-asc, or --hurdat2'
     write(output_unit, '(a)') '  --sha256 FILE           Compute FIPS 180-4 SHA-256 in pure Fortran 2018'
     write(output_unit, '(a)') '  --verify-png FILE.png   Verify PNG/APNG signature, chunk CRCs, and sequence in pure Fortran'
     write(output_unit, '(a)') '  --mode swirl|white      Noise demo field: swirl (default) or white'
@@ -1087,7 +1099,7 @@ contains
     write(output_unit, '(a)') '  --no-alt                Do not enter alternate screen'
     write(output_unit, '(a)') '  --stats                 Print frame-time and byte-budget statistics'
     write(output_unit, '(a)') '  --screenshot PATH.png   Write pure-Fortran PNG capture of final frame'
-    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep Animated PNG (APNG) from smoke, gyre, or --art'
+    write(output_unit, '(a)') '  --record-apng PATH.png  Stream zero-dep APNG from smoke, rt, gyre, jupiter, --hurdat2, or --art'
     write(output_unit, '(a)') '  --capture-readme        Generate docs/media/ showcase PNG captures'
     write(output_unit, '(a)') '  --list                  List all demos, presets, themes, scales, and controls'
     write(output_unit, '(a)') '  --palette-test          Print all OKLab themes with lightness values'
@@ -1105,7 +1117,7 @@ contains
     write(output_unit, '(a)') '  Themes (--theme):  amber | green | p31 | p39 | thermal | ice | anomaly'
     write(output_unit, '(a)') '  Scales (--scale):  small | medium | large | ultra | auto'
     write(output_unit, '(a)') &
-         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,shallow_water}.nml'
+         '  Scenarios (.nml):  scenarios/{smoke,thermal,karman,cyclone,kh,rt,fujiwhara,gyre,jupiter,shallow_water,tsunami}.nml'
     write(output_unit, '(a)') '  Terrains (.asc):   scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc'
     write(output_unit, '(a)') &
          '  NOAA Archives:     hurdat2_legends.txt (--hurdat2) | ndbc_46041_sample.txt (--buoy) | swpc_geomag_sample.txt (--solar)'
@@ -1201,8 +1213,8 @@ contains
     write(output_unit, '(a)') line
   end subroutine print_theme_bar
 
-  !> Capture real 2D MAC Navier-Stokes smoke plume frames (amber and green)
-  !> plus the 6-theme OKLab palette sheet into docs/media/.
+  !> Capture real 2D solver & geophysical showcase PNG/APNG frames
+  !> plus the 7-theme OKLab palette sheet into docs/media/.
   subroutine run_capture_readme()
     type(smoke_sim_t) :: sim
     type(status_t) :: cst
@@ -1541,9 +1553,19 @@ contains
       if (step > 100) call particles_step_psi(pc, gsim%psi, 160, 96, gsim%h, 0.004_dp, periodic=.false.)
     end do
     call gyre_diagnostics(gsim, dg)
-    if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke <= 0.01_dp .or. dg%ke > 500.0_dp) then
+    if (.not. all(ieee_is_finite(gsim%zeta))) then
       call particles_destroy(pc); call gyre_destroy(gsim)
-      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre state non-finite or unstable')
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre state non-finite')
+      return
+    end if
+    if (.not. ieee_is_finite(dg%ke)) then
+      call particles_destroy(pc); call gyre_destroy(gsim)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre KE non-finite')
+      return
+    end if
+    if (dg%ke <= 0.01_dp .or. dg%ke > 500.0_dp) then
+      call particles_destroy(pc); call gyre_destroy(gsim)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre state unstable')
       return
     end if
     allocate(gdisp(160, 96))
@@ -1576,8 +1598,16 @@ contains
         call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.004_dp, periodic=.false.)
       end do
       call gyre_diagnostics(gsim, dg)
-      if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke > 500.0_dp) then
-        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre state non-finite or unstable')
+      if (.not. all(ieee_is_finite(gsim%zeta))) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre state non-finite')
+        exit
+      end if
+      if (.not. ieee_is_finite(dg%ke)) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre KE non-finite')
+        exit
+      end if
+      if (dg%ke > 500.0_dp) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre state unstable')
         exit
       end if
       call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
@@ -1786,6 +1816,7 @@ contains
     end if
     call moist_init_clouds(sim, 42_i64, warm_rain=.true., diurnal=.true.)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -1802,12 +1833,15 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     max_div = 0.0_dp
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now)
       if (quit_now) exit
@@ -1950,6 +1984,7 @@ contains
     end if
     call convect_init_thermal_preset(sim, 42_i64)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -1966,12 +2001,15 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     max_div = 0.0_dp
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now)
       if (quit_now) exit
@@ -2071,7 +2109,7 @@ contains
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(apng_writer_t) :: aw
-    type(status_t) :: rst, ast
+    type(status_t) :: rst, ast, fst
     type(run_summary_t) :: srec
     type(input_log_t) :: rec_log, rep_log
     real(sp), allocatable :: disp(:, :)
@@ -2135,6 +2173,8 @@ contains
       call asc_destroy(ag)
     end if
     allocate(disp(w, h))
+    disp = 0.0_sp
+    ast = status_ok()
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2171,7 +2211,9 @@ contains
     max_div = 0.0_dp
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       got_key = .false.; key_code = 0
       if (use_rep) then
         call input_log_poll_frame(rep_log, f, key_code, got_key)
@@ -2242,17 +2284,20 @@ contains
         else
           hud = ''
           if (cur_hud) then
-            write(hud, '(a,i0,a,i0,a,a,a,i0,a,es8.1,a,f5.1,a)') &
+            write(hud, '(a,i0,a,i0,a,a,a,i0,a,es8.1,a,f7.1,a)') &
                  ' smoke ', w, 'x', h, ' [', trim(smoke_view_name(view_mode)), &
                  '] step=', steps_done, ' div=', sim%last_div_sf, &
                  ' ', real(renderer_frame_bytes(r), dp) / 1000.0_dp, 'KB'
           end if
-          call renderer_build_frame(r, disp, hud)
-          call renderer_write_frame(r, output_unit, rst)
+          call renderer_build_frame(r, disp, hud, rst)
+          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
           if (.not. status_is_ok(rst)) then
+            if (do_apng) call apng_finish(aw, fst)
             call tty_restore(tty, output_unit)
             call renderer_destroy(r)
+            call particles_destroy(pc)
             call smoke_destroy(sim)
+            deallocate(disp)
             write(error_unit, '(a)') trim(rst%message)
             error stop 1
           end if
@@ -2274,18 +2319,25 @@ contains
     if (len_trim(cap_path) > 0) then
       call write_field_png(trim(cap_path), disp, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
-        if (do_apng) call apng_finish(aw, ast)
+        if (do_apng) call apng_finish(aw, fst)
+        call particles_destroy(pc)
         call smoke_destroy(sim)
+        deallocate(disp)
         write(error_unit, '(a)') trim(rst%message)
         error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
     if (do_apng) then
-      call apng_finish(aw, ast)
+      call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
-        call smoke_destroy(sim)
+        call particles_destroy(pc); call smoke_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(ast%message)
+        error stop 1
+      end if
+      if (.not. status_is_ok(fst)) then
+        call particles_destroy(pc); call smoke_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(fst%message)
         error stop 1
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
@@ -2355,6 +2407,7 @@ contains
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2369,12 +2422,15 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     max_div = 0.0_dp
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now)
       if (quit_now) exit
@@ -2392,12 +2448,13 @@ contains
         else
           hud = ''
           if (cur_hud) then
-            write(hud, '(a,f5.1,a,f4.1,a,es8.1,a,i0)') &
+            write(hud, '(a,f8.1,a,f5.1,a,es8.1,a,i0)') &
                  ' karman Re=', re_in, ' D_eff=', sim%d_eff, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
           call renderer_build_frame(r, disp, hud, rst)
           if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
         do
@@ -2448,6 +2505,7 @@ contains
     character(len=*), intent(in) :: cap_path
 
     type(vort_sim_t) :: sim
+    type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
@@ -2458,7 +2516,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2466,12 +2524,14 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    call activity_reset(tr)
     call vort_init(sim, w, h, 6.283185307179586_dp, beta_in, 1.5e-3_dp, 0.0_dp, 0.02_dp, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     call vort_init_cyclone_preset(sim)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2489,11 +2549,14 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
@@ -2503,6 +2566,15 @@ contains
       if (do_step) then
         call vort_step(sim)
         steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 10) == 0) then
+          call vort_invariants(sim, circ, ke_v, enst_v)
+          call activity_update(tr, enst_v, min_frames=24, quiet_frac=0.35_dp, &
+               quiet_hold=6, done_hint=.false., exhausted=exhausted)
+          if (exhausted) then
+            call vort_inject_pulse(sim)
+            call activity_reset(tr)
+          end if
+        end if
       end if
       call vort_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
       if (.not. is_headless) then
@@ -2514,11 +2586,12 @@ contains
           hud = ''
           if (cur_hud) then
             call vort_invariants(sim, circ, ke_v, enst_v)
-            write(hud, '(a,f4.1,a,f6.3,a,f6.2,a,i0)') &
+            write(hud, '(a,f7.1,a,f6.3,a,f6.2,a,i0)') &
                  ' cyclone beta=', beta_in, ' KE=', ke_v, ' Z=', enst_v, ' step=', steps_done
           end if
           call renderer_build_frame(r, disp, hud, rst)
           if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (.not. status_is_ok(rst)) exit
         end if
         c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
         do
@@ -2571,6 +2644,7 @@ contains
 
     type(kh_sim_t) :: sim
     type(kh_diag_t) :: dg
+    type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
@@ -2578,10 +2652,10 @@ contains
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
     integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
-    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, cyc_seed
     real(dp) :: target_dt_s, max_div
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2589,6 +2663,8 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    cyc_seed = 42_i64
+    call activity_reset(tr)
     max_div = 0.0_dp
     call kh_init(sim, w, h, ri_in, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=42_i64)
     if (.not. status_is_ok(rst)) then
@@ -2596,6 +2672,7 @@ contains
     end if
     call kh_init_shear(sim, eps_amp=0.025_dp, seed=42_i64)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2618,7 +2695,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
@@ -2628,6 +2707,17 @@ contains
       if (do_step) then
         call kh_step(sim)
         steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 6) == 0) then
+          dg = kh_diagnostics(sim)
+          call activity_update(tr, dg%ke_vert, min_frames=36, quiet_frac=0.22_dp, &
+               quiet_hold=6, done_hint=.false., exhausted=exhausted)
+          if (exhausted) then
+            cyc_seed = cyc_seed + 17_i64
+            call kh_init_shear(sim, eps_amp=0.045_dp, seed=cyc_seed)
+            call renderer_clear_persist(r)
+            call activity_reset(tr)
+          end if
+        end if
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call kh_display_field(sim, disp)
@@ -2699,6 +2789,7 @@ contains
 
     type(rt_sim_t) :: sim
     type(rt_diag_t) :: dg
+    type(activity_tracker_t) :: tr
     type(particle_cloud_t) :: pc
     type(renderer_t) :: r
     type(tty_state_t) :: tty
@@ -2708,10 +2799,10 @@ contains
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
     integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
-    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, cyc_seed
     real(dp) :: target_dt_s, max_div, dt_rt
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2719,6 +2810,8 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    cyc_seed = 77_i64
+    call activity_reset(tr)
     max_div = 0.0_dp
     do_apng = (len_trim(apng_out) > 0)
     ast = status_ok()
@@ -2764,7 +2857,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
@@ -2776,6 +2871,19 @@ contains
         if (part_init) call particles_step_mac(pc, sim%grid%u, sim%grid%v, w, h, &
              sim%grid%h, sim%dt, periodic=.false.)
         steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 6) == 0) then
+          dg = rt_diagnostics(sim)
+          call activity_update(tr, dg%ke, min_frames=36, quiet_frac=0.18_dp, &
+               quiet_hold=6, done_hint=(dg%mix_width >= 0.80_dp), exhausted=exhausted)
+          if (exhausted) then
+            cyc_seed = cyc_seed + 19_i64
+            call rt_init_multimode(sim)
+            call particles_destroy(pc)
+            call particles_init(pc, 180, w, h, cyc_seed, max_age=180)
+            call renderer_clear_persist(r)
+            call activity_reset(tr)
+          end if
+        end if
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call rt_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
@@ -2865,17 +2973,18 @@ contains
     character(len=*), intent(in) :: cap_path
 
     type(vort_sim_t) :: sim
+    type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn, fuji_cyc
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
-    real(dp) :: target_dt_s, circ, ke_v, enst_v
+    real(dp) :: target_dt_s, circ, ke_v, enst_v, sep_next
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -2883,12 +2992,15 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    fuji_cyc = 0
+    call activity_reset(tr)
     call vort_init(sim, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     call vort_init_fujiwhara_preset(sim, sep_ratio=2.5_dp, amp_in=10.0_dp)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -2911,7 +3023,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
@@ -2921,6 +3035,18 @@ contains
       if (do_step) then
         call vort_step(sim)
         steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 8) == 0) then
+          call vort_invariants(sim, circ, ke_v, enst_v)
+          call activity_update(tr, enst_v, min_frames=36, quiet_frac=0.30_dp, &
+               quiet_hold=6, done_hint=.false., exhausted=exhausted)
+          if (exhausted) then
+            fuji_cyc = fuji_cyc + 1
+            sep_next = 2.3_dp + 0.2_dp * real(mod(fuji_cyc, 3), dp)
+            call vort_init_fujiwhara_preset(sim, sep_ratio=sep_next, amp_in=10.0_dp)
+            call renderer_clear_persist(r)
+            call activity_reset(tr)
+          end if
+        end if
       end if
       call vort_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
       if (.not. is_headless) then
@@ -3032,6 +3158,7 @@ contains
     call gyre_init_double_gyre(sim)
     call particles_init(pc, 220, w, h, 99_i64, max_age=180)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -3065,7 +3192,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       got_key = .false.; key_code = 0
       if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
         do ev_i = 1, 32
@@ -3230,7 +3359,8 @@ contains
     ast = status_ok()
 
     h_j = 6.283185307179586_dp / real(h, dp)
-    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp, &
+               1.5_dp / max(1.0_dp, abs(beta_use) * real(w, dp) / real(h, dp)))
     nu4_j = 0.9375_dp * h_j**4
     call jupiter_init(sim, w, h, 6.283185307179586_dp, beta_use, 0.0_dp, nu4_j, dt_j, rst)
     if (.not. status_is_ok(rst)) then
@@ -3273,7 +3403,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       got_key = .false.; key_code = 0
       if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
         do ev_i = 1, 32
@@ -3336,7 +3468,7 @@ contains
           hud = ''
           if (cur_hud) then
             call jupiter_diagnostics(sim, dg)
-            write(hud, '(a,f5.1,a,f4.1,a,f4.2,a,i0)') &
+            write(hud, '(a,f7.1,a,f5.1,a,f5.2,a,i0)') &
                  ' jupiter beta=', beta_use, ' zonal=', 100.0_dp * dg%zonal_frac, &
                  '% k_beta=', dg%k_rhines, ' step=', steps_done
           end if
@@ -3388,7 +3520,7 @@ contains
       srec%ke = dg%ke_total; srec%enstrophy = dg%enstrophy
       srec%nu_phys = sim%nu4; srec%checksum = jupiter_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (dg%ke_total > 0.0_dp .and. ieee_is_finite(dg%max_abs_zeta))
+      srec%passed = (dg%ke_total > 0.0_dp .and. all(ieee_is_finite(sim%zeta)))
       call write_run_summary(output_unit, srec)
     end if
     deallocate(disp)
@@ -3408,6 +3540,7 @@ contains
     type(swe_sim_t) :: sim
     type(asc_grid_t) :: ag
     type(swe_diag_t) :: dg
+    type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
@@ -3419,7 +3552,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target
     real(dp) :: target_dt_s, dx_swe, dt_swe
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -3427,6 +3560,7 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
+    call activity_reset(tr)
     ! Enforce gravity-wave CFL (sqrt(g*1.5*h0)*dt/dx <= 0.45) for arbitrary grid sizes.
     dx_swe = 6.283185307179586_dp / real(h, dp)
     dt_swe = min(0.008_dp, 0.45_dp * dx_swe / sqrt(9.81_dp * 1.5_dp))
@@ -3454,6 +3588,7 @@ contains
       call swe_init_preset(sim)
     end if
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -3476,7 +3611,9 @@ contains
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
@@ -3486,6 +3623,15 @@ contains
       if (do_step) then
         call swe_step(sim)
         steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 8) == 0) then
+          dg = swe_diagnostics(sim)
+          call activity_update(tr, dg%ke, min_frames=30, quiet_frac=0.22_dp, &
+               quiet_hold=6, done_hint=.false., exhausted=exhausted)
+          if (exhausted) then
+            call swe_inject_drop(sim)
+            call activity_reset(tr)
+          end if
+        end if
       end if
       call swe_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
       if (.not. is_headless) then
@@ -3630,7 +3776,7 @@ contains
     idx = hurdat_find_storm(arch, trim(storm_q))
     if (idx <= 0) then
       call hurdat_destroy(arch)
-      write(error_unit, '(a,a)') 'HURDAT2 storm not found: ', trim(storm_q)
+      write(error_unit, '(a,a)') 'HURDAT2 storm not found: ', scene_sanitize_ascii(storm_q)
       error stop 2
     end if
 
@@ -3918,22 +4064,26 @@ contains
     type(lbm_sim_t) :: s_lbm
     type(particle_cloud_t) :: pc
     type(art_act_t) :: act
+    type(activity_tracker_t) :: tr
+    type(kh_diag_t) :: dg_kh
+    type(rt_diag_t) :: dg_rt
+    type(swe_diag_t) :: dg_swe
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(apng_writer_t) :: aw
-    type(status_t) :: rst, tty_st, snap_st, ast
+    type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err
     real(sp), allocatable :: disp(:, :), disp_raw(:, :)
     character(len=180) :: hud
     character(len=64) :: snap_name
-    integer :: total_frames, act_frames, act_idx, f, f_act, w_steps, ws, s
+    integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode
     integer :: snap_count, mid_x, smoke_view, jump_act
     integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, seed_act
-    real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t
+    real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy
     logical :: paused, got_key, quit_now, next_act, endless, has_prev_mouse, do_apng
-    logical :: show_part, act_part
+    logical :: show_part, act_part, exhausted, early_fade
 
     endless = .false.
     if (nframes_opt > 0) then
@@ -3966,6 +4116,8 @@ contains
     prev_gx = 0.5_sp; prev_gy = 0.5_sp
     do_apng = (len_trim(apng_out) > 0)
     show_part = part_init
+    ast = status_ok()
+    act_err = status_ok()
     mid_x = max(1, w / 2)
     cur_tid = THEME_AMBER
     call particles_init(pc, 180, w, h, 42_i64, max_age=150)
@@ -4094,8 +4246,10 @@ contains
           do ws = 1, w_steps; call jupiter_step(s_jup); end do
         end if
       case (ART_ACT_SWE)
+        nu_lbm = 6.283185307179586_dp / real(h, dp)
+        tau_f = min(0.008_dp, 0.45_dp * nu_lbm / sqrt(9.81_dp * 1.5_dp))
         call swe_init(s_swe, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, &
-             4.0e-4_dp, 0.008_dp, rst)
+             4.0e-4_dp, tau_f, rst)
         if (status_is_ok(rst)) then
           call swe_init_preset(s_swe)
           do ws = 1, w_steps; call swe_step(s_swe); end do
@@ -4117,16 +4271,26 @@ contains
       end select
 
       if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message)
+        act_err = rst
         quit_now = .true.
         exit
       end if
 
       ! Rebase per-act pacing clock after warmup so frame pacing never fast-forwards.
+      ! In live/adaptive gallery runs, each act uses its physics-matched dwell budget.
+      if (nframes_opt > 0) then
+        eff_act_frames = act_frames
+      else
+        eff_act_frames = art_act_frames(act, act_sec, target_fps)
+      end if
+      call activity_reset(tr)
+      early_fade = .false.
       call system_clock(c_target)
       next_act = .false.
       act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE)
-      do f_act = 1, act_frames
+      f_act = 0
+      do while (f_act < eff_act_frames)
+        f_act = f_act + 1
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
 
         got_key = .false.; key_code = 0
@@ -4307,8 +4471,37 @@ contains
           call lbm_display_field(s_lbm, disp)
         end select
 
+        ! Physics-adaptive early transition for transient climax acts: if a transient
+        ! finishes mixing or settles early, smoothly glide into the next act.
+        if (act%is_transient .and. (.not. paused) .and. (.not. early_fade) .and. &
+            (.not. is_headless) .and. mod(f_act, 6) == 0) then
+          exhausted = .false.
+          select case (act%solver_kind)
+          case (ART_ACT_RT)
+            dg_rt = rt_diagnostics(s_rt)
+            call activity_update(tr, dg_rt%ke, min_frames=20, quiet_frac=0.18_dp, &
+                 quiet_hold=4, done_hint=(dg_rt%mix_width >= 0.80_dp), exhausted=exhausted)
+          case (ART_ACT_KH)
+            dg_kh = kh_diagnostics(s_kh)
+            call activity_update(tr, dg_kh%ke_vert, min_frames=20, quiet_frac=0.22_dp, &
+                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
+          case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
+            call vort_invariants(s_vort, circ_a, ke_a, enst_a)
+            call activity_update(tr, enst_a, min_frames=22, quiet_frac=0.30_dp, &
+                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
+          case (ART_ACT_SWE)
+            dg_swe = swe_diagnostics(s_swe)
+            call activity_update(tr, dg_swe%ke, min_frames=20, quiet_frac=0.20_dp, &
+                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
+          end select
+          if (exhausted .and. f_act + 18 < eff_act_frames) then
+            eff_act_frames = f_act + 18
+            early_fade = .true.
+          end if
+        end if
+
         disp_raw = disp
-        fade_g = art_fade_envelope(f_act, act_frames)
+        fade_g = art_fade_envelope(f_act, eff_act_frames)
         if (cur_tid == THEME_ANOMALY) then
           disp = 0.5_sp + fade_g * (disp - 0.5_sp)
         else
@@ -4366,17 +4559,29 @@ contains
     if (len_trim(cap_path) > 0) then
       call write_field_png(trim(cap_path), disp_raw, w, h, cur_tid, 3, rst)
       if (.not. status_is_ok(rst)) then
-        if (do_apng) call apng_finish(aw, ast)
+        if (do_apng) call apng_finish(aw, fst)
+        call particles_destroy(pc)
         deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
     if (do_apng) then
-      call apng_finish(aw, ast)
+      call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
+        call particles_destroy(pc)
         deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
+      if (.not. status_is_ok(fst)) then
+        call particles_destroy(pc)
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); error stop 1
+      end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    if (.not. status_is_ok(act_err)) then
+      call particles_destroy(pc)
+      deallocate(disp, disp_raw)
+      write(error_unit, '(a)') trim(act_err%message)
+      error stop 1
     end if
     if (is_headless) then
       wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
@@ -4531,6 +4736,7 @@ contains
     end if
     call lbm_init_thermal_plumes(sim, ra_use, pr_in, seed=42_i64)
     allocate(disp(w, h))
+    disp = 0.0_sp
 
     if (.not. is_headless) then
       call renderer_init(r, w, h, color_mode, cur_tid, rst, &
@@ -4547,11 +4753,14 @@ contains
     end if
 
     call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(target_fps, dp)
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
 
-    do f = 1, nframes
+    f = 0
+    do while (continuous_vis .or. f < nframes)
+      f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now)
       if (quit_now) exit
@@ -4942,7 +5151,7 @@ contains
       do_step = .not. paused
     else if (key_code == iachar('.')) then
       do_step = .true.
-    else if (key_code == iachar('h')) then
+    else if (key_code == iachar('h') .or. key_code == iachar('?')) then
       cur_hud = .not. cur_hud
     else if (key_code == iachar('t')) then
       cur_tid = mod(cur_tid, NUM_THEMES) + 1

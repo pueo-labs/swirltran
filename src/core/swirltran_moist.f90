@@ -107,16 +107,17 @@ contains
   pure subroutine saturation_adjust_dp(tk, p_pa, qv, qc, th)
     real(dp), intent(inout) :: tk, qv, qc, th
     real(dp), intent(in) :: p_pa
-    real(dp) :: pi_ex, es, qs, dqs, dl, tc
+    real(dp) :: pi_ex, es, qs, dqs, dl, tc, p_s
     integer :: k
 
-    pi_ex = (p_pa / P0_REF)**KAPPA_DRY
+    p_s = max(100.0_dp, p_pa)
+    pi_ex = (p_s / P0_REF)**KAPPA_DRY
     do k = 1, 4
       tc = max(-80.0_dp, min(80.0_dp, tk - 273.15_dp))
       es = bolton_esat_dp(tk)
-      qs = EPS_MOIST * es / max(100.0_dp, p_pa - es)
+      qs = EPS_MOIST * es / max(100.0_dp, p_s - es)
       ! Exact d(r_s)/dT = r_s * (p / (p - e_s)) * (17.67 * 243.5 / (Tc + 243.5)^2).
-      dqs = qs * (p_pa / max(100.0_dp, p_pa - es)) * &
+      dqs = qs * (p_s / max(100.0_dp, p_s - es)) * &
             17.67_dp * 243.5_dp / ((tc + 243.5_dp)**2)
       dl = (qv - qs) / (1.0_dp + (LV_COND / CP_DRY) * dqs)
       dl = max(dl, -qc)

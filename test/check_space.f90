@@ -102,6 +102,26 @@ program check_space
   call space_analyze_file(trim(tmp_bad), ss, st)
   call expect(.not. status_is_ok(st), 'list-directed slash injection in Kp rejected')
 
+  open(newunit=u, file=trim(tmp_bad), status='replace', action='write')
+  write(u, '(a)') '2026 11 19   4  ' // achar(27) // '[31m 1 1 1 1 1 1 1   4  1 1 1 1 1 1 1 1   4  ' // &
+       '1.00 1.00 1.00 1.00 1.00 1.00 1.00 1.00'
+  close(u)
+  call space_analyze_file(trim(tmp_bad), ss, st)
+  call expect(.not. status_is_ok(st), 'ESC control injection in middle DGD column rejected')
+
+  open(newunit=u, file=trim(tmp_bad), status='replace', action='write')
+  write(u, '(a)') '2026 11 19   4  1 1 1 1 1 1 1 1   4  1 1 1 1 1 1 1 1   4  ' // &
+       '9.50 1.00 1.00 1.00 1.00 1.00 1.00 1.00'
+  close(u)
+  call space_analyze_file(trim(tmp_bad), ss, st)
+  call expect(.not. status_is_ok(st), 'out-of-range Kp > 9.0 rejected')
+
+  open(newunit=u, file=trim(tmp_bad), status='replace', action='write')
+  write(u, '(a)') repeat('#', 600)
+  close(u)
+  call space_analyze_file(trim(tmp_bad), ss, st)
+  call expect(.not. status_is_ok(st), 'overlong > 512 char line rejected cleanly')
+
   open(newunit=u, file=trim(tmp_bad), status='old')
   close(u, status='delete')
 

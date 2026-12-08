@@ -103,6 +103,7 @@ contains
     sink = a(n_elems / 2)
 
     call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
     chk = 0.0_dp
     do r = 1, nrep
       scalar = 1.000001_dp + 1.0e-6_dp * real(r, dp)
@@ -307,6 +308,7 @@ contains
     call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
 
     call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       f = real(f0_dp, sp); g = real(g0_dp, sp)
       call system_clock(c0)
@@ -372,6 +374,7 @@ contains
     call lbm_bench_step_dp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
 
     call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       f = f0_dp; g = g0_dp
       call system_clock(c0)
@@ -437,6 +440,7 @@ contains
     call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
 
     call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       call init_bench_fields_f32(u, v, p, q, nx, ny, h)
       call system_clock(c0)
@@ -477,6 +481,7 @@ contains
     call step_f64(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
 
     call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       call init_bench_fields_f64(u, v, p, q, nx, ny, h)
       call system_clock(c0)
@@ -866,13 +871,14 @@ contains
     st = status_ok()
     plen = len_trim(path)
     if (plen == 0 .or. plen > 240 .or. index(path(1:plen), '..') > 0 .or. &
-        index(path(1:plen), '\') > 0) then
+        index(path(1:plen), '\') > 0 .or. index(path(1:plen), ':') > 0 .or. &
+        index(path(1:plen), '//') > 0) then
       st = status_fail(STAT_INVALID_ARG, 'write_bench_jsonl: invalid output path')
       return
     end if
     do ci = 1, plen
       ic = iachar(path(ci:ci))
-      if (ic < 32 .or. ic == 127) then
+      if (ic < 32 .or. (ic >= 127 .and. ic <= 159)) then
         st = status_fail(STAT_INVALID_ARG, 'write_bench_jsonl: control char in output path')
         return
       end if

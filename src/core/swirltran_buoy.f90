@@ -270,6 +270,7 @@ contains
       end if
       call strip_cr_buoy(line)
       if (len_trim(line) == 0) cycle
+      line = adjustl(line)
       if (line(1:1) == '#') cycle
 
       call split_ws_tokens(line, 24, toks, nt)
@@ -278,7 +279,11 @@ contains
         st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: NDBC row has fewer than 15 columns')
         return
       end if
-      if (bs%n_obs >= BUOY_MAX_OBS) exit
+      if (bs%n_obs >= BUOY_MAX_OBS) then
+        close(u)
+        st = status_fail(STAT_FORMAT_ERROR, 'buoy_analyze_file: exceeds BUOY_MAX_OBS')
+        return
+      end if
 
       ! Validate YYYY MM DD hh mm columns strictly as calendar integers (no overflow or ESC injection).
       call parse_strict_pos_int(toks(1), yr, ok_y)
@@ -395,7 +400,7 @@ contains
          '  sea_state:    max_Hs=', bs%max_hs_m, ' m  mean_Hs=', bs%mean_hs_m, &
          ' m  max_Tp=', bs%max_dpd_s, ' s  max_Hs/L0=', bs%max_steepness, &
          ' (n=', bs%n_wvht, ')'
-    write(unit_no, '(a,f7.2,a,f7.2,a,i0,a)') &
+    write(unit_no, '(a,f10.2,a,f10.2,a,i0,a)') &
          '  wave_power:   peak=', bs%max_power_kwm, ' kW/m  mean=', bs%mean_power_kwm, &
          ' kW/m  [P = (rho*g^2/64pi)*Hs^2*(0.9*Tp), n=', bs%n_power, ']'
     write(unit_no, '(a,f5.1,a,f5.1,a,f5.1,a,i0)') &

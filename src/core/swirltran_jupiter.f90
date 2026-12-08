@@ -125,7 +125,7 @@ contains
       return
     end if
     if (nx < 16 .or. ny < 16 .or. nx > 1024 .or. ny > 1024 .or. &
-        ly <= 0.0_dp .or. ly > 1.0e6_dp .or. abs(beta) > 1.0e5_dp .or. &
+        ly < 1.0e-3_dp .or. ly > 1.0e6_dp .or. abs(beta) > 1.0e5_dp .or. &
         r_drag < 0.0_dp .or. r_drag > 1.0e4_dp .or. &
         nu4 < 0.0_dp .or. nu4 > 1.0e4_dp .or. dt <= 0.0_dp .or. dt > 10.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'jupiter_init: invalid grid or parameters')
@@ -156,10 +156,10 @@ contains
     do j = 1, ny
       do i = 1, nx
         k2 = ex(i) + ey(j)
-        if (k2 > 1.0e-14_dp) then
-          sim%inv_lap(i, j) = -1.0_dp / k2
-        else
+        if (i == 1 .and. j == 1) then
           sim%inv_lap(i, j) = 0.0_dp
+        else
+          sim%inv_lap(i, j) = -1.0_dp / k2
         end if
         decay_arg = (r_drag + nu4 * k2 * k2) * dt
         if (decay_arg > 700.0_dp) then
@@ -357,42 +357,56 @@ contains
   end subroutine jupiter_init_isotropic
 
   !> Seed Jupiter's alternating banded zonal jets + anticyclonic Great Red Spot oval
-  !> + Rossby-wave eddies that roll up glowing cloud festoons along the planetary bands.
+  !> + Oval BA + northern cyclonic barge, each embedded in matching-sign background
+  !> zonal shear (Marcus 1988) plus Rossby-wave eddies for glowing cloud festoons.
   subroutine jupiter_init_great_red_spot(sim, seed)
     type(jupiter_sim_t), intent(inout) :: sim
     integer(i64), intent(in) :: seed
     type(rng_t) :: rng
     integer :: i, j, m
-    real(dp) :: x, y, dx, dy, r2, zmean, ph, r1, kx, ky
+    real(dp) :: x, y, y_n, dx, dy, r2, zmean, ph, r1, kx, ky
 
     call rng_seed(rng, seed)
     sim%zeta = 0.0_dp
     do j = 1, sim%ny
       y = real(j - 1, dp) * sim%h
+      y_n = 2.0_dp * PI_DP * y / sim%ly
       do i = 1, sim%nx
         x = real(i - 1, dp) * sim%h
-        ! 1. Alternating Jovian zonal shear bands (3 prograde/retrograde jet pairs).
-        sim%zeta(i, j) = 5.2_dp * sin(3.0_dp * y) + 1.8_dp * sin(6.0_dp * y + 0.35_dp)
+        ! 1. Alternating Jovian zonal shear bands (strictly periodic for any ly).
+        !    sin(3*y_n) > 0 anticyclonic zones center at y/ly = 0.083, 0.417, 0.750.
+        sim%zeta(i, j) = 5.2_dp * sin(3.0_dp * y_n) + 1.6_dp * sin(6.0_dp * y_n + 0.35_dp)
 
-        ! 2. Iconic anticyclonic Great Red Spot oval in southern subtropical shear zone.
+        ! 2. Iconic anticyclonic Great Red Spot (22 S, zeta > 0 for f < 0) embedded cleanly
+        !    inside the southern subtropical anticyclonic shear zone (y/ly = 0.417).
         dx = x - 0.38_dp * sim%lx
         if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
         if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
-        dy = y - 0.34_dp * sim%ly
+        dy = y - 0.417_dp * sim%ly
         if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
         if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
-        r2 = (dx / (0.11_dp * sim%lx))**2 + (dy / (0.075_dp * sim%ly))**2
-        sim%zeta(i, j) = sim%zeta(i, j) + 14.0_dp * exp(-r2 * r2)
+        r2 = (dx / (0.11_dp * sim%lx))**2 + (dy / (0.072_dp * sim%ly))**2
+        if (r2 < 5.0_dp) sim%zeta(i, j) = sim%zeta(i, j) + 14.0_dp * exp(-r2 * r2)
 
-        ! 3. Companion Oval BA (smaller vortex in adjacent southern belt).
-        dx = x - 0.72_dp * sim%lx
+        ! 3. Companion anticyclonic Oval BA (33 S, zeta > 0) in adjacent southern zone (y/ly = 0.083).
+        dx = x - 0.74_dp * sim%lx
         if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
         if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
-        dy = y - 0.68_dp * sim%ly
+        dy = y - 0.083_dp * sim%ly
         if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
         if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
-        r2 = (dx / (0.065_dp * sim%lx))**2 + (dy / (0.055_dp * sim%ly))**2
-        sim%zeta(i, j) = sim%zeta(i, j) - 9.5_dp * exp(-r2 * r2)
+        r2 = (dx / (0.068_dp * sim%lx))**2 + (dy / (0.052_dp * sim%ly))**2
+        if (r2 < 5.0_dp) sim%zeta(i, j) = sim%zeta(i, j) + 10.0_dp * exp(-r2 * r2)
+
+        ! 4. Northern cyclonic brown barge (zeta < 0) in northern cyclonic belt (y/ly = 0.583).
+        dx = x - 0.68_dp * sim%lx
+        if (dx >  0.5_dp * sim%lx) dx = dx - sim%lx
+        if (dx < -0.5_dp * sim%lx) dx = dx + sim%lx
+        dy = y - 0.583_dp * sim%ly
+        if (dy >  0.5_dp * sim%ly) dy = dy - sim%ly
+        if (dy < -0.5_dp * sim%ly) dy = dy + sim%ly
+        r2 = (dx / (0.065_dp * sim%lx))**2 + (dy / (0.048_dp * sim%ly))**2
+        if (r2 < 5.0_dp) sim%zeta(i, j) = sim%zeta(i, j) - 9.0_dp * exp(-r2 * r2)
       end do
     end do
 
@@ -447,7 +461,7 @@ contains
   end subroutine jupiter_inject_storm
 
   !> Interactive SGR 1006 mouse vortex stirring on Jupiter's cloud deck.
-  subroutine jupiter_stir(sim, gx, gy, sign_in)
+  pure subroutine jupiter_stir(sim, gx, gy, sign_in)
     type(jupiter_sim_t), intent(inout) :: sim
     real(sp), intent(in) :: gx, gy, sign_in
     integer :: i, j
@@ -524,7 +538,7 @@ contains
   !> Map Jovian banded vorticity & Great Red Spot cloud filaments to [0, 1] (north-up).
   pure subroutine jupiter_display_field(sim, disp, signed_mode)
     type(jupiter_sim_t), intent(in) :: sim
-    real(sp), intent(out) :: disp(:, :)
+    real(sp), intent(out) :: disp(sim%nx, sim%ny)
     logical, intent(in), optional :: signed_mode
     integer :: i, j, jd, jm, jp
     real(dp) :: inv2h, u_loc, z_val, scale_z, band_glow, val

@@ -12,6 +12,7 @@
 !>
 !> See docs/math/obstacles-and-vorticity.md.
 module swirltran_karman
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: bit_checksum_sp
@@ -69,6 +70,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'karman_init: need nx >= 16 and ny >= 8')
       return
     end if
+    if (.not. (ieee_is_finite(re) .and. ieee_is_finite(diam_cells))) then
+      st = status_fail(STAT_INVALID_ARG, 'karman_init: re and diam_cells must be finite')
+      return
+    end if
     if (re <= 0.1_dp .or. re > 1.0e5_dp) then
       st = status_fail(STAT_INVALID_ARG, 'karman_init: re must be in (0.1, 1e5]')
       return
@@ -92,7 +97,9 @@ contains
     end if
 
     asym = 0.0_dp
-    if (present(asym_cells)) asym = asym_cells
+    if (present(asym_cells)) then
+      if (ieee_is_finite(asym_cells)) asym = max(-0.25_dp * real(ny, dp), min(0.25_dp * real(ny, dp), asym_cells))
+    end if
     xc = 0.24_dp * real(nx, dp)
     yc = 0.50_dp * real(ny, dp) + asym
     r_cyl = 0.5_dp * diam_cells

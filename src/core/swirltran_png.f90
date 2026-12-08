@@ -87,11 +87,12 @@ contains
 
     n = len_trim(path)
     ok = (n > 0 .and. n <= 240 .and. index(path(1:n), '..') == 0 .and. &
-          index(path(1:n), '\') == 0)
+          index(path(1:n), '\') == 0 .and. index(path(1:n), ':') == 0 .and. &
+          index(path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
       ic = iachar(path(i:i))
-      if (ic < 32 .or. ic == 127) then
+      if (ic < 32 .or. (ic >= 127 .and. ic <= 159)) then
         ok = .false.
         return
       end if
@@ -426,14 +427,22 @@ contains
 
   !> Start streaming a zero-dependency Animated PNG (APNG) file.
   subroutine apng_begin(aw, path, nx, ny, scale, fps, st)
-    type(apng_writer_t), intent(out) :: aw
+    type(apng_writer_t), intent(inout) :: aw
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, scale, fps
     type(status_t), intent(out) :: st
     integer, parameter :: PAD = 8
-    integer :: sc, img_w, img_h, ios
+    integer :: sc, img_w, img_h, ios, cios
     character(len=1) :: sig(8), ihdr(13), actl(8)
 
+    if (aw%is_open) then
+      close(aw%unit_no, iostat=cios)
+      aw%is_open = .false.
+    end if
+    aw%unit_no = -1; aw%nx = 0; aw%ny = 0; aw%scale = 1
+    aw%img_w = 0; aw%img_h = 0; aw%fps = 12
+    aw%frame_count = 0; aw%seq_num = 0; aw%actl_pos = 0_i64
+    if (allocated(aw%rgb)) deallocate(aw%rgb)
     st = status_ok()
     if (.not. is_safe_png_path(path)) then
       st = status_fail(STAT_INVALID_ARG, 'apng_begin: unsafe or empty output path')
@@ -673,13 +682,16 @@ contains
       crc_got = get_be32(raw(pos + 8_i64 + clen:pos + 11_i64 + clen))
       if (crc_got /= crc_exp) then
         deallocate(raw)
-        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // ctype)
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // safe_chunk_tag(ctype))
         return
       end if
 
+      if (.not. saw_ihdr .and. ctype /= 'IHDR') then
+        deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: IHDR must be first chunk'); return
+      end if
       if (ctype == 'IHDR') then
-        if (clen /= 13_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IHDR len'); return
+        if (saw_ihdr .or. clen /= 13_i64) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad or duplicate IHDR'); return
         end if
         w64 = get_be32(raw(pos + 8_i64:pos + 11_i64))
         h64 = get_be32(raw(pos + 12_i64:pos + 15_i64))
@@ -690,13 +702,13 @@ contains
         height = int(h64)
         saw_ihdr = .true.
       else if (ctype == 'acTL') then
-        if (clen /= 8_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL len'); return
+        if (clen /= 8_i64 .or. actl_frames >= 0_i64 .or. saw_idat) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL placement/len'); return
         end if
         actl_frames = get_be32(raw(pos + 8_i64:pos + 11_i64))
       else if (ctype == 'fcTL') then
-        if (clen /= 26_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL len'); return
+        if (clen /= 26_i64 .or. actl_frames < 0_i64) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL'); return
         end if
         seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
         if (seq_got /= expected_seq) then
@@ -705,8 +717,8 @@ contains
         expected_seq = expected_seq + 1_i64
         fctl_count = fctl_count + 1_i64
       else if (ctype == 'fdAT') then
-        if (clen < 5_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT len'); return
+        if (clen < 5_i64 .or. actl_frames < 0_i64 .or. .not. saw_idat) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT placement/len'); return
         end if
         seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
         if (seq_got /= expected_seq) then
@@ -716,6 +728,9 @@ contains
       else if (ctype == 'IDAT') then
         saw_idat = .true.
       else if (ctype == 'IEND') then
+        if (clen /= 0_i64 .or. pos + 11_i64 /= fsize) then
+          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IEND len or trailing bytes'); return
+        end if
         saw_iend = .true.
         exit
       end if
@@ -737,6 +752,20 @@ contains
       n_frames = 1
     end if
   end subroutine verify_png_file
+
+  pure function safe_chunk_tag(tag) result(out)
+    character(len=4), intent(in) :: tag
+    character(len=4) :: out
+    integer :: i, ic
+    do i = 1, 4
+      ic = iachar(tag(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        out(i:i) = tag(i:i)
+      else
+        out(i:i) = '?'
+      end if
+    end do
+  end function safe_chunk_tag
 
   pure subroutine put_be16(dst, val)
     character(len=1), intent(out) :: dst(2)

@@ -223,7 +223,7 @@ contains
     call swe_rhs(sim%ht, sim%b, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh4, sim%ku4, sim%kv4)
 
-    sim%h = sim%h + (dt / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4)
+    sim%h = max(1.0e-4_dp, sim%h + (dt / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4))
     sim%u = sim%u + (dt / 6.0_dp) * (sim%ku1 + 2.0_dp * sim%ku2 + 2.0_dp * sim%ku3 + sim%ku4)
     sim%v = sim%v + (dt / 6.0_dp) * (sim%kv1 + 2.0_dp * sim%kv2 + 2.0_dp * sim%kv3 + sim%kv4)
 
@@ -467,6 +467,7 @@ contains
     integer :: i, j
     real(dp) :: xc, yc, dx, dy, r0, r2
 
+    if (.not. (ieee_is_finite(gx) .and. ieee_is_finite(gy) .and. ieee_is_finite(sgn))) return
     r0 = 0.065_dp * sim%ly
     xc = max(0.0_dp, min(1.0_dp, real(gx, dp))) * sim%lx
     yc = (1.0_dp - max(0.0_dp, min(1.0_dp, real(gy, dp)))) * sim%ly

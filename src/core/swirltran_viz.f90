@@ -109,19 +109,20 @@ contains
       norm = real(neutral, sp)
       return
     end if
-    if (hi <= lo + 1.0e-30_dp) then
+    if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
       norm = real(neutral, sp)
       return
     end if
-    if (.not. ieee_is_finite(hi - lo)) then
+    if (hi <= lo + 1.0e-30_dp) then
       norm = real(neutral, sp)
       return
     end if
 
     inv_span = 1.0_dp / (hi - lo)
-    do j = 1, ny
+    do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
-      do i = 1, nx
+      if (jd < 1 .or. jd > size(norm, 2)) cycle
+      do i = 1, min(nx, size(norm, 1))
         if (ieee_is_finite(field(i, j))) then
           v = max(lo, min(hi, real(field(i, j), dp)))
           norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)
@@ -183,19 +184,20 @@ contains
       norm = real(neutral, sp)
       return
     end if
-    if (hi <= lo + 1.0e-30_dp) then
+    if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
       norm = real(neutral, sp)
       return
     end if
-    if (.not. ieee_is_finite(hi - lo)) then
+    if (hi <= lo + 1.0e-30_dp) then
       norm = real(neutral, sp)
       return
     end if
 
     inv_span = 1.0_dp / (hi - lo)
-    do j = 1, ny
+    do j = 1, min(ny, size(norm, 2))
       jd = merge(ny - j + 1, j, do_flip)
-      do i = 1, nx
+      if (jd < 1 .or. jd > size(norm, 2)) cycle
+      do i = 1, min(nx, size(norm, 1))
         if (ieee_is_finite(field(i, j))) then
           v = max(lo, min(hi, field(i, j)))
           norm(i, jd) = real(max(0.0_dp, min(1.0_dp, (v - lo) * inv_span)), sp)

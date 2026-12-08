@@ -1,19 +1,22 @@
 !> Wave 9/11 verification tests for --scale presets and museum --art playlist.
 program check_modes
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_AMBER, THEME_ICE, THEME_P31, THEME_P39, THEME_THERMAL
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_RT, &
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
-       art_act_t, scale_resolve_dims, art_get_act, art_fade_envelope, &
-       art_act_seed, art_format_placard
+       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
+       art_act_frames, art_fade_envelope, art_act_seed, art_format_placard, &
+       activity_reset, activity_update
   implicit none
 
-  integer :: failures, nx, ny, k
+  integer :: failures, nx, ny, k, f_rt, f_jup
   type(status_t) :: st
   type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, prev_act
+  type(activity_tracker_t) :: tr
+  logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
   integer(i64) :: s1, s2
   character(len=180) :: p_off, p_plac, p_ctrl
@@ -109,6 +112,32 @@ program check_modes
   call expect(index(p_ctrl, 'q:quit') > 0 .and. index(p_ctrl, 'o:drifters') > 0 .and. &
        index(p_ctrl, 's:snap') > 0 .and. index(p_ctrl, 'h/?:help') > 0, &
        'ART_CAPTION_CONTROLS shows live key legend including drifters & PNG snapshot')
+
+  ! 9. Physics-adaptive act durations and transient quiescence detector.
+  f_rt  = art_act_frames(act4, 14, 30)
+  f_jup = art_act_frames(act10, 14, 30)
+  call expect(act4%is_transient .and. (.not. act10%is_transient) .and. f_jup > f_rt, &
+       'self-sustaining planetary acts receive longer adaptive dwell than transient climax acts')
+
+  ! Sustained driven flow never falsely triggers quiescence.
+  call activity_reset(tr)
+  any_exh = .false.
+  do k = 1, 80
+    call activity_update(tr, 1.0_dp, min_frames=20, quiet_frac=0.25_dp, &
+         quiet_hold=10, done_hint=.false., exhausted=exhausted)
+    if (exhausted) any_exh = .true.
+  end do
+  call expect(.not. any_exh, 'sustained driven energy never falsely triggers transient quiescence')
+
+  ! Decaying transient triggers quiescence cleanly after min_frames + quiet_hold.
+  call activity_reset(tr)
+  any_exh = .false.
+  do k = 1, 60
+    call activity_update(tr, merge(1.0_dp, 0.05_dp, k <= 15), min_frames=20, &
+         quiet_frac=0.25_dp, quiet_hold=10, done_hint=.false., exhausted=exhausted)
+    if (exhausted) any_exh = .true.
+  end do
+  call expect(any_exh, 'decaying transient flow cleanly triggers post-climax adaptive transition')
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_modes: all passed'

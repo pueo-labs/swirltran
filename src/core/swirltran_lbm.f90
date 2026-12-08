@@ -10,6 +10,7 @@
 !> (explicit_loop, whole_array, do_concurrent) MLUPS benchmark.
 !> See docs/math/weather-and-lbm.md.
 module swirltran_lbm
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform32
@@ -128,6 +129,10 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'lbm_init: nx, ny must be in 4..4096')
       return
     end if
+    if (.not. ieee_is_finite(tau_f)) then
+      st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_f must be finite')
+      return
+    end if
     if (tau_f <= 0.502_dp .or. tau_f > 20.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_f must be in (0.502, 20]')
       return
@@ -147,9 +152,15 @@ contains
     if (present(thermal_on)) sim%thermal_on = thermal_on
     sim%tau_t = tau_f
     if (present(tau_t)) sim%tau_t = tau_t
-    if (sim%thermal_on .and. (sim%tau_t <= 0.502_dp .or. sim%tau_t > 20.0_dp)) then
-      st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_t must be in (0.502, 20]')
-      return
+    if (sim%thermal_on) then
+      if (.not. ieee_is_finite(sim%tau_t)) then
+        st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_t must be finite')
+        return
+      end if
+      if (sim%tau_t <= 0.502_dp .or. sim%tau_t > 20.0_dp) then
+        st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_t must be in (0.502, 20]')
+        return
+      end if
     end if
     sim%kappa = (sim%tau_t - 0.5_dp) / 3.0_dp
     sim%step_count = 0
@@ -168,13 +179,18 @@ contains
     sim%rho = 1.0_dp
     sim%ux = 0.0_dp
     sim%uy = 0.0_dp
-    sim%f = 0.0_dp
-    sim%f_next = 0.0_dp
+    ! Initialize to rest equilibrium (rho=1, u=0) so lbm_step never divides by zero.
+    sim%f(:, :, 0) = W9(0); sim%f(:, :, 1) = W9(1); sim%f(:, :, 2) = W9(2)
+    sim%f(:, :, 3) = W9(3); sim%f(:, :, 4) = W9(4); sim%f(:, :, 5) = W9(5)
+    sim%f(:, :, 6) = W9(6); sim%f(:, :, 7) = W9(7); sim%f(:, :, 8) = W9(8)
+    sim%f_next = sim%f
     if (sim%thermal_on) then
       allocate(sim%g(nx, ny, 0:4), sim%g_next(nx, ny, 0:4), sim%temp(nx, ny))
-      sim%g = 0.0_dp
-      sim%g_next = 0.0_dp
       sim%temp = 0.5_dp
+      sim%g(:, :, 0) = W5(0) * 0.5_dp; sim%g(:, :, 1) = W5(1) * 0.5_dp
+      sim%g(:, :, 2) = W5(2) * 0.5_dp; sim%g(:, :, 3) = W5(3) * 0.5_dp
+      sim%g(:, :, 4) = W5(4) * 0.5_dp
+      sim%g_next = sim%g
     end if
   end subroutine lbm_init
 
@@ -196,9 +212,11 @@ contains
     type(lbm_sim_t), intent(inout) :: sim
     real(dp), intent(in) :: u0
     integer :: i, j, nx, ny
-    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, feq(0:8)
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, feq(0:8), u0_s
 
     nx = sim%nx; ny = sim%ny
+    u0_s = 0.0_dp
+    if (ieee_is_finite(u0)) u0_s = max(-0.5_dp, min(0.5_dp, u0))
     kx = 2.0_dp * PI_DP / real(nx, dp)
     ky = 2.0_dp * PI_DP / real(ny, dp)
     sim%fx_body = 0.0_dp
@@ -209,10 +227,10 @@ contains
       y = (real(j, dp) - 0.5_dp) * ky
       do i = 1, nx
         x = (real(i, dp) - 0.5_dp) * kx
-        ux0 = -u0 * cos(x) * sin(y)
-        uy0 =  u0 * sin(x) * cos(y)
+        ux0 = -u0_s * cos(x) * sin(y)
+        uy0 =  u0_s * sin(x) * cos(y)
         ! Consistent incompressible pressure perturbation p = -(u0^2/4)*(cos 2x + cos 2y), rho = 1 + 3*p.
-        rho0 = 1.0_dp - 0.75_dp * u0 * u0 * (cos(2.0_dp * x) + cos(2.0_dp * y))
+        rho0 = 1.0_dp - 0.75_dp * u0_s * u0_s * (cos(2.0_dp * x) + cos(2.0_dp * y))
         sim%rho(i, j) = rho0
         sim%ux(i, j) = ux0
         sim%uy(i, j) = uy0
@@ -404,9 +422,17 @@ contains
             if (x_oob .and. y_oob) then
               fl(q) = sim%f(i, j, OPP9(q))
             else if (y_oob) then
-              fl(q) = sim%f(ix, j, FLIPY(q))
+              if (sim%mask(ix, j) == 0) then
+                fl(q) = sim%f(i, j, OPP9(q))
+              else
+                fl(q) = sim%f(ix, j, FLIPY(q))
+              end if
             else if (x_oob) then
-              fl(q) = sim%f(i, jy, FLIPX(q))
+              if (sim%mask(i, jy) == 0) then
+                fl(q) = sim%f(i, j, OPP9(q))
+              else
+                fl(q) = sim%f(i, jy, FLIPX(q))
+              end if
             else if (sim%mask(ix, jy) == 0) then
               fl(q) = sim%f(i, j, OPP9(q))
             else
@@ -470,7 +496,8 @@ contains
         end if
 
         ! 3. Macroscopic density, body force (Guo), and velocity.
-        rho_c = fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + fl(5) + fl(6) + fl(7) + fl(8)
+        rho_c = max(1.0e-12_dp, fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + &
+                    fl(5) + fl(6) + fl(7) + fl(8))
         fx = sim%fx_body
         fy = 0.0_dp
         if (sim%thermal_on) fy = sim%g_alpha * (t_c - sim%t_ref)
