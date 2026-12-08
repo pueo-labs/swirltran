@@ -7,7 +7,8 @@ program swirltran_main
        compiler_version, compiler_options
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_is_ok
+  use swirltran_status, only: STAT_HYGIENE_FAIL, status_t, status_ok, &
+       status_fail, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_THERMAL, &
        THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, palette_lut_t, &
@@ -1221,6 +1222,7 @@ contains
   subroutine capture_gyre_readme(cst)
     type(status_t), intent(out) :: cst
     type(gyre_sim_t) :: gsim
+    type(gyre_diag_t) :: dg
     type(particle_cloud_t) :: pc
     type(apng_writer_t) :: aw
     type(status_t) :: fst
@@ -1228,18 +1230,24 @@ contains
     integer :: step, f
 
     ! 1. Crisp 160x96 meandering Gulf Stream double-gyre + subtle glowing drifters.
-    call gyre_init(gsim, 160, 96, 3.14159265358979323846_dp, 18.0_dp, 0.14_dp, &
-         1.2e-3_dp, 14.0_dp, 0.008_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    call gyre_init(gsim, 160, 96, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+         2.0e-3_dp, 11.0_dp, 0.004_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
     if (.not. status_is_ok(cst)) return
     call gyre_init_double_gyre(gsim)
     call particles_init(pc, 140, 160, 96, 99_i64, max_age=200)
-    do step = 1, 260
+    do step = 1, 380
       call gyre_step(gsim)
-      if (step > 80) call particles_step_psi(pc, gsim%psi, 160, 96, gsim%h, 0.008_dp, periodic=.false.)
+      if (step > 100) call particles_step_psi(pc, gsim%psi, 160, 96, gsim%h, 0.004_dp, periodic=.false.)
     end do
+    call gyre_diagnostics(gsim, dg)
+    if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke <= 0.01_dp .or. dg%ke > 500.0_dp) then
+      call particles_destroy(pc); call gyre_destroy(gsim)
+      cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: 160x96 gyre state non-finite or unstable')
+      return
+    end if
     allocate(gdisp(160, 96))
     call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
-    call particles_splat(pc, gdisp, 160, 96, flip_y=.true., gain=0.30_sp)
+    call particles_splat(pc, gdisp, 160, 96, flip_y=.true., gain=0.28_sp)
     call write_field_png('docs/media/swirltran-gyre.png', gdisp, 160, 96, THEME_THERMAL, 3, cst)
     deallocate(gdisp)
     call particles_destroy(pc)
@@ -1247,8 +1255,8 @@ contains
     if (.not. status_is_ok(cst)) return
 
     ! 2. 18-frame 128x80 looping pure-Fortran APNG of meandering Gulf Stream + drifters.
-    call gyre_init(gsim, 128, 80, 3.14159265358979323846_dp, 18.0_dp, 0.14_dp, &
-         1.4e-3_dp, 14.0_dp, 0.008_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    call gyre_init(gsim, 128, 80, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+         2.0e-3_dp, 11.0_dp, 0.004_dp, cst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
     if (.not. status_is_ok(cst)) return
     call gyre_init_double_gyre(gsim)
     call particles_init(pc, 120, 128, 80, 101_i64, max_age=180)
@@ -1257,17 +1265,22 @@ contains
       call particles_destroy(pc); call gyre_destroy(gsim); return
     end if
     allocate(gdisp(128, 80))
-    do step = 1, 170
+    do step = 1, 240
       call gyre_step(gsim)
-      if (step > 50) call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.008_dp, periodic=.false.)
+      if (step > 60) call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.004_dp, periodic=.false.)
     end do
     do f = 1, 18
-      do step = 1, 6
+      do step = 1, 12
         call gyre_step(gsim)
-        call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.008_dp, periodic=.false.)
+        call particles_step_psi(pc, gsim%psi, 128, 80, gsim%h, 0.004_dp, periodic=.false.)
       end do
+      call gyre_diagnostics(gsim, dg)
+      if ((.not. all(ieee_is_finite(gsim%zeta))) .or. dg%ke > 500.0_dp) then
+        cst = status_fail(STAT_HYGIENE_FAIL, 'capture_gyre_readme: APNG gyre state non-finite or unstable')
+        exit
+      end if
       call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
-      call particles_splat(pc, gdisp, 128, 80, flip_y=.true., gain=0.30_sp)
+      call particles_splat(pc, gdisp, 128, 80, flip_y=.true., gain=0.28_sp)
       call apng_add_field_frame(aw, gdisp, THEME_THERMAL, cst)
       if (.not. status_is_ok(cst)) exit
     end do
@@ -2520,12 +2533,12 @@ contains
     ast = status_ok()
 
     h_gyre = 3.14159265358979323846_dp / real(h + 1, dp)
-    nu_gyre = 1.4e-3_dp
-    ! Enforce RK4 diffusive (8*nu*dt/h^2 <= 2) and Rossby wave (omega*dt <= 1.5) stability.
-    dt_gyre = min(0.008_dp, 0.25_dp * h_gyre * h_gyre / nu_gyre, &
+    nu_gyre = 2.0e-3_dp
+    ! Enforce RK4 advective (CFL), diffusive (8*nu*dt/h^2 <= 2), and Rossby wave stability.
+    dt_gyre = min(0.005_dp, 0.12_dp * h_gyre, 0.25_dp * h_gyre * h_gyre / nu_gyre, &
                   1.5_dp / max(1.0_dp, abs(beta_use) * 0.5_dp))
-    call gyre_init(sim, w, h, 3.14159265358979323846_dp, beta_use, 0.14_dp, &
-         nu_gyre, 14.0_dp, dt_gyre, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    call gyre_init(sim, w, h, 3.14159265358979323846_dp, beta_use, 0.18_dp, &
+         nu_gyre, 11.0_dp, dt_gyre, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
@@ -3229,8 +3242,10 @@ contains
           do ws = 1, w_steps; call vort_step(s_vort); end do
         end if
       case (ART_ACT_GYRE)
-        call gyre_init(s_gyre, w, h, 3.14159265358979323846_dp, 18.0_dp, 0.25_dp, &
-             2.0e-3_dp, 7.5_dp, 0.01_dp, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+        nu_lbm = 3.14159265358979323846_dp / real(h + 1, dp)
+        tau_f = min(0.005_dp, 0.12_dp * nu_lbm, 0.25_dp * nu_lbm * nu_lbm / 2.0e-3_dp)
+        call gyre_init(s_gyre, w, h, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
+             2.0e-3_dp, 11.0_dp, tau_f, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
         if (status_is_ok(rst)) then
           call gyre_init_double_gyre(s_gyre)
           do ws = 1, w_steps; call gyre_step(s_gyre); end do

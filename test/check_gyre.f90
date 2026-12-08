@@ -3,6 +3,7 @@
 !> + beta-sign reversal + nonlinear double-gyre determinism).
 program check_gyre
   use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_reduce, only: pairwise_sum2d_dp
@@ -19,6 +20,7 @@ program check_gyre
   call test_stommel_1948_exact_solution()
   call test_beta_sign_reversal()
   call test_double_gyre_determinism()
+  call test_double_gyre_production_stability()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_gyre: all passed'
@@ -122,6 +124,30 @@ contains
     call gyre_destroy(a)
     call gyre_destroy(b)
   end subroutine test_double_gyre_determinism
+
+  !> Production meandering Gulf Stream double-gyre parameters remain finite and
+  !> western-intensified across sustained nonlinear spin-up.
+  subroutine test_double_gyre_production_stability()
+    type(gyre_sim_t) :: sim
+    type(gyre_diag_t) :: dg
+    type(status_t) :: st
+    integer :: step
+
+    call gyre_init(sim, 96, 64, PI_DP, 18.0_dp, 0.18_dp, 2.0e-3_dp, 11.0_dp, 0.004_dp, st, &
+         forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
+    call expect(status_is_ok(st), 'gyre_init succeeds for production nonlinear double-gyre')
+    if (.not. status_is_ok(st)) return
+    call gyre_init_double_gyre(sim)
+    do step = 1, 260
+      call gyre_step(sim)
+    end do
+    call gyre_diagnostics(sim, dg)
+    call expect(all(ieee_is_finite(sim%zeta)) .and. all(ieee_is_finite(sim%psi)), &
+         'production double-gyre remains strictly finite over 260 nonlinear steps')
+    call expect(dg%ke > 0.05_dp .and. dg%ke < 500.0_dp .and. dg%west_east_ratio > 2.0_dp, &
+         'production double-gyre sustains bounded energetic western boundary jet')
+    call gyre_destroy(sim)
+  end subroutine test_double_gyre_production_stability
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok
