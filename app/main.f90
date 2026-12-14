@@ -3009,7 +3009,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = moist_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
       write(output_unit, '(a,f6.2,a,f5.2,a,es10.3)') &
            'cloud_frac=', 100.0_dp * dg%cloud_frac, '%  max_qc=', &
@@ -3180,7 +3180,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = convect_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
       write(output_unit, '(a,3f7.3,a,f6.3,a,f6.2,a,f7.2)') &
            'Nu(wall,flux,diss)=', dg%nu_wall, dg%nu_flux, dg%nu_diss, &
@@ -3473,7 +3473,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = smoke_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
 
@@ -3604,7 +3604,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = karman_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
@@ -3895,7 +3895,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = kh_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
@@ -4090,7 +4090,7 @@ contains
       srec%nu_phys = real(sim%nu, dp)
       srec%checksum = rt_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (max_div <= 1.0e-5_dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)

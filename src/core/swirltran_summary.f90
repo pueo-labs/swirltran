@@ -51,7 +51,7 @@ contains
     if (present(as_json)) want_json = as_json
     if (want_json) then
       write(unit_no, '(a,a,a,i0,a,i0,a,i0,a,a,a,a,a,es14.6,a,es14.6,a,es14.6,a,' // &
-           'es14.6,a,es14.6,a,a,a,f10.3,a,a,a)') &
+           'es14.6,a,es14.6,a,a,a,f12.3,a,a,a)') &
            '{"scenario":"', trim(s%scenario), '","nx":', s%nx, ',"ny":', s%ny, &
            ',"steps":', s%steps, ',"advection":"', trim(s%advection), &
            '","pressure":"', trim(s%pressure), '","div_sf":', s%max_div_sf, &
@@ -76,7 +76,7 @@ contains
          'ke:        ', s%ke, '   enstrophy: ', s%enstrophy
     write(unit_no, '(a,es10.3,a,es10.3)') &
          'nu_phys:   ', s%nu_phys, '   nu_num:    ', s%nu_num
-    write(unit_no, '(a,a,a,f8.2,a,f7.3,a)') &
+    write(unit_no, '(a,a,a,f10.2,a,f9.3,a)') &
          'checksum:  0x', trim(hex_ck), '   wall: ', s%wall_ms, &
          ' ms (', ms_per_step, ' ms/step)'
     write(unit_no, '(a,a)') 'compiler:  ', compiler_version()
