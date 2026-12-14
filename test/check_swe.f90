@@ -245,8 +245,10 @@ contains
     end do
     d = swe_diagnostics(s)
     call expect(d%geo_imbalance < 1e-14_dp, 'balanced meridional current')
-    s%b = transpose(s%b)
-    s%u = -transpose(s%v)
+    do i = 1, 8
+      s%b(:, i) = a * sin(k * real(i, dp))
+      s%u(:, i) = -2.0_dp * a * s%g * tan(0.5_dp*k) * cos(k * real(i, dp)) / (s%dx * s%f_cor)
+    end do
     s%v = 0.0_dp
     d = swe_diagnostics(s)
     call expect(d%geo_imbalance < 1e-14_dp, 'balanced zonal current')
