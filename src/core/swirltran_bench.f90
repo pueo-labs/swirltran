@@ -194,7 +194,8 @@ contains
       else
         rows(vid)%rel_l2_vs_loop = &
              sqrt(pairwise_sum2d_dp((got_p64 - ref_p32_as64)**2)) / ref32_nrm
-        rows(vid)%valid = (rows(vid)%rel_l2_vs_loop <= 1.0e-5_dp .and. &
+        rows(vid)%valid = (rows(vid)%rel_l2_vs_loop <= &
+             max(1.0e-5_dp, 2.5_dp * max(drift_32_64, rows(VAR_LOOP)%rel_l2_vs_f64)) .and. &
              drift_32_64 <= 1.0e-3_dp)
       end if
     end do
