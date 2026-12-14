@@ -4109,7 +4109,10 @@ contains
       srec%nu_phys = sim%nu
       srec%checksum = swe_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      srec%passed = (dg%energy > 0.0_dp .and. minval(sim%h) > 0.0_dp)
+      write(output_unit, '(a,es12.5,a,es12.5)') 'SWE mass=', dg%mass, ' geostrophic_residual=', dg%geo_imbalance
+      write(output_unit, '(a,es12.5,a,i0,a,es12.5)') 'SWE last_min_raw=', dg%floor%min_raw, &
+           ' last_clipped=', dg%floor%cells, ' floor_volume_total=', dg%floor%total_volume
+      srec%passed = (dg%energy > 0.0_dp .and. minval(sim%h) > 0.0_dp .and. dg%floor%total_volume <= 0.0_dp)
       call write_run_summary(output_unit, srec)
     end if
     deallocate(disp)

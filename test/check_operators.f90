@@ -13,6 +13,7 @@ program check_operators
   use swirltran_grid, only: BC_WALL, BC_PERIODIC, mac_grid_t, grid_init, &
        grid_destroy, apply_velocity_bc, compute_divergence, &
        subtract_pressure_grad, scale_free_divergence, kinetic_energy_dp
+  use swirltran_forcing, only: corner_vorticity
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22, pressure_solver_t, pressure_init, &
        pressure_destroy, pressure_solve, compute_laplacian
@@ -31,6 +32,7 @@ program check_operators
   call test_three_pressure_solvers_agree()
   call test_fft_dct_and_multigrid()
   call test_periodic_projection_and_odd_sor()
+  call test_rectangular_transpose()
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_operators: ', failures, ' failed'
@@ -344,6 +346,77 @@ contains
     call pressure_destroy(ps_fft)
     call pressure_destroy(ps_mg)
   end subroutine test_fft_dct_and_multigrid
+
+  !> Independent MAC Fourier symbols on a 2 x 1 torus. Transposition is a reflection.
+  subroutine test_rectangular_transpose()
+    integer, parameter :: nx = 64, ny = 32
+    real(dp), parameter :: h = 1.0_dp / ny, k = PI_DP, l = 2*k, m = 3*k, n = 4*k
+    real(dp), parameter :: a = 0.7_dp, b = 0.4_dp, c = 0.9_dp, d = 0.2_dp
+    real(dp), parameter :: kh = 2*sin(k*h/2)/h, nh = 2*sin(n*h/2)/h
+    real(dp) :: x, y, div_ref(nx, ny), curl_ref(nx, ny), p_ref(nx, ny), div_tol, curl_tol
+    real(sp) :: curl(0:nx, 0:ny), curl_t(0:ny, 0:nx)
+    type(mac_grid_t) :: g, t
+    type(status_t) :: st
+    integer :: i, j
+
+    call grid_init(g, nx, ny, real(h, sp), BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'rectangular grid')
+    call grid_init(t, ny, nx, real(h, sp), BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'transposed grid')
+    do j = 1, ny
+      y = (j - 0.5_dp)*h
+      do i = 1, nx
+        x = (i - 0.5_dp)*h
+        g%u(i,j) = real(a*sin(k*i*h) + b*sin(l*y), sp)
+        g%v(i,j) = real(c*sin(m*x) + d*sin(n*j*h), sp)
+        div_ref(i,j) = a*k*cos(k*x) + d*n*cos(n*y)
+        curl_ref(i,j) = c*m*cos(m*i*h) - b*l*cos(l*j*h)
+        p_ref(i,j) = -a*cos(k*x)/kh - d*cos(n*y)/nh
+        ! Negative control. Swap coordinates but leave the velocity components in place.
+        t%u(j,i) = real(a*sin(k*x) + b*sin(l*j*h), sp)
+        t%v(j,i) = real(c*sin(m*i*h) + d*sin(n*y), sp)
+      end do
+    end do
+    ! Each staggered difference has error bounded by h^2 max|f'''|/24 plus real32 roundoff.
+    div_tol = h*h*(a*k**3 + d*n**3)/24 + 2e-5_dp
+    curl_tol = h*h*(c*m**3 + b*l**3)/24 + 2e-5_dp
+    call apply_velocity_bc(t%u, t%v, t%mask, ny, nx, BC_PERIODIC)
+    call compute_divergence(t%u, t%v, t%mask, t%div, ny, nx, t%h)
+    call expect(maxval(abs(transpose(t%div) - div_ref)) > 10*div_tol, 'unswapped components fail the oracle')
+
+    call apply_velocity_bc(g%u, g%v, g%mask, nx, ny, BC_PERIODIC)
+    t%u = transpose(g%v)
+    t%v = transpose(g%u)
+    call corner_vorticity(g%u, g%v, nx, ny, g%h, BC_PERIODIC, curl)
+    call corner_vorticity(t%u, t%v, ny, nx, t%h, BC_PERIODIC, curl_t)
+    call expect(maxval(abs(curl(1:, 1:) - curl_ref)) <= curl_tol, 'signed curl against analytic corner field')
+    call expect(maxval(abs(curl + transpose(curl_t))) <= 2e-5_sp, 'reflection reverses signed curl including seam')
+    call project_periodic(g)
+    call project_periodic(t)
+    call expect(maxval(abs(g%div - div_ref)) <= div_tol, 'divergence against analytic cell field')
+    call expect(maxval(abs(g%div - transpose(t%div))) <= 2e-5_sp, 'divergence is a scalar under reflection')
+    call expect(maxval(abs(g%p - p_ref)) <= 2e-6_dp, 'zero-mean pressure matches discrete Fourier solution')
+    call expect(maxval(abs(g%p - transpose(t%p))) <= 2e-6_sp, 'pressure maps after fixing gauge')
+    call expect(maxval(abs(g%u - transpose(t%v))) <= 2e-5_sp .and. &
+         maxval(abs(g%v - transpose(t%u))) <= 2e-5_sp, 'projected faces swap under reflection')
+    call grid_destroy(g)
+    call grid_destroy(t)
+  end subroutine test_rectangular_transpose
+
+  subroutine project_periodic(g)
+    type(mac_grid_t), intent(inout) :: g
+    type(pressure_solver_t) :: ps
+    type(status_t) :: st
+
+    call pressure_init(ps, g%nx, g%ny, g%h, BC_PERIODIC, PRES_EXACT_DCT, st)
+    call expect(status_is_ok(st), 'periodic rectangular pressure init')
+    call compute_divergence(g%u, g%v, g%mask, g%div, g%nx, g%ny, g%h)
+    call pressure_solve(ps, g%div, g%mask, g%p)
+    g%p = g%p - real(pairwise_sum2d_dp(real(g%p, dp)) / size(g%p), sp)
+    call subtract_pressure_grad(g%u, g%v, g%p, g%mask, g%nx, g%ny, g%h, 1.0_sp, BC_PERIODIC)
+    call expect(scale_free_divergence(g%u, g%v, g%mask, g%nx, g%ny) <= 1e-5_dp, 'rectangular projection')
+    call pressure_destroy(ps)
+  end subroutine project_periodic
 
   subroutine test_periodic_projection_and_odd_sor()
     integer, parameter :: NX = 32, NY = 32

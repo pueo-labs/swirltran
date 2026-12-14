@@ -14,9 +14,49 @@ module swirltran_forcing
   private
 
   public :: diffuse_scalar_ftcs, diffuse_velocity_ftcs
-  public :: apply_vorticity_confinement
+  public :: apply_vorticity_confinement, corner_vorticity
 
 contains
+
+  !> Signed curl at MAC corners, including the periodic seam or mirrored walls.
+  pure subroutine corner_vorticity(u, v, nx, ny, h, bc, om_corner)
+    integer, intent(in) :: nx, ny, bc
+    real(sp), intent(in) :: u(0:nx, ny), v(nx, 0:ny), h
+    real(sp), intent(out) :: om_corner(0:nx, 0:ny)
+    integer :: i, j, ip, jp
+    real(sp) :: inv_h
+
+    inv_h = 1.0_sp / h
+    ! Corner vorticity omega(i, j) at upper-right corner of cell (i, j).
+    om_corner = 0.0_sp
+    do concurrent (j = 1:ny - 1, i = 1:nx - 1)
+      om_corner(i, j) = ((v(i + 1, j) - v(i, j)) - (u(i, j + 1) - u(i, j))) * inv_h
+    end do
+    if (bc == BC_PERIODIC) then
+      do j = 1, ny
+        jp = merge(1, j + 1, j == ny)
+        om_corner(nx, j) = ((v(1, j) - v(nx, j)) - (u(nx, jp) - u(nx, j))) * inv_h
+        om_corner(0, j) = om_corner(nx, j)
+      end do
+      do i = 1, nx
+        ip = merge(1, i + 1, i == nx)
+        om_corner(i, ny) = ((v(ip, ny) - v(i, ny)) - (u(i, 1) - u(i, ny))) * inv_h
+        om_corner(i, 0) = om_corner(i, ny)
+      end do
+      om_corner(0, 0) = om_corner(nx, ny)
+    else
+      ! Mirror interior corner vorticity onto outer boundary corners so constant
+      ! vorticity fields (solid-body rotation, constant shear) give zero gradient.
+      do j = 1, ny - 1
+        om_corner(0, j) = om_corner(1, j)
+        om_corner(nx, j) = om_corner(nx - 1, j)
+      end do
+      do i = 0, nx
+        om_corner(i, 0) = om_corner(i, 1)
+        om_corner(i, ny) = om_corner(i, ny - 1)
+      end do
+    end if
+  end subroutine corner_vorticity
 
   !> Explicit FTCS scalar diffusion with automatic sub-stepping for d <= 0.20.
   pure subroutine diffuse_scalar_ftcs(q, mask, nx, ny, h, dt, kappa, bc, q_tmp)
@@ -148,35 +188,7 @@ contains
     allocate(fx(1:nx, 1:ny), fy(1:nx, 1:ny))
     inv_h = 1.0_sp / h
 
-    ! Corner vorticity omega(i, j) at upper-right corner of cell (i, j).
-    om_corner = 0.0_sp
-    do concurrent (j = 1:ny - 1, i = 1:nx - 1)
-      om_corner(i, j) = ((v(i + 1, j) - v(i, j)) - (u(i, j + 1) - u(i, j))) * inv_h
-    end do
-    if (bc == BC_PERIODIC) then
-      do j = 1, ny
-        jp = merge(1, j + 1, j == ny)
-        om_corner(nx, j) = ((v(1, j) - v(nx, j)) - (u(nx, jp) - u(nx, j))) * inv_h
-        om_corner(0, j) = om_corner(nx, j)
-      end do
-      do i = 1, nx
-        ip = merge(1, i + 1, i == nx)
-        om_corner(i, ny) = ((v(ip, ny) - v(i, ny)) - (u(i, 1) - u(i, ny))) * inv_h
-        om_corner(i, 0) = om_corner(i, ny)
-      end do
-      om_corner(0, 0) = om_corner(nx, ny)
-    else
-      ! Mirror interior corner vorticity onto outer boundary corners so constant
-      ! vorticity fields (solid-body rotation, constant shear) give zero gradient.
-      do j = 1, ny - 1
-        om_corner(0, j) = om_corner(1, j)
-        om_corner(nx, j) = om_corner(nx - 1, j)
-      end do
-      do i = 0, nx
-        om_corner(i, 0) = om_corner(i, 1)
-        om_corner(i, ny) = om_corner(i, ny - 1)
-      end do
-    end if
+    call corner_vorticity(u, v, nx, ny, h, bc, om_corner)
 
     do concurrent (j = 1:ny, i = 1:nx)
       om_abs(i, j) = 0.25_sp * (abs(om_corner(i - 1, j - 1)) + abs(om_corner(i, j - 1)) + &

@@ -22,6 +22,8 @@ program check_swe
   integer :: failures
 
   failures = 0
+  call test_floor_budget()
+  call test_geostrophic_residual()
   call test_poincare_dispersion()
   call test_inviscid_conservation_and_geostrophic_adjustment()
   call test_well_balanced_and_greens_law_shoaling()
@@ -168,6 +170,93 @@ contains
          'continental shelf shoaling matches Green''s Law amplification (H1/H2)^(1/4)')
     call swe_destroy(s_wave)
   end subroutine test_well_balanced_and_greens_law_shoaling
+
+  subroutine test_floor_budget()
+    type(swe_sim_t) :: s
+    type(swe_diag_t) :: before, after
+    type(status_t) :: st
+    real(dp) :: wave(16, 8, 3), p
+    integer :: k, n, step
+
+    call swe_init(s, 8, 8, 8.0_dp, 5.0e-5_dp, 9.81_dp, 0.0_dp, 0.0_dp, 0.01_dp, st)
+    call expect(status_is_ok(st), 'initialize depth floor witness')
+    before = swe_diagnostics(s)
+    call swe_step(s)
+    after = swe_diagnostics(s)
+    call expect(abs(before%mass - 0.0032_dp) < 1e-17_dp .and. abs(after%mass - 0.0064_dp) < 1e-17_dp, &
+         'uniform floor witness doubles volume')
+    call expect(after%floor%cells == 64 .and. abs(after%floor%volume - 0.0032_dp) < 1e-17_dp, 'uniform floor source')
+    call swe_step(s)
+    call expect(s%floor%cells == 0 .and. abs(s%floor%total_volume - 0.0032_dp) < 1e-17_dp, 'no second charge')
+    call swe_init_geostrophic_bump(s, 0.0_dp, 1.0_dp)
+    call expect(s%floor%total_volume <= 0.0_dp, 'reset clears cumulative volume')
+
+    call swe_init(s, 8, 8, 4.0_dp, 2.0e-4_dp, 9.81_dp, 0.0_dp, 0.0_dp, 0.01_dp, st)
+    call swe_step(s)
+    call expect(s%floor%cells == 0 .and. s%floor%volume <= 0.0_dp, 'wet control')
+    ! Flat free surface, two different deficits, non-unit area.
+    s%h(1, 1) = 6e-5_dp
+    s%h(8, 8) = 9e-5_dp
+    s%b = s%h0 - s%h
+    before = swe_diagnostics(s)
+    call swe_step(s)
+    after = swe_diagnostics(s)
+    call expect(after%floor%cells == 2 .and. abs(after%floor%min_raw - 6e-5_dp) < 1e-17_dp, 'partial repair')
+    call expect(abs(after%floor%volume - 1.25e-5_dp) < 1e-17_dp .and. &
+         abs(after%mass - before%mass - after%floor%total_volume) < 1e-17_dp, 'area-weighted volume closure')
+
+    ! Same final time and spatial grid. Only dt changes.
+    do k = 1, 3
+      n = 4 * 2**(k - 1)
+      call swe_init(s, 16, 8, 0.08_dp, 1.3e-4_dp, 9.81_dp, 0.5_dp, 0.0_dp, 0.25_dp / real(n, dp), st)
+      call swe_init_poincare_wave(s, 2, 1e-5_dp)
+      before = swe_diagnostics(s)
+      do step = 1, n
+        call swe_step(s)
+      end do
+      after = swe_diagnostics(s)
+      call expect(after%floor%total_volume <= 0.0_dp .and. abs(after%mass / before%mass - 1.0_dp) < 1e-13_dp, &
+           'near-floor wave remains fully wet and conserves volume')
+      wave(:, :, k) = s%h
+    end do
+    p = log(maxval(abs(wave(:, :, 1) - wave(:, :, 2))) / maxval(abs(wave(:, :, 2) - wave(:, :, 3)))) / log(2.0_dp)
+    write(output_unit, '(a,f6.3)') 'Near-floor wave temporal order = ', p
+    call expect(abs(p - 4.0_dp) < 0.25_dp, 'near-floor RK4 temporal self-convergence')
+  end subroutine test_floor_budget
+
+  subroutine test_geostrophic_residual()
+    type(swe_sim_t) :: s
+    type(swe_diag_t) :: d
+    type(status_t) :: st
+    integer :: i
+    real(dp) :: k, a
+
+    call swe_init(s, 8, 8, 4.0_dp, 1.0_dp, 4.0_dp, 2.0_dp, 0.0_dp, 0.01_dp, st)
+    k = 2.0_dp * PI_DP / 8.0_dp
+    a = 0.125_dp
+    do i = 1, 8
+      s%b(i, :) = a * sin(k * real(i, dp))
+    end do
+    d = swe_diagnostics(s)
+    call expect(abs(d%geo_imbalance - sqrt(0.5_dp)) < 1e-14_dp, 'inclined free surface has finite imbalance')
+    ! Averaging a Fourier mode onto the other face family contributes cos(k/2).
+    do i = 1, 8
+      s%v(i, :) = 2.0_dp * a * s%g * tan(0.5_dp*k) * cos(k * real(i, dp)) / (s%dx * s%f_cor)
+    end do
+    d = swe_diagnostics(s)
+    call expect(d%geo_imbalance < 1e-14_dp, 'balanced meridional current')
+    do i = 1, 8
+      s%b(:, i) = a * sin(k * real(i, dp))
+      s%u(:, i) = -2.0_dp * a * s%g * tan(0.5_dp*k) * cos(k * real(i, dp)) / (s%dx * s%f_cor)
+    end do
+    s%v = 0.0_dp
+    d = swe_diagnostics(s)
+    call expect(d%geo_imbalance < 1e-14_dp, 'balanced zonal current')
+    s%u = 0.0_dp
+    s%h = s%h0 - s%b
+    d = swe_diagnostics(s)
+    call expect(d%geo_imbalance < 1e-14_dp, 'lake at rest over uneven bed')
+  end subroutine test_geostrophic_residual
 
   subroutine test_swe_determinism_and_guards()
     type(swe_sim_t) :: s1, s2, sbad

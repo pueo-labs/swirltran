@@ -14,7 +14,7 @@ module swirltran_swe
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  use swirltran_reduce, only: pairwise_sum_dp, pairwise_sum2d_dp, bit_checksum_dp
   implicit none
   private
 
@@ -27,7 +27,17 @@ module swirltran_swe
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
 
+  real(dp), parameter, public :: SWE_DEPTH_FLOOR = 1.0e-4_dp
+
+  type, public :: swe_floor_t
+    real(dp) :: min_raw = 0.0_dp
+    integer :: cells = 0
+    real(dp) :: volume = 0.0_dp
+    real(dp) :: total_volume = 0.0_dp
+  end type swe_floor_t
+
   type :: swe_diag_t
+    type(swe_floor_t) :: floor
     real(dp) :: mass = 0.0_dp
     real(dp) :: energy = 0.0_dp
     real(dp) :: ke = 0.0_dp
@@ -37,6 +47,7 @@ module swirltran_swe
   end type swe_diag_t
 
   type :: swe_sim_t
+    type(swe_floor_t) :: floor
     integer :: nx = 0
     integer :: ny = 0
     integer :: step_count = 0
@@ -62,6 +73,13 @@ module swirltran_swe
   end type swe_sim_t
 
 contains
+
+  pure subroutine reset_clock(sim)
+    type(swe_sim_t), intent(inout) :: sim
+    sim%step_count = 0
+    sim%sim_time = 0.0_dp
+    sim%floor = swe_floor_t()
+  end subroutine reset_clock
 
   !> Initialize rotating shallow-water solver on periodic [0, Lx] x [0, Ly].
   subroutine swe_init(sim, nx, ny, ly, h0, g, f_cor, nu, dt, st)
@@ -97,8 +115,7 @@ contains
     sim%f_cor = f_cor
     sim%nu = nu
     sim%dt = dt
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
 
     allocate(sim%h(nx, ny), sim%b(nx, ny), sim%u(nx, ny), sim%v(nx, ny))
     allocate(sim%kh1(nx, ny), sim%kh2(nx, ny), sim%kh3(nx, ny), sim%kh4(nx, ny))
@@ -200,6 +217,7 @@ contains
   pure subroutine swe_step(sim)
     type(swe_sim_t), intent(inout) :: sim
     real(dp) :: dt
+    integer :: j
 
     dt = sim%dt
     call swe_rhs(sim%h, sim%b, sim%u, sim%v, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
@@ -223,7 +241,22 @@ contains
     call swe_rhs(sim%ht, sim%b, sim%ut, sim%vt, sim%nx, sim%ny, sim%dx, sim%g, sim%f_cor, sim%nu, &
          sim%fx, sim%fy, sim%bern, sim%pv, sim%kh4, sim%ku4, sim%kv4)
 
-    sim%h = max(1.0e-4_dp, sim%h + (dt / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4))
+    sim%h = sim%h + (dt / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4)
+    ! The periodic RK4 fluxes telescope. A floor repair is an explicit volume source.
+    sim%floor%min_raw = minval(sim%h)
+    sim%floor%cells = 0
+    sim%floor%volume = 0.0_dp
+    if (sim%floor%min_raw < SWE_DEPTH_FLOOR) then
+      sim%floor%cells = count(sim%h < SWE_DEPTH_FLOOR)
+      ! Reuse expired stage storage for the two levels of the fixed-tree sum.
+      sim%ht = max(0.0_dp, SWE_DEPTH_FLOOR - sim%h)
+      do j = 1, sim%ny
+        sim%kh1(1, j) = pairwise_sum_dp(sim%ht(:, j), 1, sim%nx)
+      end do
+      sim%floor%volume = sim%dx**2 * pairwise_sum_dp(sim%kh1(1, :), 1, sim%ny)
+      sim%floor%total_volume = sim%floor%total_volume + sim%floor%volume
+      sim%h = max(SWE_DEPTH_FLOOR, sim%h)
+    end if
     sim%u = sim%u + (dt / 6.0_dp) * (sim%ku1 + 2.0_dp * sim%ku2 + 2.0_dp * sim%ku3 + sim%ku4)
     sim%v = sim%v + (dt / 6.0_dp) * (sim%kv1 + 2.0_dp * sim%kv2 + 2.0_dp * sim%kv3 + sim%kv4)
 
@@ -246,7 +279,8 @@ contains
     omega = sqrt(f_eff * f_eff + sim%g * sim%h0 * k_eff * k_eff)
     if (abs(k_eff) <= 1.0e-12_dp) then
       sim%h = sim%h0; sim%u = 0.0_dp; sim%v = 0.0_dp
-      sim%b = 0.0_dp; sim%step_count = 0; sim%sim_time = 0.0_dp
+      sim%b = 0.0_dp
+      call reset_clock(sim)
       return
     end if
 
@@ -259,8 +293,7 @@ contains
         sim%v(i, j) = (f_eff / (sim%h0 * k_eff)) * amp * sin(kx * xh)
       end do
     end do
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_init_poincare_wave
 
   !> Initialize a resting Gaussian free-surface dome for Rossby (1938) geostrophic adjustment.
@@ -287,8 +320,7 @@ contains
     end do
     sim%u = 0.0_dp
     sim%v = 0.0_dp
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_init_geostrophic_bump
 
   !> Initialize a rich multi-dome rotating shallow-water showcase (--preset shallow-water)
@@ -316,8 +348,7 @@ contains
     sim%u = 0.0_dp
     sim%v = 0.0_dp
     sim%b = 0.0_dp
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_init_preset
 
   !> Initialize a variable-bathymetry tsunami shoaling & seamount-refraction showcase
@@ -353,8 +384,7 @@ contains
       end do
     end do
     sim%v = 0.0_dp
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_init_tsunami_preset
 
   !> Initialize a 1D-symmetric deep-to-shallow continental shelf shoaling test
@@ -382,8 +412,7 @@ contains
         sim%v(i, j) = 0.0_dp
       end do
     end do
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_init_shoaling_test
 
   !> Set custom variable seafloor bathymetry b_field and exact lake-at-rest state
@@ -401,8 +430,7 @@ contains
     end do
     sim%u = 0.0_dp
     sim%v = 0.0_dp
-    sim%step_count = 0
-    sim%sim_time = 0.0_dp
+    call reset_clock(sim)
   end subroutine swe_set_bathymetry_rest
 
   !> Initialize a real-terrain tsunami propagation over user-imported bathymetry
@@ -492,8 +520,8 @@ contains
     type(swe_sim_t), intent(in) :: sim
     type(swe_diag_t) :: d
     real(dp), allocatable :: ke_arr(:, :), pe_arr(:, :)
-    real(dp) :: dx2, hu, hv
-    integer :: i, j, ip, jp, nx, ny
+    real(dp) :: dx2, hu, hv, eta, fv, fu
+    integer :: i, j, ip, jp, im, jm, nx, ny
 
     nx = sim%nx; ny = sim%ny
     dx2 = sim%dx * sim%dx
@@ -502,6 +530,14 @@ contains
       jp = merge(1, j + 1, j == ny)
       do i = 1, nx
         ip = merge(1, i + 1, i == nx)
+        ! Maximum component of f k x u + g grad(h+b) at the two face families.
+        im = merge(nx, i - 1, i == 1)
+        jm = merge(ny, j - 1, j == 1)
+        eta = sim%h(i, j) + sim%b(i, j)
+        fv = 0.25_dp * sim%f_cor * (sim%v(i, j) + sim%v(ip, j) + sim%v(i, jm) + sim%v(ip, jm))
+        fu = 0.25_dp * sim%f_cor * (sim%u(i, j) + sim%u(im, j) + sim%u(i, jp) + sim%u(im, jp))
+        d%geo_imbalance = max(d%geo_imbalance, abs(sim%g * (sim%h(ip, j) + sim%b(ip, j) - eta) / sim%dx - fv), &
+             abs(sim%g * (sim%h(i, jp) + sim%b(i, jp) - eta) / sim%dx + fu))
         hu = 0.5_dp * (sim%h(i, j) + sim%h(ip, j))
         hv = 0.5_dp * (sim%h(i, j) + sim%h(i, jp))
         ke_arr(i, j) = 0.5_dp * (hu * sim%u(i, j)**2 + hv * sim%v(i, j)**2)
@@ -513,7 +549,7 @@ contains
     d%pe = pairwise_sum2d_dp(pe_arr) * dx2
     d%energy = d%ke + d%pe
     d%max_eta = maxval(abs((sim%h + sim%b) - sim%h0))
-    d%geo_imbalance = 0.0_dp
+    d%floor = sim%floor
     deallocate(ke_arr, pe_arr)
   end function swe_diagnostics
 
