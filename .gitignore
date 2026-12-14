@@ -11,3 +11,5 @@
 *.a
 # agent scratch directory
 /.agents/
+# Temporary fpm registry model dump
+/fpm_model.json

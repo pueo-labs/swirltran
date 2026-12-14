@@ -47,6 +47,13 @@ jobs:
       - name: fpm build (default)
         run: fpm build
 
+      - name: Verify registry packaging without uploading
+        run: |
+          fpm publish --show-package-version
+          fpm build --dump fpm_model.json
+          fpm publish --dry-run --token offline-placeholder
+          rm -f fpm_model.json
+
       - name: fpm test (default)
         run: fpm test
 

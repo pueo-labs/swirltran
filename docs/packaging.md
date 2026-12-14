@@ -48,8 +48,17 @@ Keep credentials outside the checkout and issue tracker.
 
 ```sh
 fpm publish --show-package-version
-fpm publish --token "$FPM_REGISTRY_TOKEN"
+fpm build --dump fpm_model.json
+fpm publish --dry-run --token offline-placeholder
 ```
+
+Use a clean checkout of the intended tag. The [custom module prefix](https://fpm.fortran-lang.org/registry/naming.html)
+`swirltran` preserves existing single-underscore imports and is subject to
+registry availability. The model dump must be present when the installed
+fpm invokes `git archive --add-file`. Use a Git version supporting this
+option. Inspect the staged archive, then the maintainer can use
+`fpm publish --token "$FPM_REGISTRY_TOKEN"` from the same checkout.
+Keep the dump out of source control.
 
 ## Source checksum
 

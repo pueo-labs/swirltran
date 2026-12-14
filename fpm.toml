@@ -8,6 +8,7 @@ categories = ["science", "simulation", "visualization", "benchmark"]
 keywords = ["fluid", "weather", "terminal", "benchmark", "cfd", "fortran2018"]
 
 [build]
+module-naming = "swirltran"
 auto-executables = true
 auto-tests = true
 
