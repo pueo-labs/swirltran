@@ -152,7 +152,7 @@ contains
     if (present(thermal_on)) sim%thermal_on = thermal_on
     sim%tau_t = tau_f
     if (present(tau_t)) sim%tau_t = tau_t
-    if (sim%thermal_on) then
+    if (sim%thermal_on .or. present(tau_t)) then
       if (.not. ieee_is_finite(sim%tau_t)) then
         st = status_fail(STAT_INVALID_ARG, 'lbm_init: tau_t must be finite')
         return
@@ -378,7 +378,11 @@ contains
     ny = sim%ny
     bc = sim%bc_mode
     inv_tau_f = 1.0_dp / sim%tau_f
-    inv_tau_t = 1.0_dp / sim%tau_t
+    if (sim%thermal_on) then
+      inv_tau_t = 1.0_dp / sim%tau_t
+    else
+      inv_tau_t = 0.0_dp
+    end if
     guo_pref = 1.0_dp - 0.5_dp * inv_tau_f
 
     if (nx >= 3 .and. ny >= 3 .and. all(sim%mask == 1)) then
@@ -458,8 +462,16 @@ contains
       uyc = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_dp * fy) * inv_r
       rho(i, j) = rc; ux(i, j) = uxc; uy(i, j) = uyc; temp(i, j) = tc
 
+      ux3 = 3.0_dp * uxc; uy3 = 3.0_dp * uyc
+      t_a = itt_ta * tc
+      gn(i, j, 0) = om_t * g0 + itt_t0 * tc
+      gn(i, j, 1) = om_t * g1 + t_a * (1.0_dp + ux3)
+      gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
+      gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
+      gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
+
       u2 = 1.5_dp * (uxc * uxc + uyc * uyc); base_u = 1.0_dp - u2
-      ux3 = 3.0_dp * uxc; uy3 = 3.0_dp * uyc; uxp = ux3 + uy3; uxm = ux3 - uy3
+      uxp = ux3 + uy3; uxm = ux3 - uy3
       bx = base_u + 0.5_dp * ux3 * ux3; by = base_u + 0.5_dp * uy3 * uy3
       bp = base_u + 0.5_dp * uxp * uxp; bm = base_u + 0.5_dp * uxm * uxm
       r_w0 = itf_w0 * rc; r_wa = itf_wa * rc; r_wd = itf_wd * rc
@@ -484,13 +496,6 @@ contains
       fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * s6
       fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * s7
       fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * s8
-
-      t_a = itt_ta * tc
-      gn(i, j, 0) = om_t * g0 + itt_t0 * tc
-      gn(i, j, 1) = om_t * g1 + t_a * (1.0_dp + ux3)
-      gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
-      gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
-      gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
     end do
   end subroutine lbm_interior_thermal_dc
 
@@ -922,13 +927,13 @@ contains
     end select
   end subroutine lbm_bench_step_sp
 
-  !> Branch-free boundary-peeled SIMD-vectorized Fortran 2018 do concurrent LBM (real32).
+  !> Branch-free, 100% device-resident SIMD/GPU Fortran 2018 do concurrent LBM (real32).
   pure subroutine lbm_dc_opt_sp(f, fn, g, gn, nx, ny, inv_tau_f, inv_tau_t, g_alpha)
     integer, intent(in) :: nx, ny
     real(sp), intent(in) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
     real(sp), intent(out) :: fn(nx, ny, 0:8), gn(nx, ny, 0:4)
     real(sp), intent(in) :: inv_tau_f, inv_tau_t, g_alpha
-    integer :: i, j, im, ip, jm, jp, edge
+    integer :: i, j, im, ip, jm, jp, k, n_ring
     real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8
     real(sp) :: g0, g1, g2, g3, g4
     real(sp) :: rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u
@@ -950,16 +955,16 @@ contains
     gp_wa  = gp * WA
     gp_wd  = gp * WD
 
-    ! Hot interior: factored FLOPs + branch-free unit-stride SIMD (AVX2/NEON + GPU offload).
+    ! Hot interior: emit D2Q5 gn first to minimize live FP registers / GPU VGPRs.
     do concurrent (j = 2:ny - 1, i = 2:nx - 1) local( &
          f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
          rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u, &
          bx, by, bp, bm, f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+      g0 = g(i,     j,     0); g1 = g(i - 1, j,     1); g2 = g(i,     j - 1, 2)
+      g3 = g(i + 1, j,     3); g4 = g(i,     j + 1, 4)
       f0 = f(i,     j,     0); f1 = f(i - 1, j,     1); f2 = f(i,     j - 1, 2)
       f3 = f(i + 1, j,     3); f4 = f(i,     j + 1, 4); f5 = f(i - 1, j - 1, 5)
       f6 = f(i + 1, j - 1, 6); f7 = f(i + 1, j + 1, 7); f8 = f(i - 1, j + 1, 8)
-      g0 = g(i,     j,     0); g1 = g(i - 1, j,     1); g2 = g(i,     j - 1, 2)
-      g3 = g(i + 1, j,     3); g4 = g(i,     j + 1, 4)
 
       tc      = g0 + g1 + g2 + g3 + g4
       rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
@@ -967,10 +972,18 @@ contains
       fy      = g_alpha * (tc - 0.5_sp)
       ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
       uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
-      u2      = 1.5_sp * (ux * ux + uy * uy)
-      base_u  = 1.0_sp - u2
+      ux3     = 3.0_sp * ux
+      uy3     = 3.0_sp * uy
 
-      ux3    = 3.0_sp * ux;  uy3 = 3.0_sp * uy
+      t_a = itt_ta * tc
+      gn(i, j, 0) = om_t * g0 + itt_t0 * tc
+      gn(i, j, 1) = om_t * g1 + t_a * (1.0_sp + ux3)
+      gn(i, j, 2) = om_t * g2 + t_a * (1.0_sp + uy3)
+      gn(i, j, 3) = om_t * g3 + t_a * (1.0_sp - ux3)
+      gn(i, j, 4) = om_t * g4 + t_a * (1.0_sp - uy3)
+
+      u2     = 1.5_sp * (ux * ux + uy * uy)
+      base_u = 1.0_sp - u2
       uxp    = ux3 + uy3;    uxm = ux3 - uy3
       bx     = base_u + 0.5_sp * ux3 * ux3
       by     = base_u + 0.5_sp * uy3 * uy3
@@ -989,6 +1002,43 @@ contains
       fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
       fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
       fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
+    end do
+
+    ! Exact O(nx + ny) 4-edge periodic boundary ring in ONE device-resident do concurrent.
+    n_ring = 2 * nx + 2 * (ny - 2)
+    do concurrent (k = 1:n_ring) local( &
+         i, j, im, ip, jm, jp, &
+         f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
+         rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u, &
+         bx, by, bp, bm, f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+      if (k <= nx) then
+        i = k; j = 1
+      else if (k <= 2 * nx) then
+        i = k - nx; j = ny
+      else if (k <= 2 * nx + ny - 2) then
+        i = 1; j = k - 2 * nx + 1
+      else
+        i = nx; j = k - 2 * nx - (ny - 2) + 1
+      end if
+      im = merge(nx, i - 1, i == 1)
+      ip = merge(1,  i + 1, i == nx)
+      jm = merge(ny, j - 1, j == 1)
+      jp = merge(1,  j + 1, j == ny)
+
+      g0 = g(i,  j,  0); g1 = g(im, j,  1); g2 = g(i,  jm, 2)
+      g3 = g(ip, j,  3); g4 = g(i,  jp, 4)
+      f0 = f(i,  j,  0); f1 = f(im, j,  1); f2 = f(i,  jm, 2)
+      f3 = f(ip, j,  3); f4 = f(i,  jp, 4); f5 = f(im, jm, 5)
+      f6 = f(ip, jm, 6); f7 = f(ip, jp, 7); f8 = f(im, jp, 8)
+
+      tc      = g0 + g1 + g2 + g3 + g4
+      rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
+      inv_rho = 1.0_sp / rho
+      fy      = g_alpha * (tc - 0.5_sp)
+      ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
+      uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
+      ux3     = 3.0_sp * ux
+      uy3     = 3.0_sp * uy
 
       t_a = itt_ta * tc
       gn(i, j, 0) = om_t * g0 + itt_t0 * tc
@@ -996,81 +1046,29 @@ contains
       gn(i, j, 2) = om_t * g2 + t_a * (1.0_sp + uy3)
       gn(i, j, 3) = om_t * g3 + t_a * (1.0_sp - ux3)
       gn(i, j, 4) = om_t * g4 + t_a * (1.0_sp - uy3)
-    end do
 
-    ! Exact O(nx + ny) 4-edge periodic boundary peel (12k cells at 4K vs 8.3M).
-    do edge = 1, 2
-      j = merge(1, ny, edge == 1)
-      jm = merge(ny, j - 1, j == 1)
-      jp = merge(1, j + 1, j == ny)
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        call lbm_cell_sp(f, fn, g, gn, nx, ny, i, j, im, ip, jm, jp, &
-             om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-      end do
-    end do
-    do j = 2, ny - 1
-      jm = j - 1; jp = j + 1
-      call lbm_cell_sp(f, fn, g, gn, nx, ny, 1, j, nx, 2, jm, jp, &
-           om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-      call lbm_cell_sp(f, fn, g, gn, nx, ny, nx, j, nx - 1, 1, jm, jp, &
-           om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
+      u2     = 1.5_sp * (ux * ux + uy * uy)
+      base_u = 1.0_sp - u2
+      uxp    = ux3 + uy3;    uxm = ux3 - uy3
+      bx     = base_u + 0.5_sp * ux3 * ux3
+      by     = base_u + 0.5_sp * uy3 * uy3
+      bp     = base_u + 0.5_sp * uxp * uxp
+      bm     = base_u + 0.5_sp * uxm * uxm
+      r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
+      f3y    = 3.0_sp * fy;  f6u  = 6.0_sp * uy * fy; f9x = 9.0_sp * ux * fy
+      s_m3uy = -0.5_sp * f6u
+
+      fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
+      fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * s_m3uy
+      fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * (f3y + f6u)
+      fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * s_m3uy
+      fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * (f6u - f3y)
+      fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * (f3y + f9x + f6u)
+      fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
+      fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
+      fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
     end do
   end subroutine lbm_dc_opt_sp
-
-  pure subroutine lbm_cell_sp(f, fn, g, gn, nx, ny, i, j, im, ip, jm, jp, &
-       om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-    integer, intent(in) :: nx, ny, i, j, im, ip, jm, jp
-    real(sp), intent(in) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
-    real(sp), intent(inout) :: fn(nx, ny, 0:8), gn(nx, ny, 0:4)
-    real(sp), intent(in) :: om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha
-    real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4
-    real(sp) :: tc, rho, inv_rho, fy, ux, uy, u2, base_u, ux3, uy3, uxp, uxm
-    real(sp) :: bx, by, bp, bm, r_w0, r_wa, r_wd, f3y, f6u, f9x, s_m3uy, t_a
-
-    f0 = f(i,  j,  0); f1 = f(im, j,  1); f2 = f(i,  jm, 2)
-    f3 = f(ip, j,  3); f4 = f(i,  jp, 4); f5 = f(im, jm, 5)
-    f6 = f(ip, jm, 6); f7 = f(ip, jp, 7); f8 = f(im, jp, 8)
-    g0 = g(i,  j,  0); g1 = g(im, j,  1); g2 = g(i,  jm, 2)
-    g3 = g(ip, j,  3); g4 = g(i,  jp, 4)
-
-    tc      = g0 + g1 + g2 + g3 + g4
-    rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
-    inv_rho = 1.0_sp / rho
-    fy      = g_alpha * (tc - 0.5_sp)
-    ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
-    uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
-    u2      = 1.5_sp * (ux * ux + uy * uy)
-    base_u  = 1.0_sp - u2
-
-    ux3    = 3.0_sp * ux;  uy3 = 3.0_sp * uy
-    uxp    = ux3 + uy3;    uxm = ux3 - uy3
-    bx     = base_u + 0.5_sp * ux3 * ux3
-    by     = base_u + 0.5_sp * uy3 * uy3
-    bp     = base_u + 0.5_sp * uxp * uxp
-    bm     = base_u + 0.5_sp * uxm * uxm
-    r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
-    f3y    = 3.0_sp * fy;  f6u  = 6.0_sp * uy * fy; f9x = 9.0_sp * ux * fy
-    s_m3uy = -0.5_sp * f6u
-
-    fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
-    fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * s_m3uy
-    fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * (f3y + f6u)
-    fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * s_m3uy
-    fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * (f6u - f3y)
-    fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * (f3y + f9x + f6u)
-    fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
-    fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
-    fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
-
-    t_a = itt_ta * tc
-    gn(i, j, 0) = om_t * g0 + itt_t0 * tc
-    gn(i, j, 1) = om_t * g1 + t_a * (1.0_sp + ux3)
-    gn(i, j, 2) = om_t * g2 + t_a * (1.0_sp + uy3)
-    gn(i, j, 3) = om_t * g3 + t_a * (1.0_sp - ux3)
-    gn(i, j, 4) = om_t * g4 + t_a * (1.0_sp - uy3)
-  end subroutine lbm_cell_sp
 
   pure subroutine lbm_bench_step_dp(f, fn, g, gn, nx, ny, inv_tau_f, inv_tau_t, g_alpha, variant)
     integer, intent(in) :: nx, ny, variant
@@ -1210,13 +1208,13 @@ contains
     end select
   end subroutine lbm_bench_step_dp
 
-  !> Branch-free boundary-peeled SIMD-vectorized Fortran 2018 do concurrent LBM (real64).
+  !> Branch-free, 100% device-resident SIMD/GPU Fortran 2018 do concurrent LBM (real64).
   pure subroutine lbm_dc_opt_dp(f, fn, g, gn, nx, ny, inv_tau_f, inv_tau_t, g_alpha)
     integer, intent(in) :: nx, ny
     real(dp), intent(in) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
     real(dp), intent(out) :: fn(nx, ny, 0:8), gn(nx, ny, 0:4)
     real(dp), intent(in) :: inv_tau_f, inv_tau_t, g_alpha
-    integer :: i, j, im, ip, jm, jp, edge
+    integer :: i, j, im, ip, jm, jp, k, n_ring
     real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8
     real(dp) :: g0, g1, g2, g3, g4
     real(dp) :: rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u
@@ -1242,11 +1240,11 @@ contains
          f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
          rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u, &
          bx, by, bp, bm, f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+      g0 = g(i,     j,     0); g1 = g(i - 1, j,     1); g2 = g(i,     j - 1, 2)
+      g3 = g(i + 1, j,     3); g4 = g(i,     j + 1, 4)
       f0 = f(i,     j,     0); f1 = f(i - 1, j,     1); f2 = f(i,     j - 1, 2)
       f3 = f(i + 1, j,     3); f4 = f(i,     j + 1, 4); f5 = f(i - 1, j - 1, 5)
       f6 = f(i + 1, j - 1, 6); f7 = f(i + 1, j + 1, 7); f8 = f(i - 1, j + 1, 8)
-      g0 = g(i,     j,     0); g1 = g(i - 1, j,     1); g2 = g(i,     j - 1, 2)
-      g3 = g(i + 1, j,     3); g4 = g(i,     j + 1, 4)
 
       tc      = g0 + g1 + g2 + g3 + g4
       rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
@@ -1254,10 +1252,18 @@ contains
       fy      = g_alpha * (tc - 0.5_dp)
       ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
       uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_dp * fy) * inv_rho
-      u2      = 1.5_dp * (ux * ux + uy * uy)
-      base_u  = 1.0_dp - u2
+      ux3     = 3.0_dp * ux
+      uy3     = 3.0_dp * uy
 
-      ux3    = 3.0_dp * ux;  uy3 = 3.0_dp * uy
+      t_a = itt_ta * tc
+      gn(i, j, 0) = om_t * g0 + itt_t0 * tc
+      gn(i, j, 1) = om_t * g1 + t_a * (1.0_dp + ux3)
+      gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
+      gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
+      gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
+
+      u2     = 1.5_dp * (ux * ux + uy * uy)
+      base_u = 1.0_dp - u2
       uxp    = ux3 + uy3;    uxm = ux3 - uy3
       bx     = base_u + 0.5_dp * ux3 * ux3
       by     = base_u + 0.5_dp * uy3 * uy3
@@ -1276,6 +1282,42 @@ contains
       fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
       fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
       fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
+    end do
+
+    n_ring = 2 * nx + 2 * (ny - 2)
+    do concurrent (k = 1:n_ring) local( &
+         i, j, im, ip, jm, jp, &
+         f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
+         rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, u2, base_u, &
+         bx, by, bp, bm, f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+      if (k <= nx) then
+        i = k; j = 1
+      else if (k <= 2 * nx) then
+        i = k - nx; j = ny
+      else if (k <= 2 * nx + ny - 2) then
+        i = 1; j = k - 2 * nx + 1
+      else
+        i = nx; j = k - 2 * nx - (ny - 2) + 1
+      end if
+      im = merge(nx, i - 1, i == 1)
+      ip = merge(1,  i + 1, i == nx)
+      jm = merge(ny, j - 1, j == 1)
+      jp = merge(1,  j + 1, j == ny)
+
+      g0 = g(i,  j,  0); g1 = g(im, j,  1); g2 = g(i,  jm, 2)
+      g3 = g(ip, j,  3); g4 = g(i,  jp, 4)
+      f0 = f(i,  j,  0); f1 = f(im, j,  1); f2 = f(i,  jm, 2)
+      f3 = f(ip, j,  3); f4 = f(i,  jp, 4); f5 = f(im, jm, 5)
+      f6 = f(ip, jm, 6); f7 = f(ip, jp, 7); f8 = f(im, jp, 8)
+
+      tc      = g0 + g1 + g2 + g3 + g4
+      rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
+      inv_rho = 1.0_dp / rho
+      fy      = g_alpha * (tc - 0.5_dp)
+      ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
+      uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_dp * fy) * inv_rho
+      ux3     = 3.0_dp * ux
+      uy3     = 3.0_dp * uy
 
       t_a = itt_ta * tc
       gn(i, j, 0) = om_t * g0 + itt_t0 * tc
@@ -1283,79 +1325,28 @@ contains
       gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
       gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
       gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
-    end do
 
-    do edge = 1, 2
-      j = merge(1, ny, edge == 1)
-      jm = merge(ny, j - 1, j == 1)
-      jp = merge(1, j + 1, j == ny)
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        call lbm_cell_dp(f, fn, g, gn, nx, ny, i, j, im, ip, jm, jp, &
-             om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-      end do
-    end do
-    do j = 2, ny - 1
-      jm = j - 1; jp = j + 1
-      call lbm_cell_dp(f, fn, g, gn, nx, ny, 1, j, nx, 2, jm, jp, &
-           om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-      call lbm_cell_dp(f, fn, g, gn, nx, ny, nx, j, nx - 1, 1, jm, jp, &
-           om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
+      u2     = 1.5_dp * (ux * ux + uy * uy)
+      base_u = 1.0_dp - u2
+      uxp    = ux3 + uy3;    uxm = ux3 - uy3
+      bx     = base_u + 0.5_dp * ux3 * ux3
+      by     = base_u + 0.5_dp * uy3 * uy3
+      bp     = base_u + 0.5_dp * uxp * uxp
+      bm     = base_u + 0.5_dp * uxm * uxm
+      r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
+      f3y    = 3.0_dp * fy;  f6u  = 6.0_dp * uy * fy; f9x = 9.0_dp * ux * fy
+      s_m3uy = -0.5_dp * f6u
+
+      fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
+      fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * s_m3uy
+      fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * (f3y + f6u)
+      fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * s_m3uy
+      fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * (f6u - f3y)
+      fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * (f3y + f9x + f6u)
+      fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
+      fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
+      fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
     end do
   end subroutine lbm_dc_opt_dp
-
-  pure subroutine lbm_cell_dp(f, fn, g, gn, nx, ny, i, j, im, ip, jm, jp, &
-       om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
-    integer, intent(in) :: nx, ny, i, j, im, ip, jm, jp
-    real(dp), intent(in) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
-    real(dp), intent(inout) :: fn(nx, ny, 0:8), gn(nx, ny, 0:4)
-    real(dp), intent(in) :: om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha
-    real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4
-    real(dp) :: tc, rho, inv_rho, fy, ux, uy, u2, base_u, ux3, uy3, uxp, uxm
-    real(dp) :: bx, by, bp, bm, r_w0, r_wa, r_wd, f3y, f6u, f9x, s_m3uy, t_a
-
-    f0 = f(i,  j,  0); f1 = f(im, j,  1); f2 = f(i,  jm, 2)
-    f3 = f(ip, j,  3); f4 = f(i,  jp, 4); f5 = f(im, jm, 5)
-    f6 = f(ip, jm, 6); f7 = f(ip, jp, 7); f8 = f(im, jp, 8)
-    g0 = g(i,  j,  0); g1 = g(im, j,  1); g2 = g(i,  jm, 2)
-    g3 = g(ip, j,  3); g4 = g(i,  jp, 4)
-
-    tc      = g0 + g1 + g2 + g3 + g4
-    rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
-    inv_rho = 1.0_dp / rho
-    fy      = g_alpha * (tc - 0.5_dp)
-    ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
-    uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_dp * fy) * inv_rho
-    u2      = 1.5_dp * (ux * ux + uy * uy)
-    base_u  = 1.0_dp - u2
-
-    ux3    = 3.0_dp * ux;  uy3 = 3.0_dp * uy
-    uxp    = ux3 + uy3;    uxm = ux3 - uy3
-    bx     = base_u + 0.5_dp * ux3 * ux3
-    by     = base_u + 0.5_dp * uy3 * uy3
-    bp     = base_u + 0.5_dp * uxp * uxp
-    bm     = base_u + 0.5_dp * uxm * uxm
-    r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
-    f3y    = 3.0_dp * fy;  f6u  = 6.0_dp * uy * fy; f9x = 9.0_dp * ux * fy
-    s_m3uy = -0.5_dp * f6u
-
-    fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
-    fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * s_m3uy
-    fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * (f3y + f6u)
-    fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * s_m3uy
-    fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * (f6u - f3y)
-    fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * (f3y + f9x + f6u)
-    fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f3y - f9x + f6u)
-    fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f9x + f6u - f3y)
-    fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
-
-    t_a = itt_ta * tc
-    gn(i, j, 0) = om_t * g0 + itt_t0 * tc
-    gn(i, j, 1) = om_t * g1 + t_a * (1.0_dp + ux3)
-    gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
-    gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
-    gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
-  end subroutine lbm_cell_dp
 
 end module swirltran_lbm

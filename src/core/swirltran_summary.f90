@@ -6,6 +6,7 @@
 module swirltran_summary
   use, intrinsic :: iso_fortran_env, only: compiler_version, compiler_options
   use swirltran_kinds, only: dp, i64
+  use swirltran_analysis, only: json_escape_ascii
   implicit none
   private
 
@@ -52,9 +53,9 @@ contains
     if (want_json) then
       write(unit_no, '(a,a,a,i0,a,i0,a,i0,a,a,a,a,a,es14.6,a,es14.6,a,es14.6,a,' // &
            'es14.6,a,es14.6,a,a,a,f12.3,a,a,a)') &
-           '{"scenario":"', trim(s%scenario), '","nx":', s%nx, ',"ny":', s%ny, &
-           ',"steps":', s%steps, ',"advection":"', trim(s%advection), &
-           '","pressure":"', trim(s%pressure), '","div_sf":', s%max_div_sf, &
+           '{"scenario":"', json_escape_ascii(s%scenario), '","nx":', s%nx, ',"ny":', s%ny, &
+           ',"steps":', s%steps, ',"advection":"', json_escape_ascii(s%advection), &
+           '","pressure":"', json_escape_ascii(s%pressure), '","div_sf":', s%max_div_sf, &
            ',"dye_drift_signed":', s%dye_drift_signed, ',"dye_drift_max":', s%dye_drift_max, &
            ',"ke":', s%ke, ',"enstrophy":', s%enstrophy, ',"checksum":"0x', trim(hex_ck), &
            '","wall_ms":', s%wall_ms, ',"passed":', merge('true ', 'false', s%passed), '}'

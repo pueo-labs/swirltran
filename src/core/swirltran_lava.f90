@@ -17,7 +17,7 @@ module swirltran_lava
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_sp
+  use swirltran_reduce, only: pairwise_sum2d_sp, bit_checksum_sp
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   use swirltran_grid, only: mac_grid_t, BC_WALL, grid_init, grid_destroy, grid_zero, &
        apply_velocity_bc, compute_divergence, subtract_pressure_grad, &
@@ -41,8 +41,10 @@ module swirltran_lava
     real(sp), allocatable :: temp(:, :)
     real(sp), allocatable :: temp_tmp(:, :)
     real(sp), allocatable :: mu(:, :)
-    real(sp), allocatable :: flux_x(:, :)
-    real(sp), allocatable :: flux_y(:, :)
+    real(sp), allocatable :: coil_x(:)       ! precomputed 1D bottom heater Gaussian in x
+    real(sp), allocatable :: coil_y(:)       ! precomputed 1D bottom heater Gaussian in y
+    real(sp), allocatable :: bulb_x(:)       ! precomputed 1D display bulb glow in x
+    real(sp), allocatable :: bulb_y(:)       ! precomputed 1D display bulb glow in y
     real(sp), allocatable :: vessel(:, :)    ! 1 inside glass lamp, 0 outside
     real(sp), allocatable :: rim(:, :)       ! glass specular rim highlight
     real(sp) :: g_wax = 5.4_sp
@@ -114,8 +116,19 @@ contains
     end if
 
     allocate(sim%temp(nx, ny), sim%temp_tmp(nx, ny), sim%mu(nx, ny))
-    allocate(sim%flux_x(0:nx, ny), sim%flux_y(nx, 0:ny))
+    allocate(sim%coil_x(nx), sim%coil_y(ny), sim%bulb_x(nx), sim%bulb_y(ny))
     allocate(sim%vessel(nx, ny), sim%rim(nx, ny))
+
+    do i = 1, nx
+      xn = (real(i, dp) - 0.5_dp) / real(nx, dp) - 0.5_dp
+      sim%coil_x(i) = real(exp(-(xn / 0.18_dp)**2), sp)
+      sim%bulb_x(i) = real(exp(-(xn / 0.28_dp)**2), sp)
+    end do
+    do j = 1, ny
+      yn = (real(j, dp) - 0.5_dp) / real(ny, dp)
+      sim%coil_y(j) = real(exp(-((yn - 0.04_dp) / 0.065_dp)**2), sp)
+      sim%bulb_y(j) = real(exp(-(yn / 0.42_dp)**2), sp)
+    end do
 
     aspect = real(nx, dp) / real(ny, dp)
     call rng_seed(rng, seed)
@@ -175,12 +188,10 @@ contains
 
     sim%temp_tmp = sim%temp
     sim%mu = 0.0_sp
-    sim%flux_x = 0.0_sp
-    sim%flux_y = 0.0_sp
     sim%sim_time = 0.0_dp
     sim%step_count = 0
     sim%heat_boost = 0.0_sp
-    sim%init_wax_mass = pairwise_sum2d_dp(real(sim%grid%dye, dp))
+    sim%init_wax_mass = pairwise_sum2d_sp(sim%grid%dye)
   end subroutine lava_init
 
   subroutine lava_destroy(sim)
@@ -190,8 +201,10 @@ contains
     if (allocated(sim%temp)) deallocate(sim%temp)
     if (allocated(sim%temp_tmp)) deallocate(sim%temp_tmp)
     if (allocated(sim%mu)) deallocate(sim%mu)
-    if (allocated(sim%flux_x)) deallocate(sim%flux_x)
-    if (allocated(sim%flux_y)) deallocate(sim%flux_y)
+    if (allocated(sim%coil_x)) deallocate(sim%coil_x)
+    if (allocated(sim%coil_y)) deallocate(sim%coil_y)
+    if (allocated(sim%bulb_x)) deallocate(sim%bulb_x)
+    if (allocated(sim%bulb_y)) deallocate(sim%bulb_y)
     if (allocated(sim%vessel)) deallocate(sim%vessel)
     if (allocated(sim%rim)) deallocate(sim%rim)
     sim%step_count = 0
@@ -201,9 +214,9 @@ contains
   subroutine lava_step(sim, st)
     type(lava_sim_t), intent(inout) :: sim
     type(status_t), intent(out) :: st
-    integer :: nx, ny, i, j, sub
+    integer :: nx, ny, i, j, sub, im, ip, jm, jp
     real(sp) :: h, dt, dt_eff, cfl_dt, inv_h2, eps2, mob_dt
-    real(sp) :: phi_c, t_c, fy, lap_p, gx, gy, vm, t_bot, t_top, rad_x, xn, yn
+    real(sp) :: phi_c, t_c, fy, lap_p, gx, gy, vm, t_bot, t_top, rad_x, yn
     real(dp) :: umax, res_tol
 
     st = status_ok()
@@ -223,15 +236,14 @@ contains
 
     ! 1. Thermal heating coil (bottom) & passive cooling cap (top) + ambient decay of boost.
     sim%heat_boost = max(0.0_sp, sim%heat_boost * 0.96_sp)
-    do concurrent (j = 1:ny, i = 1:nx) local(xn, yn, rad_x, t_bot, t_top)
-      xn = (real(i, sp) - 0.5_sp) / real(nx, sp) - 0.5_sp
+    t_bot = min(1.0_sp, 0.98_sp + 0.15_sp * sim%heat_boost)
+    t_top = 0.06_sp
+    do concurrent (j = 1:ny, i = 1:nx) local(yn, rad_x)
       yn = (real(j, sp) - 0.5_sp) / real(ny, sp)
       if (yn < 0.14_sp) then
-        rad_x = exp(-(xn / 0.18_sp)**2) * exp(-((yn - 0.04_sp) / 0.065_sp)**2)
-        t_bot = min(1.0_sp, 0.98_sp + 0.15_sp * sim%heat_boost)
+        rad_x = sim%coil_x(i) * sim%coil_y(j)
         sim%temp(i, j) = sim%temp(i, j) + (0.045_sp + 0.06_sp * sim%heat_boost) * rad_x * (t_bot - sim%temp(i, j))
       else if (yn > 0.84_sp) then
-        t_top = 0.06_sp
         sim%temp(i, j) = sim%temp(i, j) + 0.055_sp * ((yn - 0.84_sp) / 0.16_sp) * (t_top - sim%temp(i, j))
       end if
     end do
@@ -314,19 +326,11 @@ contains
     mob_dt = 0.006_sp * h * h
     do sub = 1, 4
       call compute_chem_potential(sim%grid%dye, sim%mu, nx, ny, inv_h2, eps2)
-      ! Zero-flux Neumann conservative update: sum(dye) is invariant!
-      do concurrent (j = 1:ny, i = 1:nx - 1)
-        sim%flux_x(i, j) = (sim%mu(i + 1, j) - sim%mu(i, j))
-      end do
-      sim%flux_x(0, :) = 0.0_sp
-      sim%flux_x(nx, :) = 0.0_sp
-      do concurrent (j = 1:ny - 1, i = 1:nx)
-        sim%flux_y(i, j) = (sim%mu(i, j + 1) - sim%mu(i, j))
-      end do
-      sim%flux_y(:, 0) = 0.0_sp
-      sim%flux_y(:, ny) = 0.0_sp
-      do concurrent (j = 1:ny, i = 1:nx) local(lap_p)
-        lap_p = (sim%flux_x(i, j) - sim%flux_x(i - 1, j) + sim%flux_y(i, j) - sim%flux_y(i, j - 1)) * inv_h2
+      ! Direct 5-point zero-flux Neumann Laplacian of mu (exact conservation, zero flux temp arrays).
+      do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, lap_p)
+        im = max(1, i - 1); ip = min(nx, i + 1)
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        lap_p = (sim%mu(im, j) + sim%mu(ip, j) + sim%mu(i, jm) + sim%mu(i, jp) - 4.0_sp * sim%mu(i, j)) * inv_h2
         sim%grid%dye(i, j) = max(0.0_sp, min(1.0_sp, sim%grid%dye(i, j) + mob_dt * lap_p))
       end do
     end do
@@ -395,9 +399,9 @@ contains
 
     ncells = real(max(1, sim%grid%nx * sim%grid%ny), dp)
     dg%ke = kinetic_energy_dp(sim%grid%u, sim%grid%v, sim%grid%nx, sim%grid%ny, sim%grid%h, BC_WALL)
-    dg%wax_mass = pairwise_sum2d_dp(real(sim%grid%dye, dp))
+    dg%wax_mass = pairwise_sum2d_sp(sim%grid%dye)
     dg%mass_drift = (dg%wax_mass - sim%init_wax_mass) / max(1.0_dp, sim%init_wax_mass)
-    dg%mean_temp = pairwise_sum2d_dp(real(sim%temp, dp)) / ncells
+    dg%mean_temp = pairwise_sum2d_sp(sim%temp) / ncells
     dg%div_sf = sim%last_div_sf
   end subroutine lava_diagnostics
 
@@ -407,19 +411,17 @@ contains
     type(lava_sim_t), intent(in) :: sim
     real(sp), intent(out) :: out_f(sim%grid%nx, sim%grid%ny)
     integer :: nx, ny, i, j, js
-    real(sp) :: p, t, vm, yn, xn, bulb_glow, wax_lum, liq_lum, rim_s
+    real(sp) :: p, t, vm, bulb_glow, wax_lum, liq_lum, rim_s
 
     nx = sim%grid%nx; ny = sim%grid%ny
-    do concurrent (j = 1:ny, i = 1:nx) local(js, p, t, vm, yn, xn, bulb_glow, wax_lum, liq_lum, rim_s)
+    do concurrent (j = 1:ny, i = 1:nx) local(js, p, t, vm, bulb_glow, wax_lum, liq_lum, rim_s)
       js = ny - j + 1
       p  = max(0.0_sp, min(1.0_sp, sim%grid%dye(i, js)))
       t  = max(0.0_sp, min(1.0_sp, sim%temp(i, js)))
       vm = merge(sim%vessel(i, js), 1.0_sp, sim%show_vessel)
-      yn = (real(js, sp) - 0.5_sp) / real(ny, sp)
-      xn = (real(i, sp) - 0.5_sp) / real(nx, sp) - 0.5_sp
 
       ! Warm incandescent glow radiating upward from the bottom bulb through the clear liquid.
-      bulb_glow = exp(-(yn / 0.42_sp)**2) * exp(-(xn / 0.28_sp)**2)
+      bulb_glow = sim%bulb_x(i) * sim%bulb_y(js)
       liq_lum = (0.06_sp + 0.19_sp * bulb_glow + 0.05_sp * t) * vm
       ! Smooth molten wax core with soft subsurface gradient (bright hot belly, deeper cool rim).
       wax_lum = (0.56_sp + 0.28_sp * t + 0.16_sp * bulb_glow) * (p * p * (3.0_sp - 2.0_sp * p)) * vm

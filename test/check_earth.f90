@@ -25,7 +25,8 @@ program check_earth
        earth_init, earth_destroy, earth_step, &
        earth_attach_grid, earth_attach_atmosphere, earth_attach_hurdat, &
        earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb, earth_render_scalar
-  use swirltran_hurdat, only: hurdat_archive_t, hurdat_read_file, hurdat_find_storm, hurdat_destroy
+  use swirltran_hurdat, only: hurdat_archive_t, hurdat_storm_t, hurdat_read_file, &
+       hurdat_find_storm, hurdat_destroy
   implicit none
 
   real(dp), parameter :: PI_DP   = 3.14159265358979323846_dp
@@ -285,6 +286,33 @@ program check_earth
     bad_u = 1.0_sp
     call earth_attach_atmosphere(sim, bad_u, av, ac, at, 'Mismatched', st)
     call expect(.not. status_is_ok(st), 'earth_attach_atmosphere rejects mismatched array shapes')
+
+    ! Spherical vorticity metric check: solid-body zonal rotation u = U0*cos(phi), v = 0
+    ! has exact spherical vorticity zeta = -(1/(R*cos phi)) d(u*cos phi)/dphi = +2*U0*sin(phi)/R.
+    block
+      real(sp) :: su(72, 36), sv(72, 36), sc2(72, 36), st2(72, 36)
+      real(dp) :: phi_j, zeta_exact, zeta_meas
+      integer :: j45
+      do aj = 1, 36
+        ! south_to_north = .true.: aj=1 is south pole (-87.5 deg), aj=36 is north pole (+87.5 deg).
+        phi_j = (-90.0_dp + (real(aj, dp) - 0.5_dp) * 180.0_dp / 36.0_dp) * DEG2RAD
+        do ai = 1, 72
+          su(ai, aj) = real(20.0_dp * cos(phi_j), sp)
+          sv(ai, aj) = 0.0_sp
+          sc2(ai, aj) = 0.1_sp
+          st2(ai, aj) = 15.0_sp
+        end do
+      end do
+      call earth_attach_atmosphere(sim, su, sv, sc2, st2, 'Solid-Body Rotation', st, &
+           south_to_north=.true.)
+      call expect(status_is_ok(st), 'earth_attach_atmosphere accepts solid-body wind field')
+      j45 = nint((90.0_dp - 45.0_dp) / 180.0_dp * real(sim%nlat, dp))
+      phi_j = (90.0_dp - (real(j45, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD
+      zeta_exact = 2.0_dp * 20.0_dp * sin(phi_j) / EARTH_RADIUS_M
+      zeta_meas = real(sim%vort(sim%nlon / 2, j45), dp)
+      call expect(abs(zeta_meas - zeta_exact) / abs(zeta_exact) < 0.05_dp, &
+           'earth_attach_atmosphere spherical vorticity includes -u*tan(phi)/R metric term')
+    end block
   end block
 
   ! 8. Real NOAA NHC HURDAT2 historical storm (Hurricane Katrina AL122005) on Blue Marble Earth.
@@ -316,9 +344,40 @@ program check_earth
              'NOAA Katrina advances and renders cleanly on 2D Blue Marble world map')
         call earth_set_hurdat_pos(sim, 1.0_dp)
         call expect(abs(sim%hd_pos - 1.0_dp) < 1.0e-9_dp, 'earth_set_hurdat_pos seeks track cleanly')
+        block
+          real(sp) :: peak_w1, peak_w2
+          peak_w1 = maxval(sim%speed_ms)
+          call earth_set_hurdat_pos(sim, 1.0_dp)
+          peak_w2 = maxval(sim%speed_ms)
+          call expect(abs(peak_w2 - peak_w1) < 1.0e-4_sp, &
+               'repeated earth_set_hurdat_pos is idempotent (no wind stacking)')
+        end block
       end if
       call hurdat_destroy(harc)
     end if
+  end block
+
+  ! 8b. Dateline-crossing HURDAT2 track interpolation stays near +/-180 deg (never jumps to 0).
+  block
+    type(hurdat_storm_t) :: dl_storm
+    dl_storm%storm_id = 'WP992026'
+    dl_storm%name = 'DATELINE'
+    dl_storm%npts = 2
+    allocate(dl_storm%pts(2))
+    dl_storm%pts(1)%yyyymmdd = 20260901; dl_storm%pts(1)%hhmm = 0
+    dl_storm%pts(1)%status = 'HU'; dl_storm%pts(1)%lat = 20.0_dp; dl_storm%pts(1)%lon = 178.0_dp
+    dl_storm%pts(1)%vmax_kt = 110; dl_storm%pts(1)%pmin_hpa = 945
+    dl_storm%pts(2)%yyyymmdd = 20260901; dl_storm%pts(2)%hhmm = 600
+    dl_storm%pts(2)%status = 'HU'; dl_storm%pts(2)%lat = 21.0_dp; dl_storm%pts(2)%lon = -178.0_dp
+    dl_storm%pts(2)%vmax_kt = 120; dl_storm%pts(2)%pmin_hpa = 940
+    call earth_attach_hurdat(sim, dl_storm, st)
+    call expect(status_is_ok(st), 'earth_attach_hurdat attaches dateline-crossing storm')
+    if (status_is_ok(st)) then
+      call earth_set_hurdat_pos(sim, 1.5_dp)
+      call expect(abs(sim%hd_cur_lon) > 179.0_dp, &
+           'HURDAT2 dateline interpolation wraps across +/-180 deg instead of crossing 0 deg')
+    end if
+    deallocate(dl_storm%pts)
   end block
 
   deallocate(rgb, sc, ext_g)

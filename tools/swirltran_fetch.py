@@ -450,6 +450,8 @@ def _extract_hdf5_slice(
                     chosen_name, ds = name, obj
                     break
 
+        if sample_idx < 0:
+            raise ValueError(f"sample_idx must be >= 0 (got {sample_idx})")
         arr = ds
         # Handle The Well (N, T, H, W[, C]) or PDEBench (N, T, H, W) or (T, H, W) or (H, W).
         if arr.ndim == 5:
@@ -641,9 +643,16 @@ class WeatherBench2ERA5Adapter(DatasetAdapter):
             lat_k = next((k for k in ("latitude", "lat") if k in ds.coords), None)
             lon_k = next((k for k in ("longitude", "lon") if k in ds.coords), None)
             if lat_k and lon_k:
-                lats = ds.coords[lat_k].values
-                lons = ds.coords[lon_k].values
-                bbox = (float(np.min(lons)), float(np.max(lons)), float(np.min(lats)), float(np.max(lats)))
+                lats = np.asarray(ds.coords[lat_k].values, dtype=np.float64)
+                lons = np.asarray(ds.coords[lon_k].values, dtype=np.float64)
+                if np.max(lons) > 180.0:
+                    lons = ((lons + 180.0) % 360.0) - 180.0
+                lat_lo = max(-90.0, float(np.min(lats)))
+                lat_hi = min(90.0, float(np.max(lats)))
+                lon_lo = max(-180.0, float(np.min(lons)))
+                lon_hi = min(180.0, float(np.max(lons)))
+                if lon_hi > lon_lo and lat_hi > lat_lo:
+                    bbox = (lon_lo, lon_hi, lat_lo, lat_hi)
             units = str(da.attrs.get("units", args.units or "1"))[:16]
         finally:
             ds.close()
@@ -681,7 +690,11 @@ class HuggingFaceGenericAdapter(DatasetAdapter):
     def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
         if not args.repo or not args.file:
             raise ValueError("hf-generic fetch requires --repo <org/dataset> and --file <path/in/repo>")
-        rev = args.revision or "main"
+        rev_raw = args.revision or "main"
+        for field_name, val in (("repo", args.repo), ("revision", rev_raw), ("file", args.file)):
+            if ".." in val or "?" in val or "#" in val or any(ord(c) < 32 for c in val):
+                raise ValueError(f"Unsafe {field_name} parameter for Hugging Face URL: {val!r}")
+        rev = urllib.parse.quote(rev_raw, safe="")
         repo_q = urllib.parse.quote(args.repo, safe="/")
         file_q = urllib.parse.quote(args.file, safe="/")
         url = f"https://huggingface.co/datasets/{repo_q}/resolve/{rev}/{file_q}"
@@ -691,8 +704,10 @@ class HuggingFaceGenericAdapter(DatasetAdapter):
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_bytes(data)
         if ext in (".npy", ".csv", ".tsv", ".h5", ".hdf5"):
-            msg = ADAPTERS["local"].convert(cache_file, out_path, args)
-            cache_file.unlink(missing_ok=True)
+            try:
+                msg = ADAPTERS["local"].convert(cache_file, out_path, args)
+            finally:
+                cache_file.unlink(missing_ok=True)
             return f"Fetched {url} (sha256={sha[:12]}...) -> {msg}"
         return f"Fetched {url} -> {cache_file} ({len(data)} bytes, sha256={sha})"
 
@@ -935,14 +950,20 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                 cc = cur.get("cloud_cover")
                 tc = cur.get("temperature_2m")
                 if type(ws) in (float, int) and type(wd) in (float, int):
-                    # Meteorological direction (from-angle clockwise from N) -> eastward u, northward v.
-                    rad = math.radians(float(wd))
-                    u_slab[idx] = -float(ws) * math.sin(rad)
-                    v_slab[idx] = -float(ws) * math.cos(rad)
+                    ws_f, wd_f = float(ws), float(wd)
+                    if math.isfinite(ws_f) and math.isfinite(wd_f):
+                        # Meteorological direction (from-angle clockwise from N) -> eastward u, northward v.
+                        rad = math.radians(wd_f)
+                        u_slab[idx] = -ws_f * math.sin(rad)
+                        v_slab[idx] = -ws_f * math.cos(rad)
                 if type(cc) in (float, int):
-                    c_slab[idx] = max(0.0, min(1.0, float(cc) * 0.01))
+                    cc_f = float(cc)
+                    if math.isfinite(cc_f):
+                        c_slab[idx] = max(0.0, min(1.0, cc_f * 0.01))
                 if type(tc) in (float, int):
-                    t_slab[idx] = float(tc)
+                    tc_f = float(tc)
+                    if math.isfinite(tc_f):
+                        t_slab[idx] = tc_f
         if valid is None or u_slab.count(NODATA) == len(u_slab):
             raise ValueError("Open-Meteo live earth atmosphere has no coverage")
         retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

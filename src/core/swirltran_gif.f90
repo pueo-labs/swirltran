@@ -25,6 +25,7 @@ module swirltran_gif
     type(palette_lut_t) :: lut
     character(len=1), allocatable :: prev(:, :)
     character(len=1), allocatable :: packed(:)
+    character(len=1), allocatable :: sub_buf(:)
     character(len=256) :: path = ''
   end type gif_writer_t
 
@@ -44,8 +45,8 @@ contains
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: delta
     character(len=4) :: dims
-    character, allocatable :: packed(:), sub(:, :)
-    integer :: u, ios, err, f, i, j, length, n, w, h, x0, x1, y0, y1, sw, sh
+    character, allocatable :: packed(:), sub(:, :), sub_buf(:)
+    integer :: u, ios, err, f, i, j, length, w, h, x0, x1, y0, y1, sw, sh, sub_cap
     logical :: use_delta
 
     use_delta = .false.
@@ -67,6 +68,8 @@ contains
          '!', char(255), char(11), 'NETSCAPE2.0', char(3), char(1), word(0), char(0)
     ! At most one 12-bit code per pixel plus clear codes and the end marker.
     allocate(packed(2*w*h+16))
+    sub_cap = size(packed) + (size(packed) + 254) / 255 + 2
+    allocate(sub_buf(sub_cap))
     do f=1,size(frames,3)
       if (ios /= 0) exit
       if (use_delta .and. f > 1) then
@@ -85,13 +88,9 @@ contains
         if (ios == 0) call pack_lzw(frames(:,:,f), packed, length)
       end if
       if (ios /= 0) exit
-      do i=1,length,255
-        n = min(255, length-i+1)
-        write(u, iostat=ios) char(n), packed(i:i+n-1)
-        if (ios /= 0) exit
-      end do
-      if (ios == 0) write(u, iostat=ios) char(0)
+      call write_gif_subblocks(u, packed, length, sub_buf, ios)
     end do
+    deallocate(sub_buf)
     if (ios == 0) write(u, iostat=ios) ';'
     if (ios /= 0) then
       close(u, status='delete', iostat=err)
@@ -137,6 +136,7 @@ contains
     end if
     if (allocated(gw%prev)) deallocate(gw%prev)
     if (allocated(gw%packed)) deallocate(gw%packed)
+    if (allocated(gw%sub_buf)) deallocate(gw%sub_buf)
     gw%unit_no = -1; gw%w = 0; gw%h = 0; gw%frame_count = 0
     st = status_ok()
     if (.not. is_safe_png_path(path)) then
@@ -181,6 +181,7 @@ contains
       return
     end if
     allocate(gw%prev(w, h), gw%packed(2 * w * h + 16))
+    allocate(gw%sub_buf(size(gw%packed) + (size(gw%packed) + 254) / 255 + 2))
     gw%active = .true.
   end subroutine gif_begin
 
@@ -190,7 +191,7 @@ contains
     character(len=1), contiguous, intent(in) :: frame(:, :)
     type(status_t), intent(out) :: st
     character(len=1), allocatable :: sub(:, :)
-    integer :: x0, x1, y0, y1, sw, sh, length, i, n, ios
+    integer :: x0, x1, y0, y1, sw, sh, length, ios
 
     st = status_ok()
     if (.not. gw%active) then
@@ -217,12 +218,7 @@ contains
       deallocate(sub)
     end if
     if (ios == 0) then
-      do i = 1, length, 255
-        n = min(255, length - i + 1)
-        write(gw%unit_no, iostat=ios) char(n), gw%packed(i:i + n - 1)
-        if (ios /= 0) exit
-      end do
-      if (ios == 0) write(gw%unit_no, iostat=ios) char(0)
+      call write_gif_subblocks(gw%unit_no, gw%packed, length, gw%sub_buf, ios)
     end if
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'gif_add_indexed_frame: write failed')
@@ -302,6 +298,7 @@ contains
       gw%active = .false.; gw%unit_no = -1
       if (allocated(gw%prev)) deallocate(gw%prev)
       if (allocated(gw%packed)) deallocate(gw%packed)
+      if (allocated(gw%sub_buf)) deallocate(gw%sub_buf)
       st = status_fail(STAT_INVALID_ARG, 'gif_finish: zero frames written')
       return
     end if
@@ -310,20 +307,43 @@ contains
     gw%active = .false.; gw%unit_no = -1
     if (allocated(gw%prev)) deallocate(gw%prev)
     if (allocated(gw%packed)) deallocate(gw%packed)
+    if (allocated(gw%sub_buf)) deallocate(gw%sub_buf)
     if (ios /= 0 .or. cios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'gif_finish: error finalizing GIF')
     end if
   end subroutine gif_finish
+
+  !> Pack 255-byte GIF sub-blocks + terminator into one contiguous stream write.
+  subroutine write_gif_subblocks(u, packed, length, sub_buf, ios)
+    integer, intent(in) :: u, length
+    character(len=1), intent(in) :: packed(:)
+    character(len=1), intent(inout) :: sub_buf(:)
+    integer, intent(out) :: ios
+    integer :: i, n, p
+
+    p = 0
+    do i = 1, length, 255
+      n = min(255, length - i + 1)
+      p = p + 1
+      sub_buf(p) = char(n)
+      sub_buf(p + 1:p + n) = packed(i:i + n - 1)
+      p = p + n
+    end do
+    p = p + 1
+    sub_buf(p) = char(0)
+    write(u, iostat=ios) sub_buf(1:p)
+  end subroutine write_gif_subblocks
 
   subroutine pack_lzw(pixels, out, n)
     character, contiguous, intent(in) :: pixels(:, :)
     character, intent(out) :: out(:)
     integer, intent(out) :: n
     integer, parameter :: clear=256, eoi=257, mask=8191
-    integer :: keys(0:mask), codes(0:mask), x, y, symbol, prefix, slot, key
-    integer :: next_code, width, bits, pending
+    integer :: keys(0:mask), key_gen(0:mask), codes(0:mask), x, y, symbol, prefix, slot, key
+    integer :: next_code, width, bits, pending, gen_id
 
-    keys = -1
+    key_gen = 0
+    gen_id = 1
     n = 0
     bits = 0
     pending = 0
@@ -336,20 +356,26 @@ contains
         symbol = ichar(pixels(x,y))
         key = 256*prefix + symbol
         slot = iand(ieor(prefix, 257*symbol), mask)
-        do while (keys(slot) /= -1 .and. keys(slot) /= key)
+        do while (key_gen(slot) == gen_id .and. keys(slot) /= key)
           slot = iand(slot+1, mask)
         end do
-        if (keys(slot) == key) then
+        if (key_gen(slot) == gen_id) then
           prefix = codes(slot)
         else
           call emit(prefix)
           if (next_code < 4096) then
             keys(slot) = key
+            key_gen(slot) = gen_id
             codes(slot) = next_code
             next_code = next_code+1
           else
             call emit(clear)
-            keys = -1
+            if (gen_id == huge(1)) then
+              key_gen = 0
+              gen_id = 1
+            else
+              gen_id = gen_id + 1
+            end if
             width = 9
             next_code = 258
           end if

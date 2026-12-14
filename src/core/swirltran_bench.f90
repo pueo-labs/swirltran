@@ -17,7 +17,7 @@ module swirltran_bench_impl
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_reduce, only: bit_checksum_sp, bit_checksum_dp, pairwise_sum2d_dp
-  use swirltran_lbm, only: lbm_eq9_dp, lbm_eq5_dp, lbm_bench_step_sp, lbm_bench_step_dp
+  use swirltran_lbm, only: lbm_bench_step_sp, lbm_bench_step_dp
   implicit none
   private
 
@@ -143,19 +143,20 @@ contains
   end subroutine measure_triad_gbs
 
   !> Parallel / offloadable STREAM-like triad kernel using Fortran 2018 do concurrent.
-  !> Measures true multi-core CPU or GPU device memory bandwidth when compiled with
-  !> do-concurrent parallelization or offload flags; matches measure_triad_gbs on 1T CPU.
+  !> Runs multi-pass resident ping-pong sweeps inside the timed window with zero host
+  !> array touches between reps, accurately measuring multi-core CPU and GPU HBM/DRAM BW.
   subroutine measure_triad_dc_gbs(n_elems, reps, gbs_med, gbs_min, gbs_max)
     integer, intent(in) :: n_elems, reps
     real(dp), intent(out) :: gbs_med, gbs_min, gbs_max
     real(dp), allocatable :: a(:), b(:), c(:)
     real(dp), allocatable :: times(:)
-    real(dp) :: scalar, chk
+    real(dp) :: scalar, s_k
     real(dp), volatile :: sink
     integer(i64) :: c0, c1, crate
-    integer :: i, r, nrep
+    integer :: i, r, k, nrep, n_inner
 
     nrep = max(5, reps)
+    n_inner = merge(8, 2, n_elems >= 500000)
     allocate(a(n_elems), b(n_elems), c(n_elems), times(nrep))
     scalar = 1.000001_dp
     do concurrent (i = 1:n_elems)
@@ -164,33 +165,41 @@ contains
       a(i) = 0.0_dp
     end do
 
-    ! Warm-up pass (excluded from timing).
+    ! Warm-up passes (excluded from timing, ensures device residency before c0).
     do concurrent (i = 1:n_elems)
       a(i) = b(i) + scalar * c(i)
     end do
-    sink = a(n_elems / 2)
+    do concurrent (i = 1:n_elems)
+      b(i) = a(i) - scalar * c(i)
+    end do
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
-    chk = 0.0_dp
     do r = 1, nrep
       scalar = 1.000001_dp + 1.0e-6_dp * real(r, dp)
       call system_clock(c0)
-      do concurrent (i = 1:n_elems)
-        a(i) = b(i) + scalar * c(i)
+      do k = 1, n_inner
+        s_k = merge(scalar, -scalar, mod(k, 2) == 1)
+        if (mod(k, 2) == 1) then
+          do concurrent (i = 1:n_elems)
+            a(i) = b(i) + s_k * c(i)
+          end do
+        else
+          do concurrent (i = 1:n_elems)
+            b(i) = a(i) + s_k * c(i)
+          end do
+        end if
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-      chk = chk + a(1) + a(n_elems / 2) + a(1 + mod(r * 131, n_elems)) + a(n_elems)
-      b(1 + mod(r * 257, n_elems)) = 0.5_dp * (b(1 + mod(r * 257, n_elems)) + 1.0e-6_dp * chk)
     end do
-    sink = chk
+    sink = a(1) + b(max(1, n_elems / 2)) + a(n_elems)
     if (sink < -1.0e30_dp) a(1) = sink
 
     call sort_dp(times, nrep)
-    gbs_med = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times((nrep + 1) / 2)
-    gbs_min = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(nrep)
-    gbs_max = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
+    gbs_med = (24.0_dp * real(n_elems, dp) * real(n_inner, dp) * 1.0e-9_dp) / times((nrep + 1) / 2)
+    gbs_min = (24.0_dp * real(n_elems, dp) * real(n_inner, dp) * 1.0e-9_dp) / times(nrep)
+    gbs_max = (24.0_dp * real(n_elems, dp) * real(n_inner, dp) * 1.0e-9_dp) / times(1)
     deallocate(a, b, c, times)
   end subroutine measure_triad_dc_gbs
 
@@ -379,23 +388,37 @@ contains
     integer, intent(in) :: nx, ny
     real(dp), intent(out) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
     integer :: i, j
-    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, feq(0:8), geq(0:4)
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm
+    real(dp), parameter :: W0 = 4.0_dp / 9.0_dp, WA = 1.0_dp / 9.0_dp, WD = 1.0_dp / 36.0_dp
+    real(dp), parameter :: T0W = 1.0_dp / 3.0_dp, TAW = 1.0_dp / 6.0_dp
 
     kx = 2.0_dp * PI_DP / real(nx, dp)
     ky = 2.0_dp * PI_DP / real(ny, dp)
-    do j = 1, ny
+    do concurrent (j = 1:ny, i = 1:nx) local(x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm)
       y = (real(j, dp) - 0.5_dp) * ky
-      do i = 1, nx
-        x = (real(i, dp) - 0.5_dp) * kx
-        ux0 = -0.04_dp * cos(x) * sin(y)
-        uy0 =  0.04_dp * sin(x) * cos(y)
-        rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
-        t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
-        call lbm_eq9_dp(rho0, ux0, uy0, feq)
-        call lbm_eq5_dp(t0, ux0, uy0, geq)
-        f(i, j, 0:8) = feq
-        g(i, j, 0:4) = geq
-      end do
+      x = (real(i, dp) - 0.5_dp) * kx
+      ux0 = -0.04_dp * cos(x) * sin(y)
+      uy0 =  0.04_dp * sin(x) * cos(y)
+      rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
+      t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
+      u2 = 1.5_dp * (ux0 * ux0 + uy0 * uy0)
+      bu = 1.0_dp - u2
+      ux3 = 3.0_dp * ux0; uy3 = 3.0_dp * uy0
+      uxp = ux3 + uy3;    uxm = ux3 - uy3
+      f(i, j, 0) = W0 * rho0 * bu
+      f(i, j, 1) = WA * rho0 * (bu + ux3 + 0.5_dp * ux3 * ux3)
+      f(i, j, 2) = WA * rho0 * (bu + uy3 + 0.5_dp * uy3 * uy3)
+      f(i, j, 3) = WA * rho0 * (bu - ux3 + 0.5_dp * ux3 * ux3)
+      f(i, j, 4) = WA * rho0 * (bu - uy3 + 0.5_dp * uy3 * uy3)
+      f(i, j, 5) = WD * rho0 * (bu + uxp + 0.5_dp * uxp * uxp)
+      f(i, j, 6) = WD * rho0 * (bu - uxm + 0.5_dp * uxm * uxm)
+      f(i, j, 7) = WD * rho0 * (bu - uxp + 0.5_dp * uxp * uxp)
+      f(i, j, 8) = WD * rho0 * (bu + uxm + 0.5_dp * uxm * uxm)
+      g(i, j, 0) = T0W * t0
+      g(i, j, 1) = TAW * t0 * (1.0_dp + ux3)
+      g(i, j, 2) = TAW * t0 * (1.0_dp + uy3)
+      g(i, j, 3) = TAW * t0 * (1.0_dp - ux3)
+      g(i, j, 4) = TAW * t0 * (1.0_dp - uy3)
     end do
   end subroutine init_lbm_bench_dp
 
@@ -540,13 +563,21 @@ contains
     type(bench_row_t), intent(out) :: row
     real(dp), intent(out) :: p_final64(nx, ny)
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
+    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
     real(dp), allocatable :: times(:)
     real(sp) :: h, dt, omega, d_diff
     integer(i64) :: c0, c1, crate
     integer :: r, s
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: use_dm
 
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
     allocate(times(nrep))
+    if (vid == VAR_CONCURRENT) allocate(pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    use_dm = (vid == VAR_CONCURRENT .and. &
+              (trim(tgt_id) == 'cpu-1t' .or. trim(tgt_id) == 'cpu-mp') .and. ny >= 48)
     h = 1.0_sp / real(ny, sp)
     dt = 0.01_sp
     d_diff = 0.05_sp
@@ -554,16 +585,28 @@ contains
 
     ! Warm-up run (excluded from timing).
     call init_bench_fields_f32(u, v, p, q, nx, ny, h)
-    call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+    if (use_dm) then
+      call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
+    else if (vid == VAR_CONCURRENT) then
+      call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
+    else
+      call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+    end if
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       call init_bench_fields_f32(u, v, p, q, nx, ny, h)
       call system_clock(c0)
-      do s = 1, steps
-        call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
-      end do
+      if (use_dm) then
+        call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
+      else if (vid == VAR_CONCURRENT) then
+        call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
+      else
+        do s = 1, steps
+          call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+        end do
+      end if
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
     end do
@@ -571,6 +614,7 @@ contains
     p_final64 = real(p, dp) + real(q, dp)
     call fill_row_metrics(row, vid, PREC_F32, nx, ny, steps, n_sor, nrep, &
          triad_gbs, times, bit_checksum_sp(p, bit_checksum_sp(q)))
+    if (allocated(pr)) deallocate(pr, pb, dr, db)
     deallocate(u, v, p, div, q, q_tmp, times)
   end subroutine time_variant_f32
 
@@ -581,13 +625,21 @@ contains
     type(bench_row_t), intent(out) :: row
     real(dp), intent(out) :: p_final64(nx, ny)
     real(dp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
+    real(dp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
     real(dp), allocatable :: times(:)
     real(dp) :: h, dt, omega, d_diff
     integer(i64) :: c0, c1, crate
     integer :: r, s
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: use_dm
 
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
     allocate(times(nrep))
+    if (vid == VAR_CONCURRENT) allocate(pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    use_dm = (vid == VAR_CONCURRENT .and. &
+              (trim(tgt_id) == 'cpu-1t' .or. trim(tgt_id) == 'cpu-mp') .and. ny >= 48)
     h = 1.0_dp / real(ny, dp)
     dt = 0.01_dp
     d_diff = 0.05_dp
@@ -595,16 +647,28 @@ contains
 
     ! Warm-up run (excluded from timing).
     call init_bench_fields_f64(u, v, p, q, nx, ny, h)
-    call step_f64(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+    if (use_dm) then
+      call steps_diamond_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
+    else if (vid == VAR_CONCURRENT) then
+      call steps_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
+    else
+      call step_f64(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+    end if
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
     do r = 1, nrep
       call init_bench_fields_f64(u, v, p, q, nx, ny, h)
       call system_clock(c0)
-      do s = 1, steps
-        call step_f64(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
-      end do
+      if (use_dm) then
+        call steps_diamond_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
+      else if (vid == VAR_CONCURRENT) then
+        call steps_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
+      else
+        do s = 1, steps
+          call step_f64(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
+        end do
+      end if
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
     end do
@@ -612,6 +676,7 @@ contains
     p_final64 = p + q
     call fill_row_metrics(row, vid, PREC_F64, nx, ny, steps, n_sor, nrep, &
          triad_gbs, times, bit_checksum_dp(p, bit_checksum_dp(q)))
+    if (allocated(pr)) deallocate(pr, pb, dr, db)
     deallocate(u, v, p, div, q, q_tmp, times)
   end subroutine time_variant_f64
 
@@ -652,27 +717,33 @@ contains
     integer, intent(in) :: nx, ny
     real(sp), intent(out) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny)
     real(sp), intent(in) :: h
-    real(dp) :: x, y
+    real(dp) :: h_dp, x, y
     integer :: i, j
 
-    u = 0.0_sp; v = 0.0_sp; p = 0.0_sp
-    do j = 1, ny
-      y = (real(j, dp) - 0.5_dp) * real(h, dp)
-      do i = 1, nx - 1
-        x = real(i, dp) * real(h, dp)
+    h_dp = real(h, dp)
+    do concurrent (j = 1:ny, i = 0:nx) local(x, y)
+      if (i >= 1 .and. i <= nx - 1) then
+        y = (real(j, dp) - 0.5_dp) * h_dp
+        x = real(i, dp) * h_dp
         u(i, j) = real(sin(PI_DP * x) * cos(PI_DP * y) + 0.15_dp * sin(2.0_dp * PI_DP * x), sp)
-      end do
-      do i = 1, nx
-        x = (real(i, dp) - 0.5_dp) * real(h, dp)
-        q(i, j) = real(0.5_dp + 0.5_dp * cos(PI_DP * x) * cos(PI_DP * y), sp)
-      end do
+      else
+        u(i, j) = 0.0_sp
+      end if
     end do
-    do j = 1, ny - 1
-      y = real(j, dp) * real(h, dp)
-      do i = 1, nx
-        x = (real(i, dp) - 0.5_dp) * real(h, dp)
+    do concurrent (j = 0:ny, i = 1:nx) local(x, y)
+      if (j >= 1 .and. j <= ny - 1) then
+        y = real(j, dp) * h_dp
+        x = (real(i, dp) - 0.5_dp) * h_dp
         v(i, j) = real(-cos(PI_DP * x) * sin(PI_DP * y), sp)
-      end do
+      else
+        v(i, j) = 0.0_sp
+      end if
+    end do
+    do concurrent (j = 1:ny, i = 1:nx) local(x, y)
+      y = (real(j, dp) - 0.5_dp) * h_dp
+      x = (real(i, dp) - 0.5_dp) * h_dp
+      p(i, j) = 0.0_sp
+      q(i, j) = real(0.5_dp + 0.5_dp * cos(PI_DP * x) * cos(PI_DP * y), sp)
     end do
   end subroutine init_bench_fields_f32
 
@@ -683,24 +754,29 @@ contains
     real(dp) :: x, y
     integer :: i, j
 
-    u = 0.0_dp; v = 0.0_dp; p = 0.0_dp
-    do j = 1, ny
-      y = (real(j, dp) - 0.5_dp) * h
-      do i = 1, nx - 1
+    do concurrent (j = 1:ny, i = 0:nx) local(x, y)
+      if (i >= 1 .and. i <= nx - 1) then
+        y = (real(j, dp) - 0.5_dp) * h
         x = real(i, dp) * h
         u(i, j) = sin(PI_DP * x) * cos(PI_DP * y) + 0.15_dp * sin(2.0_dp * PI_DP * x)
-      end do
-      do i = 1, nx
-        x = (real(i, dp) - 0.5_dp) * h
-        q(i, j) = 0.5_dp + 0.5_dp * cos(PI_DP * x) * cos(PI_DP * y)
-      end do
+      else
+        u(i, j) = 0.0_dp
+      end if
     end do
-    do j = 1, ny - 1
-      y = real(j, dp) * h
-      do i = 1, nx
+    do concurrent (j = 0:ny, i = 1:nx) local(x, y)
+      if (j >= 1 .and. j <= ny - 1) then
+        y = real(j, dp) * h
         x = (real(i, dp) - 0.5_dp) * h
         v(i, j) = -cos(PI_DP * x) * sin(PI_DP * y)
-      end do
+      else
+        v(i, j) = 0.0_dp
+      end if
+    end do
+    do concurrent (j = 1:ny, i = 1:nx) local(x, y)
+      y = (real(j, dp) - 0.5_dp) * h
+      x = (real(i, dp) - 0.5_dp) * h
+      p(i, j) = 0.0_dp
+      q(i, j) = 0.5_dp + 0.5_dp * cos(PI_DP * x) * cos(PI_DP * y)
     end do
   end subroutine init_bench_fields_f64
 
@@ -947,107 +1023,805 @@ contains
     p(:, 1) = p(:, 2); p(:, ny) = p(:, ny - 1)
   end subroutine bc_p_neumann_f32
 
+  !> 100% device-resident, unit-stride Split Red-Black MAC projection + diffusion (real32).
+  !> Eliminates host Neumann BC syncs (inline wall clamping), coalesces GPU/SIMD reads,
+  !> fuses div->(dr,db) and u+v gradient updates, and ping-pongs q/q_tmp across steps.
+  pure subroutine steps_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+    integer, intent(in) :: nx, ny, n_sor, steps
+    real(sp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
+    real(sp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
+    real(sp), intent(in) :: h, dt, d_diff, om
+    integer :: hx, s, ks, j, k, jj, off, kr, kb, i1, i2
+    real(sp) :: inv_hdt, h2, om1, om_q, sc, pc, pl, pr_n, pb_n, pt_n
+    real(sp) :: d1, d2, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c
+
+    hx = nx / 2
+    inv_hdt = 1.0_sp / (h * dt)
+    h2 = h * h
+    om1 = 1.0_sp - om
+    om_q = om * 0.25_sp
+    sc = dt / h
+
+    ! Pack initial p -> (pr, pb) and seed q_tmp boundaries once.
+    do concurrent (j = 1:ny, k = 1:hx)
+      if (iand(j, 1) == 0) then
+        pb(k, j) = p(2 * k - 1, j)
+        pr(k, j) = p(2 * k,     j)
+      else
+        pr(k, j) = p(2 * k - 1, j)
+        pb(k, j) = p(2 * k,     j)
+      end if
+      q_tmp(2 * k - 1, j) = q(2 * k - 1, j)
+      q_tmp(2 * k,     j) = q(2 * k,     j)
+    end do
+
+    do s = 1, steps
+      ! 1. Fused divergence directly into Split Red/Black rhs planes (dr, db).
+      do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
+        i1 = 2 * k - 1
+        i2 = 2 * k
+        d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+        d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+        if (iand(j, 1) == 0) then
+          db(k, j) = d1
+          dr(k, j) = d2
+        else
+          dr(k, j) = d1
+          db(k, j) = d2
+        end if
+      end do
+
+      ! 2. Unit-stride 2D do concurrent RB-SOR with exact inline Neumann walls (0 host syncs).
+      do ks = 1, n_sor
+        do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kr, pc, pl, pr_n, pb_n, pt_n)
+          off = iand(j, 1)
+          kr = k + off
+          pc = pr(kr, j)
+          pl   = merge(pc, pb(k,     j),     off == 0 .and. k == 1)
+          pr_n = merge(pc, pb(k + 1, j),     off == 1 .and. k == hx - 1)
+          pb_n = merge(pc, pb(kr,    j - 1), j == 2)
+          pt_n = merge(pc, pb(kr,    j + 1), j == ny - 1)
+          pr(kr, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - dr(kr, j))
+        end do
+        do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kb, pc, pl, pr_n, pb_n, pt_n)
+          off = 1 - iand(j, 1)
+          kb = k + off
+          pc = pb(kb, j)
+          pl   = merge(pc, pr(k,     j),     off == 0 .and. k == 1)
+          pr_n = merge(pc, pr(k + 1, j),     off == 1 .and. k == hx - 1)
+          pb_n = merge(pc, pr(kb,    j - 1), j == 2)
+          pt_n = merge(pc, pr(kb,    j + 1), j == ny - 1)
+          pb(kb, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - db(kb, j))
+        end do
+      end do
+
+      ! 3. Fused pressure-gradient subtraction for u and v directly from (pr, pb).
+      do concurrent (j = 1:ny, k = 1:hx) local( &
+           jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+        jj = min(ny - 1, max(2, j))
+        if (iand(jj, 1) == 0) then
+          p_od = pb(k, jj)
+          p_ev = pr(k, jj)
+          if (k < hx) then
+            p_no = pb(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        else
+          p_od = pr(k, jj)
+          p_ev = pb(k, jj)
+          if (k < hx) then
+            p_no = pr(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        end if
+        if (k >= 2 .and. k < hx) then
+          u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
+        end if
+        if (j >= 2 .and. j <= ny - 2) then
+          p_od_c = merge(p_od, p_ev, k > 1)
+          p_ev_c = merge(p_ev, p_od, k < hx)
+          if (iand(j, 1) == 0) then
+            p_od1 = pr(k, j + 1)
+            p_ev1 = pb(k, j + 1)
+          else
+            p_od1 = pb(k, j + 1)
+            p_ev1 = pr(k, j + 1)
+          end if
+          p_od1_c = merge(p_od1, p_ev1, k > 1)
+          p_ev1_c = merge(p_ev1, p_od1, k < hx)
+          v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+          v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
+        end if
+      end do
+
+      ! 4. Ping-pong FTCS diffusion (zero intermediate copy pass).
+      if (mod(s, 2) == 1) then
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q_tmp(k, j) = q(k, j) + d_diff * &
+               (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
+        end do
+      else
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q(k, j) = q_tmp(k, j) + d_diff * &
+               (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
+        end do
+      end if
+    end do
+
+    ! Unpack (pr, pb) -> p with exact Neumann BCs and finalize q once.
+    do concurrent (j = 1:ny, k = 1:hx) local(jj, p_od, p_ev)
+      jj = min(ny - 1, max(2, j))
+      if (iand(jj, 1) == 0) then
+        p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+        p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+      else
+        p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+        p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+      end if
+      p(2 * k - 1, j) = p_od
+      p(2 * k,     j) = p_ev
+    end do
+    if (mod(steps, 2) == 1) then
+      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+        q(k, j) = q_tmp(k, j)
+      end do
+    end if
+  end subroutine steps_dc_f32
+
+  !> 100% device-resident, unit-stride Split Red-Black MAC projection + diffusion (real64).
+  pure subroutine steps_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+    integer, intent(in) :: nx, ny, n_sor, steps
+    real(dp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
+    real(dp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
+    real(dp), intent(in) :: h, dt, d_diff, om
+    integer :: hx, s, ks, j, k, jj, off, kr, kb, i1, i2
+    real(dp) :: inv_hdt, h2, om1, om_q, sc, pc, pl, pr_n, pb_n, pt_n
+    real(dp) :: d1, d2, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c
+
+    hx = nx / 2
+    inv_hdt = 1.0_dp / (h * dt)
+    h2 = h * h
+    om1 = 1.0_dp - om
+    om_q = om * 0.25_dp
+    sc = dt / h
+
+    do concurrent (j = 1:ny, k = 1:hx)
+      if (iand(j, 1) == 0) then
+        pb(k, j) = p(2 * k - 1, j)
+        pr(k, j) = p(2 * k,     j)
+      else
+        pr(k, j) = p(2 * k - 1, j)
+        pb(k, j) = p(2 * k,     j)
+      end if
+      q_tmp(2 * k - 1, j) = q(2 * k - 1, j)
+      q_tmp(2 * k,     j) = q(2 * k,     j)
+    end do
+
+    do s = 1, steps
+      do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
+        i1 = 2 * k - 1
+        i2 = 2 * k
+        d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+        d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+        if (iand(j, 1) == 0) then
+          db(k, j) = d1
+          dr(k, j) = d2
+        else
+          dr(k, j) = d1
+          db(k, j) = d2
+        end if
+      end do
+
+      do ks = 1, n_sor
+        do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kr, pc, pl, pr_n, pb_n, pt_n)
+          off = iand(j, 1)
+          kr = k + off
+          pc = pr(kr, j)
+          pl   = merge(pc, pb(k,     j),     off == 0 .and. k == 1)
+          pr_n = merge(pc, pb(k + 1, j),     off == 1 .and. k == hx - 1)
+          pb_n = merge(pc, pb(kr,    j - 1), j == 2)
+          pt_n = merge(pc, pb(kr,    j + 1), j == ny - 1)
+          pr(kr, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - dr(kr, j))
+        end do
+        do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kb, pc, pl, pr_n, pb_n, pt_n)
+          off = 1 - iand(j, 1)
+          kb = k + off
+          pc = pb(kb, j)
+          pl   = merge(pc, pr(k,     j),     off == 0 .and. k == 1)
+          pr_n = merge(pc, pr(k + 1, j),     off == 1 .and. k == hx - 1)
+          pb_n = merge(pc, pr(kb,    j - 1), j == 2)
+          pt_n = merge(pc, pr(kb,    j + 1), j == ny - 1)
+          pb(kb, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - db(kb, j))
+        end do
+      end do
+
+      do concurrent (j = 1:ny, k = 1:hx) local( &
+           jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+        jj = min(ny - 1, max(2, j))
+        if (iand(jj, 1) == 0) then
+          p_od = pb(k, jj)
+          p_ev = pr(k, jj)
+          if (k < hx) then
+            p_no = pb(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        else
+          p_od = pr(k, jj)
+          p_ev = pb(k, jj)
+          if (k < hx) then
+            p_no = pr(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        end if
+        if (k >= 2 .and. k < hx) then
+          u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
+        end if
+        if (j >= 2 .and. j <= ny - 2) then
+          p_od_c = merge(p_od, p_ev, k > 1)
+          p_ev_c = merge(p_ev, p_od, k < hx)
+          if (iand(j, 1) == 0) then
+            p_od1 = pr(k, j + 1)
+            p_ev1 = pb(k, j + 1)
+          else
+            p_od1 = pb(k, j + 1)
+            p_ev1 = pr(k, j + 1)
+          end if
+          p_od1_c = merge(p_od1, p_ev1, k > 1)
+          p_ev1_c = merge(p_ev1, p_od1, k < hx)
+          v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+          v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
+        end if
+      end do
+
+      if (mod(s, 2) == 1) then
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q_tmp(k, j) = q(k, j) + d_diff * &
+               (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_dp * q(k, j))
+        end do
+      else
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q(k, j) = q_tmp(k, j) + d_diff * &
+               (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_dp * q_tmp(k, j))
+        end do
+      end if
+    end do
+
+    do concurrent (j = 1:ny, k = 1:hx) local(jj, p_od, p_ev)
+      jj = min(ny - 1, max(2, j))
+      if (iand(jj, 1) == 0) then
+        p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+        p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+      else
+        p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+        p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+      end if
+      p(2 * k - 1, j) = p_od
+      p(2 * k,     j) = p_ev
+    end do
+    if (mod(steps, 2) == 1) then
+      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+        q(k, j) = q_tmp(k, j)
+      end do
+    end if
+  end subroutine steps_dc_f64
+
+  !> Single-row race-free Split Red/Black Neumann RB-SOR kernel (real32).
+  !> Red (c=0) writes strictly pr(:, j); Black (c=1) writes strictly pb(:, j).
+  pure subroutine rbsor_row_f32(pr, pb, dr, db, hx, ny, j, c, om1, om_q)
+    integer, intent(in) :: hx, ny, j, c
+    real(sp), intent(inout) :: pr(hx, ny), pb(hx, ny)
+    real(sp), intent(in) :: dr(hx, ny), db(hx, ny), om1, om_q
+    integer :: k
+    real(sp) :: pc, pb_n, pt_n
+
+    if (c == 0) then
+      if (iand(j, 1) == 0) then
+        ! j even: Red interior is k = 1..hx-1 (i = 2..nx-2).
+        pc = pr(1, j)
+        pb_n = merge(pc, pb(1, j - 1), j == 2)
+        pt_n = merge(pc, pb(1, j + 1), j == ny - 1)
+        pr(1, j) = om1 * pc + om_q * (((pc + pb(2, j)) + pb_n + pt_n) - dr(1, j))
+        if (j == 2) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k, j) + pb(k + 1, j)) + pc + pb(k, j + 1)) - dr(k, j))
+          end do
+        else if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k, j) + pb(k + 1, j)) + pb(k, j - 1) + pc) - dr(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pr(k, j) = om1 * pr(k, j) + om_q * (((pb(k, j) + pb(k + 1, j)) + pb(k, j - 1) + pb(k, j + 1)) - dr(k, j))
+          end do
+        end if
+      else
+        ! j odd: Red interior is k = 2..hx (i = 3..nx-1).
+        if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k - 1, j) + pb(k, j)) + pb(k, j - 1) + pc) - dr(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pr(k, j) = om1 * pr(k, j) + om_q * (((pb(k - 1, j) + pb(k, j)) + pb(k, j - 1) + pb(k, j + 1)) - dr(k, j))
+          end do
+        end if
+        pc = pr(hx, j)
+        pt_n = merge(pc, pb(hx, j + 1), j == ny - 1)
+        pr(hx, j) = om1 * pc + om_q * (((pb(hx - 1, j) + pc) + pb(hx, j - 1) + pt_n) - dr(hx, j))
+      end if
+    else
+      if (iand(j, 1) == 0) then
+        ! j even: Black interior is k = 2..hx (i = 3..nx-1).
+        if (j == 2) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k - 1, j) + pr(k, j)) + pc + pr(k, j + 1)) - db(k, j))
+          end do
+        else if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k - 1, j) + pr(k, j)) + pr(k, j - 1) + pc) - db(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pb(k, j) = om1 * pb(k, j) + om_q * (((pr(k - 1, j) + pr(k, j)) + pr(k, j - 1) + pr(k, j + 1)) - db(k, j))
+          end do
+        end if
+        pc = pb(hx, j)
+        pb_n = merge(pc, pr(hx, j - 1), j == 2)
+        pt_n = merge(pc, pr(hx, j + 1), j == ny - 1)
+        pb(hx, j) = om1 * pc + om_q * (((pr(hx - 1, j) + pc) + pb_n + pt_n) - db(hx, j))
+      else
+        ! j odd: Black interior is k = 1..hx-1 (i = 2..nx-2).
+        pc = pb(1, j)
+        pt_n = merge(pc, pr(1, j + 1), j == ny - 1)
+        pb(1, j) = om1 * pc + om_q * (((pc + pr(2, j)) + pr(1, j - 1) + pt_n) - db(1, j))
+        if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k, j) + pr(k + 1, j)) + pr(k, j - 1) + pc) - db(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pb(k, j) = om1 * pb(k, j) + om_q * (((pr(k, j) + pr(k + 1, j)) + pr(k, j - 1) + pr(k, j + 1)) - db(k, j))
+          end do
+        end if
+      end if
+    end if
+  end subroutine rbsor_row_f32
+
+  !> Single-row race-free Split Red/Black Neumann RB-SOR kernel (real64).
+  pure subroutine rbsor_row_f64(pr, pb, dr, db, hx, ny, j, c, om1, om_q)
+    integer, intent(in) :: hx, ny, j, c
+    real(dp), intent(inout) :: pr(hx, ny), pb(hx, ny)
+    real(dp), intent(in) :: dr(hx, ny), db(hx, ny), om1, om_q
+    integer :: k
+    real(dp) :: pc, pb_n, pt_n
+
+    if (c == 0) then
+      if (iand(j, 1) == 0) then
+        pc = pr(1, j)
+        pb_n = merge(pc, pb(1, j - 1), j == 2)
+        pt_n = merge(pc, pb(1, j + 1), j == ny - 1)
+        pr(1, j) = om1 * pc + om_q * (((pc + pb(2, j)) + pb_n + pt_n) - dr(1, j))
+        if (j == 2) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k, j) + pb(k + 1, j)) + pc + pb(k, j + 1)) - dr(k, j))
+          end do
+        else if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k, j) + pb(k + 1, j)) + pb(k, j - 1) + pc) - dr(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pr(k, j) = om1 * pr(k, j) + om_q * (((pb(k, j) + pb(k + 1, j)) + pb(k, j - 1) + pb(k, j + 1)) - dr(k, j))
+          end do
+        end if
+      else
+        if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pr(k, j)
+            pr(k, j) = om1 * pc + om_q * (((pb(k - 1, j) + pb(k, j)) + pb(k, j - 1) + pc) - dr(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pr(k, j) = om1 * pr(k, j) + om_q * (((pb(k - 1, j) + pb(k, j)) + pb(k, j - 1) + pb(k, j + 1)) - dr(k, j))
+          end do
+        end if
+        pc = pr(hx, j)
+        pt_n = merge(pc, pb(hx, j + 1), j == ny - 1)
+        pr(hx, j) = om1 * pc + om_q * (((pb(hx - 1, j) + pc) + pb(hx, j - 1) + pt_n) - dr(hx, j))
+      end if
+    else
+      if (iand(j, 1) == 0) then
+        if (j == 2) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k - 1, j) + pr(k, j)) + pc + pr(k, j + 1)) - db(k, j))
+          end do
+        else if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k - 1, j) + pr(k, j)) + pr(k, j - 1) + pc) - db(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pb(k, j) = om1 * pb(k, j) + om_q * (((pr(k - 1, j) + pr(k, j)) + pr(k, j - 1) + pr(k, j + 1)) - db(k, j))
+          end do
+        end if
+        pc = pb(hx, j)
+        pb_n = merge(pc, pr(hx, j - 1), j == 2)
+        pt_n = merge(pc, pr(hx, j + 1), j == ny - 1)
+        pb(hx, j) = om1 * pc + om_q * (((pr(hx - 1, j) + pc) + pb_n + pt_n) - db(hx, j))
+      else
+        pc = pb(1, j)
+        pt_n = merge(pc, pr(1, j + 1), j == ny - 1)
+        pb(1, j) = om1 * pc + om_q * (((pc + pr(2, j)) + pr(1, j - 1) + pt_n) - db(1, j))
+        if (j == ny - 1) then
+          do k = 2, hx - 1
+            pc = pb(k, j)
+            pb(k, j) = om1 * pc + om_q * (((pr(k, j) + pr(k + 1, j)) + pr(k, j - 1) + pc) - db(k, j))
+          end do
+        else
+          do k = 2, hx - 1
+            pb(k, j) = om1 * pb(k, j) + om_q * (((pr(k, j) + pr(k + 1, j)) + pr(k, j - 1) + pr(k, j + 1)) - db(k, j))
+          end do
+        end if
+      end if
+    end if
+  end subroutine rbsor_row_f64
+
+  !> Multi-core Mountain-Valley Diamond-Tiled Split Red/Black MAC steps (real32).
+  !> Combines private L2-cache temporal wavefront reuse (W=5 sweeps per DRAM pass)
+  !> with zero-race tile-level do concurrent across CPU cores; bit-exact to step_f32.
+  pure subroutine steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+    integer, intent(in) :: nx, ny, n_sor, steps
+    real(sp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
+    real(sp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
+    real(sp), intent(in) :: h, dt, d_diff, om
+    integer :: hx, s, k_done, k_blk, n_half, ntiles, t, y0, y1, seam
+    integer :: j_lead, stg, j, j_lo, j_hi, k, jj, i1, i2
+    real(sp) :: inv_hdt, h2, om1, om_q, sc, d1, d2
+    real(sp) :: p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c
+
+    hx = nx / 2
+    inv_hdt = 1.0_sp / (h * dt)
+    h2 = h * h
+    om1 = 1.0_sp - om
+    om_q = om * 0.25_sp
+    sc = dt / h
+
+    do concurrent (j = 1:ny, k = 1:hx)
+      if (iand(j, 1) == 0) then
+        pb(k, j) = p(2 * k - 1, j)
+        pr(k, j) = p(2 * k,     j)
+      else
+        pr(k, j) = p(2 * k - 1, j)
+        pb(k, j) = p(2 * k,     j)
+      end if
+      q_tmp(2 * k - 1, j) = q(2 * k - 1, j)
+      q_tmp(2 * k,     j) = q(2 * k,     j)
+    end do
+
+    do s = 1, steps
+      do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
+        i1 = 2 * k - 1
+        i2 = 2 * k
+        d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+        d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+        if (iand(j, 1) == 0) then
+          db(k, j) = d1
+          dr(k, j) = d2
+        else
+          dr(k, j) = d1
+          db(k, j) = d2
+        end if
+      end do
+
+      k_done = 0
+      do while (k_done < n_sor)
+        k_blk = min(5, n_sor - k_done)
+        n_half = 2 * k_blk
+        ntiles = min(32, max(1, (ny - 2) / (2 * n_half + 2)))
+        ! Pass A: independent shrinking Mountain tiles with private L2 wavefronts.
+        do concurrent (t = 1:ntiles) local(y0, y1, j_lead, stg, j, j_lo, j_hi)
+          y0 = 2 + ((t - 1) * (ny - 2)) / ntiles
+          y1 = 1 + (t * (ny - 2)) / ntiles
+          do j_lead = y0, y1 + (n_half - 1)
+            do stg = 0, n_half - 1
+              j = j_lead - stg
+              j_lo = merge(2, y0 + stg, t == 1)
+              j_hi = merge(ny - 1, y1 - stg, t == ntiles)
+              if (j < j_lo .or. j > j_hi) cycle
+              call rbsor_row_f32(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
+            end do
+          end do
+        end do
+        ! Pass B: independent inverted Valley triangles closing every inter-tile seam.
+        if (ntiles > 1) then
+          do concurrent (t = 1:ntiles - 1) local(seam, stg, j, j_lo, j_hi)
+            seam = 1 + (t * (ny - 2)) / ntiles
+            do stg = 1, n_half - 1
+              j_lo = max(2, seam - stg + 1)
+              j_hi = min(ny - 1, seam + stg)
+              do j = j_lo, j_hi
+                call rbsor_row_f32(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
+              end do
+            end do
+          end do
+        end if
+        k_done = k_done + k_blk
+      end do
+
+      do concurrent (j = 1:ny, k = 1:hx) local( &
+           jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+        jj = min(ny - 1, max(2, j))
+        if (iand(jj, 1) == 0) then
+          p_od = pb(k, jj)
+          p_ev = pr(k, jj)
+          if (k < hx) then
+            p_no = pb(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        else
+          p_od = pr(k, jj)
+          p_ev = pb(k, jj)
+          if (k < hx) then
+            p_no = pr(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        end if
+        if (k >= 2 .and. k < hx) then
+          u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
+        end if
+        if (j >= 2 .and. j <= ny - 2) then
+          p_od_c = merge(p_od, p_ev, k > 1)
+          p_ev_c = merge(p_ev, p_od, k < hx)
+          if (iand(j, 1) == 0) then
+            p_od1 = pr(k, j + 1)
+            p_ev1 = pb(k, j + 1)
+          else
+            p_od1 = pb(k, j + 1)
+            p_ev1 = pr(k, j + 1)
+          end if
+          p_od1_c = merge(p_od1, p_ev1, k > 1)
+          p_ev1_c = merge(p_ev1, p_od1, k < hx)
+          v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+          v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
+        end if
+      end do
+
+      if (mod(s, 2) == 1) then
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q_tmp(k, j) = q(k, j) + d_diff * &
+               (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
+        end do
+      else
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q(k, j) = q_tmp(k, j) + d_diff * &
+               (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
+        end do
+      end if
+    end do
+
+    do concurrent (j = 1:ny, k = 1:hx) local(jj, p_od, p_ev)
+      jj = min(ny - 1, max(2, j))
+      if (iand(jj, 1) == 0) then
+        p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+        p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+      else
+        p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+        p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+      end if
+      p(2 * k - 1, j) = p_od
+      p(2 * k,     j) = p_ev
+    end do
+    if (mod(steps, 2) == 1) then
+      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+        q(k, j) = q_tmp(k, j)
+      end do
+    end if
+  end subroutine steps_diamond_dc_f32
+
+  !> Multi-core Mountain-Valley Diamond-Tiled Split Red/Black MAC steps (real64).
+  pure subroutine steps_diamond_dc_f64(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+    integer, intent(in) :: nx, ny, n_sor, steps
+    real(dp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
+    real(dp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
+    real(dp), intent(in) :: h, dt, d_diff, om
+    integer :: hx, s, k_done, k_blk, n_half, ntiles, t, y0, y1, seam
+    integer :: j_lead, stg, j, j_lo, j_hi, k, jj, i1, i2
+    real(dp) :: inv_hdt, h2, om1, om_q, sc, d1, d2
+    real(dp) :: p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c
+
+    hx = nx / 2
+    inv_hdt = 1.0_dp / (h * dt)
+    h2 = h * h
+    om1 = 1.0_dp - om
+    om_q = om * 0.25_dp
+    sc = dt / h
+
+    do concurrent (j = 1:ny, k = 1:hx)
+      if (iand(j, 1) == 0) then
+        pb(k, j) = p(2 * k - 1, j)
+        pr(k, j) = p(2 * k,     j)
+      else
+        pr(k, j) = p(2 * k - 1, j)
+        pb(k, j) = p(2 * k,     j)
+      end if
+      q_tmp(2 * k - 1, j) = q(2 * k - 1, j)
+      q_tmp(2 * k,     j) = q(2 * k,     j)
+    end do
+
+    do s = 1, steps
+      do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
+        i1 = 2 * k - 1
+        i2 = 2 * k
+        d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+        d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+        if (iand(j, 1) == 0) then
+          db(k, j) = d1
+          dr(k, j) = d2
+        else
+          dr(k, j) = d1
+          db(k, j) = d2
+        end if
+      end do
+
+      k_done = 0
+      do while (k_done < n_sor)
+        k_blk = min(5, n_sor - k_done)
+        n_half = 2 * k_blk
+        ntiles = min(32, max(1, (ny - 2) / (2 * n_half + 2)))
+        do concurrent (t = 1:ntiles) local(y0, y1, j_lead, stg, j, j_lo, j_hi)
+          y0 = 2 + ((t - 1) * (ny - 2)) / ntiles
+          y1 = 1 + (t * (ny - 2)) / ntiles
+          do j_lead = y0, y1 + (n_half - 1)
+            do stg = 0, n_half - 1
+              j = j_lead - stg
+              j_lo = merge(2, y0 + stg, t == 1)
+              j_hi = merge(ny - 1, y1 - stg, t == ntiles)
+              if (j < j_lo .or. j > j_hi) cycle
+              call rbsor_row_f64(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
+            end do
+          end do
+        end do
+        if (ntiles > 1) then
+          do concurrent (t = 1:ntiles - 1) local(seam, stg, j, j_lo, j_hi)
+            seam = 1 + (t * (ny - 2)) / ntiles
+            do stg = 1, n_half - 1
+              j_lo = max(2, seam - stg + 1)
+              j_hi = min(ny - 1, seam + stg)
+              do j = j_lo, j_hi
+                call rbsor_row_f64(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
+              end do
+            end do
+          end do
+        end if
+        k_done = k_done + k_blk
+      end do
+
+      do concurrent (j = 1:ny, k = 1:hx) local( &
+           jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+        jj = min(ny - 1, max(2, j))
+        if (iand(jj, 1) == 0) then
+          p_od = pb(k, jj)
+          p_ev = pr(k, jj)
+          if (k < hx) then
+            p_no = pb(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        else
+          p_od = pr(k, jj)
+          p_ev = pb(k, jj)
+          if (k < hx) then
+            p_no = pr(k + 1, jj)
+            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          end if
+        end if
+        if (k >= 2 .and. k < hx) then
+          u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
+        end if
+        if (j >= 2 .and. j <= ny - 2) then
+          p_od_c = merge(p_od, p_ev, k > 1)
+          p_ev_c = merge(p_ev, p_od, k < hx)
+          if (iand(j, 1) == 0) then
+            p_od1 = pr(k, j + 1)
+            p_ev1 = pb(k, j + 1)
+          else
+            p_od1 = pb(k, j + 1)
+            p_ev1 = pr(k, j + 1)
+          end if
+          p_od1_c = merge(p_od1, p_ev1, k > 1)
+          p_ev1_c = merge(p_ev1, p_od1, k < hx)
+          v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+          v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
+        end if
+      end do
+
+      if (mod(s, 2) == 1) then
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q_tmp(k, j) = q(k, j) + d_diff * &
+               (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_dp * q(k, j))
+        end do
+      else
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q(k, j) = q_tmp(k, j) + d_diff * &
+               (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_dp * q_tmp(k, j))
+        end do
+      end if
+    end do
+
+    do concurrent (j = 1:ny, k = 1:hx) local(jj, p_od, p_ev)
+      jj = min(ny - 1, max(2, j))
+      if (iand(jj, 1) == 0) then
+        p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+        p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+      else
+        p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+        p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+      end if
+      p(2 * k - 1, j) = p_od
+      p(2 * k,     j) = p_ev
+    end do
+    if (mod(steps, 2) == 1) then
+      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+        q(k, j) = q_tmp(k, j)
+      end do
+    end if
+  end subroutine steps_diamond_dc_f64
+
   !> Bit-exact unit-stride Split Red/Black L2-cache temporal wavefront RB-SOR (real32).
-  !> Takes preallocated (nx/2, ny) scratch planes so callers incur zero per-step heap traffic.
   pure subroutine rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor, pr, pb, dr, db)
     integer, intent(in) :: nx, ny, n_sor
     real(sp), intent(inout) :: p(nx, ny)
     real(sp), intent(in) :: div(nx, ny), h2, om
     real(sp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
-    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
-    real(sp) :: om1, om_q, s
+    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, k, jj
+    real(sp) :: om1, om_q, p_od, p_ev
 
-    hx = nx / 2
-    om1 = 1.0_sp - om
-    om_q = om * 0.25_sp
-
+    hx = nx / 2; om1 = 1.0_sp - om; om_q = om * 0.25_sp
     do j = 1, ny
       if (iand(j, 1) == 0) then
         do k = 1, hx
-          pb(k, j) = p(2 * k - 1, j)
-          pr(k, j) = p(2 * k,     j)
-          db(k, j) = h2 * div(2 * k - 1, j)
-          dr(k, j) = h2 * div(2 * k,     j)
+          pb(k, j) = p(2 * k - 1, j); pr(k, j) = p(2 * k, j)
+          db(k, j) = h2 * div(2 * k - 1, j); dr(k, j) = h2 * div(2 * k, j)
         end do
       else
         do k = 1, hx
-          pr(k, j) = p(2 * k - 1, j)
-          pb(k, j) = p(2 * k,     j)
-          dr(k, j) = h2 * div(2 * k - 1, j)
-          db(k, j) = h2 * div(2 * k,     j)
+          pr(k, j) = p(2 * k - 1, j); pb(k, j) = p(2 * k, j)
+          dr(k, j) = h2 * div(2 * k - 1, j); db(k, j) = h2 * div(2 * k, j)
         end do
       end if
     end do
-
     k_done = 0
     do while (k_done < n_sor)
-      k_blk = min(5, n_sor - k_done)
-      n_half = 2 * k_blk
+      k_blk = min(5, n_sor - k_done); n_half = 2 * k_blk
       do j_lead = 2, (ny - 1) + (n_half - 1)
         do stg = 0, n_half - 1
           j = j_lead - stg
-          if (j < 2 .or. j > ny - 1) cycle
-          c = iand(stg, 1)
-          if (c == 0) then
-            ! Update Red (i+j even) from unit-stride Black neighbors.
-            if (iand(j, 1) == 0) then
-              do concurrent (k = 1:hx - 1) local(s)
-                s = pb(k, j) + pb(k + 1, j) + pb(k, j - 1) + pb(k, j + 1)
-                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
-              end do
-              pb(1, j)  = pr(1, j)
-              pr(hx, j) = pb(hx, j)
-            else
-              do concurrent (k = 2:hx) local(s)
-                s = pb(k - 1, j) + pb(k, j) + pb(k, j - 1) + pb(k, j + 1)
-                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
-              end do
-              pr(1, j)  = pb(1, j)
-              pb(hx, j) = pr(hx, j)
-            end if
-          else
-            ! Update Black (i+j odd) from unit-stride Red neighbors.
-            if (iand(j, 1) == 0) then
-              do concurrent (k = 2:hx) local(s)
-                s = pr(k - 1, j) + pr(k, j) + pr(k, j - 1) + pr(k, j + 1)
-                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
-              end do
-              pb(1, j)  = pr(1, j)
-              pr(hx, j) = pb(hx, j)
-            else
-              do concurrent (k = 1:hx - 1) local(s)
-                s = pr(k, j) + pr(k + 1, j) + pr(k, j - 1) + pr(k, j + 1)
-                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
-              end do
-              pr(1, j)  = pb(1, j)
-              pb(hx, j) = pr(hx, j)
-            end if
-          end if
-          if (j == 2) then
-            pr(1:hx, 1) = pb(1:hx, 2)
-            pb(1:hx, 1) = pr(1:hx, 2)
-          end if
-          if (j == ny - 1) then
-            pr(1:hx, ny) = pb(1:hx, ny - 1)
-            pb(1:hx, ny) = pr(1:hx, ny - 1)
-          end if
+          if (j >= 2 .and. j <= ny - 1) call rbsor_row_f32(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
         end do
       end do
       k_done = k_done + k_blk
     end do
-
     do j = 1, ny
-      if (iand(j, 1) == 0) then
-        do k = 1, hx
-          p(2 * k - 1, j) = pb(k, j)
-          p(2 * k,     j) = pr(k, j)
-        end do
-      else
-        do k = 1, hx
-          p(2 * k - 1, j) = pr(k, j)
-          p(2 * k,     j) = pb(k, j)
-        end do
-      end if
+      jj = min(ny - 1, max(2, j))
+      do k = 1, hx
+        if (iand(jj, 1) == 0) then
+          p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+          p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+        else
+          p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+          p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+        end if
+        p(2 * k - 1, j) = p_od; p(2 * k, j) = p_ev
+      end do
     end do
   end subroutine rbsor_wavefront_f32
 
@@ -1057,98 +1831,46 @@ contains
     real(dp), intent(inout) :: p(nx, ny)
     real(dp), intent(in) :: div(nx, ny), h2, om
     real(dp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
-    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
-    real(dp) :: om1, om_q, s
+    integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, k, jj
+    real(dp) :: om1, om_q, p_od, p_ev
 
-    hx = nx / 2
-    om1 = 1.0_dp - om
-    om_q = om * 0.25_dp
-
+    hx = nx / 2; om1 = 1.0_dp - om; om_q = om * 0.25_dp
     do j = 1, ny
       if (iand(j, 1) == 0) then
         do k = 1, hx
-          pb(k, j) = p(2 * k - 1, j)
-          pr(k, j) = p(2 * k,     j)
-          db(k, j) = h2 * div(2 * k - 1, j)
-          dr(k, j) = h2 * div(2 * k,     j)
+          pb(k, j) = p(2 * k - 1, j); pr(k, j) = p(2 * k, j)
+          db(k, j) = h2 * div(2 * k - 1, j); dr(k, j) = h2 * div(2 * k, j)
         end do
       else
         do k = 1, hx
-          pr(k, j) = p(2 * k - 1, j)
-          pb(k, j) = p(2 * k,     j)
-          dr(k, j) = h2 * div(2 * k - 1, j)
-          db(k, j) = h2 * div(2 * k,     j)
+          pr(k, j) = p(2 * k - 1, j); pb(k, j) = p(2 * k, j)
+          dr(k, j) = h2 * div(2 * k - 1, j); db(k, j) = h2 * div(2 * k, j)
         end do
       end if
     end do
-
     k_done = 0
     do while (k_done < n_sor)
-      k_blk = min(5, n_sor - k_done)
-      n_half = 2 * k_blk
+      k_blk = min(5, n_sor - k_done); n_half = 2 * k_blk
       do j_lead = 2, (ny - 1) + (n_half - 1)
         do stg = 0, n_half - 1
           j = j_lead - stg
-          if (j < 2 .or. j > ny - 1) cycle
-          c = iand(stg, 1)
-          if (c == 0) then
-            if (iand(j, 1) == 0) then
-              do concurrent (k = 1:hx - 1) local(s)
-                s = pb(k, j) + pb(k + 1, j) + pb(k, j - 1) + pb(k, j + 1)
-                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
-              end do
-              pb(1, j)  = pr(1, j)
-              pr(hx, j) = pb(hx, j)
-            else
-              do concurrent (k = 2:hx) local(s)
-                s = pb(k - 1, j) + pb(k, j) + pb(k, j - 1) + pb(k, j + 1)
-                pr(k, j) = om1 * pr(k, j) + om_q * (s - dr(k, j))
-              end do
-              pr(1, j)  = pb(1, j)
-              pb(hx, j) = pr(hx, j)
-            end if
-          else
-            if (iand(j, 1) == 0) then
-              do concurrent (k = 2:hx) local(s)
-                s = pr(k - 1, j) + pr(k, j) + pr(k, j - 1) + pr(k, j + 1)
-                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
-              end do
-              pb(1, j)  = pr(1, j)
-              pr(hx, j) = pb(hx, j)
-            else
-              do concurrent (k = 1:hx - 1) local(s)
-                s = pr(k, j) + pr(k + 1, j) + pr(k, j - 1) + pr(k, j + 1)
-                pb(k, j) = om1 * pb(k, j) + om_q * (s - db(k, j))
-              end do
-              pr(1, j)  = pb(1, j)
-              pb(hx, j) = pr(hx, j)
-            end if
-          end if
-          if (j == 2) then
-            pr(1:hx, 1) = pb(1:hx, 2)
-            pb(1:hx, 1) = pr(1:hx, 2)
-          end if
-          if (j == ny - 1) then
-            pr(1:hx, ny) = pb(1:hx, ny - 1)
-            pb(1:hx, ny) = pr(1:hx, ny - 1)
-          end if
+          if (j >= 2 .and. j <= ny - 1) call rbsor_row_f64(pr, pb, dr, db, hx, ny, j, iand(stg, 1), om1, om_q)
         end do
       end do
       k_done = k_done + k_blk
     end do
-
     do j = 1, ny
-      if (iand(j, 1) == 0) then
-        do k = 1, hx
-          p(2 * k - 1, j) = pb(k, j)
-          p(2 * k,     j) = pr(k, j)
-        end do
-      else
-        do k = 1, hx
-          p(2 * k - 1, j) = pr(k, j)
-          p(2 * k,     j) = pb(k, j)
-        end do
-      end if
+      jj = min(ny - 1, max(2, j))
+      do k = 1, hx
+        if (iand(jj, 1) == 0) then
+          p_od = merge(pb(k, jj), pr(1, jj), k > 1)
+          p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
+        else
+          p_od = merge(pr(k, jj), pb(1, jj), k > 1)
+          p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
+        end if
+        p(2 * k - 1, j) = p_od; p(2 * k, j) = p_ev
+      end do
     end do
   end subroutine rbsor_wavefront_f64
 
@@ -1166,7 +1888,7 @@ contains
     write(unit_no, '(a)') 'SWIRLTRAN BENCHMARK HARNESS'
     write(unit_no, '(a,a)') 'compiler: ', compiler_version()
     write(unit_no, '(a,a)') 'options:  ', compiler_options()
-    write(unit_no, '(a,f7.2,a)') 'triad BW: ', triad_gbs, ' GB/s (own Fortran real64 triad, 24 B/elem)'
+    write(unit_no, '(a,f7.2,a)') 'triad BW: ', triad_gbs, ' GB/s (real64 triad, 24 B/elem)'
     write(unit_no, '(a)') '--------------------------------------------------------------------------------'
     write(unit_no, '(a)') 'variant         prec   grid      MCUPS   [min..max]    ns/cell   GB/s  %BW  ok'
   end subroutine print_bench_header
@@ -1296,28 +2018,42 @@ contains
     end select
   end subroutine swirlmark_tier_spec
 
-  !> Low-memory real32 LBM initializer (avoids 1.8 GB f64 staging at 4K UHD).
+  !> Low-memory device-resident real32 LBM initializer (avoids 1.8 GB f64 staging at 4K UHD).
   pure subroutine init_lbm_bench_sp(f, g, nx, ny)
     integer, intent(in) :: nx, ny
     real(sp), intent(out) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
     integer :: i, j
-    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, feq(0:8), geq(0:4)
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm
+    real(dp), parameter :: W0 = 4.0_dp / 9.0_dp, WA = 1.0_dp / 9.0_dp, WD = 1.0_dp / 36.0_dp
+    real(dp), parameter :: T0W = 1.0_dp / 3.0_dp, TAW = 1.0_dp / 6.0_dp
 
     kx = 2.0_dp * PI_DP / real(nx, dp)
     ky = 2.0_dp * PI_DP / real(ny, dp)
-    do j = 1, ny
+    do concurrent (j = 1:ny, i = 1:nx) local(x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm)
       y = (real(j, dp) - 0.5_dp) * ky
-      do i = 1, nx
-        x = (real(i, dp) - 0.5_dp) * kx
-        ux0 = -0.04_dp * cos(x) * sin(y)
-        uy0 =  0.04_dp * sin(x) * cos(y)
-        rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
-        t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
-        call lbm_eq9_dp(rho0, ux0, uy0, feq)
-        call lbm_eq5_dp(t0, ux0, uy0, geq)
-        f(i, j, 0:8) = real(feq, sp)
-        g(i, j, 0:4) = real(geq, sp)
-      end do
+      x = (real(i, dp) - 0.5_dp) * kx
+      ux0 = -0.04_dp * cos(x) * sin(y)
+      uy0 =  0.04_dp * sin(x) * cos(y)
+      rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
+      t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
+      u2 = 1.5_dp * (ux0 * ux0 + uy0 * uy0)
+      bu = 1.0_dp - u2
+      ux3 = 3.0_dp * ux0; uy3 = 3.0_dp * uy0
+      uxp = ux3 + uy3;    uxm = ux3 - uy3
+      f(i, j, 0) = real(W0 * rho0 * bu, sp)
+      f(i, j, 1) = real(WA * rho0 * (bu + ux3 + 0.5_dp * ux3 * ux3), sp)
+      f(i, j, 2) = real(WA * rho0 * (bu + uy3 + 0.5_dp * uy3 * uy3), sp)
+      f(i, j, 3) = real(WA * rho0 * (bu - ux3 + 0.5_dp * ux3 * ux3), sp)
+      f(i, j, 4) = real(WA * rho0 * (bu - uy3 + 0.5_dp * uy3 * uy3), sp)
+      f(i, j, 5) = real(WD * rho0 * (bu + uxp + 0.5_dp * uxp * uxp), sp)
+      f(i, j, 6) = real(WD * rho0 * (bu - uxm + 0.5_dp * uxm * uxm), sp)
+      f(i, j, 7) = real(WD * rho0 * (bu - uxp + 0.5_dp * uxp * uxp), sp)
+      f(i, j, 8) = real(WD * rho0 * (bu + uxm + 0.5_dp * uxm * uxm), sp)
+      g(i, j, 0) = real(T0W * t0, sp)
+      g(i, j, 1) = real(TAW * t0 * (1.0_dp + ux3), sp)
+      g(i, j, 2) = real(TAW * t0 * (1.0_dp + uy3), sp)
+      g(i, j, 3) = real(TAW * t0 * (1.0_dp - ux3), sp)
+      g(i, j, 4) = real(TAW * t0 * (1.0_dp - uy3), sp)
     end do
   end subroutine init_lbm_bench_sp
 
@@ -1339,12 +2075,16 @@ contains
     type(status_t), intent(out) :: st
     integer :: nx, ny, steps, nrep, r, s, n_sor
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
+    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: h, dt, d_diff, om, itf, itt, ga
     real(dp) :: cells_total
     integer(i64) :: c0, c1, crate, ck
     type(bench_row_t) :: chk_rows(6)
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: use_wf
 
     st = status_ok()
     if (tier_idx < 1 .or. tier_idx > SWIRLMARK_NUM_TIERS) then
@@ -1379,20 +2119,36 @@ contains
 
     ! 1. MAC RB-SOR20 real32 timing.
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
+    if (vid == VAR_CONCURRENT) allocate(pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    use_wf = (vid == VAR_CONCURRENT .and. &
+              (trim(tgt_id) == 'cpu-1t' .or. trim(tgt_id) == 'cpu-mp') .and. ny >= 48)
     h = 1.0_sp / real(ny, sp)
     dt = 0.01_sp
     d_diff = 0.05_sp
     om = real(2.0_dp / (1.0_dp + sin(PI_DP / real(max(nx, ny), dp))), sp)
 
     call init_bench_fields_f32(u, v, p, q, nx, ny, h)
-    call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+    if (use_wf) then
+      call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, 1)
+    else if (vid == VAR_CONCURRENT) then
+      call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, 1)
+    else
+      call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+    end if
 
     do r = 1, nrep
       call init_bench_fields_f32(u, v, p, q, nx, ny, h)
       call system_clock(c0)
-      do s = 1, steps
-        call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
-      end do
+      if (use_wf) then
+        call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+      else if (vid == VAR_CONCURRENT) then
+        call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+      else
+        do s = 1, steps
+          call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+        end do
+      end if
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
     end do
@@ -1402,6 +2158,7 @@ contains
          nrep, triad_gbs, times, ck)
     tier%mac_row%valid = .true.
     tier%mac_fps = real(steps, dp) / max(tier%mac_row%median_s, 1.0e-9_dp)
+    if (allocated(pr)) deallocate(pr, pb, dr, db)
     deallocate(u, v, p, div, q, q_tmp)
 
     ! 2. LBM D2Q9 + D2Q5 real32 timing.

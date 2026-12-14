@@ -53,10 +53,10 @@ swirltran swirlmark --max-tier 1
 ```sh
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
-swirltran play                         # 12-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
+swirltran play                         # 13-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
 swirltran earth scenarios/global_weather_sample # 3D Blue Marble Earth with real Open-Meteo global weather
 swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
-swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (b = heat pulse, drag = stir)
+swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
 bash tools/swirlmark.sh                # full-rig CPU 1-Core + CPU Multi-Core + GPU offload ladder

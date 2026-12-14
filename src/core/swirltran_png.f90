@@ -95,6 +95,99 @@ module swirltran_png
       3009837614_i64, 3294710456_i64, 1567103746_i64,  711928724_i64, &
       3020668471_i64, 3272380065_i64, 1510334235_i64,  755167117_i64 ]
 
+  integer, parameter :: FX_LIT_BITS(0:285) = [ &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8,   8, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9,   9, &
+      7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7,   7, &
+      7,   7,   7,   7,   7,   7,   7,   7,   8,   8,   8,   8,   8,   8 ]
+  integer, parameter :: FX_LIT_CODE(0:285) = [ &
+     12, 140,  76, 204,  44, 172, 108, 236,  28, 156,  92, 220,  60, 188, 124, 252, &
+      2, 130,  66, 194,  34, 162,  98, 226,  18, 146,  82, 210,  50, 178, 114, 242, &
+     10, 138,  74, 202,  42, 170, 106, 234,  26, 154,  90, 218,  58, 186, 122, 250, &
+      6, 134,  70, 198,  38, 166, 102, 230,  22, 150,  86, 214,  54, 182, 118, 246, &
+     14, 142,  78, 206,  46, 174, 110, 238,  30, 158,  94, 222,  62, 190, 126, 254, &
+      1, 129,  65, 193,  33, 161,  97, 225,  17, 145,  81, 209,  49, 177, 113, 241, &
+      9, 137,  73, 201,  41, 169, 105, 233,  25, 153,  89, 217,  57, 185, 121, 249, &
+      5, 133,  69, 197,  37, 165, 101, 229,  21, 149,  85, 213,  53, 181, 117, 245, &
+     13, 141,  77, 205,  45, 173, 109, 237,  29, 157,  93, 221,  61, 189, 125, 253, &
+     19, 275, 147, 403,  83, 339, 211, 467,  51, 307, 179, 435, 115, 371, 243, 499, &
+     11, 267, 139, 395,  75, 331, 203, 459,  43, 299, 171, 427, 107, 363, 235, 491, &
+     27, 283, 155, 411,  91, 347, 219, 475,  59, 315, 187, 443, 123, 379, 251, 507, &
+      7, 263, 135, 391,  71, 327, 199, 455,  39, 295, 167, 423, 103, 359, 231, 487, &
+     23, 279, 151, 407,  87, 343, 215, 471,  55, 311, 183, 439, 119, 375, 247, 503, &
+     15, 271, 143, 399,  79, 335, 207, 463,  47, 303, 175, 431, 111, 367, 239, 495, &
+     31, 287, 159, 415,  95, 351, 223, 479,  63, 319, 191, 447, 127, 383, 255, 511, &
+      0,  64,  32,  96,  16,  80,  48, 112,   8,  72,  40, 104,  24,  88,  56, 120, &
+      4,  68,  36, 100,  20,  84,  52, 116,   3, 131,  67, 195,  35, 163 ]
+  integer, parameter :: FX_DIST_CODE(0:29) = [ &
+      0,  16,   8,  24,   4,  20,  12,  28,   2,  18,  10,  26,   6,  22,  14,  30, &
+      1,  17,   9,  25,   5,  21,  13,  29,   3,  19,  11,  27,   7,  23 ]
+  integer, parameter :: FX_LEN_SYM(3:258) = [ &
+    257, 258, 259, 260, 261, 262, 263, 264, 265, 265, 266, 266, 267, 267, 268, 268, &
+    269, 269, 269, 269, 270, 270, 270, 270, 271, 271, 271, 271, 272, 272, 272, 272, &
+    273, 273, 273, 273, 273, 273, 273, 273, 274, 274, 274, 274, 274, 274, 274, 274, &
+    275, 275, 275, 275, 275, 275, 275, 275, 276, 276, 276, 276, 276, 276, 276, 276, &
+    277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, 277, &
+    278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, 278, &
+    279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, 279, &
+    280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, 280, &
+    281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, &
+    281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, 281, &
+    282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, &
+    282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, &
+    283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, &
+    283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, &
+    284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, &
+    284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 285 ]
+  integer, parameter :: FX_LEN_EB(3:258) = [ &
+      0,   0,   0,   0,   0,   0,   0,   0,   1,   1,   1,   1,   1,   1,   1,   1, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5, &
+      5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   5,   0 ]
+  integer, parameter :: FX_LEN_EV(3:258) = [ &
+      0,   0,   0,   0,   0,   0,   0,   0,   0,   1,   0,   1,   0,   1,   0,   1, &
+      0,   1,   2,   3,   0,   1,   2,   3,   0,   1,   2,   3,   0,   1,   2,   3, &
+      0,   1,   2,   3,   4,   5,   6,   7,   0,   1,   2,   3,   4,   5,   6,   7, &
+      0,   1,   2,   3,   4,   5,   6,   7,   0,   1,   2,   3,   4,   5,   6,   7, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31, &
+      0,   1,   2,   3,   4,   5,   6,   7,   8,   9,  10,  11,  12,  13,  14,  15, &
+     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,   0 ]
+
   type :: apng_writer_t
     logical :: active = .false.
     integer :: unit_no = -1
@@ -106,6 +199,8 @@ module swirltran_png
     integer :: fps = 20
     integer :: frame_count = 0
     integer :: seq_num = 0
+    integer :: cached_theme_id = -1
+    type(palette_lut_t) :: cached_lut
     integer(i64) :: actl_pos = 0_i64
     character(len=256) :: path = ''
   end type apng_writer_t
@@ -394,12 +489,13 @@ contains
   end subroutine write_palette_sheet_png
 
   !> Build RGB frame image for a scalar field (shared by PNG and APNG writers).
-  subroutine render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st, display_profile)
+  subroutine render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st, display_profile, lut_in)
     integer, intent(in) :: nx, ny, theme_id, sc, pad
     real(sp), intent(in) :: field(nx, ny)
     integer, intent(out) :: img(3, nx * sc + 2 * pad, ny * sc + 2 * pad)
     type(status_t), intent(out) :: st
     integer, intent(in), optional :: display_profile
+    type(palette_lut_t), intent(in), optional :: lut_in
     type(palette_lut_t) :: lut
     real(sp), allocatable :: opt_f(:, :), opt_t(:, :)
     integer :: img_w, img_h, i, j, sx, sy, px, py, k, dprof
@@ -408,8 +504,13 @@ contains
 
     img_w = nx * sc + 2 * pad
     img_h = ny * sc + 2 * pad
-    call palette_init(lut, theme_id, st)
-    if (.not. status_is_ok(st)) return
+    if (present(lut_in)) then
+      lut = lut_in
+      st = status_ok()
+    else
+      call palette_init(lut, theme_id, st)
+      if (.not. status_is_ok(st)) return
+    end if
 
     dprof = DISPLAY_OLED
     if (present(display_profile)) then
@@ -480,18 +581,6 @@ contains
     end if
   end function paeth_pred
 
-  !> Reverse the lowest nbits bits of code (for MSB-first RFC 1951 Huffman codes).
-  pure integer function rev_bits(code, nbits) result(rev)
-    integer, intent(in) :: code, nbits
-    integer :: i, v
-    rev = 0
-    v = code
-    do i = 1, nbits
-      rev = ior(shiftl(rev, 1), iand(v, 1))
-      v = shiftr(v, 1)
-    end do
-  end function rev_bits
-
   !> Encode an RGB image into RFC 1950 zlib + RFC 1951 fixed-Huffman LZ77 deflate
   !> using adaptive PNG None/Sub/Up/Paeth scanline filtering, with automatic
   !> stored-block fallback if incompressible. Zero external libraries.
@@ -504,12 +593,6 @@ contains
     integer, parameter :: HASH_BITS = 15
     integer, parameter :: HASH_SIZE = 32768
     integer, parameter :: HASH_MASK = HASH_SIZE - 1
-    integer, parameter :: LEN_BASE(29) = [ &
-         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, &
-         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
-    integer, parameter :: LEN_EXTRA(29) = [ &
-         0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, &
-         3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
     integer, parameter :: DIST_BASE(30) = [ &
          1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, &
          257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, &
@@ -518,17 +601,15 @@ contains
          0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, &
          7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
 
-    integer :: lit_code(0:285), lit_bits(0:285), dist_code(0:29)
-    integer :: len_sym(3:258), len_eb(3:258), len_ev(3:258)
     integer :: head(0:HASH_MASK)
     integer, allocatable :: cur_row(:), prev_row(:)
     integer, allocatable :: f0(:), f1(:), f2(:), f4(:)
     integer(int8), allocatable :: raw_u8(:)
     character(len=1), allocatable :: cbuf(:)
-    integer :: y, x, k, j, row_bytes, row_len, raw_len, nblocks, stored_len
+    integer :: y, x, k, row_bytes, row_len, raw_len, nblocks, stored_len
     integer :: a, b, c, best_f, s0, s1_sc, s2_sc, s4_sc, off
     integer :: pos, p, limit, best_len, best_dist, cand_dist, cand_pos, mlen, mlim
-    integer :: b0, b1, b2, h, sym, eb, ev, d_idx, lo, hi, mid
+    integer :: b0, b1, b2, h, sym, eb, d_idx, lo, hi, mid
     integer :: nbits, b_idx, b_len, bfinal, nlen_val, r_pos, chunk, b_rem, raw_rem
     integer(i64) :: raw_len64, stored_len64, bitbuf, s1, s2, adler
     logical :: overflowed
@@ -619,41 +700,7 @@ contains
     deallocate(cur_row, prev_row, f0, f1, f2, f4)
     adler = ior(shiftl(s2, 16), s1)
 
-    ! Step 2: Build RFC 1951 Fixed-Huffman tables (bit-reversed for LSB-first stream).
-    do k = 0, 143
-      lit_bits(k) = 8
-      lit_code(k) = rev_bits(48 + k, 8)
-    end do
-    do k = 144, 255
-      lit_bits(k) = 9
-      lit_code(k) = rev_bits(400 + (k - 144), 9)
-    end do
-    do k = 256, 279
-      lit_bits(k) = 7
-      lit_code(k) = rev_bits(k - 256, 7)
-    end do
-    do k = 280, 285
-      lit_bits(k) = 8
-      lit_code(k) = rev_bits(192 + (k - 280), 8)
-    end do
-    do k = 0, 29
-      dist_code(k) = rev_bits(k, 5)
-    end do
-    do k = 1, 29
-      lo = LEN_BASE(k)
-      if (k < 29) then
-        hi = LEN_BASE(k + 1) - 1
-      else
-        hi = 258
-      end if
-      do j = lo, hi
-        len_sym(j) = 256 + k
-        len_eb(j)  = LEN_EXTRA(k)
-        len_ev(j)  = j - lo
-      end do
-    end do
-
-    ! Step 3: Fast O(1)-probe LZ77 + Fixed-Huffman stream (dist=1, dist=3, and 3-byte hash).
+    ! Step 2: Fast O(1)-probe LZ77 + compile-time Fixed-Huffman stream (dist=1, dist=3, 3-byte hash).
     allocate(cbuf(stored_len))
     cbuf(1) = achar(120)  ! CMF: deflate, 32K window (0x78)
     cbuf(2) = achar(1)    ! FLG: check bits for 0x7801
@@ -736,10 +783,10 @@ contains
       end if
 
       if (best_len >= 3) then
-        sym = len_sym(best_len)
-        call put_bits(lit_code(sym), lit_bits(sym))
-        eb = len_eb(best_len)
-        if (eb > 0) call put_bits(len_ev(best_len), eb)
+        sym = FX_LEN_SYM(best_len)
+        call put_bits(FX_LIT_CODE(sym), FX_LIT_BITS(sym))
+        eb = FX_LEN_EB(best_len)
+        if (eb > 0) call put_bits(FX_LEN_EV(best_len), eb)
 
         ! Binary search distance code 0..29.
         lo = 1; hi = 30
@@ -752,7 +799,7 @@ contains
           end if
         end do
         d_idx = lo - 1
-        call put_bits(dist_code(d_idx), 5)
+        call put_bits(FX_DIST_CODE(d_idx), 5)
         eb = DIST_EXTRA(lo)
         if (eb > 0) call put_bits(best_dist - DIST_BASE(lo), eb)
 
@@ -766,14 +813,14 @@ contains
         p = p + best_len
       else
         sym = iand(int(raw_u8(p)), 255)
-        call put_bits(lit_code(sym), lit_bits(sym))
+        call put_bits(FX_LIT_CODE(sym), FX_LIT_BITS(sym))
         p = p + 1
       end if
     end do
 
     if (.not. overflowed) then
       ! End-of-block symbol 256 (7 zero bits) + byte flush.
-      call put_bits(lit_code(256), lit_bits(256))
+      call put_bits(FX_LIT_CODE(256), FX_LIT_BITS(256))
       if (nbits > 0) then
         pos = pos + 1
         cbuf(pos) = achar(int(iand(bitbuf, 255_i64)))
@@ -857,6 +904,7 @@ contains
     aw%unit_no = -1; aw%nx = 0; aw%ny = 0; aw%scale = 2
     aw%img_w = 0; aw%img_h = 0; aw%fps = 20
     aw%frame_count = 0; aw%seq_num = 0; aw%actl_pos = 0_i64
+    aw%cached_theme_id = -1
     aw%path = ''
     st = status_ok()
     if (.not. is_safe_png_path(path)) then
@@ -939,9 +987,14 @@ contains
     dprof = DISPLAY_OLED
     if (present(display_profile)) dprof = display_profile
 
+    if (theme_id /= aw%cached_theme_id) then
+      call palette_init(aw%cached_lut, theme_id, st)
+      if (.not. status_is_ok(st)) return
+      aw%cached_theme_id = theme_id
+    end if
     allocate(img(3, aw%img_w, aw%img_h))
     call render_field_rgb(field, aw%nx, aw%ny, theme_id, aw%scale, PAD, img, st, &
-         display_profile=dprof)
+         display_profile=dprof, lut_in=aw%cached_lut)
     if (.not. status_is_ok(st)) then
       deallocate(img)
       return
@@ -2326,6 +2379,10 @@ contains
 
     dx = px - cx
     dy = py - cy
+    if (dx == 0.0_sp .and. dy == 0.0_sp) then
+      d = abs(r)
+      return
+    end if
     span = a2 - a1
     ang = atan2(dy, dx)
     da = modulo(ang - a1, TWO_PI)

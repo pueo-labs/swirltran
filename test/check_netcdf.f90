@@ -17,6 +17,7 @@ program check_netcdf
 
   failures = 0
   call test_netcdf3_cdf1_roundtrip()
+  call test_netcdf3_regressions()
   call test_vtk_roundtrip()
   call test_raw_binary_streams()
   call test_npy_csv_asc_exports()
@@ -87,6 +88,95 @@ contains
     open(newunit=u, file=NC_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_netcdf3_cdf1_roundtrip
+
+  subroutine test_netcdf3_regressions()
+    character(len=*), parameter :: NC_BYTE_FILE = 'build_test_nc3_byte.nc'
+    character(len=*), parameter :: NC_TRUNC_FILE = 'build_test_nc3_trunc.nc'
+    type(scene_pack_t) :: src, dst
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    integer :: u, ios
+    integer :: vals(6)
+
+    ! 1. Unsafe path traversal and backslash rejection across NetCDF and VTK I/O.
+    call scene_init(src, 4, 4, 1, 1, st)
+    call nc3_write_scene_pack('../evil_nc3.nc', src, st)
+    call expect(.not. status_is_ok(st), 'nc3_write_scene_pack rejects .. traversal')
+    call nc3_read_to_scene_pack('../evil_nc3.nc', dst, prov, st)
+    call expect(.not. status_is_ok(st), 'nc3_read_to_scene_pack rejects .. traversal')
+    call vtk_write_scene_pack('bad\path.vtk', src, st)
+    call expect(.not. status_is_ok(st), 'vtk_write_scene_pack rejects backslash path')
+    call vtk_read_to_scene_pack('bad\path.vtk', dst, prov, st)
+    call expect(.not. status_is_ok(st), 'vtk_read_to_scene_pack rejects backslash path')
+    call scene_destroy(src)
+
+    ! 2. Minimal valid CDF-1 file with a 2x3 signed NC_BYTE (type=1) variable:
+    !    values [-128, -42, -1, 0, 1, 127] padded to 8 bytes.
+    ! Header size: magic(4)+numrecs(4)+dimlist(8 + 2*12 = 32)+gatt(8)+
+    !              varlist(8 + name(8)+ndims(4)+dimids(8)+vatt(8)+type(4)+vsize(4)+begin(4) = 48) = 96 bytes.
+    open(newunit=u, file=NC_BYTE_FILE, access='stream', form='unformatted', &
+         action='write', status='replace', iostat=ios)
+    write(u) 'CDF', achar(1)
+    call put_be32(u, 0)         ! numrecs = 0
+    call put_be32(u, 10)        ! NC_DIMENSION
+    call put_be32(u, 2)         ! ndims = 2
+    call put_be32(u, 1); write(u) 'y', achar(0), achar(0), achar(0); call put_be32(u, 2)
+    call put_be32(u, 1); write(u) 'x', achar(0), achar(0), achar(0); call put_be32(u, 3)
+    call put_be32(u, 0); call put_be32(u, 0)  ! global attrs = ABSENT
+    call put_be32(u, 11)        ! NC_VARIABLE
+    call put_be32(u, 1)         ! nvars = 1
+    call put_be32(u, 1); write(u) 'b', achar(0), achar(0), achar(0)
+    call put_be32(u, 2); call put_be32(u, 0); call put_be32(u, 1)
+    call put_be32(u, 0); call put_be32(u, 0)  ! var attrs = ABSENT
+    call put_be32(u, 1)         ! NC_BYTE = 1
+    call put_be32(u, 8)         ! vsize = 8 (padded)
+    call put_be32(u, 96)        ! begin offset = 96
+    ! Row 0 (north -> y=2): -128, -42, -1 ; Row 1 (south -> y=1): 0, 1, 127
+    vals = [-128, -42, -1, 0, 1, 127]
+    write(u) achar(modulo(vals(1), 256)), achar(modulo(vals(2), 256)), achar(modulo(vals(3), 256)), &
+             achar(modulo(vals(4), 256)), achar(modulo(vals(5), 256)), achar(modulo(vals(6), 256)), &
+             achar(0), achar(0)
+    close(u)
+
+    call nc3_read_to_scene_pack(NC_BYTE_FILE, dst, prov, st)
+    call expect(status_is_ok(st), 'nc3_read_to_scene_pack reads signed NC_BYTE variable')
+    if (status_is_ok(st)) then
+      call expect(dst%nx == 3 .and. dst%ny == 2, 'NC_BYTE dims 3x2')
+      call expect(abs(dst%data(1, 2, 1, 1) + 128.0_sp) < 1.0e-5_sp .and. &
+                  abs(dst%data(2, 2, 1, 1) + 42.0_sp) < 1.0e-5_sp .and. &
+                  abs(dst%data(3, 2, 1, 1) + 1.0_sp) < 1.0e-5_sp .and. &
+                  abs(dst%data(3, 1, 1, 1) - 127.0_sp) < 1.0e-5_sp, &
+                  'NC_BYTE signed negative values decoded accurately (-128..-1, 127)')
+      call scene_destroy(dst)
+    end if
+    open(newunit=u, file=NC_BYTE_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+
+    ! 3. Truncated corrupt attribute table rejected cleanly without OOB read.
+    open(newunit=u, file=NC_TRUNC_FILE, access='stream', form='unformatted', &
+         action='write', status='replace', iostat=ios)
+    write(u) 'CDF', achar(1)
+    call put_be32(u, 0)
+    call put_be32(u, 0); call put_be32(u, 0)  ! dims absent
+    call put_be32(u, 12); call put_be32(u, 1) ! 1 global attr
+    call put_be32(u, 4); write(u) 'note'
+    call put_be32(u, 2); call put_be32(u, 50000) ! claims 50,000 chars but EOF follows!
+    close(u)
+    call nc3_read_to_scene_pack(NC_TRUNC_FILE, dst, prov, st)
+    call expect(.not. status_is_ok(st), 'nc3_read_to_scene_pack rejects truncated attribute payload')
+    open(newunit=u, file=NC_TRUNC_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+  end subroutine test_netcdf3_regressions
+
+  subroutine put_be32(u, val)
+    integer, intent(in) :: u, val
+    integer :: b0, b1, b2, b3
+    b0 = iand(ishft(val, -24), 255)
+    b1 = iand(ishft(val, -16), 255)
+    b2 = iand(ishft(val, -8), 255)
+    b3 = iand(val, 255)
+    write(u) achar(b0), achar(b1), achar(b2), achar(b3)
+  end subroutine put_be32
 
   subroutine test_vtk_roundtrip()
     character(len=*), parameter :: VTK_FILE = 'build_test_grid.vtk'

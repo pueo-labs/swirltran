@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 27, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 32, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -16,12 +16,13 @@ src/
     swirltran_reduce.f90         ! Fixed-tree pairwise real64 sum, norms, bit checksum
     swirltran_rng.f90            ! xoshiro128** in int64 + stateless counter hash (K1)
     swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes, OLED/CRT/Vector/LCD optics (K2)
-    swirltran_gif.f90            ! Indexed GIF89a animation encoder with variable-width LZW
-    swirltran_png.f90            ! PNG/APNG encoder and streaming structure and CRC-32 verifier
+    swirltran_gif.f90            ! Indexed delta-cropped GIF89a animation encoder with LZW
+    swirltran_png.f90            ! DEFLATE PNG/APNG encoder and streaming structure and CRC-32 verifier
     swirltran_sha256.f90         ! Pure-Fortran FIPS 180-4 SHA-256 (--sha256)
+    swirltran_fft.f90            ! 5-smooth mixed-radix (2, 3, 5) Stockham FFT and Makhoul DCT-II
     swirltran_grid.f90           ! MAC grid state, masks, boundary conditions, D and G (K4)
     swirltran_advect.f90         ! Bilinear and clamped MacCormack advection (K5)
-    swirltran_pressure.f90       ! Exact DCT (loop + matmul), RB-SOR, FFT-DCT, MG V(2,2) (K6)
+    swirltran_pressure.f90       ! Exact DCT (loop + matmul), RB-SOR, 5-smooth FFT-DCT, prealloc MG V(2,2) (K6)
     swirltran_forcing.f90        ! Diffusion, vorticity confinement, buoyancy (K7, K8, K10)
     swirltran_smoke.f90          ! 2D MAC smoke solver, mouse stir, real-terrain masks
     swirltran_convect.f90        ! Boussinesq Rayleigh-Benard convection & budgets (K10)
@@ -34,10 +35,14 @@ src/
     swirltran_particles.f90      ! RK2 Lagrangian fluorescent particle drifter advector
     swirltran_kh.f90             ! Stratified double-shear Kelvin-Helmholtz billows (--preset kh)
     swirltran_rt.f90             ! Boussinesq Rayleigh-Taylor mushroom plumes (--preset rt)
+    swirltran_lava.f90           ! Coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (--preset lava)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
-    swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + triad BW + JSONL
-    swirltran_modes.f90          ! --scale presets (ultra/640x384 auto), 12-act --art & adaptive dwell
-    swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/normalize)
+    swirltran_flowviz.f90        ! Animated RK2 LIC, anti-aliased contours, 2.5D relief, particle ribbons
+    swirltran_analysis.f90       ! Field stats, diffing, 1D slices, 2D radial FFT spectrum E(k)
+    swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, and raw binary I/O
+    swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + SwirlMark + triad BW + JSONL
+    swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 13-act --art & adaptive dwell
+    swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/GIF/diff/normalize)
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
     swirltran_scene_display.f90  ! Fixed physical scales, provenance.nml, no-cov, cell query
@@ -46,15 +51,16 @@ src/
     swirltran_hurdat.f90         ! Pure-Fortran NOAA HURDAT2 cyclone analytics & Holland 1980 vortex
     swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
-    swirltran_earth.f90          ! Spherical wind, synthetic overlays and local geographic grids
+    swirltran_earth.f90          ! 3D Blue Marble Earth, spherical wind, real Open-Meteo & NOAA HURDAT2 overlays
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
-    swirltran_render.f90         ! Preallocated frame buffer, half-block pack, diff, sync (K3)
+    swirltran_gfx.f90            ! Pure-Fortran Kitty Graphics PNG, Sixel RLE, Unicode 13 Sextant & Braille
+    swirltran_render.f90         ! Preallocated frame buffer, half-block pack, RGB diff, sync, SSH governor (K3)
     swirltran_plain.f90          ! Screen-reader-friendly append-only text mode
-    swirltran_tty.f90            ! Isolated stty -g/size, /dev/tty poll, CSI/SS3 keys, SGR 1006 mouse
+    swirltran_tty.f90            ! Isolated stty -g/size/VTIME, /dev/tty poll, CSI/SS3 keys, SGR 1006 mouse
     swirltran_tui.f90            ! 2026+ Studio status bar, floating Command Palette, rounded CLI cards
-    swirltran_live.f90           ! 3-line external Fortran live SSH/terminal monitor facade
+    swirltran_live.f90           ! 3-line external Fortran live SSH/terminal monitor facade (fit_terminal)
   extras/                        ! Default stub, interop enabled only by --profile extras
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
@@ -64,7 +70,7 @@ example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 34 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 40 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

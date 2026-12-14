@@ -147,7 +147,11 @@ contains
         return
       end if
     end if
-    if (bc == BC_PERIODIC .and. (method == PRES_RB_SOR .or. method == PRES_MG_V22)) then
+    ps%use_fft_backend = (method == PRES_FFT_DCT) .or. &
+         (method == PRES_EXACT_DCT .and. nx * ny > 4096 .and. can_fft)
+    ps%use_mg_backend = (method == PRES_MG_V22) .or. &
+         (method == PRES_EXACT_DCT .and. nx * ny > 65536 .and. (.not. can_fft))
+    if (bc == BC_PERIODIC .and. (method == PRES_RB_SOR .or. ps%use_mg_backend)) then
       if (mod(nx, 2) /= 0 .or. mod(ny, 2) /= 0) then
         st = status_fail(STAT_INVALID_ARG, &
              'pressure_init: periodic red-black SOR/MG requires even nx and ny')
@@ -160,10 +164,6 @@ contains
     ps%h = h
     ps%bc = bc
     ps%method = method
-    ps%use_fft_backend = (method == PRES_FFT_DCT) .or. &
-         (method == PRES_EXACT_DCT .and. nx * ny > 65536 .and. can_fft)
-    ps%use_mg_backend = (method == PRES_MG_V22) .or. &
-         (method == PRES_EXACT_DCT .and. nx * ny > 65536 .and. (.not. can_fft))
     ps%sor_omega = real(sor_optimal_omega(nx, ny, bc), sp)
     ps%max_iter = 2000
     if (present(max_iter)) ps%max_iter = max(1, max_iter)
@@ -213,7 +213,10 @@ contains
     else if (ps%use_fft_backend) then
       call fft_plan_init(ps%plan_x, nx, st)
       if (status_is_ok(st)) call fft_plan_init(ps%plan_y, ny, st)
-      if (.not. status_is_ok(st)) return
+      if (.not. status_is_ok(st)) then
+        call pressure_destroy(ps)
+        return
+      end if
       allocate(ps%inv_lam(nx, ny))
       allocate(ps%c_x1(nx, ny), ps%c_x2(nx, ny), ps%c_y1(ny, nx), ps%c_y2(ny, nx))
       if (bc == BC_WALL) allocate(ps%fft_xy(nx, ny), ps%fft_yx(ny, nx))
@@ -250,6 +253,7 @@ contains
           ps%mg_lvls(lvl)%p = 0.0_sp; ps%mg_lvls(lvl)%rhs = 0.0_sp; ps%mg_lvls(lvl)%mask = 1
         end if
         if (mod(cx, 2) /= 0 .or. mod(cy, 2) /= 0 .or. cx <= 4 .or. cy <= 4) exit
+        if (bc == BC_PERIODIC .and. (mod(cx / 2, 2) /= 0 .or. mod(cy / 2, 2) /= 0)) exit
         cx = cx / 2; cy = cy / 2; h_lvl = h_lvl * 2.0_sp
       end do
       ps%mg_nlevels = lvl
@@ -299,26 +303,35 @@ contains
 
     inv_h2 = 1.0_sp / (h * h)
     if (bc == BC_WALL) then
-      do concurrent (j = 1:ny, i = 1:nx) local(s)
-        if (mask(i, j) == 0) then
-          lap(i, j) = 0.0_sp
-        else
-          s = 0.0_sp
-          if (i > 1) then
-            if (mask(i - 1, j) == 1) s = s + (p(i - 1, j) - p(i, j))
+      if (all(mask == 1)) then
+        ! Branchless Neumann fast path when domain contains no solid obstacles.
+        do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp)
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          jm = max(1, j - 1); jp = min(ny, j + 1)
+          lap(i, j) = (p(im, j) + p(ip, j) + p(i, jm) + p(i, jp) - 4.0_sp * p(i, j)) * inv_h2
+        end do
+      else
+        do concurrent (j = 1:ny, i = 1:nx) local(s)
+          if (mask(i, j) == 0) then
+            lap(i, j) = 0.0_sp
+          else
+            s = 0.0_sp
+            if (i > 1) then
+              if (mask(i - 1, j) == 1) s = s + (p(i - 1, j) - p(i, j))
+            end if
+            if (i < nx) then
+              if (mask(i + 1, j) == 1) s = s + (p(i + 1, j) - p(i, j))
+            end if
+            if (j > 1) then
+              if (mask(i, j - 1) == 1) s = s + (p(i, j - 1) - p(i, j))
+            end if
+            if (j < ny) then
+              if (mask(i, j + 1) == 1) s = s + (p(i, j + 1) - p(i, j))
+            end if
+            lap(i, j) = s * inv_h2
           end if
-          if (i < nx) then
-            if (mask(i + 1, j) == 1) s = s + (p(i + 1, j) - p(i, j))
-          end if
-          if (j > 1) then
-            if (mask(i, j - 1) == 1) s = s + (p(i, j - 1) - p(i, j))
-          end if
-          if (j < ny) then
-            if (mask(i, j + 1) == 1) s = s + (p(i, j + 1) - p(i, j))
-          end if
-          lap(i, j) = s * inv_h2
-        end if
-      end do
+        end do
+      end if
     else
       do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp)
         im = merge(nx, i - 1, i == 1)

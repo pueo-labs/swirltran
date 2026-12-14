@@ -11,7 +11,7 @@ module swirltran_grid
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp
+  use swirltran_reduce, only: pairwise_sum_dp
   implicit none
   private
 
@@ -275,11 +275,13 @@ contains
   end function scale_free_divergence
 
   !> Discrete kinetic energy 0.5 * h^2 * sum_{faces} (u^2 + v^2) in dp.
+  !> Zero heap allocations for all grids up to MAX_GRID_DIM (bit-exact pairwise order).
   pure function kinetic_energy_dp(u, v, nx, ny, h, bc) result(ke)
     integer, intent(in) :: nx, ny, bc
     real(sp), intent(in) :: u(0:nx, 1:ny), v(1:nx, 0:ny), h
-    real(dp) :: ke, h2
-    real(dp), allocatable :: eu(:, :), ev(:, :)
+    real(dp) :: ke, h2, su, sv
+    real(dp) :: row_stack(MAX_GRID_DIM), col_stack(MAX_GRID_DIM)
+    real(dp), allocatable :: row_buf(:), col_buf(:)
     integer :: i, j, iu_hi, jv_hi
 
     if (bc == BC_PERIODIC) then
@@ -290,47 +292,84 @@ contains
       jv_hi = ny - 1
     end if
 
-    allocate(eu(iu_hi, ny), ev(nx, jv_hi))
-    do j = 1, ny
-      do i = 1, iu_hi
-        eu(i, j) = real(u(i, j), dp) * real(u(i, j), dp)
+    if (nx <= MAX_GRID_DIM .and. ny <= MAX_GRID_DIM) then
+      do j = 1, ny
+        do i = 1, iu_hi
+          row_stack(i) = real(u(i, j), dp) * real(u(i, j), dp)
+        end do
+        col_stack(j) = pairwise_sum_dp(row_stack(1:iu_hi), 1, iu_hi)
       end do
-    end do
-    do j = 1, jv_hi
-      do i = 1, nx
-        ev(i, j) = real(v(i, j), dp) * real(v(i, j), dp)
+      su = pairwise_sum_dp(col_stack(1:ny), 1, ny)
+      do j = 1, jv_hi
+        do i = 1, nx
+          row_stack(i) = real(v(i, j), dp) * real(v(i, j), dp)
+        end do
+        col_stack(j) = pairwise_sum_dp(row_stack(1:nx), 1, nx)
       end do
-    end do
+      sv = pairwise_sum_dp(col_stack(1:jv_hi), 1, jv_hi)
+    else
+      allocate(row_buf(nx), col_buf(ny))
+      do j = 1, ny
+        do i = 1, iu_hi
+          row_buf(i) = real(u(i, j), dp) * real(u(i, j), dp)
+        end do
+        col_buf(j) = pairwise_sum_dp(row_buf, 1, iu_hi)
+      end do
+      su = pairwise_sum_dp(col_buf, 1, ny)
+      do j = 1, jv_hi
+        do i = 1, nx
+          row_buf(i) = real(v(i, j), dp) * real(v(i, j), dp)
+        end do
+        col_buf(j) = pairwise_sum_dp(row_buf, 1, nx)
+      end do
+      sv = pairwise_sum_dp(col_buf, 1, jv_hi)
+      deallocate(row_buf, col_buf)
+    end if
 
     h2 = real(h, dp) * real(h, dp)
-    ke = 0.5_dp * h2 * (pairwise_sum2d_dp(eu) + pairwise_sum2d_dp(ev))
-    deallocate(eu, ev)
+    ke = 0.5_dp * h2 * (su + sv)
   end function kinetic_energy_dp
 
   !> Discrete enstrophy 0.5 * h^2 * sum_{interior corners} omega^2 in dp.
+  !> Zero heap allocations for all grids up to MAX_GRID_DIM (bit-exact pairwise order).
   pure function enstrophy_dp(u, v, nx, ny, h) result(ens)
     integer, intent(in) :: nx, ny
     real(sp), intent(in) :: u(0:nx, 1:ny), v(1:nx, 0:ny), h
-    real(dp) :: ens, inv_h, om, h2
-    real(dp), allocatable :: om2(:, :)
+    real(dp) :: ens, inv_h, om, h2, s_ens
+    real(dp) :: row_stack(MAX_GRID_DIM), col_stack(MAX_GRID_DIM)
+    real(dp), allocatable :: row_buf(:), col_buf(:)
     integer :: i, j
 
     if (nx < 2 .or. ny < 2) then
       ens = 0.0_dp
       return
     end if
-    allocate(om2(nx - 1, ny - 1))
     inv_h = 1.0_dp / real(h, dp)
-    do j = 1, ny - 1
-      do i = 1, nx - 1
-        om = (real(v(i + 1, j), dp) - real(v(i, j), dp) - &
-              (real(u(i, j + 1), dp) - real(u(i, j), dp))) * inv_h
-        om2(i, j) = om * om
+    if (nx - 1 <= MAX_GRID_DIM .and. ny - 1 <= MAX_GRID_DIM) then
+      do j = 1, ny - 1
+        do i = 1, nx - 1
+          om = (real(v(i + 1, j), dp) - real(v(i, j), dp) - &
+                (real(u(i, j + 1), dp) - real(u(i, j), dp))) * inv_h
+          row_stack(i) = om * om
+        end do
+        col_stack(j) = pairwise_sum_dp(row_stack(1:nx - 1), 1, nx - 1)
       end do
-    end do
+      s_ens = pairwise_sum_dp(col_stack(1:ny - 1), 1, ny - 1)
+    else
+      allocate(row_buf(nx - 1), col_buf(ny - 1))
+      do j = 1, ny - 1
+        do i = 1, nx - 1
+          om = (real(v(i + 1, j), dp) - real(v(i, j), dp) - &
+                (real(u(i, j + 1), dp) - real(u(i, j), dp))) * inv_h
+          row_buf(i) = om * om
+        end do
+        col_buf(j) = pairwise_sum_dp(row_buf, 1, nx - 1)
+      end do
+      s_ens = pairwise_sum_dp(col_buf, 1, ny - 1)
+      deallocate(row_buf, col_buf)
+    end if
     h2 = real(h, dp) * real(h, dp)
-    ens = 0.5_dp * h2 * pairwise_sum2d_dp(om2)
-    deallocate(om2)
+    ens = 0.5_dp * h2 * s_ens
   end function enstrophy_dp
 
 end module swirltran_grid

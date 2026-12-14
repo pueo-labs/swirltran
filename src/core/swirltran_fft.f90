@@ -248,7 +248,7 @@ contains
     end select
   end subroutine stockham_stage
 
-  !> Exact Makhoul (1980) O(N log N) orthonormal DCT-II / IDCT-II for any even 5-smooth N.
+  !> Exact Makhoul (1980) O(N log N) orthonormal DCT-II / IDCT-II for any 5-smooth N.
   pure subroutine fft_dct2_1d(plan, x, c1, c2, inverse)
     type(fft_plan_t), intent(in) :: plan
     real(dp), intent(inout) :: x(plan%n)
@@ -263,6 +263,7 @@ contains
         c1(k + 1) = cmplx(x(2 * k + 1), 0.0_dp, kind=dp)
         c1(n - k) = cmplx(x(2 * k + 2), 0.0_dp, kind=dp)
       end do
+      if (mod(n, 2) == 1) c1(half + 1) = cmplx(x(n), 0.0_dp, kind=dp)
       call fft_exec_1d(plan, c1, c2, inverse=.false.)
       x(1) = plan%dct_a0 * real(c1(1), dp)
       do k = 2, n
@@ -278,6 +279,7 @@ contains
         x(2 * k + 1) = real(c1(k + 1), dp)
         x(2 * k + 2) = real(c1(n - k), dp)
       end do
+      if (mod(n, 2) == 1) x(n) = real(c1(half + 1), dp)
     end if
   end subroutine fft_dct2_1d
 

@@ -11,6 +11,7 @@
 !>   - 2D isotropic radial power spectrum E(k) with inertial-range spectral slope
 !>     powered by swirltran_fft (5-smooth O(N log N) mixed-radix FFT).
 module swirltran_analysis
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_is_ok
   use swirltran_reduce, only: bit_checksum_sp
@@ -25,7 +26,7 @@ module swirltran_analysis
   public :: compute_field_stats, write_field_stats
   public :: compute_field_diff, write_field_diff, write_diff_png
   public :: compute_radial_spectrum, write_radial_spectrum
-  public :: write_slice_1d
+  public :: write_slice_1d, json_escape_ascii
 
   type :: field_stats_t
     integer :: nx = 0
@@ -66,6 +67,47 @@ module swirltran_analysis
   end type field_diff_t
 
 contains
+
+  !> Escape a string for safe inclusion inside a JSON double-quoted literal.
+  pure function json_escape_ascii(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    character(len=2) :: esc
+    integer :: i, n, ic, m
+    character(len=:), allocatable :: tmp
+
+    n = len_trim(s)
+    allocate(character(len=max(1, 2 * n)) :: tmp)
+    m = 0
+    do i = 1, n
+      ic = iachar(s(i:i))
+      if (s(i:i) == '"' .or. s(i:i) == '\') then
+        esc = '\' // s(i:i)
+        tmp(m + 1:m + 2) = esc
+        m = m + 2
+      else if (ic == 9) then
+        tmp(m + 1:m + 2) = '\t'
+        m = m + 2
+      else if (ic == 10) then
+        tmp(m + 1:m + 2) = '\n'
+        m = m + 2
+      else if (ic == 13) then
+        tmp(m + 1:m + 2) = '\r'
+        m = m + 2
+      else if (ic >= 32 .and. ic <= 126) then
+        m = m + 1
+        tmp(m:m) = s(i:i)
+      else
+        m = m + 1
+        tmp(m:m) = ' '
+      end if
+    end do
+    if (m > 0) then
+      out = tmp(1:m)
+    else
+      out = ''
+    end if
+  end function json_escape_ascii
 
   !> O(1)-stack iterative heapsort for exact quantile extraction in real(dp).
   pure subroutine heapsort_dp(a, n)
@@ -192,7 +234,7 @@ contains
     if (as_json) then
       write(unit_no, '(a,a,a,i0,a,i0,a,i0,a,i0,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,' // &
            'es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,a,a)') &
-           '{"label":"', trim(label), '","nx":', s%nx, ',"ny":', s%ny, &
+           '{"label":"', json_escape_ascii(label), '","nx":', s%nx, ',"ny":', s%ny, &
            ',"n_valid":', s%n_valid, ',"n_nodata":', s%n_nodata, &
            ',"min":', s%vmin, ',"p05":', s%p05, ',"p50":', s%p50, ',"mean":', s%mean, &
            ',"std":', s%std, ',"p95":', s%p95, ',"p99":', s%p99, ',"max":', s%vmax, &
@@ -221,15 +263,19 @@ contains
   end subroutine write_field_stats
 
   !> Compare two co-located 2D fields A and B (L1, L2, rel-L2, RMSE, bias, Linf, Pearson r).
-  subroutine compute_field_diff(a, b, nx, ny, nodata, diff)
+  subroutine compute_field_diff(a, b, nx, ny, nodata, diff, nodata_b)
     integer, intent(in) :: nx, ny
     real(sp), intent(in) :: a(nx, ny), b(nx, ny), nodata
     type(field_diff_t), intent(out) :: diff
+    real(sp), intent(in), optional :: nodata_b
     integer :: i, j
     logical :: na, nb
+    real(sp) :: nd_b
     real(dp) :: va, vb, d, ad, sum_abs, sum_d, sum_d2, sum_b2
     real(dp) :: mean_a, mean_b, sa, sb, cov, da, db, denom
 
+    nd_b = nodata
+    if (present(nodata_b)) nd_b = nodata_b
     diff = field_diff_t()
     diff%nx = nx; diff%ny = ny
     write(diff%cksum_a, '(z8.8)') bit_checksum_sp(a)
@@ -240,7 +286,7 @@ contains
     do j = 1, ny
       do i = 1, nx
         na = scene_is_nodata(a(i, j), nodata)
-        nb = scene_is_nodata(b(i, j), nodata)
+        nb = scene_is_nodata(b(i, j), nd_b)
         if (na .neqv. nb) then
           diff%mask_mismatch = diff%mask_mismatch + 1
           cycle
@@ -279,7 +325,7 @@ contains
       cov = 0.0_dp; da = 0.0_dp; db = 0.0_dp
       do j = 1, ny
         do i = 1, nx
-          if (scene_is_nodata(a(i, j), nodata) .or. scene_is_nodata(b(i, j), nodata)) cycle
+          if (scene_is_nodata(a(i, j), nodata) .or. scene_is_nodata(b(i, j), nd_b)) cycle
           va = real(a(i, j), dp) - mean_a
           vb = real(b(i, j), dp) - mean_b
           cov = cov + va * vb
@@ -306,7 +352,8 @@ contains
     if (as_json) then
       write(unit_no, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,es14.6,a,es14.6,a,es14.6,a,es14.6,' // &
            'a,es14.6,a,es14.6,a,i0,a,i0,a,f10.6,a,a,a,a,a,a,a)') &
-           '{"a":"', trim(label_a), '","b":"', trim(label_b), '","nx":', d%nx, ',"ny":', d%ny, &
+           '{"a":"', json_escape_ascii(label_a), '","b":"', json_escape_ascii(label_b), &
+           '","nx":', d%nx, ',"ny":', d%ny, &
            ',"n_both":', d%n_both, ',"mask_mismatch":', d%mask_mismatch, &
            ',"l1":', d%l1, ',"l2":', d%l2, ',"rel_l2":', d%rel_l2, &
            ',"rmse":', d%rmse, ',"bias":', d%bias, ',"linf":', d%linf, &
@@ -329,17 +376,21 @@ contains
   end subroutine write_field_diff
 
   !> Export a 3-panel side-by-side comparison PNG: [ A | B | (A - B) diverging ].
-  subroutine write_diff_png(path, a, b, nx, ny, nodata, st)
+  subroutine write_diff_png(path, a, b, nx, ny, nodata, st, nodata_b)
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny
     real(sp), intent(in) :: a(nx, ny), b(nx, ny), nodata
     type(status_t), intent(out) :: st
+    real(sp), intent(in), optional :: nodata_b
     type(palette_lut_t) :: lut_ab, lut_d
     integer, allocatable :: img(:, :, :)
     integer :: sc, gap, pad, pw, ph, img_w, img_h, i, j, sx, sy, px, py, k
+    real(sp) :: nd_b
     real(dp) :: lo, hi, span, dmax, va, vb, v
     logical :: has_v
 
+    nd_b = nodata
+    if (present(nodata_b)) nd_b = nodata_b
     st = status_ok()
     call palette_init(lut_ab, THEME_THERMAL, st)
     if (status_is_ok(st)) call palette_init(lut_d, THEME_ANOMALY, st)
@@ -354,13 +405,13 @@ contains
             if (va < lo) lo = va; if (va > hi) hi = va
           end if
         end if
-        if (.not. scene_is_nodata(b(i, j), nodata)) then
+        if (.not. scene_is_nodata(b(i, j), nd_b)) then
           vb = real(b(i, j), dp)
           if (.not. has_v) then; lo = vb; hi = vb; has_v = .true.; else
             if (vb < lo) lo = vb; if (vb > hi) hi = vb
           end if
         end if
-        if ((.not. scene_is_nodata(a(i, j), nodata)) .and. (.not. scene_is_nodata(b(i, j), nodata))) then
+        if ((.not. scene_is_nodata(a(i, j), nodata)) .and. (.not. scene_is_nodata(b(i, j), nd_b))) then
           dmax = max(dmax, abs(real(a(i, j), dp) - real(b(i, j), dp)))
         end if
       end do
@@ -392,7 +443,7 @@ contains
             end if
             ! Panel 2: B
             px = pad + pw + gap + (i - 1) * sc + sx
-            if (scene_is_nodata(b(i, j), nodata)) then
+            if (scene_is_nodata(b(i, j), nd_b)) then
               img(:, px, py) = [54, 58, 66]
             else
               v = max(0.0_dp, min(1.0_dp, (real(b(i, j), dp) - lo) / span))
@@ -401,7 +452,7 @@ contains
             end if
             ! Panel 3: A - B (diverging anomaly)
             px = pad + 2 * (pw + gap) + (i - 1) * sc + sx
-            if (scene_is_nodata(a(i, j), nodata) .or. scene_is_nodata(b(i, j), nodata)) then
+            if (scene_is_nodata(a(i, j), nodata) .or. scene_is_nodata(b(i, j), nd_b)) then
               img(:, px, py) = [54, 58, 66]
             else
               v = max(0.0_dp, min(1.0_dp, 0.5_dp + 0.5_dp * (real(a(i, j), dp) - real(b(i, j), dp)) / dmax))
@@ -494,7 +545,7 @@ contains
 
     if (as_json) then
       write(unit_no, '(a,a,a,i0,a,f8.3,a)', advance='no') &
-           '{"label":"', trim(label), '","n_bins":', n_bins, ',"slope":', slope, ',"e_k":['
+           '{"label":"', json_escape_ascii(label), '","n_bins":', n_bins, ',"slope":', slope, ',"e_k":['
       do k = 1, n_bins
         write(unit_no, '(es13.5)', advance='no') e_k(k)
         if (k < n_bins) write(unit_no, '(a)', advance='no') ','
@@ -526,9 +577,13 @@ contains
     integer :: k
 
     if (as_json) then
-      write(unit_no, '(a,a,a,i0,a)', advance='no') '{"label":"', trim(label), '","n":', n, ',"values":['
+      write(unit_no, '(a,a,a,i0,a)', advance='no') '{"label":"', json_escape_ascii(label), '","n":', n, ',"values":['
       do k = 1, n
-        write(unit_no, '(es14.6)', advance='no') vals(k)
+        if (ieee_is_finite(vals(k))) then
+          write(unit_no, '(es14.6)', advance='no') vals(k)
+        else
+          write(unit_no, '(a)', advance='no') 'null'
+        end if
         if (k < n) write(unit_no, '(a)', advance='no') ','
       end do
       write(unit_no, '(a)') ']}'

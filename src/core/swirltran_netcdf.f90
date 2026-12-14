@@ -15,6 +15,7 @@ module swirltran_netcdf
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
        scene_compute_checksum, SCENE_MAX_DIM, SCENE_MAX_FRAMES
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default
+  use swirltran_scenario, only: is_safe_file_path
   use swirltran_sha256, only: sha256_file
   implicit none
   private
@@ -26,6 +27,7 @@ module swirltran_netcdf
 
   real(sp), parameter :: NC_NODATA = -9999.0_sp
   integer(i64), parameter :: NC_MAX_ELEMS = 64000000_i64
+  integer(i64), parameter :: NC_MAX_ATTR_BYTES = 67108864_i64
 
   integer, parameter :: NC_BYTE   = 1
   integer, parameter :: NC_CHAR   = 2
@@ -241,7 +243,7 @@ contains
     real(sp), intent(out) :: fill_val
     character(len=*), intent(out) :: units_out
     integer, intent(out) :: ios
-    integer(i64) :: tag, natt, ntype, nelems, nbytes, pad, k, j
+    integer(i64) :: tag, natt, ntype, nelems, elem_b, nbytes, pad, k, j
     character(len=64) :: aname
     character(len=1) :: b4(4), b8(8), ch
     logical :: ok_f
@@ -262,7 +264,11 @@ contains
       if (ios /= 0) return
       call read_nc_len(u, cdf_ver, nelems, ios)
       if (ios /= 0 .or. nelems < 0_i64) then; ios = 1; return; end if
-      nbytes = nelems * int(nc_type_bytes(int(ntype)), i64)
+      elem_b = int(nc_type_bytes(int(ntype)), i64)
+      if (elem_b <= 0_i64 .or. nelems > NC_MAX_ATTR_BYTES / elem_b) then
+        ios = 1; return
+      end if
+      nbytes = nelems * elem_b
       pad = mod(4_i64 - mod(nbytes, 4_i64), 4_i64)
       if ((trim(aname) == '_FillValue' .or. trim(aname) == 'missing_value') .and. nelems == 1_i64) then
         if (int(ntype) == NC_FLOAT) then
@@ -271,6 +277,7 @@ contains
           call decode_be_f32(b4, fill_val, ok_f)
           if (ok_f) has_fill = .true.
           call skip_bytes(u, pad, ios)
+          if (ios /= 0) return
           cycle
         else if (int(ntype) == NC_DOUBLE) then
           read(u, iostat=ios) b8
@@ -278,6 +285,7 @@ contains
           call decode_be_f64(b8, fill_val, ok_f)
           if (ok_f) has_fill = .true.
           call skip_bytes(u, pad, ios)
+          if (ios /= 0) return
           cycle
         end if
       else if (trim(aname) == 'units' .and. int(ntype) == NC_CHAR .and. nelems > 0_i64 .and. nelems <= 64_i64) then
@@ -290,6 +298,7 @@ contains
           end if
         end do
         call skip_bytes(u, pad, ios)
+        if (ios /= 0) return
         cycle
       end if
       call skip_bytes(u, nbytes + pad, ios)
@@ -306,10 +315,10 @@ contains
     character(len=*), intent(in), optional :: var_name
     integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt
     integer :: dim_len(MAX_NC_DIMS), v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS)
-    integer :: v_type(MAX_NC_VARS), t_idx, j, i, j_dest, i16
+    integer :: v_type(MAX_NC_VARS), t_idx, j, i, j_dest, i16, i8
     integer(i64) :: numrecs, tag, cnt, dlen, v_vsize(MAX_NC_VARS), v_begin(MAX_NC_VARS)
     integer(i64) :: rec_stride, elem_pos, iv
-    logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), dummy_hf, ok_v
+    logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), dummy_hf, ok_v, need_seek
     real(sp) :: v_fill(MAX_NC_VARS), dummy_fv, fval
     character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS), dummy_u
     character(len=4) :: magic
@@ -318,8 +327,8 @@ contains
 
     st = status_ok()
     call scene_prov_init_default(prov)
-    if (len_trim(path) == 0) then
-      st = status_fail(STAT_INVALID_ARG, 'nc3_read: empty file path'); return
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'nc3_read: invalid or unsafe file path'); return
     end if
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
          action='read', status='old', iostat=ios)
@@ -341,7 +350,9 @@ contains
     end if
 
     call read_nc_len(u, cdf_ver, numrecs, ios)
-    if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated header'); return; end if
+    if (ios /= 0 .or. numrecs < 0_i64) then
+      close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated header'); return
+    end if
 
     ! Dimensions.
     ndims = 0
@@ -349,14 +360,16 @@ contains
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
     if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim header'); return; end if
     if (tag == int(NC_DIMENSION, i64)) then
-      if (cnt > int(MAX_NC_DIMS, i64)) then
-        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: too many dimensions'); return
+      if (cnt < 0_i64 .or. cnt > int(MAX_NC_DIMS, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: invalid dimension count'); return
       end if
       ndims = int(cnt)
       do k = 1, ndims
         call read_nc_string(u, cdf_ver, dim_names(k), ios)
         if (ios == 0) call read_nc_len(u, cdf_ver, dlen, ios)
-        if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim entry'); return; end if
+        if (ios /= 0 .or. dlen < 0_i64 .or. dlen > int(max(SCENE_MAX_DIM, SCENE_MAX_FRAMES), i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim entry'); return
+        end if
         dim_len(k) = int(dlen)
       end do
     end if
@@ -372,8 +385,8 @@ contains
     if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad var header'); return; end if
     rec_stride = 0_i64
     if (tag == int(NC_VARIABLE, i64)) then
-      if (cnt > int(MAX_NC_VARS, i64)) then
-        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: too many variables'); return
+      if (cnt < 0_i64 .or. cnt > int(MAX_NC_VARS, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: invalid variable count'); return
       end if
       nvars = int(cnt)
       do k = 1, nvars
@@ -386,7 +399,9 @@ contains
         v_dims(:, k) = 0
         do d = 1, v_ndims(k)
           call read_be32(u, iv, ios)
-          if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim id'); return; end if
+          if (ios /= 0 .or. iv < 0_i64 .or. iv >= int(ndims, i64)) then
+            close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim id'); return
+          end if
           v_dims(d, k) = int(iv) + 1
         end do
         call read_nc_att_list(u, cdf_ver, v_has_fill(k), v_fill(k), v_units(k), ios)
@@ -400,14 +415,21 @@ contains
             call read_be64(u, v_begin(k), ios)
           end if
         end if
-        if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad var offset'); return; end if
+        if (ios /= 0 .or. v_vsize(k) < 0_i64 .or. v_begin(k) < 0_i64) then
+          close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad var offset'); return
+        end if
         v_is_rec(k) = .false.
         if (v_ndims(k) >= 1) then
           if (v_dims(1, k) >= 1 .and. v_dims(1, k) <= ndims) then
             v_is_rec(k) = (dim_len(v_dims(1, k)) == 0)
           end if
         end if
-        if (v_is_rec(k)) rec_stride = rec_stride + v_vsize(k)
+        if (v_is_rec(k)) then
+          if (v_vsize(k) > huge(1_i64) - rec_stride) then
+            close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: record stride overflow'); return
+          end if
+          rec_stride = rec_stride + v_vsize(k)
+        end if
       end do
     end if
 
@@ -435,11 +457,24 @@ contains
 
     if (v_ndims(sel_v) == 2) then
       nt = 1
-      ny = dim_len(v_dims(1, sel_v))
+      if (v_is_rec(sel_v)) then
+        if (numrecs > int(SCENE_MAX_DIM, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: record dim exceeds max'); return
+        end if
+        ny = int(numrecs)
+      else
+        ny = dim_len(v_dims(1, sel_v))
+      end if
       nx = dim_len(v_dims(2, sel_v))
-      if (v_is_rec(sel_v)) ny = int(numrecs)
     else
-      nt = merge(int(numrecs), dim_len(v_dims(1, sel_v)), v_is_rec(sel_v))
+      if (v_is_rec(sel_v)) then
+        if (numrecs > int(SCENE_MAX_FRAMES, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: record count exceeds max frames'); return
+        end if
+        nt = int(numrecs)
+      else
+        nt = dim_len(v_dims(1, sel_v))
+      end if
       ny = dim_len(v_dims(2, sel_v))
       nx = dim_len(v_dims(3, sel_v))
     end if
@@ -447,6 +482,11 @@ contains
         nt > SCENE_MAX_FRAMES .or. int(nx, i64) * int(ny, i64) * int(nt, i64) > NC_MAX_ELEMS) then
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'nc3_read: variable shape exceeds scene pack bounds')
+      return
+    end if
+    if (v_is_rec(sel_v) .and. rec_stride <= 0_i64) then
+      close(u, iostat=cios)
+      st = status_fail(STAT_INVALID_ARG, 'nc3_read: invalid record stride')
       return
     end if
 
@@ -462,29 +502,34 @@ contains
       spk%field_units(1) = '1'
     end if
     spk%nodata_value = NC_NODATA
-    if (v_ndims(sel_v) == 3 .and. v_dims(1, sel_v) >= 1 .and. v_dims(3, sel_v) >= 1) then
+    if (v_ndims(sel_v) == 3 .and. v_dims(1, sel_v) >= 1 .and. v_dims(2, sel_v) >= 1 .and. &
+        v_dims(3, sel_v) >= 1) then
       spk%source_desc = 'NetCDF-3 (' // trim(dim_names(v_dims(1, sel_v))) // ',' // &
            trim(dim_names(v_dims(2, sel_v))) // ',' // trim(dim_names(v_dims(3, sel_v))) // '): ' // trim(path)
     else if (v_ndims(sel_v) == 2 .and. v_dims(1, sel_v) >= 1 .and. v_dims(2, sel_v) >= 1) then
       spk%source_desc = 'NetCDF-3 (' // trim(dim_names(v_dims(1, sel_v))) // ',' // &
            trim(dim_names(v_dims(2, sel_v))) // '): ' // trim(path)
     else
-      spk%source_desc = 'Pure-Fortran NetCDF-3 reader: ' // trim(path)
+      spk%source_desc = 'NetCDF-3: ' // trim(path)
     end if
 
     do t_idx = 1, nt
       if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 3) then
         elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * rec_stride + 1_i64
-      else
+      else if (.not. v_is_rec(sel_v)) then
         elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * int(nx, i64) * int(ny, i64) * &
              int(nc_type_bytes(v_type(sel_v)), i64) + 1_i64
       end if
       do j = 1, ny
         j_dest = ny - j + 1
+        if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2) then
+          elem_pos = v_begin(sel_v) + int(j - 1, i64) * rec_stride + 1_i64
+        end if
         do i = 1, nx
+          need_seek = (i == 1 .and. (j == 1 .or. (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2)))
           select case (v_type(sel_v))
           case (NC_FLOAT)
-            if (j == 1 .and. i == 1) then
+            if (need_seek) then
               read(u, pos=elem_pos, iostat=ios) b4
             else
               read(u, iostat=ios) b4
@@ -493,7 +538,7 @@ contains
                  st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated float payload'); return; end if
             call decode_be_f32(b4, fval, ok_v)
           case (NC_DOUBLE)
-            if (j == 1 .and. i == 1) then
+            if (need_seek) then
               read(u, pos=elem_pos, iostat=ios) b8
             else
               read(u, iostat=ios) b8
@@ -502,7 +547,7 @@ contains
                  st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated double payload'); return; end if
             call decode_be_f64(b8, fval, ok_v)
           case (NC_INT)
-            if (j == 1 .and. i == 1) then
+            if (need_seek) then
               read(u, pos=elem_pos, iostat=ios) b4
             else
               read(u, iostat=ios) b4
@@ -514,7 +559,7 @@ contains
             if (iv >= 2147483648_i64) iv = iv - 4294967296_i64
             fval = real(iv, sp); ok_v = .true.
           case (NC_SHORT)
-            if (j == 1 .and. i == 1) then
+            if (need_seek) then
               read(u, pos=elem_pos, iostat=ios) b2
             else
               read(u, iostat=ios) b2
@@ -525,14 +570,16 @@ contains
             if (i16 >= 32768) i16 = i16 - 65536
             fval = real(i16, sp); ok_v = .true.
           case default
-            if (j == 1 .and. i == 1) then
+            if (need_seek) then
               read(u, pos=elem_pos, iostat=ios) b1
             else
               read(u, iostat=ios) b1
             end if
             if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
                  st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated byte payload'); return; end if
-            fval = real(iachar(b1), sp); ok_v = .true.
+            i8 = iachar(b1)
+            if (i8 >= 128) i8 = i8 - 256
+            fval = real(i8, sp); ok_v = .true.
           end select
           if (ok_v .and. v_has_fill(sel_v)) then
             if (abs(fval - v_fill(sel_v)) <= max(1.0e-5_sp, 1.0e-5_sp * abs(v_fill(sel_v)))) ok_v = .false.
@@ -569,7 +616,8 @@ contains
     character(len=32) :: vname, vunit
 
     st = status_ok()
-    if (len_trim(path) == 0 .or. spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
+    if ((.not. is_safe_file_path(path)) .or. (.not. allocated(spk%data)) .or. &
+        spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
       st = status_fail(STAT_INVALID_ARG, 'nc3_write: invalid scene pack or path'); return
     end if
     n_f = spk%nfields
@@ -674,6 +722,10 @@ contains
     character(len=32) :: vname
 
     st = status_ok()
+    if ((.not. is_safe_file_path(path)) .or. (.not. allocated(spk%data)) .or. &
+        spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'vtk_write: invalid scene pack or path'); return
+    end if
     t = 1
     if (present(frame_idx)) t = max(1, min(spk%nt, frame_idx))
     open(newunit=u, file=trim(path), status='replace', action='write', iostat=ios)
@@ -719,6 +771,9 @@ contains
 
     st = status_ok()
     call scene_prov_init_default(prov)
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'vtk_read: invalid or unsafe file path'); return
+    end if
     open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'vtk_read: cannot open ' // trim(path)); return
@@ -755,7 +810,7 @@ contains
     spk%field_names(1) = trim(sname)
     spk%field_units(1) = '1'
     spk%nodata_value = NC_NODATA
-    spk%source_desc = 'Pure-Fortran VTK reader: ' // trim(path)
+    spk%source_desc = 'VTK: ' // trim(path)
 
     do j = 1, ny
       do i = 1, nx
@@ -800,8 +855,12 @@ contains
 
     st = status_ok()
     call scene_prov_init_default(prov)
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'raw_read: invalid or unsafe file path'); return
+    end if
     if (nx < 2 .or. ny < 2 .or. nt < 1 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nt > SCENE_MAX_FRAMES .or. skip_b < 0_i64) then
+        nt > SCENE_MAX_FRAMES .or. skip_b < 0_i64 .or. &
+        int(nx, i64) * int(ny, i64) * int(nt, i64) > NC_MAX_ELEMS) then
       st = status_fail(STAT_INVALID_ARG, 'raw_read: invalid shape or skip offset'); return
     end if
     select case (trim(dtype))
@@ -814,8 +873,8 @@ contains
     end select
 
     inquire(file=trim(path), size=fsize, iostat=ios)
-    need_b = skip_b + int(nx, i64) * int(ny, i64) * int(nt, i64) * int(elem_b, i64)
-    if (ios /= 0 .or. fsize < need_b) then
+    need_b = int(nx, i64) * int(ny, i64) * int(nt, i64) * int(elem_b, i64)
+    if (ios /= 0 .or. fsize < skip_b .or. fsize - skip_b < need_b) then
       st = status_fail(STAT_IO_ERROR, 'raw_read: file missing or smaller than requested shape'); return
     end if
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
@@ -823,7 +882,13 @@ contains
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'raw_read: cannot open ' // trim(path)); return
     end if
-    if (skip_b > 0_i64) call skip_bytes(u, skip_b, ios)
+    if (skip_b > 0_i64) then
+      call skip_bytes(u, skip_b, ios)
+      if (ios /= 0) then
+        close(u, iostat=cios)
+        st = status_fail(STAT_IO_ERROR, 'raw_read: failed to seek past skip offset'); return
+      end if
+    end if
 
     call scene_init(spk, nx, ny, nt, 1, st)
     if (.not. status_is_ok(st)) then; close(u, iostat=cios); return; end if
@@ -833,7 +898,7 @@ contains
     spk%field_names(1) = 'raw_field'
     spk%field_units(1) = '1'
     spk%nodata_value = NC_NODATA
-    spk%source_desc = 'Pure-Fortran raw binary reader: ' // trim(path)
+    spk%source_desc = 'Raw binary: ' // trim(path)
 
     do t = 1, nt
       do j = 1, ny
@@ -922,6 +987,10 @@ contains
     character(len=1) :: hlen_le(2), le4(4)
 
     st = status_ok()
+    if ((.not. is_safe_file_path(path)) .or. (.not. allocated(spk%data)) .or. &
+        spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'npy_write: invalid scene pack or path'); return
+    end if
     if (spk%nt == 1 .and. spk%nfields == 1) then
       write(hdr, '(a,i0,a,i0,a)') "{'descr': '<f4', 'fortran_order': False, 'shape': (", &
            spk%ny, ', ', spk%nx, '), }'
@@ -974,6 +1043,10 @@ contains
     character(len=24) :: tok
 
     st = status_ok()
+    if ((.not. is_safe_file_path(path)) .or. (.not. allocated(spk%data)) .or. &
+        spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'csv_write: invalid scene pack or path'); return
+    end if
     t = 1; f = 1
     if (present(frame_idx)) t = max(1, min(spk%nt, frame_idx))
     if (present(field_idx)) f = max(1, min(spk%nfields, field_idx))
@@ -1008,6 +1081,10 @@ contains
     character(len=24) :: tok
 
     st = status_ok()
+    if ((.not. is_safe_file_path(path)) .or. (.not. allocated(spk%data)) .or. &
+        spk%nx < 1 .or. spk%ny < 1 .or. spk%nt < 1 .or. spk%nfields < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'asc_write: invalid scene pack or path'); return
+    end if
     t = 1; f = 1
     if (present(frame_idx)) t = max(1, min(spk%nt, frame_idx))
     if (present(field_idx)) f = max(1, min(spk%nfields, field_idx))

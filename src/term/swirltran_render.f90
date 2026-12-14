@@ -17,7 +17,7 @@ module swirltran_render
        bayer4_dither, rgb_to_256_xterm
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
        ansi_lut_t, ansi_lut_init, verify_half_block_bytes, sync_start, &
-       sync_end, reset_seq, density_char
+       sync_end, reset_seq, density_char, fg_seq, bg_seq
   implicit none
   private
 
@@ -37,6 +37,41 @@ module swirltran_render
   integer, parameter :: Q_NODATA       = -2
   character(len=*), parameter :: SGR_NODATA_TRUE = ESC // '[38;2;124;130;140;48;2;34;38;44m'
   character(len=*), parameter :: SGR_NODATA_256  = ESC // '[38;5;244;48;5;236m'
+
+  character(len=3), parameter :: U8_STR(0:255) = [ &
+    '0  ', '1  ', '2  ', '3  ', '4  ', '5  ', '6  ', '7  ', '8  ', '9  ', '10 ', '11 ', '12 ', '13 ', '14 ', '15 ', &
+    '16 ', '17 ', '18 ', '19 ', '20 ', '21 ', '22 ', '23 ', '24 ', '25 ', '26 ', '27 ', '28 ', '29 ', '30 ', '31 ', &
+    '32 ', '33 ', '34 ', '35 ', '36 ', '37 ', '38 ', '39 ', '40 ', '41 ', '42 ', '43 ', '44 ', '45 ', '46 ', '47 ', &
+    '48 ', '49 ', '50 ', '51 ', '52 ', '53 ', '54 ', '55 ', '56 ', '57 ', '58 ', '59 ', '60 ', '61 ', '62 ', '63 ', &
+    '64 ', '65 ', '66 ', '67 ', '68 ', '69 ', '70 ', '71 ', '72 ', '73 ', '74 ', '75 ', '76 ', '77 ', '78 ', '79 ', &
+    '80 ', '81 ', '82 ', '83 ', '84 ', '85 ', '86 ', '87 ', '88 ', '89 ', '90 ', '91 ', '92 ', '93 ', '94 ', '95 ', &
+    '96 ', '97 ', '98 ', '99 ', '100', '101', '102', '103', '104', '105', '106', '107', '108', '109', '110', '111', &
+    '112', '113', '114', '115', '116', '117', '118', '119', '120', '121', '122', '123', '124', '125', '126', '127', &
+    '128', '129', '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141', '142', '143', &
+    '144', '145', '146', '147', '148', '149', '150', '151', '152', '153', '154', '155', '156', '157', '158', '159', &
+    '160', '161', '162', '163', '164', '165', '166', '167', '168', '169', '170', '171', '172', '173', '174', '175', &
+    '176', '177', '178', '179', '180', '181', '182', '183', '184', '185', '186', '187', '188', '189', '190', '191', &
+    '192', '193', '194', '195', '196', '197', '198', '199', '200', '201', '202', '203', '204', '205', '206', '207', &
+    '208', '209', '210', '211', '212', '213', '214', '215', '216', '217', '218', '219', '220', '221', '222', '223', &
+    '224', '225', '226', '227', '228', '229', '230', '231', '232', '233', '234', '235', '236', '237', '238', '239', &
+    '240', '241', '242', '243', '244', '245', '246', '247', '248', '249', '250', '251', '252', '253', '254', '255' ]
+  integer, parameter :: U8_LEN(0:255) = [ &
+      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3 ]
 
   type :: renderer_t
     integer :: nx = 0
@@ -348,6 +383,7 @@ contains
     integer :: i, j, row, col, jt, jb, raw_q, fg, bg
     integer :: cur_row, cur_col, cur_fg, cur_bg, pos, hlen
     integer :: changed, sgr_cnt
+    integer, allocatable :: swap_q(:, :)
     logical :: cell_changed, emitted_color, use_hud, ovf, has_mask, is_nd
     real(sp) :: val
 
@@ -488,7 +524,9 @@ contains
       if (ovf) then
         if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer frame buffer overflow')
       else
-        r%prev_q = r%curr_q
+        call move_alloc(r%prev_q, swap_q)
+        call move_alloc(r%curr_q, r%prev_q)
+        call move_alloc(swap_q, r%curr_q)
         r%has_prev = .true.
       end if
       return
@@ -631,7 +669,9 @@ contains
     if (ovf) then
       if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer frame buffer overflow')
     else
-      r%prev_q = r%curr_q
+      call move_alloc(r%prev_q, swap_q)
+      call move_alloc(r%curr_q, r%prev_q)
+      call move_alloc(swap_q, r%curr_q)
       r%has_prev = .true.
     end if
   end subroutine renderer_build_frame
@@ -646,6 +686,7 @@ contains
     integer :: i, j, c, row, col, jt, jb, qstep, hyst, d_off, v
     integer :: fg(3), bg(3), cur_fg(3), cur_bg(3), cur_row, cur_col, pos, hlen
     integer :: changed, sgr_cnt, fg256, bg256, cur_fg256, cur_bg256
+    integer, allocatable :: swap_rgb(:, :, :)
     logical :: cell_changed, emitted_color, use_hud, ovf, same_fg, same_bg, is_solid
     real(sp) :: lum
 
@@ -716,7 +757,9 @@ contains
       if (ovf) then
         if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer RGB frame buffer overflow')
       else
-        r%prev_rgb = r%curr_rgb
+        call move_alloc(r%prev_rgb, swap_rgb)
+        call move_alloc(r%curr_rgb, r%prev_rgb)
+        call move_alloc(swap_rgb, r%curr_rgb)
         r%has_prev_rgb = .true.
       end if
       return
@@ -731,7 +774,33 @@ contains
         bg = r%curr_rgb(:, col, jb)
         cell_changed = (.not. r%has_prev_rgb) .or. &
              any(fg /= r%prev_rgb(:, col, jt)) .or. any(bg /= r%prev_rgb(:, col, jb))
-        if (.not. cell_changed) cycle
+        ! Cost-aware 1-cell gap elision: bridge single unchanged cells matching active SGR.
+        if (.not. cell_changed) then
+          if (cur_row == row .and. cur_col == col .and. col < r%nx) then
+            if (any(r%curr_rgb(:, col + 1, jt) /= r%prev_rgb(:, col + 1, jt)) .or. &
+                any(r%curr_rgb(:, col + 1, jb) /= r%prev_rgb(:, col + 1, jb))) then
+              if (r%mode == MODE_256) then
+                fg256 = rgb_to_256_xterm(fg); bg256 = rgb_to_256_xterm(bg)
+                if (fg256 == bg256 .and. bg256 == cur_bg256) then
+                  call append_char(r%buf, pos, ' ', ovf)
+                  cur_col = cur_col + 1
+                else if (fg256 == cur_fg256 .and. bg256 == cur_bg256) then
+                  call append_str(r%buf, pos, HALF_BLOCK, ovf)
+                  cur_col = cur_col + 1
+                end if
+              else
+                if (all(fg == bg) .and. all(bg == cur_bg)) then
+                  call append_char(r%buf, pos, ' ', ovf)
+                  cur_col = cur_col + 1
+                else if (all(fg == cur_fg) .and. all(bg == cur_bg)) then
+                  call append_str(r%buf, pos, HALF_BLOCK, ovf)
+                  cur_col = cur_col + 1
+                end if
+              end if
+            end if
+          end if
+          cycle
+        end if
 
         changed = changed + 1
         if (cur_row /= row .or. cur_col /= col) then
@@ -806,7 +875,7 @@ contains
     end if
     if (use_hud) then
       call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
-      call append_str(r%buf, pos, ESC // '[38;2;210;224;238;48;2;10;12;18m', ovf)
+      call append_str(r%buf, pos, fg_seq(r%mode, [210, 224, 238]) // bg_seq(r%mode, [10, 12, 18]), ovf)
       emitted_color = .true.
       call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
       call append_str(r%buf, pos, ESC // '[K', ovf)
@@ -829,7 +898,9 @@ contains
     if (ovf) then
       if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer RGB frame buffer overflow')
     else
-      r%prev_rgb = r%curr_rgb
+      call move_alloc(r%prev_rgb, swap_rgb)
+      call move_alloc(r%curr_rgb, r%prev_rgb)
+      call move_alloc(swap_rgb, r%curr_rgb)
       r%has_prev_rgb = .true.
     end if
   end subroutine renderer_build_rgb_frame
@@ -1090,8 +1161,14 @@ contains
     integer :: v, n, k
 
     v = max(0, val)
-    if (v == 0) then
-      call append_char(buf, pos, '0', ovf)
+    if (v <= 255) then
+      n = U8_LEN(v)
+      if (pos + n > len(buf)) then
+        ovf = .true.
+        return
+      end if
+      buf(pos + 1:pos + n) = U8_STR(v)(1:n)
+      pos = pos + n
       return
     end if
     n = 0

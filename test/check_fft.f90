@@ -85,7 +85,7 @@ contains
   end subroutine test_1d_fft_against_dft_oracle
 
   subroutine test_dct2_against_matrix_oracle()
-    integer, parameter :: SIZES(5) = [12, 48, 80, 96, 160]
+    integer, parameter :: SIZES(8) = [12, 15, 25, 45, 48, 80, 96, 160]
     type(fft_plan_t) :: pl
     type(status_t) :: st
     real(dp), allocatable :: x0(:), x(:), ref(:)

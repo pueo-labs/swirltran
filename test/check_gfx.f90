@@ -79,6 +79,23 @@ program check_gfx
        'Sixel payload has valid DCS header and raster attributes')
   call expect(index(buf(1:out_len), '#') > 0 .and. index(buf(1:out_len), '-') > 0 .and. &
        index(buf(1:out_len), ESC // '\') > 0, 'Sixel payload has palette, band newline, and ST')
+  block
+    integer, allocatable :: noisy(:, :, :)
+    integer :: ni, nj
+    allocate(noisy(3, 64, 36))
+    do nj = 1, 36
+      do ni = 1, 64
+        noisy(1, ni, nj) = mod(ni * 53 + nj * 97, 256)
+        noisy(2, ni, nj) = mod(ni * 131 + nj * 29, 256)
+        noisy(3, ni, nj) = mod(ni * 73 + nj * 173, 256)
+      end do
+    end do
+    call gfx_build_sixel(noisy, 64, 36, buf, out_len, st, use_sync=.true.)
+    call expect(status_is_ok(st) .and. out_len > 200 .and. &
+         index(buf(1:out_len), ESC // '\') > 0, &
+         'high-entropy 64x36 Sixel frame closes cleanly with ST terminator')
+    deallocate(noisy)
+  end block
 
   ! 5. Unicode 13 Sextants (2x3 subpixels/cell) in truecolor, 256, and zero-ESC plain.
   call gfx_build_sextant_frame(rgb, 16, 12, MODE_TRUE, buf, out_len, st)
@@ -97,8 +114,9 @@ program check_gfx
   call expect(status_is_ok(st) .and. out_len > 40 .and. index(buf(1:out_len), achar(226)) > 0, &
        'Braille truecolor frame emits UTF-8 U+2800..U+28FF glyphs')
   call gfx_build_braille_frame(field, 16, 12, lut, MODE_256, buf, out_len, st)
-  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC // '[38;5;') > 0, &
-       'Braille 256-color frame emits xterm-256 SGR')
+  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC // '[38;5;') > 0 .and. &
+       index(buf(1:out_len), '48;2;') == 0, &
+       'Braille 256-color frame emits xterm-256 SGR with zero 24-bit 48;2; leakage')
   call gfx_build_braille_frame(field, 16, 12, lut, MODE_PLAIN, buf, out_len, st)
   call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC) == 0, &
        'Braille MODE_PLAIN emits zero ESC bytes')

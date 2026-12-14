@@ -125,6 +125,10 @@ contains
         end do
       end do
       if (has_any) then
+        if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
+          norm = real(neutral, sp)
+          return
+        end if
         if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
           norm = real(neutral, sp)
           return
@@ -201,6 +205,10 @@ contains
         end do
       end do
       if (has_any) then
+        if (0.5_dp * hi - 0.5_dp * lo > 0.45_dp * huge(1.0_dp)) then
+          norm = real(neutral, sp)
+          return
+        end if
         if (hi <= lo .or. (hi - lo) <= tiny(1.0_dp) * 1.0e6_dp) then
           norm = real(neutral, sp)
           return

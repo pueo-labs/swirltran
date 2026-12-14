@@ -146,7 +146,7 @@ contains
       return
     end if
     if (ra < 1.0e-6_dp .or. ra > 1.0e12_dp .or. &
-        pr < 1.0e-6_dp .or. pr > 1.0e6_dp .or. dt <= 0.0_sp) then
+        pr < 1.0e-6_dp .or. pr > 1.0e6_dp .or. dt <= 0.0_sp .or. dt > 100.0_sp) then
       st = status_fail(STAT_INVALID_ARG, 'convect_init: Ra, Pr, or dt out of safe range')
       return
     end if
@@ -365,7 +365,11 @@ contains
 
     if (kappa <= 0.0_sp .or. dt <= 0.0_sp) return
     d_total = kappa * dt / (h * h)
-    nsub = max(1, ceiling(d_total / 0.20_sp))
+    if (d_total >= 2.0e5_sp) then
+      nsub = 1000000
+    else
+      nsub = max(1, ceiling(d_total / 0.20_sp))
+    end if
     d_sub = d_total / real(nsub, sp)
 
     do sub = 1, nsub
