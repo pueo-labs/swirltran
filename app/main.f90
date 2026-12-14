@@ -87,7 +87,7 @@ program swirltran_main
        ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, scale_resolve_dims, &
        art_get_act, art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
        art_fade_envelope, art_act_seed, activity_reset, activity_update
-  use swirltran_scene, only: scene_pack_t, scene_init, scene_read, scene_destroy, &
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_write, scene_read, scene_destroy, &
        scene_compute_checksum, APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_prov_init_default, &
@@ -137,6 +137,12 @@ program swirltran_main
        gfx_build_sixel, gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
   use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_overlay_contours, &
        flowviz_shade_heightfield
+  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
+       vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
+       npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
+  use swirltran_analysis, only: field_stats_t, field_diff_t, &
+       compute_field_stats, write_field_stats, compute_field_diff, write_field_diff, &
+       write_diff_png, compute_radial_spectrum, write_radial_spectrum, write_slice_1d
   use swirltran_extras, only: extras_enabled
   implicit none
 
@@ -151,7 +157,12 @@ program swirltran_main
   type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, import_npy_path, import_csv_path
+  character(len=256) :: import_nc_path, import_vtk_path
   character(len=256) :: open_path, analyze_dir, verify_png_path
+  character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
+  character(len=256) :: slice_path, spectrum_path, export_path
+  character(len=64) :: nc_var_arg
+  character(len=16) :: export_fmt_arg, raw_dtype_arg, raw_order_arg, raw_endian_arg
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
@@ -165,12 +176,17 @@ program swirltran_main
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
   logical :: eco_mode, dither_on, dither_set, contours_on, shade_on
+  logical :: json_out, csv_out, all_frames_on, has_diff_tol, has_slice_x, has_slice_y, has_probe
+  logical :: raw_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
+  integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val
+  integer(i64) :: raw_skip_bytes
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
+  real(dp) :: diff_tol, vmin_val, vmax_val
   type(scenario_cfg_t) :: scfg
   integer :: theme_id, display_prof, mode, env_cols, env_rows
   logical :: env_found
@@ -209,9 +225,23 @@ program swirltran_main
   import_asc_path = ''
   import_npy_path = ''
   import_csv_path = ''
+  import_nc_path = ''
+  import_vtk_path = ''
   open_path = ''
   analyze_dir = ''
   verify_png_path = ''
+  info_path = ''
+  stats_path = ''
+  diff_path_a = ''
+  diff_path_b = ''
+  slice_path = ''
+  spectrum_path = ''
+  export_path = ''
+  nc_var_arg = ''
+  export_fmt_arg = ''
+  raw_dtype_arg = 'f32'
+  raw_order_arg = 'c'
+  raw_endian_arg = 'le'
   terrain_path = ''
   hurdat_path = ''
   buoy_path = ''
@@ -258,6 +288,10 @@ program swirltran_main
   adv_set = .false.; pres_set = .false.; hyst_set = .false.
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
   contours_on = .false.; shade_on = .false.
+  json_out = .false.; csv_out = .false.; all_frames_on = .false.
+  has_diff_tol = .false.; has_slice_x = .false.; has_slice_y = .false.; has_probe = .false.
+  raw_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
+  log_scale_on = .false.; watch_mode = .false.; seed_set = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
   studio_start_act = 0
@@ -275,6 +309,10 @@ program swirltran_main
   query_iy = 1
   replay_field = 1
   query_frame = 1
+  raw_nx = 0; raw_ny = 0; raw_skip_bytes = 0_i64
+  slice_x_idx = 1; slice_y_idx = 1; probe_ix = 1; probe_iy = 1
+  seed_val = 42
+  diff_tol = 0.0_dp; vmin_val = 0.0_dp; vmax_val = 1.0_dp
   decay_lambda = 0.0_sp
   afterglow_ms = 0.0_sp
   ra_val = 1.2e5_dp
@@ -342,6 +380,10 @@ program swirltran_main
     if (.not. fps_set) fps = scfg%fps
     if (max_frames < 0) max_frames = scfg%frames
     if (.not. hyst_set) hysteresis = scfg%hysteresis
+    if (.not. seed_set) then
+      seed_val = scfg%seed
+      if (scfg%seed /= 42) seed_set = .true.
+    end if
     if (.not. ra_set) ra_val = scfg%ra
     if (.not. pr_set) pr_val = scfg%pr
     if (.not. re_set) re_val = scfg%re
@@ -467,6 +509,46 @@ program swirltran_main
     end if
     write(output_unit, '(a,a,a,a,a)') 'imported CSV/TSV ', trim(import_csv_path), &
          ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
+    stop
+  end if
+
+  if (len_trim(import_nc_path) > 0) then
+    call run_import_generic_cli(trim(import_nc_path), trim(out_dir), 'NetCDF-3')
+    stop
+  end if
+
+  if (len_trim(import_vtk_path) > 0) then
+    call run_import_generic_cli(trim(import_vtk_path), trim(out_dir), 'VTK')
+    stop
+  end if
+
+  if (len_trim(info_path) > 0) then
+    call run_info_cli(trim(info_path))
+    stop
+  end if
+
+  if (len_trim(stats_path) > 0) then
+    call run_stats_cli(trim(stats_path), query_frame, replay_field)
+    stop
+  end if
+
+  if (len_trim(diff_path_a) > 0) then
+    call run_diff_cli(trim(diff_path_a), trim(diff_path_b), query_frame, replay_field, trim(screenshot_path))
+    stop
+  end if
+
+  if (len_trim(slice_path) > 0) then
+    call run_slice_cli(trim(slice_path), query_frame, replay_field)
+    stop
+  end if
+
+  if (len_trim(spectrum_path) > 0) then
+    call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field)
+    stop
+  end if
+
+  if (len_trim(export_path) > 0) then
+    call run_export_cli(trim(export_path), trim(export_fmt_arg), trim(out_dir), query_frame, replay_field)
     stop
   end if
 
@@ -811,6 +893,22 @@ contains
       write(error_unit, '(a)') '--query and --query-latlon require open or --replay'
       error stop 2
     end if
+    if (has_vmin .and. has_vmax .and. vmax_val <= vmin_val) then
+      write(error_unit, '(a)') '--vmax must be strictly greater than --vmin'
+      error stop 2
+    end if
+    if (raw_mode .and. (.not. has_raw_shape)) then
+      write(error_unit, '(a)') '--raw requires --shape WxH'
+      error stop 2
+    end if
+    if (len_trim(slice_path) > 0 .and. (.not. (has_slice_x .or. has_slice_y .or. has_probe))) then
+      write(error_unit, '(a)') 'slice requires --slice-x I, --slice-y J, or --probe I,J'
+      error stop 2
+    end if
+    if (len_trim(export_path) > 0 .and. (len_trim(export_fmt_arg) == 0 .or. (.not. out_dir_set))) then
+      write(error_unit, '(a)') 'export requires --format npy|csv|asc|vtk|nc and --out PATH'
+      error stop 2
+    end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, jsonl_path]
     if (all(outputs == '')) return
     inputs = [character(len=280) :: scenario_path, terrain_path, hurdat_path, replay_dir, replay_input_path, &
@@ -842,22 +940,24 @@ contains
     end do
     has_scene = art_mode .or. preset_name /= '' .or. demo_name /= '' .or. hurdat_path /= ''
     text_only = sha256_path /= '' .or. verify_png_path /= '' .or. import_asc_path /= '' .or. &
-         import_npy_path /= '' .or. import_csv_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
+         import_npy_path /= '' .or. import_csv_path /= '' .or. import_nc_path /= '' .or. &
+         import_vtk_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
          solar_path /= '' .or. run_bench .or. bench_sweep .or. capture_readme .or. gen_case /= '' .or. &
-         has_query_ij .or. has_query_ll
+         has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
+         slice_path /= '' .or. spectrum_path /= '' .or. export_path /= ''
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
-         run_swirlmark .or. replay_dir /= '' .or. show_palette)) then
+         run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
       error stop 2
     end if
     if (gif_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
-         run_swirlmark .or. replay_dir /= '' .or. show_palette)) then
+         run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-gif supports individual fluid scenes, play, noise and hurdat2'
       error stop 2
     end if
     if (screenshot_path /= '' .and. (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
-         run_swirlmark .or. replay_dir /= '' .or. show_palette))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, palette, earth, quad or swirlmark'
+         run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, palette, earth, quad or swirlmark'
       error stop 2
     end if
   end subroutine validate_outputs
@@ -1041,6 +1141,209 @@ contains
         contours_on = .true.
       case ('--shade', '--relief')
         shade_on = .true.
+      case ('--json')
+        json_out = .true.
+      case ('--csv')
+        csv_out = .true.
+      case ('--all-frames')
+        all_frames_on = .true.
+      case ('--log')
+        log_scale_on = .true.
+      case ('--watch')
+        watch_mode = .true.
+      case ('--raw')
+        raw_mode = .true.
+      case ('--var')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--var requires a NetCDF variable name'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, nc_var_arg)
+      case ('--tol')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--tol requires a non-negative relative L2 tolerance'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, diff_tol, ok_num)
+        if (.not. ok_num .or. diff_tol < 0.0_dp) then
+          write(error_unit, '(a)') '--tol must be finite and >= 0'
+          parsed_ok = .false.; return
+        end if
+        has_diff_tol = .true.
+      case ('--slice-x')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--slice-x requires a 1-based column index'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, slice_x_idx, ok_num)
+        if (.not. ok_num .or. slice_x_idx < 1) then
+          write(error_unit, '(a)') '--slice-x must be >= 1'
+          parsed_ok = .false.; return
+        end if
+        has_slice_x = .true.
+      case ('--slice-y')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--slice-y requires a 1-based row index'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, slice_y_idx, ok_num)
+        if (.not. ok_num .or. slice_y_idx < 1) then
+          write(error_unit, '(a)') '--slice-y must be >= 1'
+          parsed_ok = .false.; return
+        end if
+        has_slice_y = .true.
+      case ('--probe')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--probe requires ix,iy (1-based cell indices)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, ',')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--probe format must be ix,iy (e.g. 16,12)'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_int(val(1:x_pos - 1), probe_ix, ok_num)
+        if (.not. ok_num .or. probe_ix < 1) then
+          write(error_unit, '(a)') '--probe ix must be >= 1'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_int(val(x_pos + 1:), probe_iy, ok_num)
+        if (.not. ok_num .or. probe_iy < 1) then
+          write(error_unit, '(a)') '--probe iy must be >= 1'
+          parsed_ok = .false.; return
+        end if
+        has_probe = .true.
+      case ('--format')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--format requires npy|csv|asc|vtk|nc'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, export_fmt_arg)
+        export_fmt_arg = to_lower_str(trim(export_fmt_arg))
+        select case (trim(export_fmt_arg))
+        case ('npy', 'csv', 'asc', 'vtk', 'nc', 'nc3', 'netcdf')
+        case default
+          write(error_unit, '(a)') '--format must be npy, csv, asc, vtk, or nc'
+          parsed_ok = .false.; return
+        end select
+      case ('--shape')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--shape requires WxH (e.g. 160x96)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, 'x')
+        if (x_pos <= 1) x_pos = index(val, 'X')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--shape format must be WxH'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_int(val(1:x_pos - 1), raw_nx, ok_num)
+        if (.not. ok_num .or. raw_nx < 2 .or. raw_nx > 4096) then
+          write(error_unit, '(a)') '--shape width must be in 2..4096'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_int(val(x_pos + 1:), raw_ny, ok_num)
+        if (.not. ok_num .or. raw_ny < 2 .or. raw_ny > 4096) then
+          write(error_unit, '(a)') '--shape height must be in 2..4096'
+          parsed_ok = .false.; return
+        end if
+        has_raw_shape = .true.
+      case ('--dtype')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--dtype requires f32|f64|i32|u8'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, raw_dtype_arg)
+        raw_dtype_arg = to_lower_str(trim(raw_dtype_arg))
+      case ('--order')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--order requires c|f'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, raw_order_arg)
+        raw_order_arg = to_lower_str(trim(raw_order_arg))
+        if (trim(raw_order_arg) /= 'c' .and. trim(raw_order_arg) /= 'f') then
+          write(error_unit, '(a)') '--order must be c or f'
+          parsed_ok = .false.; return
+        end if
+      case ('--endian')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--endian requires le|be'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, raw_endian_arg)
+        raw_endian_arg = to_lower_str(trim(raw_endian_arg))
+        if (trim(raw_endian_arg) /= 'le' .and. trim(raw_endian_arg) /= 'be') then
+          write(error_unit, '(a)') '--endian must be le or be'
+          parsed_ok = .false.; return
+        end if
+      case ('--skip-bytes')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--skip-bytes requires a non-negative byte offset'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, w_val, ok_num)
+        if (.not. ok_num .or. w_val < 0) then
+          write(error_unit, '(a)') '--skip-bytes must be >= 0'
+          parsed_ok = .false.; return
+        end if
+        raw_skip_bytes = int(w_val, i64)
+      case ('--vmin')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--vmin requires a finite numeric lower bound'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, vmin_val, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--vmin must be finite'
+          parsed_ok = .false.; return
+        end if
+        has_vmin = .true.
+      case ('--vmax')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--vmax requires a finite numeric upper bound'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, vmax_val, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--vmax must be finite'
+          parsed_ok = .false.; return
+        end if
+        has_vmax = .true.
+      case ('--seed')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--seed requires a non-negative integer'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, seed_val, ok_num)
+        if (.not. ok_num .or. seed_val < 0) then
+          write(error_unit, '(a)') '--seed must be >= 0'
+          parsed_ok = .false.; return
+        end if
+        seed_set = .true.
       case ('--gfx')
         i = i + 1
         if (i > argc) then
@@ -1774,14 +2077,58 @@ contains
       end if
     case ('open', 'view', 'replay')
       if (arg_i >= argc) then
-        write(error_unit, '(a)') 'open requires a file (.npy, .csv, .asc, NOAA .txt) or scene-pack directory'
+        write(error_unit, '(a)') 'open requires a file (.nc, .vtk, .npy, .csv, .asc, --raw, NOAA .txt) or scene pack'
         parsed_ok = .false.; return
       end if
       arg_i = arg_i + 1
       call get_command_argument(arg_i, open_path)
+    case ('info')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'info requires a file (.nc, .vtk, .npy, .csv, .asc, --raw) or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, info_path)
+    case ('stats')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'stats requires a file (.nc, .vtk, .npy, .csv, .asc, --raw) or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, stats_path)
+    case ('diff')
+      if (arg_i + 1 >= argc) then
+        write(error_unit, '(a)') 'diff requires two input paths: swirltran diff <A> <B>'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, diff_path_a)
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, diff_path_b)
+    case ('slice')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'slice requires an input path plus --slice-x, --slice-y, or --probe'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, slice_path)
+    case ('spectrum', 'fft')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'spectrum requires an input file or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, spectrum_path)
+    case ('export', 'convert')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'export requires an input path plus --format and --out'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, export_path)
     case ('import')
       if (arg_i >= argc) then
-        write(error_unit, '(a)') 'import requires a local .npy, .csv, .tsv, or .asc file path'
+        write(error_unit, '(a)') 'import requires a local .nc, .vtk, .npy, .csv, .tsv, or .asc file path'
         parsed_ok = .false.; return
       end if
       arg_i = arg_i + 1
@@ -1792,8 +2139,12 @@ contains
         import_csv_path = trim(nxt)
       else if (ends_with_ci(trim(nxt), '.asc')) then
         import_asc_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.nc') .or. ends_with_ci(trim(nxt), '.cdf')) then
+        import_nc_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.vtk')) then
+        import_vtk_path = trim(nxt)
       else
-        write(error_unit, '(a)') 'import supports .npy, .csv, .tsv, and .asc files'
+        write(error_unit, '(a)') 'import supports .nc, .vtk, .npy, .csv, .tsv, and .asc files'
         parsed_ok = .false.; return
       end if
     case ('list', 'ls', 'scenes')
@@ -2659,7 +3010,7 @@ contains
       srec%checksum = moist_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
       write(output_unit, '(a,f6.2,a,f5.2,a,es10.3)') &
            'cloud_frac=', 100.0_dp * dg%cloud_frac, '%  max_qc=', &
            1000.0_dp * dg%max_qc, ' g/kg  total_water=', dg%total_water
@@ -2830,7 +3181,7 @@ contains
       srec%checksum = convect_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
       write(output_unit, '(a,3f7.3,a,f6.3,a,f6.2,a,f7.2)') &
            'Nu(wall,flux,diss)=', dg%nu_wall, dg%nu_flux, dg%nu_diss, &
            '  spread=', dg%nu_spread, '  delta/h=', dg%delta_over_h, &
@@ -2901,16 +3252,16 @@ contains
 
     if (len_trim(terr_path) > 0 .and. pres_m /= PRES_RB_SOR) then
       call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
-           adv_s, PRES_MG_V22, rst, seed=42_i64)
+           adv_s, PRES_MG_V22, rst, seed=int(seed_val, i64))
     else
       call smoke_init(sim, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
-           adv_s, pres_m, rst, seed=42_i64)
+           adv_s, pres_m, rst, seed=int(seed_val, i64))
     end if
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
       error stop 1
     end if
-    call smoke_init_plume(sim, 42_i64)
+    call smoke_init_plume(sim, int(seed_val, i64))
     if (len_trim(terr_path) > 0) then
       call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
@@ -3123,7 +3474,7 @@ contains
       srec%checksum = smoke_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
 
     if (use_rec) then
@@ -3254,7 +3605,7 @@ contains
       srec%checksum = karman_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call karman_destroy(sim)
@@ -3396,7 +3747,7 @@ contains
       srec%checksum = vort_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (ke_v >= 0.0_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call vort_destroy(sim)
@@ -3434,14 +3785,14 @@ contains
     paused = .false.
     quit_now = .false.
     steps_done = 0
-    cyc_seed = 42_i64
+    cyc_seed = int(seed_val, i64)
     call activity_reset(tr)
     max_div = 0.0_dp
-    call kh_init(sim, w, h, ri_in, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=42_i64)
+    call kh_init(sim, w, h, ri_in, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=cyc_seed)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call kh_init_shear(sim, eps_amp=0.025_dp, seed=42_i64)
+    call kh_init_shear(sim, eps_amp=0.025_dp, seed=cyc_seed)
     allocate(disp(w, h))
     disp = 0.0_sp
 
@@ -3545,7 +3896,7 @@ contains
       srec%checksum = kh_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call kh_destroy(sim)
@@ -3595,7 +3946,12 @@ contains
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call rt_init_multimode(sim)
+    if (seed_set) then
+      cyc_seed = int(seed_val, i64)
+      call rt_init_multimode(sim, seed=cyc_seed)
+    else
+      call rt_init_multimode(sim)
+    end if
     call particles_init(pc, 180, w, h, 77_i64, max_age=180)
     allocate(disp(w, h))
     disp = 0.0_sp
@@ -3735,7 +4091,7 @@ contains
       srec%checksum = rt_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= 1.0e-5_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call particles_destroy(pc)
@@ -3882,7 +4238,7 @@ contains
       srec%checksum = vort_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (ke_v >= 0.0_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call vort_destroy(sim)
@@ -4102,7 +4458,7 @@ contains
       srec%nu_phys = sim%nu; srec%checksum = gyre_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (dg%ke > 0.0_dp .and. dg%west_east_ratio > 1.0_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call particles_destroy(pc)
@@ -4320,7 +4676,7 @@ contains
       if (all(ieee_is_finite(sim%zeta)) .and. ieee_is_finite(dg%ke_total)) then
         srec%passed = (dg%ke_total > 0.0_dp)
       end if
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call particles_destroy(pc)
@@ -4491,7 +4847,7 @@ contains
       write(output_unit, '(a,es12.5,a,i0,a,es12.5)') 'SWE last_min_raw=', dg%floor%min_raw, &
            ' last_clipped=', dg%floor%cells, ' floor_volume_total=', dg%floor%total_volume
       srec%passed = (dg%energy > 0.0_dp .and. minval(sim%h) > 0.0_dp .and. dg%floor%total_volume <= 0.0_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
     deallocate(disp)
     call swe_destroy(sim)
@@ -4673,6 +5029,274 @@ contains
     call hurdat_destroy(arch)
   end subroutine run_hurdat2_cli
 
+  !> Universal loader for NetCDF-3 (.nc/.cdf), Legacy VTK (.vtk), raw binary (--raw),
+  !> NumPy (.npy), gridded CSV/TSV, ESRI ASCII (.asc), and SWRLPK01 scene packs.
+  subroutine load_any_grid_to_pack(path, sc, prov, rst)
+    character(len=*), intent(in) :: path
+    type(scene_pack_t), intent(out) :: sc
+    type(scene_prov_t), intent(out) :: prov
+    type(status_t), intent(out) :: rst
+    integer :: raw_nt
+
+    if (raw_mode) then
+      raw_nt = max(1, merge(max_frames, 1, max_frames > 0))
+      call raw_read_to_scene_pack(trim(path), raw_nx, raw_ny, raw_nt, trim(raw_dtype_arg), &
+           trim(raw_order_arg) == 'f', trim(raw_endian_arg) == 'be', raw_skip_bytes, sc, prov, rst)
+    else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
+      if (len_trim(nc_var_arg) > 0) then
+        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(nc_var_arg))
+      else
+        call nc3_read_to_scene_pack(trim(path), sc, prov, rst)
+      end if
+    else if (ends_with_ci(trim(path), '.vtk')) then
+      call vtk_read_to_scene_pack(trim(path), sc, prov, rst)
+    else if (ends_with_ci(trim(path), '.npy')) then
+      call npy_read_to_scene_pack(trim(path), 'tensor_field', '1', sc, prov, rst)
+    else if (ends_with_ci(trim(path), '.csv') .or. ends_with_ci(trim(path), '.tsv')) then
+      call csv_read_to_scene_pack(trim(path), 'grid_value', '1', sc, prov, rst)
+    else if (ends_with_ci(trim(path), '.asc')) then
+      call load_asc_as_scene(trim(path), sc, prov, rst)
+    else
+      call scene_read(sc, trim(path), rst)
+      if (status_is_ok(rst)) call scene_read_provenance(sc, trim(path), prov, rst)
+      if (.not. status_is_ok(rst)) call scene_destroy(sc)
+    end if
+  end subroutine load_any_grid_to_pack
+
+  subroutine run_import_generic_cli(path, odir, fmt_label)
+    character(len=*), intent(in) :: path, odir, fmt_label
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: rst
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call scene_write(sc, trim(odir), rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a,a,a)') 'imported ', trim(fmt_label), ' ', trim(path), &
+         ' -> ', trim(odir), '  checksum=0x' // trim(sc%payload_checksum)
+    call scene_destroy(sc)
+  end subroutine run_import_generic_cli
+
+  subroutine run_info_cli(path)
+    character(len=*), intent(in) :: path
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: rst
+    integer :: f
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    if (json_out) then
+      write(output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)', advance='no') &
+           '{"path":"', trim(path), '","kind":"', trim(sc%scene_kind), &
+           '","id":"', trim(sc%scene_id), '","nx":', sc%nx, ',"ny":', sc%ny, &
+           ',"nt":', sc%nt, ',"nfields":', sc%nfields, ',"checksum":"0x', &
+           trim(sc%payload_checksum), '","sha256":"', trim(prov%archive_sha256), '","fields":['
+      do f = 1, sc%nfields
+        write(output_unit, '(a,a,a,a,a)', advance='no') '{"name":"', trim(sc%field_names(f)), &
+             '","units":"', trim(sc%field_units(f)), '"}'
+        if (f < sc%nfields) write(output_unit, '(a)', advance='no') ','
+      end do
+      write(output_unit, '(a)') ']}'
+    else
+      write(output_unit, '(a)') repeat('=', 72)
+      write(output_unit, '(a,a,a,a)') 'SWIRLTRAN INFO [', scene_kind_badge(sc%scene_kind), '] ', &
+           scene_sanitize_ascii(sc%title)
+      write(output_unit, '(a)') repeat('-', 72)
+      write(output_unit, '(a,a)') 'path     : ', trim(path)
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,a)') 'shape    : ', sc%nx, 'x', sc%ny, &
+           '  frames=', sc%nt, '  fields=', sc%nfields, '  checksum=0x', trim(sc%payload_checksum)
+      do f = 1, sc%nfields
+        write(output_unit, '(a,i0,a,a,a,a,a)') 'field #', f, ' : ', trim(sc%field_names(f)), &
+             ' [', trim(sc%field_units(f)), ']'
+      end do
+      write(output_unit, '(a,a)') 'source   : ', scene_sanitize_ascii(sc%source_desc)
+      if (len_trim(prov%archive_sha256) > 0) then
+        write(output_unit, '(a,a)') 'sha256   : ', trim(prov%archive_sha256)
+      end if
+      write(output_unit, '(a)') repeat('=', 72)
+    end if
+    call scene_destroy(sc)
+  end subroutine run_info_cli
+
+  subroutine run_stats_cli(path, q_frame, field_idx)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(field_stats_t) :: fs
+    type(status_t) :: rst
+    character(len=96) :: lbl
+    integer :: t, t1, t2
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call check_scene_selection(sc, q_frame, field_idx)
+    t1 = merge(1, q_frame, all_frames_on)
+    t2 = merge(sc%nt, q_frame, all_frames_on)
+    do t = t1, t2
+      call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
+      write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
+      call write_field_stats(output_unit, trim(lbl), fs, json_out)
+    end do
+    call scene_destroy(sc)
+  end subroutine run_stats_cli
+
+  subroutine run_diff_cli(path_a, path_b, q_frame, field_idx, cap_path)
+    character(len=*), intent(in) :: path_a, path_b, cap_path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sca, scb
+    type(scene_prov_t) :: prova, provb
+    type(field_diff_t) :: df
+    type(status_t) :: rst
+
+    call load_any_grid_to_pack(trim(path_a), sca, prova, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call load_any_grid_to_pack(trim(path_b), scb, provb, rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sca); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call check_scene_selection(sca, q_frame, field_idx)
+    call check_scene_selection(scb, q_frame, field_idx)
+    if (sca%nx /= scb%nx .or. sca%ny /= scb%ny) then
+      call scene_destroy(sca); call scene_destroy(scb)
+      write(error_unit, '(a)') 'diff: input grid shapes do not match'
+      error stop 2
+    end if
+    call compute_field_diff(sca%data(:, :, field_idx, q_frame), scb%data(:, :, field_idx, q_frame), &
+         sca%nx, sca%ny, sca%nodata_value, df)
+    call write_field_diff(output_unit, trim(path_a), trim(path_b), df, json_out)
+    if (len_trim(cap_path) > 0) then
+      call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, q_frame), &
+           scb%data(:, :, field_idx, q_frame), sca%nx, sca%ny, sca%nodata_value, rst)
+      if (.not. status_is_ok(rst)) then
+        call scene_destroy(sca); call scene_destroy(scb)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (.not. json_out) write(output_unit, '(a,a)') 'saved 3-panel diff PNG: ', trim(cap_path)
+    end if
+    call scene_destroy(sca)
+    call scene_destroy(scb)
+    if (has_diff_tol .and. (df%rel_l2 > diff_tol .or. df%mask_mismatch > 0)) then
+      error stop 1
+    end if
+  end subroutine run_diff_cli
+
+  subroutine run_slice_cli(path, q_frame, field_idx)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: rst
+    real(sp), allocatable :: vals(:)
+    character(len=96) :: lbl
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call check_scene_selection(sc, q_frame, field_idx)
+    if (has_slice_x) then
+      if (slice_x_idx > sc%nx) then
+        call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; error stop 2
+      end if
+      allocate(vals(sc%ny))
+      vals = sc%data(slice_x_idx, :, field_idx, q_frame)
+      write(lbl, '(a,i0)') 'x=', slice_x_idx
+      call write_slice_1d(output_unit, trim(lbl), vals, sc%ny, csv_out, json_out)
+      deallocate(vals)
+    else if (has_slice_y) then
+      if (slice_y_idx > sc%ny) then
+        call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; error stop 2
+      end if
+      allocate(vals(sc%nx))
+      vals = sc%data(:, slice_y_idx, field_idx, q_frame)
+      write(lbl, '(a,i0)') 'y=', slice_y_idx
+      call write_slice_1d(output_unit, trim(lbl), vals, sc%nx, csv_out, json_out)
+      deallocate(vals)
+    else if (has_probe) then
+      if (probe_ix > sc%nx .or. probe_iy > sc%ny) then
+        call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; error stop 2
+      end if
+      allocate(vals(sc%nt))
+      vals = sc%data(probe_ix, probe_iy, field_idx, :)
+      write(lbl, '(a,i0,a,i0,a)') 'probe(', probe_ix, ',', probe_iy, ')'
+      call write_slice_1d(output_unit, trim(lbl), vals, sc%nt, csv_out, json_out)
+      deallocate(vals)
+    end if
+    call scene_destroy(sc)
+  end subroutine run_slice_cli
+
+  subroutine run_spectrum_cli(path, q_frame, field_idx)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: rst
+    real(dp), allocatable :: e_k(:)
+    integer :: n_bins
+    real(dp) :: slope
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call check_scene_selection(sc, q_frame, field_idx)
+    call compute_radial_spectrum(sc%data(:, :, field_idx, q_frame), sc%nx, sc%ny, &
+         sc%nodata_value, e_k, n_bins, slope, rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call write_radial_spectrum(output_unit, trim(sc%field_names(field_idx)), e_k, n_bins, &
+         slope, csv_out, json_out)
+    deallocate(e_k)
+    call scene_destroy(sc)
+  end subroutine run_spectrum_cli
+
+  subroutine run_export_cli(path, fmt, out_path, q_frame, field_idx)
+    character(len=*), intent(in) :: path, fmt, out_path
+    integer, intent(in) :: q_frame, field_idx
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: rst
+
+    call load_any_grid_to_pack(trim(path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call check_scene_selection(sc, q_frame, field_idx)
+    select case (trim(fmt))
+    case ('npy')
+      call npy_write_scene_pack(trim(out_path), sc, rst)
+    case ('csv')
+      call csv_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame, field_idx=field_idx)
+    case ('asc')
+      call asc_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame, field_idx=field_idx)
+    case ('vtk')
+      call vtk_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame)
+    case ('nc', 'nc3', 'netcdf')
+      call nc3_write_scene_pack(trim(out_path), sc, rst)
+    case default
+      rst = status_fail(STAT_INVALID_ARG, 'export: unsupported --format')
+    end select
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    write(output_unit, '(a,a,a,a,a,a)') 'exported ', trim(fmt), ' ', trim(path), ' -> ', trim(out_path)
+    call scene_destroy(sc)
+  end subroutine run_export_cli
+
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
   subroutine run_scene_replay(dir_path, color_mode, tid, target_fps, sync_on, &
@@ -4697,36 +5321,15 @@ contains
     logical, allocatable :: nd_mask(:, :)
     character(len=240) :: hud
     character(len=320) :: pline
-    integer :: f, fld, w, h, cur_tid, qx, qy, k, last_frame
-    integer(i64) :: c_rate, c_run0, c_now, c_target
-    real(dp) :: target_dt_s
+    integer :: f, fld, w, h, cur_tid, qx, qy, k, last_frame, watch_iters, wi, wj
+    integer(i64) :: c_rate, c_run0, c_now, c_target, w_sz_prev, w_sz_now
+    real(dp) :: target_dt_s, v_lo, v_hi, v_raw, v_norm
     logical :: paused, do_step, cur_hud, quit_now
+    character(len=64) :: w_sha_prev, w_sha_now
 
-    if (ends_with_ci(trim(dir_path), '.npy')) then
-      call npy_read_to_scene_pack(trim(dir_path), 'tensor_field', '1', sc, prov, rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-    else if (ends_with_ci(trim(dir_path), '.csv') .or. ends_with_ci(trim(dir_path), '.tsv')) then
-      call csv_read_to_scene_pack(trim(dir_path), 'grid_value', '1', sc, prov, rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-    else if (ends_with_ci(trim(dir_path), '.asc')) then
-      call load_asc_as_scene(trim(dir_path), sc, prov, rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-    else
-      call scene_read(sc, trim(dir_path), rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      call scene_read_provenance(sc, trim(dir_path), prov, rst)
-      if (.not. status_is_ok(rst)) then
-        call scene_destroy(sc)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
+    call load_any_grid_to_pack(trim(dir_path), sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
 
     call check_scene_selection(sc, q_frame, field_idx)
@@ -4811,6 +5414,14 @@ contains
     last_frame = sc%nt
     if (frame_limit > 0) last_frame = min(sc%nt, f + frame_limit - 1)
     k = 0
+    watch_iters = 0
+    w_sz_prev = -1_i64
+    w_sha_prev = ''
+    if (watch_mode) then
+      inquire(file=trim(dir_path), size=w_sz_prev)
+      call sha256_file(trim(dir_path), w_sha_prev, rst)
+      if (.not. status_is_ok(rst)) then; rst = status_ok(); w_sha_prev = ''; end if
+    end if
     do while (f <= last_frame .and. (.not. quit_now))
       k = k + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
@@ -4818,6 +5429,27 @@ contains
       if (quit_now) exit
 
       call scene_map_frame(sc, prov, f, fld, disp(1:sc%nx, 1:sc%ny), nd_mask(1:sc%nx, 1:sc%ny), fstats)
+      if (has_vmin .or. has_vmax .or. log_scale_on) then
+        v_lo = merge(vmin_val, real(fstats%valid_min, dp), has_vmin)
+        v_hi = merge(vmax_val, real(fstats%valid_max, dp), has_vmax)
+        if (log_scale_on) then
+          v_lo = log10(max(1.0e-12_dp, abs(v_lo) + 1.0e-12_dp))
+          v_hi = log10(max(1.0e-12_dp, abs(v_hi) + 1.0e-12_dp))
+        end if
+        if (v_hi <= v_lo) v_hi = v_lo + 1.0_dp
+        do wj = 1, sc%ny
+          do wi = 1, sc%nx
+            if (nd_mask(wi, wj)) then
+              disp(wi, wj) = 0.0_sp
+            else
+              v_raw = real(sc%data(wi, wj, fld, f), dp)
+              if (log_scale_on) v_raw = log10(max(1.0e-12_dp, abs(v_raw) + 1.0e-12_dp))
+              v_norm = max(0.0_dp, min(1.0_dp, (v_raw - v_lo) / (v_hi - v_lo)))
+              disp(wi, wj) = real(v_norm, sp)
+            end if
+          end do
+        end do
+      end if
       if (is_headless) then
         pline = scene_format_plain_line(sc, prov, f, fld, fstats)
         write(output_unit, '(a)') trim(pline)
@@ -4827,8 +5459,13 @@ contains
           write(output_unit, '(a)') trim(pline)
         else
           hud = scene_format_hud(sc, prov, f, fld, fstats)
-          call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
-          if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          if (gfx_proto == GFX_HALF .and. (.not. contours_on) .and. (.not. shade_on)) then
+            call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
+            if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          else
+            call write_modern_frame(r, disp, output_unit, trim(sc%title), trim(hud), cur_tid, &
+                 cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) then
             quit_now = .true.; exit
           end if
@@ -4840,7 +5477,26 @@ contains
         end do
       end if
       if (do_step) then
-        if (live_keys .and. (.not. is_headless) .and. sc%nt == 1 .and. tty%raw_active .and. frame_limit < 1) then
+        if (watch_mode) then
+          watch_iters = watch_iters + 1
+          if (frame_limit > 0 .and. watch_iters >= frame_limit) then
+            f = last_frame + 1
+          else
+            inquire(file=trim(dir_path), size=w_sz_now)
+            call sha256_file(trim(dir_path), w_sha_now, rst)
+            if (.not. status_is_ok(rst)) then; rst = status_ok(); w_sha_now = w_sha_prev; end if
+            if (w_sz_now /= w_sz_prev .or. w_sha_now /= w_sha_prev) then
+              call scene_destroy(sc)
+              call load_any_grid_to_pack(trim(dir_path), sc, prov, rst)
+              if (status_is_ok(rst) .and. sc%nx == w .and. sc%ny + mod(sc%ny, 2) == h) then
+                w_sz_prev = w_sz_now; w_sha_prev = w_sha_now
+                f = min(max(1, f), sc%nt); last_frame = sc%nt
+              else
+                quit_now = .true.
+              end if
+            end if
+          end if
+        else if (live_keys .and. (.not. is_headless) .and. sc%nt == 1 .and. tty%raw_active .and. frame_limit < 1) then
           ! Hold single-frame observed replay on screen until user presses q / Ctrl-C.
           f = 1
         else
@@ -5872,8 +6528,10 @@ contains
     character(len=256) :: line1, line2
     logical :: is_pack
 
-    if (ends_with_ci(path, '.npy') .or. ends_with_ci(path, '.csv') .or. &
-        ends_with_ci(path, '.tsv') .or. ends_with_ci(path, '.asc')) then
+    if (raw_mode .or. ends_with_ci(path, '.nc') .or. ends_with_ci(path, '.cdf') .or. &
+        ends_with_ci(path, '.vtk') .or. ends_with_ci(path, '.npy') .or. &
+        ends_with_ci(path, '.csv') .or. ends_with_ci(path, '.tsv') .or. &
+        ends_with_ci(path, '.asc')) then
       replay_dir = trim(path)
       return
     end if
@@ -6373,21 +7031,7 @@ contains
     data_details = 'User supplied global field'
     ! Optional external global dataset (.npy, .csv/.tsv, .asc, or SWRLPK01 pack).
     if (len_trim(data_path) > 0) then
-      if (ends_with_ci(trim(data_path), '.npy')) then
-        call npy_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
-        if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
-               nodata=spk%nodata_value, south_to_north=.true.)
-          call scene_destroy(spk)
-        end if
-      else if (ends_with_ci(trim(data_path), '.csv') .or. ends_with_ci(trim(data_path), '.tsv')) then
-        call csv_read_to_scene_pack(trim(data_path), 'earth_grid', '1', spk, eprov, rst)
-        if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
-               nodata=spk%nodata_value, south_to_north=.true.)
-          call scene_destroy(spk)
-        end if
-      else if (ends_with_ci(trim(data_path), '.asc')) then
+      if (ends_with_ci(trim(data_path), '.asc')) then
         call asc_read_grid(trim(data_path), ag, rst, examples)
         if (status_is_ok(rst)) then
           call earth_attach_grid(sim, ag%vals, trim(data_path), rst, &
@@ -6395,18 +7039,20 @@ contains
           call asc_destroy(ag)
         end if
       else
-        call scene_read(spk, trim(data_path), rst)
+        call load_any_grid_to_pack(trim(data_path), spk, eprov, rst)
         if (status_is_ok(rst)) then
-          call scene_read_provenance(spk, trim(data_path), eprov, rst)
-          if (status_is_ok(rst)) then
-            if (scene_frame_is_unavailable(eprov, 1)) &
-                 rst = status_fail(STAT_INVALID_ARG, 'earth: first frame has no valid time or coverage')
+          if (eprov%loaded .and. scene_frame_is_unavailable(eprov, 1)) then
+            rst = status_fail(STAT_INVALID_ARG, 'earth: first frame has no valid time or coverage')
           end if
           if (status_is_ok(rst)) then
-            data_title = scene_kind_badge(spk%scene_kind) // '  ' // scene_sanitize_ascii(eprov%product_id)
-            data_details = scene_sanitize_ascii(spk%field_names(1)) // ' ' // scene_sanitize_ascii(spk%field_units(1))
-            if (eprov%n_times > 0) data_details = trim(data_details) // '  valid ' // &
-                 scene_sanitize_ascii(eprov%valid_utc(1))
+            if (eprov%loaded .and. len_trim(eprov%product_id) > 0) then
+              data_title = scene_kind_badge(spk%scene_kind) // '  ' // scene_sanitize_ascii(eprov%product_id)
+              data_details = scene_sanitize_ascii(spk%field_names(1)) // ' ' // scene_sanitize_ascii(spk%field_units(1))
+              if (eprov%n_times > 0) data_details = trim(data_details) // '  valid ' // &
+                   scene_sanitize_ascii(eprov%valid_utc(1))
+            else
+              data_title = trim(data_path)
+            end if
             call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
                  nodata=spk%nodata_value, south_to_north=.true.)
           end if
@@ -6827,7 +7473,7 @@ contains
       srec%checksum = lbm_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (srec%ke >= 0.0_dp)
-      call write_run_summary(output_unit, srec)
+      call write_run_summary(output_unit, srec, as_json=json_out)
     end if
 
     deallocate(disp)

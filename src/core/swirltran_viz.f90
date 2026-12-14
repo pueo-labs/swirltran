@@ -21,11 +21,14 @@ module swirltran_viz
   use swirltran_png, only: apng_writer_t, write_field_png, apng_begin, &
        apng_add_field_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
+  use swirltran_analysis, only: write_diff_png
   implicit none
   private
 
+  real(sp), parameter :: VIZ_NODATA = -9999.0_sp
+
   public :: swirl_movie_t, swirl_gif_t
-  public :: swirl_normalize, swirl_save_png
+  public :: swirl_normalize, swirl_save_png, swirl_save_diff_png
   public :: swirl_movie_open, swirl_movie_frame, swirl_movie_close
   public :: swirl_gif_open, swirl_gif_frame, swirl_gif_close
 
@@ -66,6 +69,11 @@ module swirltran_viz
     module procedure swirl_save_png_sp
     module procedure swirl_save_png_dp
   end interface swirl_save_png
+
+  interface swirl_save_diff_png
+    module procedure swirl_save_diff_png_sp
+    module procedure swirl_save_diff_png_dp
+  end interface swirl_save_diff_png
 
   interface swirl_movie_frame
     module procedure swirl_movie_frame_sp
@@ -567,5 +575,51 @@ contains
     if (allocated(gif%scratch)) deallocate(gif%scratch)
     gif%active = .false.
   end subroutine swirl_gif_close
+
+  !> 1-line 3-panel [A | B | A-B] diverging comparison PNG from two real32 arrays.
+  subroutine swirl_save_diff_png_sp(path, field_a, field_b, st)
+    character(len=*), intent(in) :: path
+    real(sp), intent(in) :: field_a(:, :), field_b(:, :)
+    type(status_t), intent(out) :: st
+    integer :: nx, ny
+    nx = size(field_a, 1); ny = size(field_a, 2)
+    if (nx < 1 .or. ny < 1 .or. size(field_b, 1) /= nx .or. size(field_b, 2) /= ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_diff_png: arrays must be non-empty and same shape')
+      return
+    end if
+    call write_diff_png(trim(path), field_a, field_b, nx, ny, VIZ_NODATA, st)
+  end subroutine swirl_save_diff_png_sp
+
+  !> 1-line 3-panel [A | B | A-B] diverging comparison PNG from two real64 arrays.
+  subroutine swirl_save_diff_png_dp(path, field_a, field_b, st)
+    character(len=*), intent(in) :: path
+    real(dp), intent(in) :: field_a(:, :), field_b(:, :)
+    type(status_t), intent(out) :: st
+    real(sp), allocatable :: a_sp(:, :), b_sp(:, :)
+    integer :: nx, ny, i, j
+
+    nx = size(field_a, 1); ny = size(field_a, 2)
+    if (nx < 1 .or. ny < 1 .or. size(field_b, 1) /= nx .or. size(field_b, 2) /= ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_diff_png: arrays must be non-empty and same shape')
+      return
+    end if
+    allocate(a_sp(nx, ny), b_sp(nx, ny))
+    do j = 1, ny
+      do i = 1, nx
+        if (ieee_is_finite(field_a(i, j)) .and. abs(field_a(i, j)) <= real(huge(1.0_sp), dp)) then
+          a_sp(i, j) = real(field_a(i, j), sp)
+        else
+          a_sp(i, j) = VIZ_NODATA
+        end if
+        if (ieee_is_finite(field_b(i, j)) .and. abs(field_b(i, j)) <= real(huge(1.0_sp), dp)) then
+          b_sp(i, j) = real(field_b(i, j), sp)
+        else
+          b_sp(i, j) = VIZ_NODATA
+        end if
+      end do
+    end do
+    call write_diff_png(trim(path), a_sp, b_sp, nx, ny, VIZ_NODATA, st)
+    deallocate(a_sp, b_sp)
+  end subroutine swirl_save_diff_png_dp
 
 end module swirltran_viz

@@ -7,7 +7,7 @@ program check_viz
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_png, only: verify_png_file
   use swirltran_viz, only: swirl_movie_t, swirl_gif_t, swirl_normalize, swirl_save_png, &
-       swirl_movie_open, swirl_movie_frame, swirl_movie_close, &
+       swirl_save_diff_png, swirl_movie_open, swirl_movie_frame, swirl_movie_close, &
        swirl_gif_open, swirl_gif_frame, swirl_gif_close
   use swirltran_live, only: swirl_live_t, swirl_live_open, swirl_live_draw, &
        swirl_live_close
@@ -62,6 +62,7 @@ contains
     character(len=*), parameter :: PNG_FILE = 'build_test_viz_snap.png'
     character(len=*), parameter :: APNG_FILE = 'build_test_viz_mov.png'
     character(len=*), parameter :: GIF_FILE = 'build_test_viz_mov.gif'
+    character(len=*), parameter :: DIFF_FILE = 'build_test_viz_diff.png'
     real(dp) :: field_dp(24, 16)
     real(sp) :: field_sp(24, 16)
     type(swirl_movie_t) :: mov
@@ -124,11 +125,21 @@ contains
            'swirl_gif_close writes valid streaming GIF')
     end if
 
+    call swirl_save_diff_png(DIFF_FILE, field_dp, field_dp * 0.5_dp, st)
+    call expect(status_is_ok(st), 'swirl_save_diff_png(dp) writes 3-panel comparison PNG')
+    if (status_is_ok(st)) then
+      call verify_png_file(DIFF_FILE, vw, vh, vframes, st)
+      call expect(status_is_ok(st) .and. vframes == 1 .and. vw > 72, &
+           'swirl_save_diff_png passes CRC-32 verifier')
+    end if
+
     open(newunit=u, file=PNG_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
     open(newunit=u, file=APNG_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
     open(newunit=u, file=GIF_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+    open(newunit=u, file=DIFF_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_save_png_and_movie_apng
 
@@ -156,6 +167,20 @@ contains
       call expect(status_is_ok(st), 'swirl_live_draw(dp) writes plain summary frame')
       call swirl_live_close(view)
     end if
+    ! Wave 31: fit_terminal=.true. handles arbitrary odd-height grids cleanly.
+    block
+      real(sp) :: odd_sp(25, 17)
+      odd_sp = 0.5_sp
+      call swirl_live_open(view, 25, 17, st, theme='amber', force_plain=.true., &
+           out_unit=u, fit_terminal=.true., max_cols=20, max_rows=8)
+      call expect(status_is_ok(st) .and. view%resample .and. mod(view%disp_ny, 2) == 0, &
+           'swirl_live_open(fit_terminal=.true.) resamples odd 25x17 grid to even viewport')
+      if (status_is_ok(st)) then
+        call swirl_live_draw(view, odd_sp, st, hud='odd_grid')
+        call expect(status_is_ok(st), 'swirl_live_draw(sp) succeeds with fit_terminal resampling')
+        call swirl_live_close(view)
+      end if
+    end block
     close(u)
 
     has_esc = .false.; nlines = 0

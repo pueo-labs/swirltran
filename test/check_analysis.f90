@@ -1,0 +1,137 @@
+!> Wave 31 verification suite for field statistics, field-to-field diffing,
+!> 3-panel diff PNG export, 1D slices, and 2D radial power spectra (swirltran_analysis).
+program check_analysis
+  use, intrinsic :: iso_fortran_env, only: output_unit
+  use swirltran_kinds, only: sp, dp
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_png, only: verify_png_file
+  use swirltran_analysis, only: field_stats_t, field_diff_t, &
+       compute_field_stats, write_field_stats, compute_field_diff, write_field_diff, &
+       write_diff_png, compute_radial_spectrum, write_radial_spectrum, write_slice_1d
+  implicit none
+
+  real(dp), parameter :: TWO_PI_DP = 6.2831853071795864769252867665590_dp
+  integer :: failures
+
+  failures = 0
+  call test_stats_and_json()
+  call test_diff_and_png()
+  call test_radial_spectrum_and_slice()
+
+  if (failures == 0) then
+    write(output_unit, '(a)') 'check_analysis: all passed'
+  else
+    write(output_unit, '(a,i0,a)') 'check_analysis: ', failures, ' failed'
+    error stop 1
+  end if
+
+contains
+
+  subroutine test_stats_and_json()
+    character(len=*), parameter :: TMP_OUT = 'build_test_analysis_stats.txt'
+    real(sp) :: f(10, 10)
+    type(field_stats_t) :: s
+    integer :: i, j, u, ios
+
+    do j = 1, 10
+      do i = 1, 10
+        f(i, j) = real((j - 1) * 10 + i, sp)
+      end do
+    end do
+    f(10, 10) = -9999.0_sp  ! 1 nodata -> remaining 1..99, mean=50, median=50
+
+    call compute_field_stats(f, 10, 10, -9999.0_sp, s)
+    call expect(s%n_valid == 99 .and. s%n_nodata == 1, 'stats counts valid and nodata cells exactly')
+    call expect(abs(s%vmin - 1.0_dp) < 1.0e-6_dp .and. abs(s%vmax - 99.0_dp) < 1.0e-6_dp, &
+         'stats min and max exact')
+    call expect(abs(s%mean - 50.0_dp) < 1.0e-6_dp .and. abs(s%p50 - 50.0_dp) < 1.0e-6_dp, &
+         'stats mean and median exact on 1..99')
+    call expect(sum(s%hist) == 99, '10-bin histogram totals n_valid')
+
+    open(newunit=u, file=TMP_OUT, status='replace', action='write', iostat=ios)
+    call write_field_stats(u, 'test_field', s, .false.)
+    call write_field_stats(u, 'test_field', s, .true.)
+    close(u, status='delete')
+  end subroutine test_stats_and_json
+
+  subroutine test_diff_and_png()
+    character(len=*), parameter :: PNG_FILE = 'build_test_diff_3panel.png'
+    character(len=*), parameter :: TMP_OUT  = 'build_test_diff_out.txt'
+    real(sp) :: a(20, 12), b(20, 12)
+    type(field_diff_t) :: d0, d1
+    type(status_t) :: st
+    integer :: i, j, vw, vh, vf, u, ios
+
+    do j = 1, 12
+      do i = 1, 20
+        a(i, j) = sin(real(i, sp) * 0.3_sp) * cos(real(j, sp) * 0.4_sp)
+      end do
+    end do
+    b = a
+    call compute_field_diff(a, b, 20, 12, -9999.0_sp, d0)
+    call expect(d0%bit_exact .and. d0%rel_l2 == 0.0_dp .and. abs(d0%corr_r - 1.0_dp) < 1.0e-12_dp, &
+         'identical fields yield bit_exact=.true., rel_l2=0, corr_r=1')
+
+    b = a - 0.5_sp
+    b(7, 5) = a(7, 5) - 3.25_sp
+    b(1, 1) = -9999.0_sp
+    call compute_field_diff(a, b, 20, 12, -9999.0_sp, d1)
+    call expect((.not. d1%bit_exact) .and. d1%mask_mismatch == 1, 'mask mismatch counted')
+    call expect(d1%max_ix == 7 .and. d1%max_iy == 5 .and. abs(d1%linf - 3.25_dp) < 1.0e-5_dp, &
+         'exact Linf location (7,5) and amplitude 3.25 detected')
+
+    open(newunit=u, file=TMP_OUT, status='replace', action='write', iostat=ios)
+    call write_field_diff(u, 'A', 'B', d1, .false.)
+    call write_field_diff(u, 'A', 'B', d1, .true.)
+    close(u, status='delete')
+
+    call write_diff_png(PNG_FILE, a, b, 20, 12, -9999.0_sp, st)
+    call expect(status_is_ok(st), 'write_diff_png succeeds')
+    if (status_is_ok(st)) then
+      call verify_png_file(PNG_FILE, vw, vh, vf, st)
+      call expect(status_is_ok(st) .and. vf == 1 .and. vw > 60 .and. vh > 20, &
+           '3-panel diff PNG passes CRC-32 verifier')
+    end if
+    open(newunit=u, file=PNG_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+  end subroutine test_diff_and_png
+
+  subroutine test_radial_spectrum_and_slice()
+    character(len=*), parameter :: TMP_OUT = 'build_test_spec_out.txt'
+    real(sp) :: f(32, 32)
+    real(dp), allocatable :: e_k(:)
+    real(dp) :: slope
+    type(status_t) :: st
+    integer :: i, j, nb, u, ios
+
+    do j = 1, 32
+      do i = 1, 32
+        f(i, j) = real(cos(TWO_PI_DP * 4.0_dp * real(i - 1, dp) / 32.0_dp), sp)
+      end do
+    end do
+    call compute_radial_spectrum(f, 32, 32, -9999.0_sp, e_k, nb, slope, st)
+    call expect(status_is_ok(st) .and. nb == 16, 'compute_radial_spectrum returns 16 bins for 32x32')
+    if (status_is_ok(st)) then
+      call expect(e_k(4) > 0.999_dp * sum(e_k), 'pure k=4 wave concentrates >99.9% energy at shell k=4')
+      open(newunit=u, file=TMP_OUT, status='replace', action='write', iostat=ios)
+      call write_radial_spectrum(u, 'cos4', e_k, nb, slope, .false., .false.)
+      call write_radial_spectrum(u, 'cos4', e_k, nb, slope, .true.,  .false.)
+      call write_radial_spectrum(u, 'cos4', e_k, nb, slope, .false., .true.)
+      call write_slice_1d(u, 'y=1', f(:, 1), 32, .false., .false.)
+      call write_slice_1d(u, 'y=1', f(:, 1), 32, .true.,  .false.)
+      call write_slice_1d(u, 'y=1', f(:, 1), 32, .false., .true.)
+      close(u, status='delete')
+      deallocate(e_k)
+    end if
+  end subroutine test_radial_spectrum_and_slice
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_analysis

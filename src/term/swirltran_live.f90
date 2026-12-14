@@ -35,6 +35,9 @@ module swirltran_live
     type(tty_state_t) :: tty
     integer :: nx = 0
     integer :: ny = 0
+    integer :: disp_nx = 0
+    integer :: disp_ny = 0
+    logical :: resample = .false.
     integer :: color_mode = MODE_PLAIN
     integer :: theme_id = THEME_AMBER
     integer :: out_unit = output_unit
@@ -45,6 +48,7 @@ module swirltran_live
     logical :: flip_y = .true.
     logical :: active = .false.
     real(sp), allocatable :: scratch(:, :)
+    real(sp), allocatable :: disp_scratch(:, :)
   end type swirl_live_t
 
   interface swirl_live_draw
@@ -55,29 +59,49 @@ module swirltran_live
 contains
 
   !> Open a live terminal display session (auto-detecting truecolor/256/plain).
-  !> Requires even ny >= 2 for UTF-8 half-block packing.
+  !> Pass fit_terminal=.true. to automatically bilinear-resample arbitrary or odd-height
+  !> grids into an even half-block viewport fitting max_cols x max_rows (default 80x24).
   subroutine swirl_live_open(view, nx, ny, st, theme, force_plain, use_alt, &
-       use_sync, out_unit, vmin, vmax, flip_y, display, afterglow_ms)
+       use_sync, out_unit, vmin, vmax, flip_y, display, afterglow_ms, &
+       fit_terminal, max_cols, max_rows)
     type(swirl_live_t), intent(inout) :: view
     integer, intent(in) :: nx, ny
     type(status_t), intent(out) :: st
     character(len=*), intent(in), optional :: theme, display
     logical, intent(in), optional :: force_plain, use_alt, use_sync
-    integer, intent(in), optional :: out_unit
+    integer, intent(in), optional :: out_unit, max_cols, max_rows
     real(dp), intent(in), optional :: vmin, vmax
-    logical, intent(in), optional :: flip_y
+    logical, intent(in), optional :: flip_y, fit_terminal
     real(sp), intent(in), optional :: afterglow_ms
-    integer :: tid, cmode, uout, dprof
+    integer :: tid, cmode, uout, dprof, lim_w, lim_h, dnx, dny
     real(sp) :: decay_lam
-    logical :: alt_on, sync_on
+    real(dp) :: sc
+    logical :: alt_on, sync_on, do_fit
 
     if (view%active) call swirl_live_close(view)
     view%active = .false.
     view%frame_idx = 0
     view%nx = nx; view%ny = ny
-    if (nx < 2 .or. ny < 2 .or. mod(ny, 2) /= 0) then
-      st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: nx>=2 and even ny>=2 required')
+    do_fit = .false.
+    if (present(fit_terminal)) do_fit = fit_terminal
+    if (nx < 2 .or. ny < 2 .or. ((.not. do_fit) .and. mod(ny, 2) /= 0)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_live_open: nx>=2 and even ny>=2 required (or set fit_terminal=.true.)')
       return
+    end if
+    if (do_fit) then
+      lim_w = 80; lim_h = 44
+      if (present(max_cols)) lim_w = max(8, min(400, max_cols))
+      if (present(max_rows)) lim_h = max(4, min(200, (max_rows - 2) * 2))
+      sc = min(1.0_dp, min(real(lim_w, dp) / real(nx, dp), real(lim_h, dp) / real(ny, dp)))
+      dnx = max(2, nint(real(nx, dp) * sc))
+      dny = max(2, 2 * max(1, nint(real(ny, dp) * sc * 0.5_dp)))
+      view%disp_nx = dnx
+      view%disp_ny = dny
+      view%resample = (dnx /= nx .or. dny /= ny)
+    else
+      view%disp_nx = nx
+      view%disp_ny = ny
+      view%resample = .false.
     end if
     tid = THEME_AMBER
     if (present(theme)) then
@@ -129,17 +153,41 @@ contains
     view%flip_y = .true.
     if (present(flip_y)) view%flip_y = flip_y
 
-    call renderer_init(view%r, nx, ny, cmode, tid, st, &
+    call renderer_init(view%r, view%disp_nx, view%disp_ny, cmode, tid, st, &
          use_sync=sync_on, hysteresis=4, decay_lambda=decay_lam, quant_step=3, &
          display_profile=dprof)
     if (.not. status_is_ok(st)) return
     view%color_mode = view%r%mode
     allocate(view%scratch(nx, ny))
+    if (view%resample) allocate(view%disp_scratch(view%disp_nx, view%disp_ny))
     if (view%color_mode /= MODE_PLAIN) then
       call tty_enter_display(view%tty, uout, view%color_mode, alt_on)
     end if
     view%active = .true.
   end subroutine swirl_live_open
+
+  pure subroutine resample_bilinear_sp(src, snx, sny, dst, dnx, dny)
+    integer, intent(in) :: snx, sny, dnx, dny
+    real(sp), intent(in) :: src(snx, sny)
+    real(sp), intent(out) :: dst(dnx, dny)
+    integer :: i, j, x0, x1, y0, y1
+    real(dp) :: fx, fy, wx, wy, v00, v10, v01, v11
+
+    do j = 1, dny
+      fy = real(j - 1, dp) * real(sny - 1, dp) / real(max(1, dny - 1), dp) + 1.0_dp
+      y0 = max(1, min(sny, int(fy))); y1 = min(sny, y0 + 1)
+      wy = fy - real(y0, dp)
+      do i = 1, dnx
+        fx = real(i - 1, dp) * real(snx - 1, dp) / real(max(1, dnx - 1), dp) + 1.0_dp
+        x0 = max(1, min(snx, int(fx))); x1 = min(snx, x0 + 1)
+        wx = fx - real(x0, dp)
+        v00 = real(src(x0, y0), dp); v10 = real(src(x1, y0), dp)
+        v01 = real(src(x0, y1), dp); v11 = real(src(x1, y1), dp)
+        dst(i, j) = real((1.0_dp - wy) * ((1.0_dp - wx) * v00 + wx * v10) + &
+                         wy * ((1.0_dp - wx) * v01 + wx * v11), sp)
+      end do
+    end do
+  end subroutine resample_bilinear_sp
 
   !> Draw one 2D real32 field frame to the terminal (or plain text if MODE_PLAIN).
   subroutine swirl_live_draw_sp(view, field, st, hud)
@@ -165,6 +213,10 @@ contains
            flip_y=view%flip_y)
     end if
     view%frame_idx = view%frame_idx + 1
+    if (view%resample) then
+      call resample_bilinear_sp(view%scratch, view%nx, view%ny, &
+           view%disp_scratch, view%disp_nx, view%disp_ny)
+    end if
     if (view%color_mode == MODE_PLAIN) then
       if (present(hud)) then
         call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
@@ -177,7 +229,11 @@ contains
     else
       hud_line = ''
       if (present(hud)) hud_line = trim(hud)
-      call renderer_build_frame(view%r, view%scratch, hud_line, st)
+      if (view%resample) then
+        call renderer_build_frame(view%r, view%disp_scratch, hud_line, st)
+      else
+        call renderer_build_frame(view%r, view%scratch, hud_line, st)
+      end if
       if (status_is_ok(st)) call renderer_write_frame(view%r, view%out_unit, st)
     end if
   end subroutine swirl_live_draw_sp
@@ -204,6 +260,10 @@ contains
            flip_y=view%flip_y)
     end if
     view%frame_idx = view%frame_idx + 1
+    if (view%resample) then
+      call resample_bilinear_sp(view%scratch, view%nx, view%ny, &
+           view%disp_scratch, view%disp_nx, view%disp_ny)
+    end if
     if (view%color_mode == MODE_PLAIN) then
       if (present(hud)) then
         call plain_write_sentence(view%out_unit, view%frame_idx, view%scratch, &
@@ -216,7 +276,11 @@ contains
     else
       hud_line = ''
       if (present(hud)) hud_line = trim(hud)
-      call renderer_build_frame(view%r, view%scratch, hud_line, st)
+      if (view%resample) then
+        call renderer_build_frame(view%r, view%disp_scratch, hud_line, st)
+      else
+        call renderer_build_frame(view%r, view%scratch, hud_line, st)
+      end if
       if (status_is_ok(st)) call renderer_write_frame(view%r, view%out_unit, st)
     end if
   end subroutine swirl_live_draw_dp
@@ -230,6 +294,7 @@ contains
     end if
     call renderer_destroy(view%r)
     if (allocated(view%scratch)) deallocate(view%scratch)
+    if (allocated(view%disp_scratch)) deallocate(view%disp_scratch)
     view%active = .false.
   end subroutine swirl_live_close
 
