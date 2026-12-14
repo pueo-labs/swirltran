@@ -2,6 +2,35 @@
 
 Collected 5 December 2026 and revised 7 December 2026 from the sources linked inline. Status: initial architectural research record (Waves 0 through 22 are now implemented and measured in [benchmarks.md](benchmarks.md), [renderer-results.md](renderer-results.md), [keyboard-results.md](keyboard-results.md), [coarray-results.md](coarray-results.md), [gpu-results.md](gpu-results.md), and [display-optics.md](display-optics.md)). Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
 
+## December 2026 verification review
+
+The original planning record follows this update. Current measurements
+and limits are collected in [verification and limits](math/verification.md).
+The checks address different ways a plausible visualization can mislead.
+
+| Claim | Independent check | Scope |
+|---|---|---|
+| The projection respects axes | Manufactured divergence and Fourier pressure, signed curl and a deliberately incorrect reflection | Square cells in a rectangular periodic domain |
+| Shallow water conserves volume | Separate RK4 flux cancellation from the exact volume added by depth clipping | Fully wet periodic flow, separate accounting for interactive sources |
+| The planetary jet travels consistently | Refine the material derivative of absolute vorticity and reverse the time derivative as a control | Analytic barotropic wind only |
+| Color represents the imported field | Map valid samples to a labeled ramp, mask gaps with a pattern and suppress simulated illumination and trajectories | Display interpolation, with physical values available from source queries |
+
+The [scientific colour guidance of Crameri et al.](https://www.nature.com/articles/s41467-020-19160-7)
+motivates separating the scalar scale from lighting. An identical sample
+should keep its color across the terminator. The OLED profile and a
+sequential palette are the clearest choice for reading a scalar field.
+The terminal color cube, display optics and diverging palettes change
+the transfer function. The gradient and hatching complement the plain
+text range and missing count. No claim of color-vision accessibility is
+based solely on use of OKLab.
+
+The next scientific experiment worth attempting is a separate
+well-balanced shoreline solver. Compare lake-at-rest error, cumulative
+volume, minimum depth, front position and cost against the existing
+wet-grid solver under space and time refinement. Require a dry-bed
+reference and a partial-wetting case before exposing a run-up preset.
+The present floor ledger gives a baseline for that comparison.
+
 ## 1. Prior art
 
 ### Fluid solvers in Fortran

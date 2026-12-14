@@ -123,3 +123,18 @@ swirltran --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
 - **LBM BGK regime limits:** single-relaxation-time BGK becomes inaccurate or unstable as `tau -> 0.5` (enforced floor `tau > 0.502`) and incurs `O(Ma^2)` compressibility error above `u ~ 0.1` (`Ma ~ 0.17`). Use the default MAC solver for high-Rayleigh convection or moist clouds.
 - **Barotropic vorticity (`--preset cyclone`):** evolves 2D non-divergent flow on a periodic beta-plane (`f = f_0 + beta*y`), reproducing Rossby waves and cyclonic northwestward beta-drift; it does not model surface friction convergence, eyewall thermodynamics, or 3D tropical cyclones.
 - **Interactive terminal limits:** live single-key polling (`--interactive`) relies on POSIX `stty -g` and `/dev/tty` (Linux, macOS, WSL2). On native Windows consoles, use finite demos, `--headless`, `--scenario`, `--replay-input`, and `--bench`.
+
+## Record a standalone scene
+
+```sh
+swirltran kh --ri 0.04 --size 160x96 --headless --frames 120 --record-apng shear.png --screenshot final.png
+swirltran --verify-png shear.png
+```
+
+Each recorded frame uses the current field and palette. The file loops with
+a playback rate capped at 30 frames per second for the fluid scenes. All
+standalone solver scenes including tsunami, plus `play`, `noise` and
+`hurdat2`, support animation. Earth and Quad Wall support stills. Give
+the still and the animation distinct paths. Existing output files are
+replaced. Use a short test capture to check dimensions and disk usage
+before recording a long uncompressed sequence.

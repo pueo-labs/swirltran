@@ -5,6 +5,15 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.3.0] - 2026-12-14
+
+- Shallow-water diagnostics now measure geostrophic imbalance, raw depth minima, clipped cells and added volume. A repaired run cannot receive a passing conservation verdict.
+- Independent rectangular MAC and planetary vorticity tests check signed orientation, pressure, phase motion and refinement. See [verification and limits](docs/math/verification.md).
+- The optional Open-Meteo adapter validates provider units, positions and valid times, publishes complete modeled snapshots and scopes authentication to its intended origin.
+- Earth maps now wrap cell centers, hatch missing coverage and show data provenance in terminal and PNG exports. Imported fields exclude synthetic trails and disasters.
+- All standalone fluid scenes support `--record-apng`. The CLI rejects identical still and animation output paths.
+- CI verifies actual two-frame captures and measures line coverage across the library and executable with an 80% minimum.
+
 ## [1.2.1] - 2026-12-08 (Bug Hunt, Optical Earth Polish, 10x Faster 4K PNGs & SwirlMark Boost)
 
 ### Performance Optimizations (100% Standard Fortran 2018)

@@ -1,0 +1,155 @@
+"""Completely offline acceptance checks for the optional Open-Meteo adapter."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+import swirltran_fetch as hub
+
+
+def frozen_row(j):
+    """North first. Use unique values, including a true zero and a gap."""
+    return [
+        {"latitude": 82.5 - 15 * j, "longitude": -172.5 + 15 * i, "utc_offset_seconds": 0,
+         "current_units": {"time": "iso8601", "wind_speed_10m": "km/h"},
+         "current": {"time": "2025-02-03T04:15", "wind_speed_10m": None if (j, i) == (5, 11) else 24 * j + i}}
+        for i in range(24)
+    ]
+
+
+class Snapshot(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=".")
+        self.addCleanup(temp.cleanup)
+        self.pack = Path(os.path.relpath(temp.name)) / "field"
+        self.args = ["fetch", "open-meteo-global", "--field", "wind_speed_10m", "--out", self.pack.as_posix()]
+        self.rows = [frozen_row(j) for j in range(12)]
+        self.calls = []
+        block = patch("urllib.request.urlopen", side_effect=AssertionError("network disabled"))
+        self.network = block.start()
+        self.addCleanup(block.stop)
+
+    def response(self, url, **kwargs):
+        j = len(self.calls)
+        params = parse_qs(urlsplit(url).query)
+        self.assertEqual(params["current"], [self.args[3]])
+        self.assertEqual(params["timezone"], ["GMT"])
+        self.assertEqual(list(map(float, params["latitude"][0].split(","))), [82.5 - 15 * j] * 24)
+        self.assertEqual(list(map(float, params["longitude"][0].split(","))), [(i * 30 - 345) / 2 for i in range(24)])
+        raw = json.dumps(self.rows[j]).encode()
+        self.calls.append(raw)
+        return raw, hashlib.sha256(raw).hexdigest()
+
+    def fetch(self):
+        self.calls.clear()
+        with patch.object(hub, "http_fetch_bytes", self.response):
+            result = hub.main(self.args)
+        self.network.assert_not_called()
+        return result
+
+    def test_snapshot(self):
+        self.assertEqual(self.fetch(), 0)
+        self.assertEqual(len(self.calls), 12)
+        data = (self.pack / "fields.bin").read_bytes()
+        self.assertEqual(struct.unpack("<8s8i", data[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 1, 4, 0))
+        raw = struct.unpack("<288f", data[40:])
+        expected = [24 * j + i for j in reversed(range(12)) for i in range(24)]
+        expected[6 * 24 + 11] = -9999
+        self.assertEqual(list(raw), expected)
+        prov = (self.pack / "provenance.nml").read_text()
+        self.assertIn(hashlib.sha256(b"".join(self.calls)).hexdigest(), prov)
+        self.assertIn("retrieved ", prov)
+        image = self.pack / "globe.png"
+        def run(*args):
+            result = subprocess.run([EXE, *args], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+        output = run("earth", self.pack.as_posix(), "--headless", "--frames", "1", "--screenshot", image.as_posix())
+        run("--verify-png", image.as_posix())
+        png = image.read_bytes()
+        start = png.index(b"tEXtDescription\x00")
+        label = png[start+16:start + 4 + int.from_bytes(png[start-4:start], "big")].decode("ascii")
+        for receipt in (output, label):
+            for term in ("MODELED FIELD", "Open-Meteo", "2025-02-03T04:15:00Z", "wind_speed_10m", "km/h",
+                         "24x12", "missing 1/288"):
+                self.assertIn(term, receipt)
+            self.assertNotIn("max_wind", receipt)
+            self.assertNotIn("T_range", receipt)
+        for coord, term in (("82.5,-172.5", "0.000 km/h"), ("-82.5,172.5", "287.000 km/h"),
+                            ("7.5,-7.5", "NO_COVERAGE")):
+            self.assertIn(term, run("--replay", self.pack.as_posix(), "--query-latlon", coord))
+        self.assertIn("synthetic", run("earth", "--headless", "--frames", "1"))
+        (self.pack / "provenance.nml").unlink()
+        result = subprocess.run([EXE, "earth", self.pack.as_posix(), "--headless"], capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"provenance", result.stderr)
+
+    def test_celsius(self):
+        self.args[3] = "temperature_2m"
+        for row in self.rows:
+            for rec in row:
+                rec["current_units"] = {"time": "iso8601", "temperature_2m": "\u00b0C"}
+                rec["current"]["temperature_2m"] = -7.25
+        self.assertEqual(self.fetch(), 0)
+        self.assertIn("field_units(1) = 'C'", (self.pack / "scene.nml").read_text())
+        self.assertEqual(struct.unpack_from("<f", (self.pack / "fields.bin").read_bytes(), 40)[0], -7.25)
+
+    def test_no_partial_snapshot(self):
+        with patch.object(hub, "write_swrlpk01_pack", side_effect=OSError("fixture write failure")):
+            with patch("sys.stderr", new_callable=io.StringIO):
+                self.assertEqual(self.fetch(), 2)
+            self.assertFalse(self.pack.exists())
+        self.pack.mkdir()
+        with patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(self.fetch(), 2)
+        self.assertFalse(self.calls)
+
+    def test_rejected(self):
+        for bad in ("time", "short", "units", "offset", "position", "nonfinite", "unknown", "relabel"):
+            with self.subTest(bad=bad):
+                row = frozen_row(11)
+                self.rows[11] = row
+                if bad == "time":
+                    row[8]["current"]["time"] = "2025-02-03T04:30"
+                elif bad == "short":
+                    row.pop()
+                elif bad == "units":
+                    row[2]["current_units"]["wind_speed_10m"] = "mph"
+                elif bad == "offset":
+                    row[1]["utc_offset_seconds"] = 3600
+                elif bad == "position":
+                    row.reverse()
+                elif bad == "nonfinite":
+                    row[6]["current"]["wind_speed_10m"] = float("nan")
+                elif bad == "unknown":
+                    self.args[3] = "unknown"
+                else:
+                    self.args[3] = "wind_speed_10m"
+                    self.args.extend(["--units", "m/s"])
+                with patch("sys.stderr", new_callable=io.StringIO) as err:
+                    self.assertEqual(self.fetch(), 2)
+                self.assertIn("Fetch failed", err.getvalue())
+                self.assertFalse(self.pack.exists())
+
+    def test_auth_scope(self):
+        with patch.dict(os.environ, {"HF_TOKEN": "fixture"}):
+            for url in ("https://huggingface.co/example", "https://example.org/huggingface.co", "http://huggingface.co"):
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(b"ok")) as mock:
+                    hub.http_fetch_bytes(url)
+                    req = mock.call_args[0][0]
+                    self.assertEqual(req.has_header("Authorization"), url == "https://huggingface.co/example")
+                    self.assertNotIn("Authorization", req.headers)
+
+
+if __name__ == "__main__":
+    EXE = sys.argv.pop(1)
+    unittest.main()

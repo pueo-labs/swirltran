@@ -105,7 +105,9 @@ module swirltran_earth
     integer :: proj = EARTH_PROJ_GLOBE
     integer :: layer = EARTH_LAYER_WIND
     logical :: has_ext_data = .false.
-    character(len=48) :: ext_label = ''
+    character(len=128) :: ext_label = ''
+    integer :: ext_missing = 0, ext_nx = 0, ext_ny = 0
+    logical, allocatable :: ext_covered(:, :)
     real(sp) :: ext_min = 0.0_sp
     real(sp) :: ext_max = 1.0_sp
 
@@ -648,6 +650,7 @@ contains
     if (allocated(sim%temp_c)) deallocate(sim%temp_c)
     if (allocated(sim%vort)) deallocate(sim%vort)
     if (allocated(sim%ext_field)) deallocate(sim%ext_field)
+    if (allocated(sim%ext_covered)) deallocate(sim%ext_covered)
     sim%nlon = 0
     sim%nlat = 0
     sim%has_ext_data = .false.
@@ -662,7 +665,7 @@ contains
     type(status_t), intent(out) :: st
     real(sp), intent(in), optional :: nodata
     logical, intent(in), optional :: south_to_north
-    integer :: gx, gy, i, j, ix0, ix1, iy0, iy1, n_ok
+    integer :: gx, gy, i, j, ix0, ix1, iy0, iy1, n_ok, nearest_x, nearest_y
     real(dp) :: fx, fy, tx, ty, v00, v10, v01, v11, val, vmin, vmax, inv, wsum, vsum, w00, w10, w01, w11
     logical :: flip_ns, has_nd, ok00, ok10, ok01, ok11
     real(sp) :: nd_val
@@ -670,7 +673,8 @@ contains
     st = status_ok()
     gx = size(grid, 1)
     gy = size(grid, 2)
-    if (gx < 2 .or. gy < 2 .or. sim%nlon < 2 .or. sim%nlat < 2) then
+    if (gx < 2 .or. gy < 2 .or. sim%nlon < 2 .or. sim%nlat < 2 .or. &
+        size(grid, kind=i64) > int(huge(n_ok), i64)) then
       st = status_fail(STAT_INVALID_ARG, 'earth_attach_grid: invalid dimensions')
       return
     end if
@@ -680,11 +684,8 @@ contains
     nd_val = -9999.0_sp
     if (has_nd) nd_val = nodata
 
-    if (allocated(sim%ext_field)) deallocate(sim%ext_field)
-    allocate(sim%ext_field(sim%nlon, sim%nlat))
-
-    vmin = 1.0e30_dp
-    vmax = -1.0e30_dp
+    vmin = huge(1.0_dp)
+    vmax = -huge(1.0_dp)
     n_ok = 0
     do j = 1, gy
       do i = 1, gx
@@ -695,26 +696,37 @@ contains
         end if
       end do
     end do
-    if (n_ok == 0 .or. vmax <= vmin) then
-      vmin = 0.0_dp
-      vmax = 1.0_dp
+    if (n_ok == 0) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_attach_grid: no covered cells')
+      return
     end if
-    inv = 1.0_dp / max(1.0e-12_dp, vmax - vmin)
+    inv = 0.0_dp
+    if (vmax > vmin) inv = 1.0_dp / (vmax - vmin)
 
+    if (allocated(sim%ext_field)) deallocate(sim%ext_field)
+    if (allocated(sim%ext_covered)) deallocate(sim%ext_covered)
+    allocate(sim%ext_field(sim%nlon, sim%nlat))
+
+    allocate(sim%ext_covered(sim%nlon, sim%nlat))
+    sim%ext_nx = gx
+    sim%ext_ny = gy
+    sim%ext_missing = gx * gy - n_ok
+    ! Geographic cell centers. Longitude wraps and latitude clamps at the polar rows.
     do j = 1, sim%nlat
-      if (flip_ns) then
-        fy = real(gy, dp) - real(j - 1, dp) * real(gy - 1, dp) / real(max(1, sim%nlat - 1), dp)
-      else
-        fy = 1.0_dp + real(j - 1, dp) * real(gy - 1, dp) / real(max(1, sim%nlat - 1), dp)
-      end if
-      iy0 = max(1, min(gy, int(floor(fy))))
+      fy = 0.5_dp + (j - 0.5_dp) * gy / sim%nlat
+      if (flip_ns) fy = gy + 1.0_dp - fy
+      fy = max(1.0_dp, min(real(gy, dp), fy))
+      iy0 = floor(fy)
       iy1 = min(gy, iy0 + 1)
-      ty = max(0.0_dp, min(1.0_dp, fy - real(iy0, dp)))
+      nearest_y = nint(fy)
+      ty = fy - iy0
       do i = 1, sim%nlon
-        fx = 1.0_dp + real(i - 1, dp) * real(gx - 1, dp) / real(max(1, sim%nlon - 1), dp)
-        ix0 = max(1, min(gx, int(floor(fx))))
-        ix1 = min(gx, ix0 + 1)
-        tx = max(0.0_dp, min(1.0_dp, fx - real(ix0, dp)))
+        fx = 0.5_dp + (i - 0.5_dp) * gx / sim%nlon
+        ix0 = modulo(floor(fx) - 1, gx) + 1
+        ix1 = modulo(ix0, gx) + 1
+        nearest_x = modulo(nint(fx) - 1, gx) + 1
+        tx = fx - floor(fx)
+        sim%ext_covered(i, j) = is_valid_cell(grid(nearest_x, nearest_y), has_nd, nd_val)
         ok00 = is_valid_cell(grid(ix0, iy0), has_nd, nd_val)
         ok10 = is_valid_cell(grid(ix1, iy0), has_nd, nd_val)
         ok01 = is_valid_cell(grid(ix0, iy1), has_nd, nd_val)
@@ -731,7 +743,11 @@ contains
           v11 = merge(real(grid(ix1, iy1), dp), 0.0_dp, ok11)
           vsum = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11
           val = vsum / wsum
-          sim%ext_field(i, j) = real(max(0.0_dp, min(1.0_dp, (val - vmin) * inv)), sp)
+          if (vmax > vmin) then
+            sim%ext_field(i, j) = real(max(0.0_dp, min(1.0_dp, (val - vmin) * inv)), sp)
+          else
+            sim%ext_field(i, j) = 0.5_sp
+          end if
         else
           sim%ext_field(i, j) = 0.0_sp
         end if
@@ -750,7 +766,7 @@ contains
     logical, intent(in) :: has_nd
     ok = ieee_is_finite(v)
     if (ok .and. has_nd) then
-      if (abs(v - nd_val) <= max(1.0e-5_sp, 1.0e-5_sp * abs(nd_val))) ok = .false.
+      if (abs(real(v, dp) - real(nd_val, dp)) <= max(1.0e-5_dp, 1.0e-5_dp * abs(real(nd_val, dp)))) ok = .false.
     end if
   end function is_valid_cell
 
@@ -1028,7 +1044,9 @@ contains
                      16.0_dp * twi)))
           out_c(3) = min(255, out_c(3) + nint(limb * ((0.44_dp * acc_rgb(3) + 150.0_dp) * (0.35_dp + 0.65_dp * sun_day))))
 
-          if (sim%n_disasters > 0) then
+          if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
+            call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
+          else if (sim%n_disasters > 0) then
             call apply_disaster_visuals(sim, lon_d, lat_d, ex, ey, ez, dis_ux, dis_uy, dis_uz, &
                  on_land, on_coast, sun_day, out_c)
           end if
@@ -1049,7 +1067,7 @@ contains
       if (allocated(h_land)) deallocate(h_land)
 
       ! Project luminous resolution-scaled wind-stream drifters onto front hemisphere.
-      if (sim%show_drifters) then
+      if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         max_jump2 = max(900, int((0.18_dp * rad)**2))
         dr_rad = merge(1, 0, out_h >= 900)
         do k = 1, N_DRIFTERS
@@ -1174,7 +1192,9 @@ contains
             out_c(2) = min(255, nint(0.55_dp * out_c(2) + 0.45_dp * (acc_rgb(2) + 55)))
             out_c(3) = min(255, nint(0.55_dp * out_c(3) + 0.45_dp * (acc_rgb(3) + 55)))
           end if
-          if (sim%n_disasters > 0) then
+          if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
+            call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
+          else if (sim%n_disasters > 0) then
             call apply_disaster_visuals(sim, lon_d, lat_d, ex, ey, ez, dis_ux, dis_uy, dis_uz, &
                  on_land, on_coast, sun_day, out_c)
           end if
@@ -1189,7 +1209,7 @@ contains
       end do
       if (allocated(h_land)) deallocate(h_land)
 
-      if (sim%show_drifters) then
+      if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         do k = 1, N_DRIFTERS
           sx = (sim%d_lon(k) + 180.0_dp) / 360.0_dp * real(out_w, dp)
           sy = (90.0_dp - sim%d_lat(k)) / 180.0_dp * real(out_h, dp)
@@ -1216,6 +1236,22 @@ contains
       end if
     end if
   end subroutine earth_render_rgb
+
+  !> Preserve the LUT scale independently of simulated illumination, land and clouds.
+  pure subroutine dataset_pixel(color, covered, coast, grid, x, y, pixel)
+    integer, intent(in) :: color(3), x, y
+    logical, intent(in) :: covered, coast, grid
+    integer, intent(out) :: pixel(3)
+
+    pixel = color
+    if (.not. covered) then
+      pixel = merge([112, 125, 145], [37, 45, 60], modulo(x + y, 8) < 2)
+    else if (coast) then
+      pixel = (color + [205, 224, 247]) / 2
+    else if (grid) then
+      pixel = (7 * color + [150, 171, 202]) / 8
+    end if
+  end subroutine dataset_pixel
 
   !> Render scalar [0, 1] field for headless / plain-text accessibility summaries.
   subroutine earth_render_scalar(sim, field, out_w, out_h)

@@ -10,23 +10,23 @@
 
 ```sh
 swirltran earth                              # 3D spinning Earth (Williamson Rossby-Haurwitz jets + cyclones)
-swirltran earth --proj map --layer clouds    # 2D equirectangular World Map, IR satellite clouds
+swirltran earth --proj map --layer clouds    # 2D equirectangular World Map, simulated cloud deck
 swirltran earth --disaster meteor            # launch directly into an Asteroid Impact Lamb shockwave
 swirltran earth --disaster all               # unleash 5 simultaneous planetary disasters
 swirltran earth --4k earth_4k.png            # export silky 3840x2160 pure-Fortran 3D Earth wallpaper
 swirltran earth my_era5_grid.npy             # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
 ```
 
-## Verified Spherical Atmospheric Physics (`test/check_earth.f90`)
+## What the spherical tests establish
 
-- **Exact Williamson et al. (1992) Test Case 6 Rossby-Haurwitz (1940) Wave:** analytical non-divergent planetary jet stream (`div_S(u, v) = 1.27e-10`, exact analytical vorticity `zeta = lap_S(psi)` within `2.15e-10`).
+- The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6. `check_earth` tests divergence, signed curl and [absolute vorticity transport](math/verification.md#planetary-wave-transport) across the sphere. It does not integrate the global shallow-water test case.
 - **Exact Spherical Coriolis (`f(phi) = 2 * Omega * sin(phi)`):** Northern Hemisphere cyclones spin counter-clockwise (`zeta > 0`); Southern Hemisphere cyclones spin clockwise (`zeta < 0`).
 - **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 560 RK2 spherical wind streamlines (`o` key).
 - **Built-in Pure-Fortran World Coastlines:** vectorized continental polygons rendered at HiDPI 1-pixel sharpness with atmospheric sapphire Rayleigh limb glow, day/night solar terminator, and 30-degree lat/lon graticule (`g` key).
 
 ## SimCity-Style Planetary Disasters (`1..6`, `x`, `c`)
 
-Press **`1`..`6`** live to unleash physically modeled disasters right at the coordinates you are viewing (up to 6 active simultaneously):
+Press **`1`..`6`** live to unleash illustrative disaster effects right at the coordinates you are viewing (up to 6 active simultaneously):
 
 | Key | CLI `--disaster` | Physical Effect |
 |---|---|---|
@@ -35,7 +35,7 @@ Press **`1`..`6`** live to unleash physically modeled disasters right at the coo
 | `3` | `volcano` | **Supervolcano Eruption:** incandescent caldera + downwind stratospheric ash ribbon sheared by the jet + `-18 C` volcanic winter cooling |
 | `4` | `polar` | **Polar Vortex Collapse:** Sudden Stratospheric Warming amplifying Rossby-Haurwitz jets (`+65%`) and plunging Arctic cold lobes into mid-latitudes |
 | `5` | `solar` | **Carrington X45 Solar Storm:** shimmering emerald-violet geomagnetic auroral curtains expanding down to `35 deg` latitude in both hemispheres |
-| `6` | `tsunami` | **Mega-Tsunami Ring:** concentric deep-ocean gravity wave train (`200 m/s`) racing across open oceans and physically stopped at land coastlines |
+| `6` | `tsunami` | **Mega-Tsunami Ring:** concentric deep-ocean gravity wave train (`200 m/s`) racing across open oceans and masked over land |
 | `x` | `all` | **Mystery Random Disaster** (or `all` from CLI for 5 simultaneous disasters) |
 | `c` | - | **Clear Disasters:** restore calm Rossby-Haurwitz baseline climate |
 
@@ -49,11 +49,46 @@ Press **`1`..`6`** live to unleash physically modeled disasters right at the coo
 - **`h`**: Cycle Auto-Hiding Cinema HUD (Auto-Hide 4s -> Pinned -> Zen Hidden)
 - **`Space` / `.` / `s` / `q`**: Pause / single-step / save HiDPI `earth_snap.png` / clean quit
 
-## Viewing Real Live Global Weather (Zero Network in Fortran)
+## Preview a modeled Open-Meteo snapshot
 
-The Fortran core performs zero network calls. Use the optional Python adapter hub (`tools/swirltran_fetch.py`, strictly outside `fpm build`) to fetch real-time free zero-key global weather via Open-Meteo or convert WeatherBench 2 / ERA5 / NOAA GFS grids into a verified `SWRLPK01` pack:
+The application reads local files only. The existing optional Python tool
+can request [current model conditions](https://open-meteo.com/en/docs)
+for a coarse global preview. Read the [service terms](https://open-meteo.com/en/terms)
+before using it. The free endpoint is for non-commercial use. Credit
+Open-Meteo under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+and identify resampling when sharing an image.
 
 ```sh
 python tools/swirltran_fetch.py fetch open-meteo-global --field wind_speed_10m --out data/earth_live
-swirltran earth data/earth_live
+swirltran earth data/earth_live --headless --frames 1 --proj map --screenshot field.png
+swirltran --replay data/earth_live --query-latlon 7.5,-7.5
 ```
+
+Choose a fresh directory for each snapshot. The tool requires one UTC
+valid time, GMT offset zero and matching units for all 288 responses.
+A missing row, wrong location, mixed time or unexpected unit prevents
+publication. A null or absent value in a complete record becomes NODATA.
+The four accepted fields are `wind_speed_10m` (km/h), `temperature_2m`
+(degrees Celsius, written as C), `cloud_cover` (%) and `pressure_msl` (hPa).
+
+The 24 by 12 grid samples WGS84 cell centers every 15 degrees. It stores
+longitude fastest from 172.5 W to 172.5 E and latitude from 82.5 S to
+82.5 N. The provider may return the nearest model center within that
+cell. The global bounding box describes outer edges. Metric spacing in
+the v1 header is nominal at the equator. Longitude spacing in meters
+decreases with latitude. Use the bounding box for coordinates. The
+sidecar records the valid time, separate retrieval timestamp and SHA-256
+of the 12 raw response bodies concatenated in request order, north first.
+
+The globe displays the first frame and field. The gradient spans the
+valid source range, with a constant field at midscale. Longitude wraps,
+polar rows clamp and bilinear weights exclude missing neighbors.
+Diagonal hatching marks missing source cells at display resolution.
+Coastlines and grid lines remain orientation aids. Simulated wind trails,
+disasters and day/night shading are excluded from the data layer. Use
+the replay query for source values. This sparse preview cannot resolve
+storms and is unsuitable for navigation or hazard decisions.
+
+To exercise the complete import and PNG path offline with deterministic
+fixtures, run `fpm run --runner "python3 -B tools/check_open_meteo.py"`.
+The fixture intercepts the HTTP helper and disables outbound requests.
