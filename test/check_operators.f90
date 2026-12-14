@@ -321,9 +321,38 @@ contains
     call expect(err_mg  <= 2.0e-4_dp .and. ps_mg%last_iters <= 12, &
          'MG V(2,2) matches exact DCT in <= 12 V-cycles')
 
-    ! Non-power-of-two rejection for FFT-DCT.
-    call pressure_init(ps_bad, 48, 32, h, BC_WALL, PRES_FFT_DCT, st)
-    call expect(.not. status_is_ok(st), 'FFT-DCT rejects non-power-of-two grid')
+    ! Wave 32: 5-smooth mixed-radix FFT-DCT supports 48x32 (BC_WALL + BC_PERIODIC)
+    ! while still rejecting non-5-smooth prime factors (46 = 2*23).
+    block
+      type(pressure_solver_t) :: ps_48_ref, ps_48_fft, ps_per_ref, ps_per_fft
+      real(sp) :: d48(48, 32), p48_r(48, 32), p48_f(48, 32)
+      integer :: m48(48, 32)
+      m48 = 1
+      d48 = d(1:48, 1:32)
+      call pressure_init(ps_48_ref, 48, 32, h, BC_WALL, PRES_EXACT_DCT, st)
+      call pressure_init(ps_48_fft, 48, 32, h, BC_WALL, PRES_FFT_DCT, st)
+      call expect(status_is_ok(st), '5-smooth FFT-DCT accepts 48x32 BC_WALL')
+      if (status_is_ok(st)) then
+        call pressure_solve(ps_48_ref, d48, m48, p48_r)
+        call pressure_solve(ps_48_fft, d48, m48, p48_f)
+        call expect(l2_norm_sp(p48_f - p48_r) / max(l2_norm_sp(p48_r), 1.0e-30_dp) <= 1.0e-5_dp, &
+             '5-smooth 48x32 BC_WALL FFT-DCT matches exact matmul DCT')
+      end if
+      call pressure_destroy(ps_48_ref); call pressure_destroy(ps_48_fft)
+
+      call pressure_init(ps_per_ref, 48, 32, h, BC_PERIODIC, PRES_EXACT_DCT, st)
+      call pressure_init(ps_per_fft, 48, 32, h, BC_PERIODIC, PRES_FFT_DCT, st)
+      call expect(status_is_ok(st), '5-smooth FFT-DCT accepts 48x32 BC_PERIODIC')
+      if (status_is_ok(st)) then
+        call pressure_solve(ps_per_ref, d48, m48, p48_r)
+        call pressure_solve(ps_per_fft, d48, m48, p48_f)
+        call expect(l2_norm_sp(p48_f - p48_r) / max(l2_norm_sp(p48_r), 1.0e-30_dp) <= 1.0e-5_dp, &
+             '5-smooth 48x32 BC_PERIODIC FFT matches exact matmul DFT')
+      end if
+      call pressure_destroy(ps_per_ref); call pressure_destroy(ps_per_fft)
+    end block
+    call pressure_init(ps_bad, 46, 32, h, BC_WALL, PRES_FFT_DCT, st)
+    call expect(.not. status_is_ok(st), 'FFT-DCT rejects non-5-smooth grid (factor 23)')
 
     ! Masked solid cylinder obstacle projection via MG V(2,2).
     do j = 1, NY

@@ -5,6 +5,28 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.5.0] - 2026-12-14
+
+### Wave 29: Low-Power Pacing, SSH Bandwidth Governor, OKLab Optics & Pure-Fortran DEFLATE PNG / Delta GIF
+- Added `--eco` low-CPU pacing (POSIX `stty min 0 time 1` kernel-blocking wait during pause/eco mode), `--scale tiny` (`64x36`), `--quant-step N`, `--dither`/`--no-dither`, closed-loop SSH bandwidth adaptation (`renderer_adapt_bandwidth`), lazy display-optics allocation, and diffed RGB half-block rendering (`renderer_build_rgb_frame`) across `quad` and `earth`.
+- Upgraded `swirltran_palette` with a continuous-hue OKLab `thermal` spiral, dual-radius CRT TIR halation bloom, and ordered Bayer + Interleaved Gradient Noise dithering; completed `DISPLAY_LCD`, `DISPLAY_VECTOR`, and `DISPLAY_CRT` optics across both 3D Globe and 2D World Map projections in `swirltran_earth`.
+- Implemented a 100% pure-Fortran RFC 1951 Fixed-Huffman LZ77 DEFLATE compressor with adaptive None/Sub/Up/Paeth PNG row filtering (`swirltran_png`, 3.6x to 60x smaller PNGs), streaming dirty-rectangle delta GIF89a (`swirltran_gif`, `--record-gif`, `swirl_gif_open/frame/close`), and linear-light LUT interpolation in `write_cinema_png`.
+
+### Wave 30: Pure-Fortran Inline Graphics, Flow Visualization & 3D Earth Polish
+- Added `src/term/swirltran_gfx.f90` implementing pure-Fortran Kitty Graphics Protocol (chunked Base64 compressed PNG), Sixel RLE (232-color Bayer-dithered), Unicode 13 Sextants (2x3), and Unicode Braille (2x4) via `--gfx auto|half|sextant|braille|sixel|kitty`.
+- Added `src/core/swirltran_flowviz.f90` with animated RK2 Line Integral Convolution (LIC), anti-aliased iso-contours (`--contours`), and 2.5D Lambertian + Blinn-Phong relief shading (`--shade`).
+- Upgraded `swirltran_particles` with an 8-vertex trail ring buffer and tapered anti-aliased RGB particle ribbons; added 23.4 deg solar declination tilt, ocean sun glint, and nightside city lights to synthetic `swirltran_earth` layers; added inline OKLab colorbar and sparkline widgets to `swirltran_tui`.
+
+### Wave 31: Scientific CLI, Pure-Fortran NetCDF-3 / VTK / Raw Binary Interop & 5-Smooth FFT
+- Added `src/core/swirltran_fft.f90` (5-smooth mixed-radix 2/3/5 Stockham FFT, Makhoul O(N log N) DCT-II, and 2D power spectrum), `src/core/swirltran_netcdf.f90` (pure-Fortran NetCDF-3 `CDF-1`/`CDF-2`/`CDF-5` reader and `CDF-1` writer, Legacy VTK reader/writer, raw binary stream reader, and `.npy`/`.csv`/`.asc` exporters), and `src/core/swirltran_analysis.f90` (distribution stats, field diff + 3-panel diff PNG, 1D slices, and 2D radial spectrum).
+- Added 1-word scientific CLI subcommands: `info`, `stats`, `diff` (`--tol`, `--screenshot`), `slice` (`--slice-x`, `--slice-y`, `--probe`), `spectrum`, and `export`, plus `--vmin`, `--vmax`, `--log`, `--watch`, `--raw` (`--shape`, `--dtype`, `--order`, `--endian`, `--skip-bytes`), `--json`, `--csv`, `--var`, `--all-frames`, and `--seed` (also wired to namelist `scfg%seed`).
+- Added `swirl_save_diff_png` to `swirltran_viz` and `fit_terminal=.true.` auto-resampling for arbitrary/odd grids to `swirl_live_open`.
+
+### Wave 32: 4K O(N log N) Spectral Solvers, Preallocated Multigrid, Production SIMD LBM & 2D-Tile Coarrays
+- Integrated 5-smooth O(N log N) FFTs into `swirltran_pressure` (supporting all even 5-smooth grids for both `BC_WALL` and `BC_PERIODIC`, with automatic FFT dispatch above 65,536 cells), `swirltran_vorticity`, and `swirltran_jupiter`, and raised `MAX_GRID_DIM` from `2048` to `4096`.
+- Replaced recursive multigrid heap allocations with an iterative preallocated `mg_level_t` hierarchy and 2D `do concurrent` sweeps; eliminated per-step heap allocations in vorticity confinement and `swirltran_reduce` pairwise sums.
+- Promoted the branch-free flat-array `do concurrent` interior kernel into production `lbm_step`, restored pure 2D `do concurrent` multi-core/GPU scaling across all grid sizes in `swirltran_bench`, added `[profiles.release_native]` (`-O3 -march=native`), upgraded `mac_coarray_solver.f90` to point-to-point `sync images` + `co_sum`/`co_max`, and added `experiments/coarray/lbm_coarray_solver.f90` (2D-tile coarray D2Q9+D2Q5 LBM with 1 halo exchange per step).
+
 ## [1.4.0] - 2026-12-14
 
 - Install or update the latest verified binary and examples with one shell or PowerShell command. Bundled examples work outside the checkout, with local files taking precedence.

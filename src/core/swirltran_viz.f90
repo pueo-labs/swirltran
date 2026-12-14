@@ -20,12 +20,17 @@ module swirltran_viz
        palette_theme_from_name, display_profile_from_name
   use swirltran_png, only: apng_writer_t, write_field_png, apng_begin, &
        apng_add_field_frame, apng_finish
+  use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
+  use swirltran_analysis, only: write_diff_png
   implicit none
   private
 
-  public :: swirl_movie_t
-  public :: swirl_normalize, swirl_save_png
+  real(sp), parameter :: VIZ_NODATA = -9999.0_sp
+
+  public :: swirl_movie_t, swirl_gif_t
+  public :: swirl_normalize, swirl_save_png, swirl_save_diff_png
   public :: swirl_movie_open, swirl_movie_frame, swirl_movie_close
+  public :: swirl_gif_open, swirl_gif_frame, swirl_gif_close
 
   type :: swirl_movie_t
     type(apng_writer_t) :: writer
@@ -41,6 +46,20 @@ module swirltran_viz
     real(sp), allocatable :: scratch(:, :)
   end type swirl_movie_t
 
+  type :: swirl_gif_t
+    type(gif_writer_t) :: writer
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: theme_id = THEME_AMBER
+    integer :: display_profile = DISPLAY_OLED
+    logical :: has_range = .false.
+    real(dp) :: vmin = 0.0_dp
+    real(dp) :: vmax = 1.0_dp
+    logical :: flip_y = .true.
+    logical :: active = .false.
+    real(sp), allocatable :: scratch(:, :)
+  end type swirl_gif_t
+
   interface swirl_normalize
     module procedure swirl_normalize_sp
     module procedure swirl_normalize_dp
@@ -51,10 +70,20 @@ module swirltran_viz
     module procedure swirl_save_png_dp
   end interface swirl_save_png
 
+  interface swirl_save_diff_png
+    module procedure swirl_save_diff_png_sp
+    module procedure swirl_save_diff_png_dp
+  end interface swirl_save_diff_png
+
   interface swirl_movie_frame
     module procedure swirl_movie_frame_sp
     module procedure swirl_movie_frame_dp
   end interface swirl_movie_frame
+
+  interface swirl_gif_frame
+    module procedure swirl_gif_frame_sp
+    module procedure swirl_gif_frame_dp
+  end interface swirl_gif_frame
 
 contains
 
@@ -440,5 +469,157 @@ contains
     if (allocated(mov%scratch)) deallocate(mov%scratch)
     mov%active = .false.
   end subroutine swirl_movie_close
+
+  !> Open a streaming pure-Fortran delta-compressed GIF89a recorder.
+  subroutine swirl_gif_open(gif, path, nx, ny, st, theme, scale, fps, vmin, vmax, flip_y, display)
+    type(swirl_gif_t), intent(inout) :: gif
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: theme, display
+    integer, intent(in), optional :: scale, fps
+    real(dp), intent(in), optional :: vmin, vmax
+    logical, intent(in), optional :: flip_y
+    type(status_t) :: close_st
+    integer :: tid, sc, rate, dprof
+
+    if (gif%active) call swirl_gif_close(gif, close_st)
+    gif%active = .false.; gif%nx = nx; gif%ny = ny
+    if (nx < 1 .or. ny < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_open: invalid dimensions'); return
+    end if
+    if (present(vmin) .neqv. present(vmax)) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_open: vmin and vmax must be passed together'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    sc = 2
+    if (present(scale)) sc = max(1, min(4, scale))
+    rate = 12
+    if (present(fps)) rate = max(1, min(50, fps))
+    gif%theme_id = tid; gif%display_profile = dprof
+    gif%has_range = (present(vmin) .and. present(vmax))
+    if (gif%has_range) then
+      if (.not. (ieee_is_finite(vmin) .and. ieee_is_finite(vmax)) .or. vmax <= vmin) then
+        st = status_fail(STAT_INVALID_ARG, 'swirl_gif_open: invalid vmin/vmax'); return
+      end if
+      gif%vmin = vmin; gif%vmax = vmax
+    end if
+    gif%flip_y = .true.
+    if (present(flip_y)) gif%flip_y = flip_y
+    call gif_begin(gif%writer, trim(path), nx, ny, sc, rate, tid, st)
+    if (.not. status_is_ok(st)) return
+    allocate(gif%scratch(nx, ny))
+    gif%active = .true.
+  end subroutine swirl_gif_open
+
+  subroutine swirl_gif_frame_sp(gif, field, st)
+    type(swirl_gif_t), intent(inout) :: gif
+    real(sp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    if (.not. gif%active) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_frame: gif not open'); return
+    end if
+    if (size(field, 1) /= gif%nx .or. size(field, 2) /= gif%ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_frame: array shape mismatch'); return
+    end if
+    if (gif%has_range) then
+      call swirl_normalize_sp(field, gif%scratch, &
+           vmin=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), gif%vmin)), sp), &
+           vmax=real(max(-real(huge(1.0_sp), dp), min(real(huge(1.0_sp), dp), gif%vmax)), sp), &
+           signed_mode=(gif%theme_id == THEME_ANOMALY), flip_y=gif%flip_y)
+    else
+      call swirl_normalize_sp(field, gif%scratch, signed_mode=(gif%theme_id == THEME_ANOMALY), &
+           flip_y=gif%flip_y)
+    end if
+    call gif_add_field_frame(gif%writer, gif%scratch, st, display_profile=gif%display_profile)
+  end subroutine swirl_gif_frame_sp
+
+  subroutine swirl_gif_frame_dp(gif, field, st)
+    type(swirl_gif_t), intent(inout) :: gif
+    real(dp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    if (.not. gif%active) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_frame: gif not open'); return
+    end if
+    if (size(field, 1) /= gif%nx .or. size(field, 2) /= gif%ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_gif_frame: array shape mismatch'); return
+    end if
+    if (gif%has_range) then
+      call swirl_normalize_dp(field, gif%scratch, vmin=gif%vmin, vmax=gif%vmax, &
+           signed_mode=(gif%theme_id == THEME_ANOMALY), flip_y=gif%flip_y)
+    else
+      call swirl_normalize_dp(field, gif%scratch, signed_mode=(gif%theme_id == THEME_ANOMALY), &
+           flip_y=gif%flip_y)
+    end if
+    call gif_add_field_frame(gif%writer, gif%scratch, st, display_profile=gif%display_profile)
+  end subroutine swirl_gif_frame_dp
+
+  subroutine swirl_gif_close(gif, st)
+    type(swirl_gif_t), intent(inout) :: gif
+    type(status_t), intent(out) :: st
+    if (.not. gif%active) then
+      st = status_ok()
+      if (allocated(gif%scratch)) deallocate(gif%scratch)
+      return
+    end if
+    call gif_finish(gif%writer, st)
+    if (allocated(gif%scratch)) deallocate(gif%scratch)
+    gif%active = .false.
+  end subroutine swirl_gif_close
+
+  !> 1-line 3-panel [A | B | A-B] diverging comparison PNG from two real32 arrays.
+  subroutine swirl_save_diff_png_sp(path, field_a, field_b, st)
+    character(len=*), intent(in) :: path
+    real(sp), intent(in) :: field_a(:, :), field_b(:, :)
+    type(status_t), intent(out) :: st
+    integer :: nx, ny
+    nx = size(field_a, 1); ny = size(field_a, 2)
+    if (nx < 1 .or. ny < 1 .or. size(field_b, 1) /= nx .or. size(field_b, 2) /= ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_diff_png: arrays must be non-empty and same shape')
+      return
+    end if
+    call write_diff_png(trim(path), field_a, field_b, nx, ny, VIZ_NODATA, st)
+  end subroutine swirl_save_diff_png_sp
+
+  !> 1-line 3-panel [A | B | A-B] diverging comparison PNG from two real64 arrays.
+  subroutine swirl_save_diff_png_dp(path, field_a, field_b, st)
+    character(len=*), intent(in) :: path
+    real(dp), intent(in) :: field_a(:, :), field_b(:, :)
+    type(status_t), intent(out) :: st
+    real(sp), allocatable :: a_sp(:, :), b_sp(:, :)
+    integer :: nx, ny, i, j
+
+    nx = size(field_a, 1); ny = size(field_a, 2)
+    if (nx < 1 .or. ny < 1 .or. size(field_b, 1) /= nx .or. size(field_b, 2) /= ny) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_diff_png: arrays must be non-empty and same shape')
+      return
+    end if
+    allocate(a_sp(nx, ny), b_sp(nx, ny))
+    do j = 1, ny
+      do i = 1, nx
+        if (ieee_is_finite(field_a(i, j)) .and. abs(field_a(i, j)) <= real(huge(1.0_sp), dp)) then
+          a_sp(i, j) = real(field_a(i, j), sp)
+        else
+          a_sp(i, j) = VIZ_NODATA
+        end if
+        if (ieee_is_finite(field_b(i, j)) .and. abs(field_b(i, j)) <= real(huge(1.0_sp), dp)) then
+          b_sp(i, j) = real(field_b(i, j), sp)
+        else
+          b_sp(i, j) = VIZ_NODATA
+        end if
+      end do
+    end do
+    call write_diff_png(trim(path), a_sp, b_sp, nx, ny, VIZ_NODATA, st)
+    deallocate(a_sp, b_sp)
+  end subroutine swirl_save_diff_png_dp
 
 end module swirltran_viz

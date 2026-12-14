@@ -32,18 +32,33 @@ module swirltran_summary
 
 contains
 
-  !> Emit a clean 80-column plain-text run summary to unit_no.
-  subroutine write_run_summary(unit_no, s)
+  !> Emit a clean 80-column plain-text run summary (or strict JSON when as_json=.true.).
+  subroutine write_run_summary(unit_no, s, as_json)
     integer, intent(in) :: unit_no
     type(run_summary_t), intent(in) :: s
+    logical, intent(in), optional :: as_json
     character(len=16) :: hex_ck
     real(dp) :: ms_per_step
+    logical :: want_json
 
     write(hex_ck, '(z8.8)') s%checksum
     if (s%steps > 0) then
       ms_per_step = s%wall_ms / real(s%steps, dp)
     else
       ms_per_step = 0.0_dp
+    end if
+    want_json = .false.
+    if (present(as_json)) want_json = as_json
+    if (want_json) then
+      write(unit_no, '(a,a,a,i0,a,i0,a,i0,a,a,a,a,a,es14.6,a,es14.6,a,es14.6,a,' // &
+           'es14.6,a,es14.6,a,a,a,f10.3,a,a,a)') &
+           '{"scenario":"', trim(s%scenario), '","nx":', s%nx, ',"ny":', s%ny, &
+           ',"steps":', s%steps, ',"advection":"', trim(s%advection), &
+           '","pressure":"', trim(s%pressure), '","div_sf":', s%max_div_sf, &
+           ',"dye_drift_signed":', s%dye_drift_signed, ',"dye_drift_max":', s%dye_drift_max, &
+           ',"ke":', s%ke, ',"enstrophy":', s%enstrophy, ',"checksum":"0x', trim(hex_ck), &
+           '","wall_ms":', s%wall_ms, ',"passed":', merge('true ', 'false', s%passed), '}'
+      return
     end if
 
     write(unit_no, '(a)') '========================================================================'

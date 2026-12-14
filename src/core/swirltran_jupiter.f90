@@ -16,9 +16,10 @@
 module swirltran_jupiter
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
+  use swirltran_fft, only: fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, fft_exec_1d
   implicit none
   private
 
@@ -33,6 +34,7 @@ module swirltran_jupiter
   type :: jupiter_sim_t
     integer :: nx = 0
     integer :: ny = 0
+    logical :: use_fft = .false.
     real(dp) :: h = 1.0_dp
     real(dp) :: lx = 6.283185307179586_dp
     real(dp) :: ly = 6.283185307179586_dp
@@ -42,7 +44,9 @@ module swirltran_jupiter
     real(dp) :: dt = 0.005_dp
     real(dp) :: sim_time = 0.0_dp
     integer :: step_count = 0
-    ! Orthonormal real-DFT matrices (nx x nx, ny x ny) & exact spectral operators.
+    ! Preallocated O(N log N) 5-smooth FFT plans & buffers (or dense real-DFT fallback).
+    type(fft_plan_t) :: plan_x, plan_y
+    complex(dp), allocatable :: c_x1(:, :), c_x2(:, :), c_y1(:, :), c_y2(:, :), c_save(:, :)
     real(dp), allocatable :: tx(:, :), ty(:, :)
     real(dp), allocatable :: inv_lap(:, :), damp(:, :)
     real(dp), allocatable :: zeta(:, :), psi(:, :)
@@ -143,33 +147,58 @@ contains
     sim%sim_time = 0.0_dp
     sim%step_count = 0
 
-    allocate(sim%tx(nx, nx), sim%ty(ny, ny))
+    sim%use_fft = fft_is_5smooth(nx) .and. fft_is_5smooth(ny)
     allocate(sim%inv_lap(nx, ny), sim%damp(nx, ny))
     allocate(sim%zeta(nx, ny), sim%psi(nx, ny))
     allocate(sim%k1(nx, ny), sim%k2(nx, ny), sim%k3(nx, ny), sim%k4(nx, ny))
     allocate(sim%ztmp(nx, ny), sim%ptmp(nx, ny), sim%wspec(nx, ny))
-    allocate(ex(nx), ey(ny))
 
-    call build_real_dft_basis(nx, sim%h, sim%tx, ex)
-    call build_real_dft_basis(ny, sim%h, sim%ty, ey)
-
-    do j = 1, ny
-      do i = 1, nx
-        k2 = ex(i) + ey(j)
-        if (i == 1 .and. j == 1) then
-          sim%inv_lap(i, j) = 0.0_dp
-        else
-          sim%inv_lap(i, j) = -1.0_dp / k2
-        end if
-        decay_arg = (r_drag + nu4 * k2 * k2) * dt
-        if (decay_arg > 700.0_dp) then
-          sim%damp(i, j) = 0.0_dp
-        else
-          sim%damp(i, j) = exp(-decay_arg)
-        end if
+    if (sim%use_fft) then
+      call fft_plan_init(sim%plan_x, nx, st)
+      if (status_is_ok(st)) call fft_plan_init(sim%plan_y, ny, st)
+      if (.not. status_is_ok(st)) return
+      allocate(sim%c_x1(nx, ny), sim%c_x2(nx, ny), sim%c_y1(ny, nx), sim%c_y2(ny, nx), sim%c_save(ny, nx))
+      do j = 1, ny
+        do i = 1, nx
+          k2 = (4.0_dp / (sim%h * sim%h)) * ( &
+               sin(PI_DP * real(i - 1, dp) / real(nx, dp))**2 + &
+               sin(PI_DP * real(j - 1, dp) / real(ny, dp))**2)
+          if (i == 1 .and. j == 1) then
+            sim%inv_lap(i, j) = 0.0_dp
+          else
+            sim%inv_lap(i, j) = -1.0_dp / k2
+          end if
+          decay_arg = (r_drag + nu4 * k2 * k2) * dt
+          if (decay_arg > 700.0_dp) then
+            sim%damp(i, j) = 0.0_dp
+          else
+            sim%damp(i, j) = exp(-decay_arg)
+          end if
+        end do
       end do
-    end do
-    deallocate(ex, ey)
+    else
+      allocate(sim%tx(nx, nx), sim%ty(ny, ny))
+      allocate(ex(nx), ey(ny))
+      call build_real_dft_basis(nx, sim%h, sim%tx, ex)
+      call build_real_dft_basis(ny, sim%h, sim%ty, ey)
+      do j = 1, ny
+        do i = 1, nx
+          k2 = ex(i) + ey(j)
+          if (i == 1 .and. j == 1) then
+            sim%inv_lap(i, j) = 0.0_dp
+          else
+            sim%inv_lap(i, j) = -1.0_dp / k2
+          end if
+          decay_arg = (r_drag + nu4 * k2 * k2) * dt
+          if (decay_arg > 700.0_dp) then
+            sim%damp(i, j) = 0.0_dp
+          else
+            sim%damp(i, j) = exp(-decay_arg)
+          end if
+        end do
+      end do
+      deallocate(ex, ey)
+    end if
 
     sim%zeta = 0.0_dp
     sim%psi = 0.0_dp
@@ -181,6 +210,13 @@ contains
     type(jupiter_sim_t), intent(inout) :: sim
     if (allocated(sim%tx)) deallocate(sim%tx)
     if (allocated(sim%ty)) deallocate(sim%ty)
+    if (allocated(sim%c_x1)) deallocate(sim%c_x1)
+    if (allocated(sim%c_x2)) deallocate(sim%c_x2)
+    if (allocated(sim%c_y1)) deallocate(sim%c_y1)
+    if (allocated(sim%c_y2)) deallocate(sim%c_y2)
+    if (allocated(sim%c_save)) deallocate(sim%c_save)
+    call fft_plan_destroy(sim%plan_x)
+    call fft_plan_destroy(sim%plan_y)
     if (allocated(sim%inv_lap)) deallocate(sim%inv_lap)
     if (allocated(sim%damp)) deallocate(sim%damp)
     if (allocated(sim%zeta)) deallocate(sim%zeta)
@@ -192,40 +228,112 @@ contains
     if (allocated(sim%ztmp)) deallocate(sim%ztmp)
     if (allocated(sim%ptmp)) deallocate(sim%ptmp)
     if (allocated(sim%wspec)) deallocate(sim%wspec)
+    sim%use_fft = .false.
   end subroutine jupiter_destroy
 
-  !> Exact periodic spectral Poisson solve lap(psi) = zeta using orthonormal real DFT.
-  pure subroutine jupiter_solve_psi(tx, ty, inv_lap, zeta, wspec, psi)
-    real(dp), intent(in) :: tx(:, :), ty(:, :), inv_lap(:, :), zeta(:, :)
-    real(dp), intent(out) :: wspec(:, :), psi(:, :)
+  !> Exact periodic spectral Poisson solve lap(psi_out) = z_in (O(N log N) 5-smooth FFT or dense fallback).
+  pure subroutine jupiter_solve_psi_sim(sim, z_in, psi_out)
+    type(jupiter_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: z_in(sim%nx, sim%ny)
+    real(dp), intent(out) :: psi_out(sim%nx, sim%ny)
+    integer :: nx, ny, i, j
 
-    wspec = matmul(tx, zeta)
-    psi = matmul(wspec, transpose(ty))
-    psi = psi * inv_lap
-    wspec = matmul(transpose(tx), psi)
-    psi = matmul(wspec, ty)
-  end subroutine jupiter_solve_psi
+    nx = sim%nx; ny = sim%ny
+    if (sim%use_fft) then
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%c_x1(i, j) = cmplx(z_in(i, j), 0.0_dp, kind=dp)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(sim%plan_x, sim%c_x1(:, j), sim%c_x2(:, j), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        sim%c_y1(j, i) = sim%c_x1(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(sim%plan_y, sim%c_y1(:, i), sim%c_y2(:, i), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        sim%c_y1(j, i) = sim%c_y1(j, i) * sim%inv_lap(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(sim%plan_y, sim%c_y1(:, i), sim%c_y2(:, i), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%c_x1(i, j) = sim%c_y1(j, i)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(sim%plan_x, sim%c_x1(:, j), sim%c_x2(:, j), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        psi_out(i, j) = real(sim%c_x1(i, j), dp)
+      end do
+    else
+      sim%wspec = matmul(sim%tx, z_in)
+      psi_out = matmul(sim%wspec, transpose(sim%ty))
+      psi_out = psi_out * sim%inv_lap
+      sim%wspec = matmul(transpose(sim%tx), psi_out)
+      psi_out = matmul(sim%wspec, sim%ty)
+    end if
+  end subroutine jupiter_solve_psi_sim
 
-  !> Exact unconditionally stable spectral biharmonic hyperviscosity + Ekman drag,
-  !> returning both updated damped zeta and its exact streamfunction psi in one round-trip!
-  pure subroutine jupiter_damp_and_solve(tx, ty, inv_lap, damp, zeta, wspec, psi)
-    real(dp), intent(in) :: tx(:, :), ty(:, :), inv_lap(:, :), damp(:, :)
-    real(dp), intent(inout) :: zeta(:, :)
-    real(dp), intent(out) :: wspec(:, :), psi(:, :)
+  !> Exact spectral biharmonic hyperviscosity + Ekman drag + Poisson solve in one round-trip.
+  pure subroutine jupiter_damp_and_solve_sim(sim)
+    type(jupiter_sim_t), intent(inout) :: sim
+    integer :: nx, ny, i, j
 
-    ! Forward 2D real DFT -> spectral coefficients in psi buffer.
-    wspec = matmul(tx, zeta)
-    psi = matmul(wspec, transpose(ty))
-    ! Apply exact exponential hyperviscous + Ekman damping in spectral space.
-    psi = psi * damp
-    ! Invert back to physical zeta.
-    wspec = matmul(transpose(tx), psi)
-    zeta = matmul(wspec, ty)
-    ! Simultaneously invert Poisson lap(psi) = zeta from the same damped spectrum!
-    psi = psi * inv_lap
-    wspec = matmul(transpose(tx), psi)
-    psi = matmul(wspec, ty)
-  end subroutine jupiter_damp_and_solve
+    nx = sim%nx; ny = sim%ny
+    if (sim%use_fft) then
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%c_x1(i, j) = cmplx(sim%zeta(i, j), 0.0_dp, kind=dp)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(sim%plan_x, sim%c_x1(:, j), sim%c_x2(:, j), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        sim%c_y1(j, i) = sim%c_x1(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(sim%plan_y, sim%c_y1(:, i), sim%c_y2(:, i), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        sim%c_y1(j, i) = sim%c_y1(j, i) * sim%damp(i, j)
+        sim%c_save(j, i) = sim%c_y1(j, i) * sim%inv_lap(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(sim%plan_y, sim%c_y1(:, i), sim%c_y2(:, i), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%c_x1(i, j) = sim%c_y1(j, i)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(sim%plan_x, sim%c_x1(:, j), sim%c_x2(:, j), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%zeta(i, j) = real(sim%c_x1(i, j), dp)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(sim%plan_y, sim%c_save(:, i), sim%c_y2(:, i), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%c_x1(i, j) = sim%c_save(j, i)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(sim%plan_x, sim%c_x1(:, j), sim%c_x2(:, j), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        sim%psi(i, j) = real(sim%c_x1(i, j), dp)
+      end do
+    else
+      sim%wspec = matmul(sim%tx, sim%zeta)
+      sim%psi = matmul(sim%wspec, transpose(sim%ty))
+      sim%psi = sim%psi * sim%damp
+      sim%wspec = matmul(transpose(sim%tx), sim%psi)
+      sim%zeta = matmul(sim%wspec, sim%ty)
+      sim%psi = sim%psi * sim%inv_lap
+      sim%wspec = matmul(transpose(sim%tx), sim%psi)
+      sim%psi = matmul(sim%wspec, sim%ty)
+    end if
+  end subroutine jupiter_damp_and_solve_sim
 
   !> Doubly periodic Arakawa (1966) 2nd-order Jacobian + Rossby beta-plane advection.
   pure subroutine jupiter_rhs(zeta, psi, nx, ny, h, beta, dz)
@@ -280,20 +388,19 @@ contains
     call jupiter_rhs(sim%zeta, sim%psi, sim%nx, sim%ny, sim%h, sim%beta, sim%k1)
 
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k1
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%ztmp, sim%wspec, sim%ptmp)
+    call jupiter_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call jupiter_rhs(sim%ztmp, sim%ptmp, sim%nx, sim%ny, sim%h, sim%beta, sim%k2)
 
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k2
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%ztmp, sim%wspec, sim%ptmp)
+    call jupiter_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call jupiter_rhs(sim%ztmp, sim%ptmp, sim%nx, sim%ny, sim%h, sim%beta, sim%k3)
 
     sim%ztmp = sim%zeta + dt * sim%k3
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%ztmp, sim%wspec, sim%ptmp)
+    call jupiter_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call jupiter_rhs(sim%ztmp, sim%ptmp, sim%nx, sim%ny, sim%h, sim%beta, sim%k4)
 
     sim%zeta = sim%zeta + (dt / 6.0_dp) * (sim%k1 + 2.0_dp * sim%k2 + 2.0_dp * sim%k3 + sim%k4)
-    call jupiter_damp_and_solve(sim%tx, sim%ty, sim%inv_lap, sim%damp, &
-         sim%zeta, sim%wspec, sim%psi)
+    call jupiter_damp_and_solve_sim(sim)
     sim%step_count = sim%step_count + 1
     sim%sim_time = sim%sim_time + dt
   end subroutine jupiter_step
@@ -316,7 +423,7 @@ contains
     end do
     sim%step_count = 0
     sim%sim_time = 0.0_dp
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%zeta, sim%wspec, sim%psi)
+    call jupiter_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine jupiter_init_eigenmode
 
   !> Seed strictly isotropic random-phase mid-wavenumber turbulence (E_u / E_total ~ 0.50)
@@ -353,7 +460,7 @@ contains
     sim%zeta = sim%zeta - zmean
     sim%step_count = 0
     sim%sim_time = 0.0_dp
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%zeta, sim%wspec, sim%psi)
+    call jupiter_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine jupiter_init_isotropic
 
   !> Seed Jupiter's alternating banded zonal jets + anticyclonic Great Red Spot oval
@@ -429,7 +536,7 @@ contains
     sim%zeta = sim%zeta - zmean
     sim%step_count = 0
     sim%sim_time = 0.0_dp
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%zeta, sim%wspec, sim%psi)
+    call jupiter_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine jupiter_init_great_red_spot
 
   !> Erupt a fresh white-oval storm vortex along the equatorial Jovian band.
@@ -457,7 +564,7 @@ contains
     end do
     zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
     sim%zeta = sim%zeta - zmean
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%zeta, sim%wspec, sim%psi)
+    call jupiter_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine jupiter_inject_storm
 
   !> Interactive SGR 1006 mouse vortex stirring on Jupiter's cloud deck.
@@ -487,7 +594,7 @@ contains
     end do
     zmean = pairwise_sum2d_dp(sim%zeta) / real(sim%nx * sim%ny, dp)
     sim%zeta = sim%zeta - zmean
-    call jupiter_solve_psi(sim%tx, sim%ty, sim%inv_lap, sim%zeta, sim%wspec, sim%psi)
+    call jupiter_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine jupiter_stir
 
   !> Compute exact zonal vs meridional kinetic energy partition, Rhines wavenumber k_beta,

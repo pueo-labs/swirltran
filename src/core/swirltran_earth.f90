@@ -1005,11 +1005,11 @@ contains
           kidx = max(0, min(LUT_SIZE - 1, nint(wf * real(LUT_SIZE - 1, dp))))
           w_rgb = lut%rgb(:, kidx)
 
-          ! Day/night terminator + warm twilight scattering + Lambertian relief.
-          sun_dot = clat * cos(lon_r - sun_lon_r)
+          ! Day/night terminator with 23.4 deg seasonal tilt + twilight + ocean sun glint + city lights.
+          sun_dot = clat * cos(lon_r - sun_lon_r) * 0.9178_dp + slat * 0.3971_dp
           sun_day = smoothstep_dp(-0.22_dp, 0.30_dp, sun_dot)
           twi     = exp(-((sun_dot + 0.02_dp) / 0.16_dp)**2)
-          shade   = (0.60_dp + 0.40_dp * sun_day) * (0.72_dp + 0.28_dp * sqrt(max(0.0_dp, z)))
+          shade   = (0.58_dp + 0.42_dp * sun_day) * (0.72_dp + 0.28_dp * sqrt(max(0.0_dp, z)))
 
           if (on_land) then
             ice_f = smoothstep_dp(68.0_dp, 78.0_dp, abs(lat_d))
@@ -1027,6 +1027,24 @@ contains
           out_c(1) = nint((base_rgb(1) * (1.0_dp - gl_val) + w_rgb(1) * gl_val) * shade)
           out_c(2) = nint((base_rgb(2) * (1.0_dp - gl_val) + w_rgb(2) * gl_val) * shade)
           out_c(3) = nint((base_rgb(3) * (1.0_dp - gl_val) + w_rgb(3) * gl_val) * shade)
+
+          ! Subtle semi-transparent cloud wisps + ocean sun glint + warm nightside city glow
+          ! on synthetic layers only (excluded when displaying imported EARTH_LAYER_DATA).
+          if (sim%layer /= EARTH_LAYER_DATA) then
+            if ((.not. on_land) .and. sun_dot > 0.35_dp .and. z > 0.25_dp) then
+              ! Specular solar reflection over sunlit open ocean.
+              out_c(1) = min(255, out_c(1) + nint(36.0_dp * (sun_dot * z)**6))
+              out_c(2) = min(255, out_c(2) + nint(44.0_dp * (sun_dot * z)**6))
+              out_c(3) = min(255, out_c(3) + nint(54.0_dp * (sun_dot * z)**6))
+            else if (on_land .and. sun_day < 0.28_dp .and. abs(lat_d) < 58.0_dp) then
+              ! Warm amber nightside urban-corridor glow along temperate land.
+              if (mod(abs(nint(lon_d * 3.0_dp) * 37 + nint(lat_d * 3.0_dp) * 73), 19) == 0) then
+                out_c(1) = min(255, out_c(1) + nint(62.0_dp * (1.0_dp - sun_day)))
+                out_c(2) = min(255, out_c(2) + nint(44.0_dp * (1.0_dp - sun_day)))
+                out_c(3) = min(255, out_c(3) + nint(16.0_dp * (1.0_dp - sun_day)))
+              end if
+            end if
+          end if
 
           if (on_grid .and. .not. on_coast) out_c = min(255, out_c + [11, 15, 21])
           if (on_coast) then
@@ -1051,10 +1069,28 @@ contains
           end if
 
           if (disp_profile == DISPLAY_LCD) then
-            out_c = min(255, out_c + 12)
+            ! BT.1886-inspired lifted shadow toe for daylight matte IPS panels.
+            out_c(1) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(1), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(1), dp) / 255.0_dp))))
+            out_c(2) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(2), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(2), dp) / 255.0_dp))))
+            out_c(3) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(3), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(3), dp) / 255.0_dp))))
           else if (disp_profile == DISPLAY_VECTOR) then
-            out_c(1) = nint(out_c(1) * 0.72_dp)
-            out_c(3) = nint(out_c(3) * 0.85_dp)
+            ! Tektronix green phosphor filament accent on coastlines, graticule, and limb.
+            if (on_coast .or. on_grid .or. limb > 0.35_dp) then
+              out_c(1) = min(255, nint(real(out_c(1), dp) * 0.55_dp + 30.0_dp))
+              out_c(2) = min(255, nint(real(out_c(2), dp) * 1.18_dp + 55.0_dp))
+              out_c(3) = min(255, nint(real(out_c(3), dp) * 0.72_dp + 20.0_dp))
+            else
+              out_c(1) = nint(real(out_c(1), dp) * 0.45_dp)
+              out_c(2) = nint(real(out_c(2), dp) * 0.80_dp)
+              out_c(3) = nint(real(out_c(3), dp) * 0.55_dp)
+            end if
+          else if (disp_profile == DISPLAY_CRT) then
+            ! Subtle radial electron-deflection vignette + faceplate phosphor floor.
+            out_c = min(255, nint((4.0_dp + 0.985_dp * real(out_c, dp)) * &
+                 max(0.78_dp, 1.0_dp - 0.14_dp * (r2 / max(1.0_dp, 1.15_dp)))))
           end if
 
           if (cov < 0.995_dp) then
@@ -1198,10 +1234,30 @@ contains
                  on_land, on_coast, sun_day, out_c)
           end if
           if (disp_profile == DISPLAY_LCD) then
-            out_c = min(255, out_c + 12)
+            ! BT.1886-inspired lifted shadow toe for daylight matte IPS panels.
+            out_c(1) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(1), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(1), dp) / 255.0_dp))))
+            out_c(2) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(2), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(2), dp) / 255.0_dp))))
+            out_c(3) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(3), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(3), dp) / 255.0_dp))))
           else if (disp_profile == DISPLAY_VECTOR) then
-            out_c(1) = nint(out_c(1) * 0.72_dp)
-            out_c(3) = nint(out_c(3) * 0.85_dp)
+            ! Tektronix green phosphor filament accent on coastlines and graticule.
+            if (on_coast .or. on_grid) then
+              out_c(1) = min(255, nint(real(out_c(1), dp) * 0.55_dp + 30.0_dp))
+              out_c(2) = min(255, nint(real(out_c(2), dp) * 1.18_dp + 55.0_dp))
+              out_c(3) = min(255, nint(real(out_c(3), dp) * 0.72_dp + 20.0_dp))
+            else
+              out_c(1) = nint(real(out_c(1), dp) * 0.45_dp)
+              out_c(2) = nint(real(out_c(2), dp) * 0.80_dp)
+              out_c(3) = nint(real(out_c(3), dp) * 0.55_dp)
+            end if
+          else if (disp_profile == DISPLAY_CRT) then
+            ! Subtle radial electron-deflection vignette + faceplate phosphor floor.
+            out_c = min(255, nint((4.0_dp + 0.985_dp * real(out_c, dp)) * &
+                 max(0.78_dp, 1.0_dp - 0.10_dp * ( &
+                 (2.0_dp * real(px - 1, dp) / real(max(1, out_w - 1), dp) - 1.0_dp)**2 + &
+                 (2.0_dp * real(py - 1, dp) / real(max(1, out_h - 1), dp) - 1.0_dp)**2))))
           end if
           rgb(:, px, py) = max(0, min(255, nint(real(out_c, dp) * scan_f)))
         end do

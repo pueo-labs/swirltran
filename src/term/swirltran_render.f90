@@ -13,19 +13,20 @@ module swirltran_render
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
        apply_persistence, apply_persistence_diverging, &
-       DISPLAY_OLED, NUM_DISPLAY_PROFILES, display_apply_optics
+       DISPLAY_OLED, NUM_DISPLAY_PROFILES, display_apply_optics, &
+       bayer4_dither, rgb_to_256_xterm
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
        ansi_lut_t, ansi_lut_init, verify_half_block_bytes, sync_start, &
-       sync_end, reset_seq
+       sync_end, reset_seq, density_char
   implicit none
   private
 
   public :: MAX_RENDER_W, MAX_RENDER_H
   public :: renderer_t, canvas_t
   public :: renderer_init, renderer_destroy, renderer_set_theme, renderer_set_decay
-  public :: renderer_set_display
+  public :: renderer_set_display, renderer_set_dither, renderer_adapt_bandwidth
   public :: renderer_invalidate, renderer_clear_persist, renderer_attenuate_persist
-  public :: renderer_build_frame, renderer_write_frame
+  public :: renderer_build_frame, renderer_build_rgb_frame, renderer_write_frame
   public :: renderer_frame_bytes, renderer_frame_slice
   public :: canvas_init, canvas_destroy, canvas_apply_frame
 
@@ -45,15 +46,23 @@ module swirltran_render
     logical :: use_sync = .true.
     integer :: hysteresis = 0
     integer :: quant_step = 1
+    integer :: base_hysteresis = 0
+    integer :: base_quant_step = 1
+    integer :: bw_level = 0
+    real(sp) :: ema_write_ms = 0.0_sp
+    logical :: dither = .false.
     real(sp) :: decay_lambda = 0.0_sp
     integer :: display_profile = DISPLAY_OLED
     logical :: has_prev = .false.
+    logical :: has_prev_rgb = .false.
     logical :: had_hud = .false.
     logical :: half_block_ok = .false.
     type(palette_lut_t) :: plut
     type(ansi_lut_t) :: alut
     integer, allocatable :: prev_q(:, :)
     integer, allocatable :: curr_q(:, :)
+    integer, allocatable :: prev_rgb(:, :, :)
+    integer, allocatable :: curr_rgb(:, :, :)
     real(sp), allocatable :: persist(:, :)
     real(sp), allocatable :: opt_in(:, :)
     real(sp), allocatable :: opt_field(:, :)
@@ -79,15 +88,15 @@ contains
 
   !> Allocate frame buffer and state arrays once for an (nx, ny) pixel field.
   subroutine renderer_init(r, nx, ny, mode, theme_id, st, use_sync, &
-       hysteresis, decay_lambda, quant_step, display_profile)
+       hysteresis, decay_lambda, quant_step, display_profile, dither)
     type(renderer_t), intent(out) :: r
     integer, intent(in) :: nx, ny, mode, theme_id
     type(status_t), intent(out) :: st
-    logical, intent(in), optional :: use_sync
+    logical, intent(in), optional :: use_sync, dither
     integer, intent(in), optional :: hysteresis, quant_step, display_profile
     real(sp), intent(in), optional :: decay_lambda
     integer(i64) :: cap64
-    integer :: cap
+    integer :: cap, per_cell
 
     st = status_ok()
     if (nx < 1 .or. ny < 2 .or. mod(ny, 2) /= 0 .or. &
@@ -115,7 +124,13 @@ contains
     r%hysteresis = 0
     if (present(hysteresis)) r%hysteresis = max(0, hysteresis)
     r%quant_step = 1
-    if (present(quant_step)) r%quant_step = max(1, min(16, quant_step))
+    if (present(quant_step)) r%quant_step = max(1, min(32, quant_step))
+    r%base_hysteresis = r%hysteresis
+    r%base_quant_step = r%quant_step
+    r%bw_level = 0
+    r%ema_write_ms = 0.0_sp
+    r%dither = (r%mode == MODE_256)
+    if (present(dither)) r%dither = dither
     r%decay_lambda = 0.0_sp
     if (present(decay_lambda)) then
       if (ieee_is_finite(decay_lambda)) then
@@ -131,8 +146,7 @@ contains
 
     call ansi_lut_init(r%alut, r%plut, r%mode)
 
-    allocate(r%prev_q(nx, ny), r%curr_q(nx, ny), r%persist(nx, ny), &
-         r%opt_in(nx, ny), r%opt_field(nx, ny), r%opt_tmp(nx, ny))
+    allocate(r%prev_q(nx, ny), r%curr_q(nx, ny), r%persist(nx, ny))
     r%prev_q = -1
     r%curr_q = 0
     if (r%plut%is_diverging) then
@@ -140,14 +154,24 @@ contains
     else
       r%persist = 0.0_sp
     end if
-    r%opt_in = 0.0_sp
-    r%opt_field = 0.0_sp
-    r%opt_tmp = 0.0_sp
+    ! Allocate optics scratch lazily only when non-OLED optics are active.
+    if (r%display_profile /= DISPLAY_OLED) then
+      allocate(r%opt_in(nx, ny), r%opt_field(nx, ny), r%opt_tmp(nx, ny))
+      r%opt_in = 0.0_sp
+      r%opt_field = 0.0_sp
+      r%opt_tmp = 0.0_sp
+    end if
     r%has_prev = .false.
+    r%has_prev_rgb = .false.
 
-    ! Worst-case capacity computed in int64 to avoid signed 32-bit overflow.
-    cap64 = 64_i64 + int(r%nrows, i64) * (16_i64 + int(nx, i64) * int(MAX_CELL_BYTES + 12, i64)) &
-         + int(nx, i64) + 256_i64
+    ! Size output buffer proportionally to active color mode (saves ~50x RAM in plain mode).
+    if (r%mode == MODE_PLAIN) then
+      cap64 = int(r%nrows, i64) * int(nx + 2, i64) + int(nx, i64) + 128_i64
+    else
+      per_cell = merge(28, MAX_CELL_BYTES + 12, r%mode == MODE_256)
+      cap64 = 64_i64 + int(r%nrows, i64) * (16_i64 + int(nx, i64) * int(per_cell, i64)) &
+           + int(nx, i64) + 256_i64
+    end if
     cap = int(cap64)
     allocate(character(len=cap) :: r%buf)
     r%buf_cap = cap
@@ -162,6 +186,8 @@ contains
     type(renderer_t), intent(inout) :: r
     if (allocated(r%prev_q)) deallocate(r%prev_q)
     if (allocated(r%curr_q)) deallocate(r%curr_q)
+    if (allocated(r%prev_rgb)) deallocate(r%prev_rgb)
+    if (allocated(r%curr_rgb)) deallocate(r%curr_rgb)
     if (allocated(r%persist)) deallocate(r%persist)
     if (allocated(r%opt_in)) deallocate(r%opt_in)
     if (allocated(r%opt_field)) deallocate(r%opt_field)
@@ -170,6 +196,7 @@ contains
     r%nx = 0; r%ny = 0; r%nrows = 0
     r%buf_cap = 0; r%buf_len = 0
     r%has_prev = .false.
+    r%has_prev_rgb = .false.
     r%had_hud = .false.
   end subroutine renderer_destroy
 
@@ -213,14 +240,71 @@ contains
     else
       r%display_profile = DISPLAY_OLED
     end if
+    if (r%display_profile /= DISPLAY_OLED .and. r%nx > 0 .and. r%ny > 0) then
+      if (.not. allocated(r%opt_in)) then
+        allocate(r%opt_in(r%nx, r%ny), r%opt_field(r%nx, r%ny), r%opt_tmp(r%nx, r%ny))
+        r%opt_in = 0.0_sp; r%opt_field = 0.0_sp; r%opt_tmp = 0.0_sp
+      end if
+    end if
     call renderer_invalidate(r)
   end subroutine renderer_set_display
+
+  !> Enable or disable ordered Bayer dithering dynamically.
+  pure subroutine renderer_set_dither(r, enabled)
+    type(renderer_t), intent(inout) :: r
+    logical, intent(in) :: enabled
+    r%dither = enabled
+    call renderer_invalidate(r)
+  end subroutine renderer_set_dither
+
+  !> Closed-loop adaptive bandwidth governor for slow SSH / serial links.
+  !> Smoothly widens quant_step and hysteresis when terminal writes approach the
+  !> frame budget, and recovers full fidelity once link latency drops.
+  pure subroutine renderer_adapt_bandwidth(r, write_ms, target_ms, skip_next)
+    type(renderer_t), intent(inout) :: r
+    real(sp), intent(in) :: write_ms, target_ms
+    logical, intent(out) :: skip_next
+    real(sp) :: budget
+
+    skip_next = .false.
+    if (.not. ieee_is_finite(write_ms) .or. .not. ieee_is_finite(target_ms)) return
+    budget = max(5.0_sp, target_ms)
+    if (r%ema_write_ms <= 0.0_sp) then
+      r%ema_write_ms = max(0.0_sp, write_ms)
+    else
+      r%ema_write_ms = 0.70_sp * r%ema_write_ms + 0.30_sp * max(0.0_sp, write_ms)
+    end if
+
+    if (r%ema_write_ms > 0.75_sp * budget) then
+      r%bw_level = min(3, r%bw_level + 1)
+    else if (r%ema_write_ms < 0.28_sp * budget .and. r%bw_level > 0) then
+      r%bw_level = r%bw_level - 1
+    end if
+
+    select case (r%bw_level)
+    case (0)
+      r%quant_step = r%base_quant_step
+      r%hysteresis = r%base_hysteresis
+    case (1)
+      r%quant_step = min(16, max(r%base_quant_step * 2, 6))
+      r%hysteresis = max(r%base_hysteresis + 3, 6)
+    case (2)
+      r%quant_step = min(24, max(r%base_quant_step * 3, 10))
+      r%hysteresis = max(r%base_hysteresis + 8, 12)
+    case default
+      r%quant_step = min(32, max(r%base_quant_step * 4, 16))
+      r%hysteresis = max(r%base_hysteresis + 12, 16)
+      skip_next = .true.
+    end select
+  end subroutine renderer_adapt_bandwidth
 
   !> Mark previous frame invalid so the next frame performs a full repaint.
   pure subroutine renderer_invalidate(r)
     type(renderer_t), intent(inout) :: r
     r%has_prev = .false.
+    r%has_prev_rgb = .false.
     if (allocated(r%prev_q)) r%prev_q = -1
+    if (allocated(r%prev_rgb)) r%prev_rgb = -1
   end subroutine renderer_invalidate
 
   !> Reset phosphor afterglow buffer and invalidate diff state between exhibit acts.
@@ -293,6 +377,9 @@ contains
           else
             val = field(i, j)
           end if
+          if (r%dither) then
+            val = val + bayer4_dither(i, j) * real(max(1, r%quant_step), sp) / 255.0_sp
+          end if
           raw_q = quantize_level(val)
           if (r%quant_step > 1) then
             raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
@@ -339,7 +426,11 @@ contains
             r%curr_q(i, j) = Q_NODATA
             cycle
           end if
-          raw_q = quantize_level(r%opt_field(i, j))
+          val = r%opt_field(i, j)
+          if (r%dither) then
+            val = val + bayer4_dither(i, j) * real(max(1, r%quant_step), sp) / 255.0_sp
+          end if
+          raw_q = quantize_level(val)
           if (r%quant_step > 1) then
             raw_q = min(255, ((raw_q + r%quant_step / 2) / r%quant_step) * r%quant_step)
           end if
@@ -544,6 +635,240 @@ contains
       r%has_prev = .true.
     end if
   end subroutine renderer_build_frame
+
+  !> Assemble a diffed, zero-allocation half-block frame from an arbitrary 24-bit
+  !> RGB image rgb(3, nx, ny) (e.g. 3D Earth, Quad Wall, multi-layer LIC/contours).
+  pure subroutine renderer_build_rgb_frame(r, rgb, hud_line, st)
+    type(renderer_t), intent(inout) :: r
+    integer, intent(in) :: rgb(3, r%nx, r%ny)
+    character(len=*), intent(in), optional :: hud_line
+    type(status_t), intent(out), optional :: st
+    integer :: i, j, c, row, col, jt, jb, qstep, hyst, d_off, v
+    integer :: fg(3), bg(3), cur_fg(3), cur_bg(3), cur_row, cur_col, pos, hlen
+    integer :: changed, sgr_cnt, fg256, bg256, cur_fg256, cur_bg256
+    logical :: cell_changed, emitted_color, use_hud, ovf, same_fg, same_bg, is_solid
+    real(sp) :: lum
+
+    if (present(st)) st = status_ok()
+    r%overflowed = .false.
+    ovf = .false.
+
+    if (.not. allocated(r%prev_rgb)) then
+      allocate(r%prev_rgb(3, r%nx, r%ny), r%curr_rgb(3, r%nx, r%ny))
+      r%prev_rgb = -1
+      r%curr_rgb = 0
+      r%has_prev_rgb = .false.
+    end if
+
+    qstep = max(1, r%quant_step)
+    hyst = max(0, r%hysteresis)
+    do j = 1, r%ny
+      do i = 1, r%nx
+        d_off = 0
+        if (r%dither) d_off = nint(bayer4_dither(i, j) * real(max(2, qstep * 2), sp))
+        do c = 1, 3
+          v = max(0, min(255, rgb(c, i, j) + d_off))
+          if (qstep > 1) v = min(255, ((v + qstep / 2) / qstep) * qstep)
+          if (r%has_prev_rgb .and. hyst > 0 .and. r%prev_rgb(c, i, j) >= 0) then
+            if (abs(v - r%prev_rgb(c, i, j)) <= hyst) then
+              r%curr_rgb(c, i, j) = r%prev_rgb(c, i, j)
+            else
+              r%curr_rgb(c, i, j) = v
+            end if
+          else
+            r%curr_rgb(c, i, j) = v
+          end if
+        end do
+      end do
+    end do
+
+    pos = 0
+    changed = 0
+    sgr_cnt = 0
+    emitted_color = .false.
+    cur_row = -1; cur_col = -1
+    cur_fg = -1; cur_bg = -1
+    cur_fg256 = -1; cur_bg256 = -1
+
+    if (r%mode == MODE_PLAIN) then
+      do row = 1, r%nrows
+        jt = 2 * row - 1; jb = 2 * row
+        do col = 1, r%nx
+          if ((.not. r%has_prev_rgb) .or. &
+              any(r%curr_rgb(:, col, jt) /= r%prev_rgb(:, col, jt)) .or. &
+              any(r%curr_rgb(:, col, jb) /= r%prev_rgb(:, col, jb))) changed = changed + 1
+          lum = (0.2126_sp * real(r%curr_rgb(1, col, jt) + r%curr_rgb(1, col, jb), sp) + &
+                 0.7152_sp * real(r%curr_rgb(2, col, jt) + r%curr_rgb(2, col, jb), sp) + &
+                 0.0722_sp * real(r%curr_rgb(3, col, jt) + r%curr_rgb(3, col, jb), sp)) / 510.0_sp
+          call append_char(r%buf, pos, density_char(lum), ovf)
+        end do
+        call append_char(r%buf, pos, achar(10), ovf)
+      end do
+      if (present(hud_line)) then
+        hlen = len_trim(hud_line)
+        if (hlen > 0) then
+          call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+          call append_char(r%buf, pos, achar(10), ovf)
+        end if
+      end if
+      r%buf_len = pos; r%overflowed = ovf
+      r%last_changed_cells = changed; r%last_sgr_emitted = 0
+      if (ovf) then
+        if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer RGB frame buffer overflow')
+      else
+        r%prev_rgb = r%curr_rgb
+        r%has_prev_rgb = .true.
+      end if
+      return
+    end if
+
+    if (r%use_sync) call append_str(r%buf, pos, sync_start(), ovf)
+
+    do row = 1, r%nrows
+      jt = 2 * row - 1; jb = 2 * row
+      do col = 1, r%nx
+        fg = r%curr_rgb(:, col, jt)
+        bg = r%curr_rgb(:, col, jb)
+        cell_changed = (.not. r%has_prev_rgb) .or. &
+             any(fg /= r%prev_rgb(:, col, jt)) .or. any(bg /= r%prev_rgb(:, col, jb))
+        if (.not. cell_changed) cycle
+
+        changed = changed + 1
+        if (cur_row /= row .or. cur_col /= col) then
+          call append_cursor_move(r%buf, pos, row, col, ovf)
+          cur_row = row; cur_col = col
+        end if
+
+        if (r%mode == MODE_256) then
+          fg256 = rgb_to_256_xterm(fg)
+          bg256 = rgb_to_256_xterm(bg)
+          is_solid = (fg256 == bg256)
+          if (is_solid) then
+            if (bg256 /= cur_bg256) then
+              call append_str(r%buf, pos, ESC // '[48;5;', ovf)
+              call append_uint(r%buf, pos, bg256, ovf)
+              call append_char(r%buf, pos, 'm', ovf)
+              cur_bg256 = bg256; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            end if
+            call append_char(r%buf, pos, ' ', ovf)
+          else
+            if (fg256 /= cur_fg256 .and. bg256 /= cur_bg256) then
+              call append_str(r%buf, pos, ESC // '[38;5;', ovf)
+              call append_uint(r%buf, pos, fg256, ovf)
+              call append_str(r%buf, pos, ';48;5;', ovf)
+              call append_uint(r%buf, pos, bg256, ovf)
+              call append_char(r%buf, pos, 'm', ovf)
+              cur_fg256 = fg256; cur_bg256 = bg256; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            else if (fg256 /= cur_fg256) then
+              call append_str(r%buf, pos, ESC // '[38;5;', ovf)
+              call append_uint(r%buf, pos, fg256, ovf)
+              call append_char(r%buf, pos, 'm', ovf)
+              cur_fg256 = fg256; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            else if (bg256 /= cur_bg256) then
+              call append_str(r%buf, pos, ESC // '[48;5;', ovf)
+              call append_uint(r%buf, pos, bg256, ovf)
+              call append_char(r%buf, pos, 'm', ovf)
+              cur_bg256 = bg256; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            end if
+            call append_str(r%buf, pos, HALF_BLOCK, ovf)
+          end if
+        else
+          is_solid = (fg(1) == bg(1) .and. fg(2) == bg(2) .and. fg(3) == bg(3))
+          same_fg = (fg(1) == cur_fg(1) .and. fg(2) == cur_fg(2) .and. fg(3) == cur_fg(3))
+          same_bg = (bg(1) == cur_bg(1) .and. bg(2) == cur_bg(2) .and. bg(3) == cur_bg(3))
+          if (is_solid) then
+            if (.not. same_bg) then
+              call append_rgb_sgr(r%buf, pos, 48, bg, ovf)
+              cur_bg = bg; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            end if
+            call append_char(r%buf, pos, ' ', ovf)
+          else
+            if ((.not. same_fg) .and. (.not. same_bg)) then
+              call append_rgb_fg_bg_sgr(r%buf, pos, fg, bg, ovf)
+              cur_fg = fg; cur_bg = bg; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            else if (.not. same_fg) then
+              call append_rgb_sgr(r%buf, pos, 38, fg, ovf)
+              cur_fg = fg; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            else if (.not. same_bg) then
+              call append_rgb_sgr(r%buf, pos, 48, bg, ovf)
+              cur_bg = bg; sgr_cnt = sgr_cnt + 1; emitted_color = .true.
+            end if
+            call append_str(r%buf, pos, HALF_BLOCK, ovf)
+          end if
+        end if
+        cur_col = cur_col + 1
+      end do
+    end do
+
+    use_hud = .false.; hlen = 0
+    if (present(hud_line)) then
+      hlen = len_trim(hud_line); use_hud = (hlen > 0)
+    end if
+    if (use_hud) then
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      call append_str(r%buf, pos, ESC // '[38;2;210;224;238;48;2;10;12;18m', ovf)
+      emitted_color = .true.
+      call append_sanitized_ascii(r%buf, pos, hud_line(1:min(hlen, r%nx)), ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .true.
+    else if (r%had_hud) then
+      if (emitted_color) then
+        call append_str(r%buf, pos, reset_seq(r%mode), ovf)
+        emitted_color = .false.
+      end if
+      call append_cursor_move(r%buf, pos, r%nrows + 1, 1, ovf)
+      call append_str(r%buf, pos, ESC // '[K', ovf)
+      r%had_hud = .false.
+    end if
+
+    if (emitted_color) call append_str(r%buf, pos, reset_seq(r%mode), ovf)
+    if (r%use_sync) call append_str(r%buf, pos, sync_end(), ovf)
+
+    r%buf_len = pos; r%overflowed = ovf
+    r%last_changed_cells = changed; r%last_sgr_emitted = sgr_cnt
+    if (ovf) then
+      if (present(st)) st = status_fail(STAT_IO_ERROR, 'renderer RGB frame buffer overflow')
+    else
+      r%prev_rgb = r%curr_rgb
+      r%has_prev_rgb = .true.
+    end if
+  end subroutine renderer_build_rgb_frame
+
+  pure subroutine append_rgb_sgr(buf, pos, code, rgb, ovf)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    integer, intent(in) :: code, rgb(3)
+    logical, intent(inout) :: ovf
+    call append_str(buf, pos, ESC // '[', ovf)
+    call append_uint(buf, pos, code, ovf)
+    call append_str(buf, pos, ';2;', ovf)
+    call append_uint(buf, pos, rgb(1), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, rgb(2), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, rgb(3), ovf)
+    call append_char(buf, pos, 'm', ovf)
+  end subroutine append_rgb_sgr
+
+  pure subroutine append_rgb_fg_bg_sgr(buf, pos, fg, bg, ovf)
+    character(len=*), intent(inout) :: buf
+    integer, intent(inout) :: pos
+    integer, intent(in) :: fg(3), bg(3)
+    logical, intent(inout) :: ovf
+    call append_str(buf, pos, ESC // '[38;2;', ovf)
+    call append_uint(buf, pos, fg(1), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, fg(2), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, fg(3), ovf)
+    call append_str(buf, pos, ';48;2;', ovf)
+    call append_uint(buf, pos, bg(1), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, bg(2), ovf)
+    call append_char(buf, pos, ';', ovf)
+    call append_uint(buf, pos, bg(3), ovf)
+    call append_char(buf, pos, 'm', ovf)
+  end subroutine append_rgb_fg_bg_sgr
 
   !> Write the assembled frame to unit in one un-split write + flush.
   subroutine renderer_write_frame(r, unit_no, st)

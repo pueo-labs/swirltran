@@ -27,6 +27,7 @@ module swirltran_bench_impl
   public :: variant_name, measure_triad_gbs
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
   public :: swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score
+  public :: rbsor_wavefront_f32, rbsor_wavefront_f64
 
   integer, parameter :: VAR_LOOP       = 1
   integer, parameter :: VAR_ARRAY      = 2
@@ -693,20 +694,18 @@ contains
       do concurrent (j = 1:ny, i = 1:nx)
         div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_hdt
       end do
-      if (nx * ny >= 65536 .and. mod(nx, 2) == 0 .and. ny >= 16) then
-        call rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor)
-      else
-        do k = 1, n_sor
-          do c = 0, 1
-            do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
-              i = 2 * ic + mod(j + c, 2)
-              s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
-              p(i, j) = om1 * p(i, j) + om * 0.25_sp * (s - h2 * div(i, j))
-            end do
-            call bc_p_neumann_f32(p, nx, ny)
+      ! Pure 2D do concurrent across all grid sizes so multi-core (-fdo-concurrent-to-openmp=host)
+      ! and GPU offload compilers scale across every core/SM without outer-loop serialization.
+      do k = 1, n_sor
+        do c = 0, 1
+          do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
+            i = 2 * ic + mod(j + c, 2)
+            s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
+            p(i, j) = om1 * p(i, j) + om * 0.25_sp * (s - h2 * div(i, j))
           end do
+          call bc_p_neumann_f32(p, nx, ny)
         end do
-      end if
+      end do
       do concurrent (j = 1:ny, i = 1:nx - 1)
         u(i, j) = u(i, j) - sc * (p(i + 1, j) - p(i, j))
       end do
@@ -813,20 +812,16 @@ contains
       do concurrent (j = 1:ny, i = 1:nx)
         div(i, j) = ((u(i, j) - u(i - 1, j)) + (v(i, j) - v(i, j - 1))) * inv_hdt
       end do
-      if (nx * ny >= 65536 .and. mod(nx, 2) == 0 .and. ny >= 16) then
-        call rbsor_wavefront_f64(p, div, nx, ny, h2, om, n_sor)
-      else
-        do k = 1, n_sor
-          do c = 0, 1
-            do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
-              i = 2 * ic + mod(j + c, 2)
-              s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
-              p(i, j) = om1 * p(i, j) + om * 0.25_dp * (s - h2 * div(i, j))
-            end do
-            call bc_p_neumann_f64(p, nx, ny)
+      do k = 1, n_sor
+        do c = 0, 1
+          do concurrent (j = 2:ny - 1, ic = 1:half_x - 1) local(i, s)
+            i = 2 * ic + mod(j + c, 2)
+            s = p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1)
+            p(i, j) = om1 * p(i, j) + om * 0.25_dp * (s - h2 * div(i, j))
           end do
+          call bc_p_neumann_f64(p, nx, ny)
         end do
-      end if
+      end do
       do concurrent (j = 1:ny, i = 1:nx - 1)
         u(i, j) = u(i, j) - sc * (p(i + 1, j) - p(i, j))
       end do
@@ -851,21 +846,18 @@ contains
   end subroutine bc_p_neumann_f32
 
   !> Bit-exact unit-stride Split Red/Black L2-cache temporal wavefront RB-SOR (real32).
-  !> Packs p and div into contiguous (nx/2, ny) Red (i+j even) and Black (i+j odd)
-  !> planes so every sweep runs 100% unit-stride SIMD (AVX2/AVX-512/NEON) inside a
-  !> K_BLK=5 diagonal row pipeline, cutting 4K DRAM traffic ~5x with 0.00 drift.
-  pure subroutine rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor)
+  !> Takes preallocated (nx/2, ny) scratch planes so callers incur zero per-step heap traffic.
+  pure subroutine rbsor_wavefront_f32(p, div, nx, ny, h2, om, n_sor, pr, pb, dr, db)
     integer, intent(in) :: nx, ny, n_sor
     real(sp), intent(inout) :: p(nx, ny)
     real(sp), intent(in) :: div(nx, ny), h2, om
+    real(sp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
     integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
     real(sp) :: om1, om_q, s
-    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
 
     hx = nx / 2
     om1 = 1.0_sp - om
     om_q = om * 0.25_sp
-    allocate(pr(hx, ny), pb(hx, ny), dr(hx, ny), db(hx, ny))
 
     do j = 1, ny
       if (iand(j, 1) == 0) then
@@ -955,22 +947,20 @@ contains
         end do
       end if
     end do
-    deallocate(pr, pb, dr, db)
   end subroutine rbsor_wavefront_f32
 
   !> Bit-exact unit-stride Split Red/Black L2-cache temporal wavefront RB-SOR (real64).
-  pure subroutine rbsor_wavefront_f64(p, div, nx, ny, h2, om, n_sor)
+  pure subroutine rbsor_wavefront_f64(p, div, nx, ny, h2, om, n_sor, pr, pb, dr, db)
     integer, intent(in) :: nx, ny, n_sor
     real(dp), intent(inout) :: p(nx, ny)
     real(dp), intent(in) :: div(nx, ny), h2, om
+    real(dp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny)
     integer :: hx, k_done, k_blk, n_half, j_lead, stg, j, c, k
     real(dp) :: om1, om_q, s
-    real(dp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
 
     hx = nx / 2
     om1 = 1.0_dp - om
     om_q = om * 0.25_dp
-    allocate(pr(hx, ny), pb(hx, ny), dr(hx, ny), db(hx, ny))
 
     do j = 1, ny
       if (iand(j, 1) == 0) then
@@ -1058,7 +1048,6 @@ contains
         end do
       end if
     end do
-    deallocate(pr, pb, dr, db)
   end subroutine rbsor_wavefront_f64
 
   pure subroutine bc_p_neumann_f64(p, nx, ny)
@@ -1399,7 +1388,7 @@ module swirltran_bench
   use swirltran_bench_impl, only: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS, PREC_F32, PREC_F64, &
        bench_row_t, variant_name, measure_triad_gbs, run_bench_case, run_lbm_bench_case, print_bench_header, &
        print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
-       run_swirlmark_tier, swirlmark_compute_score
+       run_swirlmark_tier, swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64
   use swirltran_bench_impl, only: crysis_num_tiers => swirlmark_num_tiers, &
        crysis_tier_t => swirlmark_tier_t, crysis_tier_spec => swirlmark_tier_spec, &
        run_crysis_tier => run_swirlmark_tier, crysis_compute_score => swirlmark_compute_score

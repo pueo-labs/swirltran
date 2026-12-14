@@ -62,10 +62,11 @@ contains
     end if
   end function pairwise_sum_sp
 
-  !> Fixed-tree pairwise sum of a 2D dp array (column-major).
+  !> Fixed-tree pairwise sum of a 2D dp array (column-major, zero heap alloc for ny <= 4096).
   pure function pairwise_sum2d_dp(a) result(s)
     real(dp), intent(in) :: a(:, :)
     real(dp) :: s
+    real(dp) :: col_stack(4096)
     real(dp), allocatable :: col_sums(:)
     integer :: j, ny, nx
 
@@ -75,18 +76,26 @@ contains
       s = 0.0_dp
       return
     end if
-    allocate(col_sums(ny))
-    do j = 1, ny
-      col_sums(j) = pairwise_sum_dp(a(:, j), 1, nx)
-    end do
-    s = pairwise_sum_dp(col_sums, 1, ny)
-    deallocate(col_sums)
+    if (ny <= 4096) then
+      do j = 1, ny
+        col_stack(j) = pairwise_sum_dp(a(:, j), 1, nx)
+      end do
+      s = pairwise_sum_dp(col_stack(1:ny), 1, ny)
+    else
+      allocate(col_sums(ny))
+      do j = 1, ny
+        col_sums(j) = pairwise_sum_dp(a(:, j), 1, nx)
+      end do
+      s = pairwise_sum_dp(col_sums, 1, ny)
+      deallocate(col_sums)
+    end if
   end function pairwise_sum2d_dp
 
-  !> Fixed-tree pairwise sum of a 2D sp array, accumulated in dp.
+  !> Fixed-tree pairwise sum of a 2D sp array, accumulated in dp (zero heap alloc for ny <= 4096).
   pure function pairwise_sum2d_sp(a) result(s)
     real(sp), intent(in) :: a(:, :)
     real(dp) :: s
+    real(dp) :: col_stack(4096)
     real(dp), allocatable :: col_sums(:)
     integer :: j, ny, nx
 
@@ -96,18 +105,26 @@ contains
       s = 0.0_dp
       return
     end if
-    allocate(col_sums(ny))
-    do j = 1, ny
-      col_sums(j) = pairwise_sum_sp(a(:, j), 1, nx)
-    end do
-    s = pairwise_sum_dp(col_sums, 1, ny)
-    deallocate(col_sums)
+    if (ny <= 4096) then
+      do j = 1, ny
+        col_stack(j) = pairwise_sum_sp(a(:, j), 1, nx)
+      end do
+      s = pairwise_sum_dp(col_stack(1:ny), 1, ny)
+    else
+      allocate(col_sums(ny))
+      do j = 1, ny
+        col_sums(j) = pairwise_sum_sp(a(:, j), 1, nx)
+      end do
+      s = pairwise_sum_dp(col_sums, 1, ny)
+      deallocate(col_sums)
+    end if
   end function pairwise_sum2d_sp
 
-  !> Discrete l2 norm of a 2D sp array, accumulated in dp.
+  !> Discrete l2 norm of a 2D sp array, accumulated in dp (zero heap alloc for ny <= 4096).
   pure function l2_norm_sp(a) result(v)
     real(sp), intent(in) :: a(:, :)
     real(dp) :: v
+    real(dp) :: col_stack(4096)
     real(dp), allocatable :: col_sq(:)
     integer :: i, j, nx, ny
     real(dp) :: acc
@@ -118,16 +135,27 @@ contains
       v = 0.0_dp
       return
     end if
-    allocate(col_sq(ny))
-    do j = 1, ny
-      acc = 0.0_dp
-      do i = 1, nx
-        acc = acc + real(a(i, j), dp) * real(a(i, j), dp)
+    if (ny <= 4096) then
+      do j = 1, ny
+        acc = 0.0_dp
+        do i = 1, nx
+          acc = acc + real(a(i, j), dp) * real(a(i, j), dp)
+        end do
+        col_stack(j) = acc
       end do
-      col_sq(j) = acc
-    end do
-    v = sqrt(pairwise_sum_dp(col_sq, 1, ny))
-    deallocate(col_sq)
+      v = sqrt(pairwise_sum_dp(col_stack(1:ny), 1, ny))
+    else
+      allocate(col_sq(ny))
+      do j = 1, ny
+        acc = 0.0_dp
+        do i = 1, nx
+          acc = acc + real(a(i, j), dp) * real(a(i, j), dp)
+        end do
+        col_sq(j) = acc
+      end do
+      v = sqrt(pairwise_sum_dp(col_sq, 1, ny))
+      deallocate(col_sq)
+    end if
   end function l2_norm_sp
 
   !> Discrete max norm of a 2D sp array, returned in dp.

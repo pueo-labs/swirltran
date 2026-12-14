@@ -102,6 +102,12 @@ contains
     end do
 
     select case (trim(low))
+    case ('tiny', 'micro', 'potato', 'xs')
+      if (is_bench) then
+        nx = 128; ny = 128
+      else
+        nx = 64; ny = 36
+      end if
     case ('retro', 'crt')
       nx = 160; ny = 96
     case ('small', 's')
@@ -152,7 +158,7 @@ contains
     case default
       st = status_fail(STAT_INVALID_ARG, &
            'Unknown --scale: ' // trim(low) // &
-           ' (valid: retro, small, medium, large, ultra, 720p, 1080p, 1440p, 4k, auto)')
+           ' (valid: tiny, retro, small, medium, large, ultra, 720p, 1080p, 1440p, 4k, auto)')
     end select
   end subroutine scale_resolve_dims
 

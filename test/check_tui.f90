@@ -20,7 +20,7 @@ program check_tui
        tui_palette_state_t, tui_sanitize_ascii, tui_palette_open, tui_palette_close, &
         tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
         tui_build_status_bar, tui_build_palette_overlay, tui_write_help, &
-        tui_suggest_command
+        tui_suggest_command, tui_build_colorbar, tui_build_sparkline
   implicit none
 
   integer :: failures, cm, act_out, val_out, hu, ios
@@ -28,7 +28,8 @@ program check_tui
   type(palette_lut_t) :: plut, plut_div
   type(tty_event_t) :: ev
   type(tui_palette_state_t) :: ps
-  character(len=:), allocatable :: s_bar, s_mod
+  character(len=:), allocatable :: s_bar, s_mod, cbar_s, spark_s
+  real(sp) :: sp_vals(8)
   character(len=16) :: kseq
   character(len=256) :: hline
   logical :: saw_esc, saw_topic, saw_all_flag
@@ -239,6 +240,21 @@ program check_tui
     close(hu)
     call expect(saw_esc .and. saw_topic, 'MODE_TRUE studio help emits styled Auto-Hide HUD docs')
   end if
+
+  ! Wave 30: inline colorbar and sparkline widgets (truecolor + zero-ESC plain).
+  cbar_s = tui_build_colorbar(MODE_TRUE, plut, 16, -10.0_sp, 65.0_sp, 'dBZ')
+  call expect(index(cbar_s, achar(27)) > 0 .and. index(cbar_s, 'dBZ') > 0, &
+       'MODE_TRUE colorbar renders OKLab ramp with units')
+  cbar_s = tui_build_colorbar(MODE_PLAIN, plut, 16, 0.0_sp, 1.0_sp, 'm/s')
+  call expect(index(cbar_s, achar(27)) == 0 .and. index(cbar_s, 'm/s') > 0, &
+       'MODE_PLAIN colorbar emits zero ESC bytes')
+  sp_vals = [0.1_sp, 0.2_sp, 0.5_sp, 0.9_sp, 0.7_sp, 0.4_sp, 0.8_sp, 1.0_sp]
+  spark_s = tui_build_sparkline(sp_vals, 8, MODE_TRUE, [240, 180, 60])
+  call expect(index(spark_s, achar(27)) > 0 .and. len(spark_s) > 24, &
+       'MODE_TRUE sparkline emits Unicode vertical block bars')
+  spark_s = tui_build_sparkline(sp_vals, 8, MODE_PLAIN, [240, 180, 60])
+  call expect(index(spark_s, achar(27)) == 0 .and. len(spark_s) == 8, &
+       'MODE_PLAIN sparkline emits 8-char zero-ESC ASCII bars')
 
   if (failures > 0) then
     write(output_unit, '(a,i0,a)') 'check_tui: ', failures, ' failed'

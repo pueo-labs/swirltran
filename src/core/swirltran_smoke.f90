@@ -49,6 +49,7 @@ module swirltran_smoke
     real(sp) :: emitter_strength = 1.0_sp
     real(sp) :: jet_speed = 1.6_sp
     real(dp) :: last_div_sf = 0.0_dp
+    real(sp), allocatable :: om_corner(:, :)
   end type smoke_sim_t
 
 contains
@@ -104,10 +105,13 @@ contains
     sim%sim_time = 0.0_dp
     sim%emitter_on = .false.
     sim%last_div_sf = 0.0_dp
+    allocate(sim%om_corner(0:nx, 0:ny))
+    sim%om_corner = 0.0_sp
   end subroutine smoke_init
 
   subroutine smoke_destroy(sim)
     type(smoke_sim_t), intent(inout) :: sim
+    if (allocated(sim%om_corner)) deallocate(sim%om_corner)
     call pressure_destroy(sim%pres)
     call grid_destroy(sim%grid)
   end subroutine smoke_destroy
@@ -161,10 +165,11 @@ contains
     ! 1. Optional rising plume emitter (showcase mode only).
     if (sim%emitter_on) call inject_plume_source(sim)
 
-    ! 2. Optional vorticity confinement (smoke showcase only).
+    ! 2. Optional vorticity confinement (smoke showcase only, zero per-step heap alloc).
     if (sim%vort_eps > 0.0_sp) then
       call apply_vorticity_confinement(sim%grid%u, sim%grid%v, sim%grid%mask, &
-           sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%vort_eps, sim%grid%bc)
+           sim%grid%nx, sim%grid%ny, sim%grid%h, sim%dt, sim%vort_eps, sim%grid%bc, &
+           sim%om_corner, sim%grid%s_hat, sim%grid%s_back, sim%grid%s_lo, sim%grid%s_hi)
     end if
 
     ! 3. Self-advect MAC velocity field (zero stack/heap allocation).

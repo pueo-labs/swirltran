@@ -23,6 +23,7 @@ module swirltran_palette
   public :: palette_default_afterglow_ms
   public :: display_profile_from_name, display_profile_name, display_apply_optics
   public :: quantize_level, tonemap_optical, apply_persistence, apply_persistence_diverging
+  public :: bayer4_dither, ign_dither, palette_sample_linear
 
   integer, parameter :: THEME_AMBER   = 1
   integer, parameter :: THEME_GREEN   = 2
@@ -373,17 +374,12 @@ contains
         hue_rad = hue_deg * PI_DP / 180.0_dp
         chroma = c_end + (c_peak - c_end) * sin(PI_DP * t)
       else
-        ! Sequential cool-to-warm ramp (thermal).
+        ! Sequential continuous-hue OKLab spiral (thermal): deep indigo (252 deg)
+        ! through crimson-magenta (350 deg) and amber (55 deg) to warm white (92 deg),
+        ! avoiding any neutral-grey chroma pinch while preserving strict monotone L.
         light = l_min + (l_max - l_min) * t
-        if (t < 0.42_dp) then
-          u = t / 0.42_dp
-          hue_rad = 222.0_dp * PI_DP / 180.0_dp
-          chroma = 0.125_dp * sin(PI_DP * u)
-        else
-          u = (t - 0.42_dp) / 0.58_dp
-          hue_rad = 68.0_dp * PI_DP / 180.0_dp
-          chroma = 0.175_dp * sin(PI_DP * u)
-        end if
+        hue_rad = (252.0_dp + 200.0_dp * t) * PI_DP / 180.0_dp
+        chroma = c_peak * sin(PI_DP * t)
       end if
 
       call oklch_gamut_clip(light, chroma, hue_rad, lin, lab)
@@ -561,8 +557,8 @@ contains
     logical, intent(in) :: is_diverging
     real(sp), intent(in) :: field_in(nx, ny)
     real(sp), intent(out) :: field_out(nx, ny), tmp_work(nx, ny)
-    integer :: i, j, im2, im1, ip1, ip2, jm2, jm1, jp1, jp2
-    real(sp) :: v, e, sgn, bloom, scan, rx, ry, vig, gx, gy, grad_m, edge_g, lift
+    integer :: i, j, im4, im2, im1, ip1, ip2, ip4, jm4, jm2, jm1, jp1, jp2, jp4
+    real(sp) :: v, e, sgn, bloom, wide_bloom, scan, rx, ry, vig, gx, gy, grad_m, edge_g, lift
     real(sp) :: neutral, amp, v_p, v_m
 
     if (nx < 1 .or. ny < 1) return
@@ -622,7 +618,7 @@ contains
           end if
         end do
       end do
-      ! Step 2: 5-tap horizontal Gaussian [1, 4, 6, 4, 1]/16 into tmp_work.
+      ! Step 2: tight 5-tap separable Gaussian [1, 4, 6, 4, 1]/16 -> field_out (beam core).
       do j = 1, ny
         do i = 1, nx
           im2 = max(1, i - 2); im1 = max(1, i - 1)
@@ -631,10 +627,27 @@ contains
                6.0_sp * field_out(i, j) + 4.0_sp * field_out(ip1, j) + field_out(ip2, j))
         end do
       end do
-      ! Step 3: 5-tap vertical Gaussian + physical current-modulated scanlines & deflection vignette.
       do j = 1, ny
         jm2 = max(1, j - 2); jm1 = max(1, j - 1)
         jp1 = min(ny, j + 1); jp2 = min(ny, j + 2)
+        do i = 1, nx
+          field_out(i, j) = 0.0625_sp * (tmp_work(i, jm2) + 4.0_sp * tmp_work(i, jm1) + &
+               6.0_sp * tmp_work(i, j) + 4.0_sp * tmp_work(i, jp1) + tmp_work(i, jp2))
+        end do
+      end do
+      ! Step 3: wide stride-2 horizontal pass for thick-glass faceplate TIR halation.
+      do j = 1, ny
+        do i = 1, nx
+          im4 = max(1, i - 4); im2 = max(1, i - 2)
+          ip2 = min(nx, i + 2); ip4 = min(nx, i + 4)
+          tmp_work(i, j) = 0.0625_sp * (field_out(im4, j) + 4.0_sp * field_out(im2, j) + &
+               6.0_sp * field_out(i, j) + 4.0_sp * field_out(ip2, j) + field_out(ip4, j))
+        end do
+      end do
+      ! Step 4: wide vertical TIR halo + dual-radius bloom + current-modulated scanlines & vignette.
+      do j = 1, ny
+        jm4 = max(1, j - 4); jm2 = max(1, j - 2)
+        jp2 = min(ny, j + 2); jp4 = min(ny, j + 4)
         if (ny > 1) then
           ry = 2.0_sp * real(j - 1, sp) / real(ny - 1, sp) - 1.0_sp
         else
@@ -646,16 +659,17 @@ contains
           else
             rx = 0.0_sp
           end if
-          bloom = 0.0625_sp * (tmp_work(i, jm2) + 4.0_sp * tmp_work(i, jm1) + &
-               6.0_sp * tmp_work(i, j) + 4.0_sp * tmp_work(i, jp1) + tmp_work(i, jp2))
+          wide_bloom = 0.0625_sp * (tmp_work(i, jm4) + 4.0_sp * tmp_work(i, jm2) + &
+               6.0_sp * tmp_work(i, j) + 4.0_sp * tmp_work(i, jp2) + tmp_work(i, jp4))
+          bloom = 0.24_sp * field_out(i, j) + 0.16_sp * wide_bloom
           v = neutral
           if (ieee_is_finite(field_in(i, j))) v = max(0.0_sp, min(1.0_sp, field_in(i, j)))
           if (is_diverging) then
-            amp = max(-1.0_sp, min(1.0_sp, (2.0_sp * v - 1.0_sp) + 0.34_sp * bloom))
+            amp = max(-1.0_sp, min(1.0_sp, (2.0_sp * v - 1.0_sp) + bloom))
             e = abs(amp)
             sgn = merge(1.0_sp, -1.0_sp, amp >= 0.0_sp)
           else
-            e = min(1.0_sp, v + 0.34_sp * bloom)
+            e = min(1.0_sp, v + bloom)
             sgn = 1.0_sp
           end if
           ! Physical beam-width scanline modulation: bright currents swell and bridge gaps.
@@ -753,5 +767,48 @@ contains
       end do
     end select
   end subroutine display_apply_optics
+
+  !> 4x4 Bayer ordered dither threshold in [-0.5, +0.5].
+  pure elemental function bayer4_dither(x, y) result(d)
+    integer, intent(in) :: x, y
+    real(sp) :: d
+    integer, parameter :: B4(0:3, 0:3) = reshape([ &
+         0, 12,  3, 15, &
+         8,  4, 11,  7, &
+         2, 14,  1, 13, &
+        10,  6,  9,  5], [4, 4])
+    d = (real(B4(iand(x, 3), iand(y, 3)), sp) + 0.5_sp) / 16.0_sp - 0.5_sp
+  end function bayer4_dither
+
+  !> Interleaved Gradient Noise (Jimenez 2014) in [-0.5, +0.5], free of modulo stripes.
+  pure elemental function ign_dither(x, y) result(d)
+    integer, intent(in) :: x, y
+    real(sp) :: d
+    real(dp) :: v, f
+    v = 0.06711056_dp * real(x, dp) + 0.00583715_dp * real(y, dp)
+    f = v - floor(v)
+    v = 52.9829189_dp * f
+    d = real(v - floor(v) - 0.5_dp, sp)
+  end function ign_dither
+
+  !> Continuous linear-light LUT interpolation converted to sRGB [0..255] real(sp).
+  pure subroutine palette_sample_linear(lut, val, rgb_out)
+    type(palette_lut_t), intent(in) :: lut
+    real(sp), intent(in) :: val
+    real(sp), intent(out) :: rgb_out(3)
+    real(dp) :: v, fl, f_frac, lin(3)
+    integer :: idx0, idx1, c
+
+    v = 0.0_dp
+    if (ieee_is_finite(val)) v = max(0.0_dp, min(1.0_dp, real(val, dp)))
+    fl = v * real(LUT_SIZE - 1, dp)
+    idx0 = max(0, min(LUT_SIZE - 1, int(fl)))
+    idx1 = min(LUT_SIZE - 1, idx0 + 1)
+    f_frac = fl - real(idx0, dp)
+    lin = (1.0_dp - f_frac) * lut%lin_rgb(:, idx0) + f_frac * lut%lin_rgb(:, idx1)
+    do c = 1, 3
+      rgb_out(c) = real(linear_to_srgb(lin(c)) * 255.0_dp, sp)
+    end do
+  end subroutine palette_sample_linear
 
 end module swirltran_palette

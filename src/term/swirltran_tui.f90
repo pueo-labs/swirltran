@@ -35,6 +35,7 @@ module swirltran_tui
   public :: tui_build_status_bar, tui_build_palette_overlay
   public :: tui_write_frame_with_chrome
   public :: tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
+  public :: tui_build_colorbar, tui_build_sparkline
 
   integer, parameter :: TUI_TAB_SCENES = 1
   integer, parameter :: TUI_TAB_LOOK   = 2
@@ -890,11 +891,16 @@ contains
       write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
       write(unit_no, '(a)') '  --display PROFILE       oled (true [0,0,0] black), crt (halation+scanlines),'
       write(unit_no, '(a)') '                          vector (Tektronix storage scope), lcd (daylight toe)'
-      write(unit_no, '(a)') '  --scale S               retro | small | medium | large | ultra |'
+      write(unit_no, '(a)') '  --scale S               tiny | retro | small | medium | large | ultra |'
       write(unit_no, '(a)') '                          720p | 1080p | 1440p | 4k | auto (fits terminal)'
-      write(unit_no, '(a)') '  --4k PATH.png           Export smooth bilinear 3840x2160 4K UHD wallpaper PNG'
-      write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bilinear 1080p cinema PNG'
-      write(unit_no, '(a)') '  --record-apng PATH.png  Record a standalone scene, play, noise or hurdat2'
+      write(unit_no, '(a)') '  --gfx PROTO             auto | half | sextant | braille | sixel | kitty'
+      write(unit_no, '(a)') '  --contours / --shade    Anti-aliased iso-contours / 2.5D shaded relief'
+      write(unit_no, '(a)') '  --eco / --quant-step N  Low-CPU eco pacing / SSH bandwidth quantization (1..32)'
+      write(unit_no, '(a)') '  --dither / --no-dither  Ordered Bayer dithering for 256-color/Sixel output'
+      write(unit_no, '(a)') '  --4k PATH.png           Export smooth bicubic 3840x2160 4K UHD wallpaper PNG'
+      write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bicubic 1080p cinema PNG'
+      write(unit_no, '(a)') '  --record-apng PATH.png  Record compressed APNG (scenes, play, noise, hurdat2)'
+      write(unit_no, '(a)') '  --record-gif PATH.gif   Record delta-cropped GIF89a (scenes, play, noise, hurdat2)'
       write(unit_no, '(a)') '  --verify-png PATH.png   Check structure and chunk CRCs without decoding pixels'
       write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain (zero-ESC accessible)'
       return
@@ -912,14 +918,21 @@ contains
 
     case ('data', 'open', 'datasets')
       call write_section_hdr(unit_no, color_mode, acc, 'Universal Offline Data Lab (Zero Network in Fortran):')
-      write(unit_no, '(a)') '  swirltran open <file|dir>         Auto-detect and open .npy, .csv, .tsv, .asc,'
-      write(unit_no, '(a)') '                                    SWRLPK01 packs, NOAA HURDAT2, buoy, or solar'
-      write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .npy, .csv, or .asc to SWRLPK01 pack'
+      write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
+      write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'
+      write(unit_no, '(a)') '  swirltran info <path> [--json]    Inspect grid shape, fields, units, and SHA-256'
+      write(unit_no, '(a)') '  swirltran stats <path> [--json]   Min, quantiles, mean, std, RMS, skew, histogram'
+      write(unit_no, '(a)') '  swirltran diff <A> <B> [--tol R]  L1/L2/rel-L2/Linf/r diff (+ --screenshot diff.png)'
+      write(unit_no, '(a)') '  swirltran slice <path>            1D transect (--slice-x I|--slice-y J|--probe I,J)'
+      write(unit_no, '(a)') '  swirltran spectrum <path>         2D isotropic radial power spectrum E(k) (5-smooth FFT)'
+      write(unit_no, '(a)') '  swirltran export <path> --format npy|csv|asc|vtk|nc --out FILE'
+      write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .nc, .vtk, .npy, .csv, or .asc to SWRLPK01'
       write(unit_no, '(a)') '  swirltran hurdat2 [--storm NAME]  NOAA hurricane ACE, RI, Holland 1980 tracks'
       write(unit_no, '(a)') '  swirltran buoy  /  solar          NOAA NDBC wave power / SWPC aurora indices'
+      write(unit_no, '(a)') '  --vmin V --vmax V --log --watch   Lock scale, log10 transform, or live file watch'
+      write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 [--order c|f] [--endian le|be] [--skip-bytes N]'
       write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
       write(unit_no, '(a)') '  --frame N --frames K --field F    Start at frame N, play up to K, show field F'
-      write(unit_no, '(a)') '  swirltran open pack --frame 5 --frames 1 --headless --screenshot frame5.png'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Hugging Face & Big-Dataset Adapter Hub (outside Fortran):')
@@ -935,18 +948,23 @@ contains
       write(unit_no, '(a)') '  <scene>                 jupiter, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
-      write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01, HURDAT2/buoy/solar'
-      write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc into verified SWRLPK01 pack'
+      write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
+      write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
+      write(unit_no, '(a)') '  slice | spectrum        1D spatial/temporal slices and 2D radial FFT spectrum E(k)'
+      write(unit_no, '(a)') '  export | import         Bidirectional .nc, .vtk, .npy, .csv, .asc, and SWRLPK01 I/O'
       write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space weather'
       write(unit_no, '(a)') '  list | themes | help    Browse catalog, inspect OKLab ramps, or topic help'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Studio, Display & Accessibility Options:')
       write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (key: t)'
       write(unit_no, '(a)') '  --display PROFILE       oled, crt, vector, lcd (key: d)'
-      write(unit_no, '(a)') '  --scale S               retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
+      write(unit_no, '(a)') '  --gfx PROTO             auto, half, sextant, braille, sixel, kitty'
+      write(unit_no, '(a)') '  --contours / --shade    Overlay anti-aliased contours or 2.5D Lambertian relief'
+      write(unit_no, '(a)') '  --eco / --quant-step N / --dither / --no-dither'
+      write(unit_no, '(a)') '  --scale S               tiny|retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
       write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) & FPS'
-      write(unit_no, '(a)') '  --4k PATH / --cinema    Smooth bilinear 4K UHD (3840x2160) or 1080p PNG export'
-      write(unit_no, '(a)') '  --particles / --menu / --lock / --act-sec S'
+      write(unit_no, '(a)') '  --4k PATH / --cinema    Smooth bicubic 4K UHD (3840x2160) or 1080p PNG export'
+      write(unit_no, '(a)') '  --particles / --menu / --lock / --act-sec S / --seed N'
       write(unit_no, '(a)') '  --hud / --no-hud        Pin HUD always-on or hide completely (default: auto-hide)'
       write(unit_no, '(a)') '  --color MODE / --plain  auto|truecolor|256|plain (NO_COLOR=1 = zero-ESC safe)'
       write(unit_no, '(a)') '  --afterglow MS / --hysteresis K / --decay L / --no-sync / --no-alt'
@@ -955,7 +973,10 @@ contains
       write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
-      write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --verify-png F --sha256 F'
+      write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
+      write(unit_no, '(a)') '  --json / --csv / --all-frames / --var NAME / --tol R / --format FMT'
+      write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --vmin V / --vmax V / --log / --watch'
+      write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 --order c|f --endian le|be --skip-bytes N'
       write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
       write(unit_no, '(a)') '  --frame N --field F     One-based replay start or query/analysis selection'
@@ -998,7 +1019,7 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 29
+    integer, parameter :: N_CMDS = 35
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          'quad            ', 'studio          ', 'jupiter         ', &
@@ -1006,6 +1027,8 @@ contains
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
          'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
+         'info            ', 'stats           ', 'diff            ', 'slice           ', &
+         'spectrum        ', 'export          ', &
          'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
          'themes          ', 'help            ' ]
     character(len=32) :: low
@@ -1281,5 +1304,89 @@ contains
          fg_seq(color_mode, dim_c) // desc_s(1:dn) // repeat(' ', max(1, box_w - 34 - dn)) // &
          fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
   end subroutine write_cmd_row
+
+  !> Build a compact inline OKLab colorbar legend widget (zero-ESC safe in MODE_PLAIN).
+  pure function tui_build_colorbar(color_mode, lut, width, vmin, vmax, units) result(bar)
+    integer, intent(in) :: color_mode, width
+    type(palette_lut_t), intent(in) :: lut
+    real(sp), intent(in) :: vmin, vmax
+    character(len=*), intent(in) :: units
+    character(len=:), allocatable :: bar
+    character(len=24) :: s_lo, s_hi
+    integer :: cells, i, k
+    real(sp) :: lvl
+
+    write(s_lo, '(g10.3)') vmin
+    write(s_hi, '(g10.3)') vmax
+    cells = max(8, min(48, width))
+    if (color_mode == MODE_PLAIN) then
+      bar = trim(adjustl(s_lo)) // ' ['
+      do i = 1, cells
+        lvl = real(i - 1, sp) / real(max(1, cells - 1), sp)
+        bar = bar // density_char(lvl)
+      end do
+      bar = bar // '] ' // trim(adjustl(s_hi))
+      if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+      return
+    end if
+
+    bar = fg_seq(color_mode, lut%rgb(:, 210)) // trim(adjustl(s_lo)) // ' '
+    do i = 1, cells
+      lvl = real(i - 1, sp) / real(max(1, cells - 1), sp)
+      k = max(0, min(LUT_SIZE - 1, nint(lvl * real(LUT_SIZE - 1, sp))))
+      bar = bar // bg_seq(color_mode, lut%rgb(:, k)) // ' '
+    end do
+    bar = bar // reset_seq(color_mode) // ' ' // fg_seq(color_mode, lut%rgb(:, 230)) // &
+         trim(adjustl(s_hi))
+    if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+    bar = bar // reset_seq(color_mode)
+  end function tui_build_colorbar
+
+  !> Build a single-row 8-level vertical block sparkline (zero-ESC ASCII in MODE_PLAIN).
+  pure function tui_build_sparkline(vals, n, color_mode, rgb_col) result(spark)
+    integer, intent(in) :: n, color_mode, rgb_col(3)
+    real(sp), intent(in) :: vals(n)
+    character(len=:), allocatable :: spark
+    real(sp) :: lo, hi, span, t
+    integer :: i, lvl, cp
+    character(len=3) :: u8
+    character(len=8), parameter :: ASCII_SPARK = ' .:-=+*#'
+
+    if (n <= 0) then
+      spark = ''
+      return
+    end if
+    lo = minval(vals); hi = maxval(vals)
+    span = hi - lo
+    if (color_mode == MODE_PLAIN) then
+      spark = ''
+      do i = 1, n
+        if (span > 1.0e-12_sp) then
+          t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
+        else
+          t = 0.5_sp
+        end if
+        lvl = max(1, min(8, 1 + nint(t * 7.0_sp)))
+        spark = spark // ASCII_SPARK(lvl:lvl)
+      end do
+      return
+    end if
+
+    spark = fg_seq(color_mode, rgb_col)
+    do i = 1, n
+      if (span > 1.0e-12_sp) then
+        t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
+      else
+        t = 0.5_sp
+      end if
+      lvl = max(0, min(7, nint(t * 7.0_sp)))
+      cp = 9601 + lvl  ! U+2581..U+2588 lower one-eighth..full block
+      u8(1:1) = achar(224 + shiftr(cp, 12))
+      u8(2:2) = achar(128 + iand(shiftr(cp, 6), 63))
+      u8(3:3) = achar(128 + iand(cp, 63))
+      spark = spark // u8
+    end do
+    spark = spark // reset_seq(color_mode)
+  end function tui_build_sparkline
 
 end module swirltran_tui

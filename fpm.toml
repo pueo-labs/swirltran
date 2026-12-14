@@ -1,5 +1,5 @@
 name = "swirltran"
-version = "1.4.0"
+version = "1.5.0"
 license = "Apache-2.0"
 author = "pueo-labs"
 homepage = "https://github.com/pueo-labs/swirltran"
@@ -25,6 +25,8 @@ strict.ifx.flags = "-stand f18 -warn all"
 debug_checks.gfortran.flags = "-std=f2018 -g -O0 -Wall -Wextra -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan"
 release_opt.gfortran.flags = "-std=f2018 -O3"
 release_opt.flang.flags = "-O3"
+release_native.gfortran.flags = "-std=f2018 -O3 -march=native"
+release_native.flang.flags = "-O3 -march=native"
 determinism.gfortran.flags = "-std=f2018 -O2 -ffp-contract=off -fprotect-parens"
 extras.preprocess.cpp.macros = ["SWIRLTRAN_EXTRAS"]
 
@@ -32,5 +34,6 @@ extras.preprocess.cpp.macros = ["SWIRLTRAN_EXTRAS"]
 strict = ["strict"]
 debug = ["debug_checks"]
 release = ["release_opt"]
+release_native = ["release_native"]
 determinism = ["determinism"]
 extras = ["extras"]

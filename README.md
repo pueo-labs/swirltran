@@ -58,25 +58,30 @@ swirltran earth                        # 3D spinning Global Weather Viewer (1-6 
 swirltran earth --disaster all         # unleash Asteroid Lamb wave, Hypercane, Supervolcano, Aurora & Tsunami
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran swirlmark --screenshot card.png # full benchmark with a shareable scorecard
-swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 pure-Fortran fluid wallpaper
-swirltran open my_field.npy            # inspect an offline array or scene pack
-swirltran open my_field.npy --frame 1 --frames 1 --headless --screenshot first.png
+swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
+swirltran kh --gfx kitty --contours --shade # Kitty/Sixel/Sextant/Braille inline graphics + contours + 2.5D relief
+swirltran smoke --scale tiny --eco     # low-CPU potato-PC / slow-SSH mode (--record-gif loop.gif)
+swirltran open my_field.nc             # inspect NetCDF-3 (.nc), VTK (.vtk), .npy, .csv, .asc, --raw, or SWRLPK01
+swirltran stats my_field.nc --json     # quantiles, mean, std, RMS, skew, histogram, checksum
+swirltran diff run_a.nc run_b.nc --tol 1e-5 --screenshot diff.png # 3-panel [A | B | A-B] PNG + CI gate
+swirltran spectrum my_field.nc --csv   # 2D isotropic radial power spectrum E(k) via 5-smooth FFT
+swirltran export pack/ --format nc --out field.nc # convert between SWRLPK01, NetCDF-3, VTK, .npy, .csv, .asc
 swirltran help                         # 1-screen accessible quickstart + topic guides (NO_COLOR=1 safe)
 ```
 
 For a finite, non-interactive run, add `--frames N --headless`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
-Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release`. See the [user guide](docs/users-guide.md) for controls and [version 1.4.0](CHANGELOG.md) for changes.
+Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 1.5.0](CHANGELOG.md) for changes.
 
-## Highlights (34 Pure-Fortran Test Suites)
+## Highlights (39 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Earth & Disasters** | `earth`, `earth --disaster all` | Prescribed Rossby-Haurwitz wind with an absolute-vorticity check, illustrative disasters, labeled local data with a missing-coverage mask ([docs/earth.md](docs/earth.md)) |
-| **Studio & Quad Wall** | `play`, `quad`, `--display crt` | Auto-hiding 4s Cinema HUD, floating `Tab` Command Palette, 4-PDE multi-palette wall, OLED/CRT/Vector/LCD optics, 4K PNG/APNG ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
-| **12 Physics Solvers** | `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | Verified against Ghia-Ghia-Shin, Stommel, Rhines, Miles-Howard, Chandrasekhar, Sadourny, and Bolton/Newton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
-| **Universal Data Lab** | `open <path>`, `hurdat2`, `buoy`, `solar` | Native Fortran `.npy` (2D/3D/4D) & `.csv`/`.tsv`, NOAA archives, Cascadia/Mars DEMs, plus Hugging Face *The Well* / *PDEBench* / *ERA5* / *Open-Meteo* hub ([docs/datasets.md](docs/datasets.md)) |
-| **3-Line Fortran Library** | `use swirltran_viz` / `swirltran_live` | Drop into any `fpm.toml` for zero-dep OKLab PNGs, APNGs, and SSH/Slurm-safe live monitors ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
+| **3D Earth & Disasters** | `earth`, `earth --disaster all` | Prescribed Rossby-Haurwitz wind with absolute-vorticity check, 23.4 deg solar tilt, ocean glint, nightside lights, labeled local data with missing-coverage mask ([docs/earth.md](docs/earth.md)) |
+| **Studio, Inline Gfx & Optics** | `play`, `quad`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
+| **12 Physics Solvers (up to 4K)** | `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 5-smooth O(N log N) FFT solvers (`4096x4096`), zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
+| **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
+| **3-Line Fortran Library** | `use swirltran_viz` / `swirltran_live` | Drop into any `fpm.toml` for zero-dep OKLab PNGs, APNGs, delta GIFs, 3-panel diff PNGs, and `fit_terminal` SSH/Slurm-safe live monitors ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
 
 ## SwirlMark (`swirltran swirlmark`)
 

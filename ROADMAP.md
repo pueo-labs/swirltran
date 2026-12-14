@@ -1,6 +1,6 @@
 # Roadmap
 
-**v1.4.0** adds user-local installers, the `swirltran swirlmark` benchmark command and full-size GIFs from the Fortran renderer. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
+**v1.5.0** adds pure-Fortran RFC 1951 DEFLATE PNG and streaming delta GIF encoding, low-CPU `--eco` pacing and adaptive SSH bandwidth control, Kitty/Sixel/Sextant/Braille inline terminal graphics, LIC/contours/2.5D relief shading, pure-Fortran NetCDF-3/VTK/raw binary I/O, scientific CLI subcommands (`info`, `stats`, `diff`, `slice`, `spectrum`, `export`), O(N log N) 5-smooth FFT solvers up to 4096x4096, zero-heap preallocated multigrid, production SIMD/GPU-ready LBM, and 2D-tile coarrays. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -36,6 +36,11 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 25 | Rectangular MAC reflection and signed curl, shallow-water repair volume and geostrophic residual | #64, #65, #66 | Linux / macOS / Windows |
 | 26 | Modeled snapshot provenance, geographic rendering, independent wave transport, import safety, APNG and executable coverage | #63, #68, #69, #70, #71, #72 | Linux / macOS / Windows |
 | 27 | Replay accuracy, import validation, capture conflicts, streaming PNG verification and documentation checks | #74 | Linux / macOS / Windows |
+| 28 | One-command installers, `swirlmark` naming, and full-size animated README GIF gallery (done) | - | Linux / macOS / Windows |
+| 29 | Low-CPU `--eco` pacing, SSH bandwidth governor, diffed RGB renderer, OKLab optics, pure-Fortran DEFLATE PNG & delta GIF (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 30 | Pure-Fortran Kitty/Sixel/Sextant/Braille graphics, animated LIC, contours, 2.5D relief, 8-vertex particle ribbons, 3D Earth sun glint & city lights (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 31 | Pure-Fortran NetCDF-3/VTK/raw interop, 5-smooth FFT, scientific CLI (`info`/`stats`/`diff`/`slice`/`spectrum`/`export`), `--watch`, `swirl_save_diff_png`, `fit_terminal` (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 32 | 5-smooth O(N log N) spectral solvers, `MAX_GRID_DIM=4096`, preallocated MG & forcing, production SIMD/GPU-ready LBM, pure 2D `do concurrent` bench, 2D-tile coarray LBM (`v1.5.0`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -267,6 +272,22 @@ A 513-frame Fortran-order tensor must keep its last frame and label through impo
 ### Wave 28. Installation, SwirlMark and animated gallery
 
 Each installer must verify the selected release, support a repeat install, reject an altered archive and launch the packaged examples outside a checkout. All eight README animations must link to full-size GIFs. SwirlMark must use the same name in the CLI, help, scorecard and quad wall.
+
+### Wave 29. Low-power pacing, OKLab optics, and pure-Fortran DEFLATE PNG / delta GIF (done)
+
+Added kernel-blocking POSIX `VTIME` `--eco` / pause pacing, `--scale tiny`, closed-loop SSH bandwidth adaptation, diffed RGB half-block rendering for `quad` and `earth`, continuous-hue OKLab `thermal` ramp, dual-radius CRT halation, ordered Bayer + IGN dithering, pure-Fortran RFC 1951 DEFLATE PNG compression with adaptive row filtering, and streaming delta-cropped GIF89a (`--record-gif`, `swirl_gif_*`).
+
+### Wave 30. Inline terminal graphics, flow visualization, and 3D Earth polish (done)
+
+Added pure-Fortran Kitty Graphics Protocol (chunked Base64 compressed PNG), Sixel RLE, Unicode 13 Sextants, and Unicode Braille (`src/term/swirltran_gfx.f90`, `--gfx`), animated RK2 Line Integral Convolution, anti-aliased contours (`--contours`), 2.5D Lambertian + Blinn-Phong heightfield shading (`src/core/swirltran_flowviz.f90`, `--shade`), 8-vertex tapered RGB particle ribbons, 3D Earth 23.4 deg solar tilt / ocean specular glint / nightside lights, and inline TUI colorbar/sparkline widgets.
+
+### Wave 31. Scientific CLI and pure-Fortran NetCDF-3 / VTK / raw binary interop (done)
+
+Added 5-smooth mixed-radix (2, 3, 5) Stockham FFT and Makhoul DCT-II (`src/core/swirltran_fft.f90`), pure-Fortran NetCDF-3 (`CDF-1`/`CDF-2`/`CDF-5`) and Legacy VTK / raw binary stream readers and bidirectional exporters (`src/core/swirltran_netcdf.f90`), field statistics / diffing / 3-panel diff PNG / 1D slices / 2D radial power spectrum (`src/core/swirltran_analysis.f90`), CLI subcommands (`info`, `stats`, `diff`, `slice`, `spectrum`, `export`, `--vmin/--vmax/--log`, `--watch`, `--seed`, `--json`), `swirl_save_diff_png`, and `swirl_live_open(..., fit_terminal=.true.)`.
+
+### Wave 32. 4K O(N log N) spectral solvers, zero-heap MG, production SIMD LBM, and 2D-tile coarrays (done)
+
+Integrated 5-smooth O(N log N) FFTs into `swirltran_pressure` (`BC_WALL` and `BC_PERIODIC`, auto-FFT above 65,536 cells), `swirltran_vorticity`, and `swirltran_jupiter`; raised `MAX_GRID_DIM` to `4096`; preallocated the geometric multigrid hierarchy, vorticity confinement buffers, and `swirltran_reduce` column sums; promoted branch-free flat-array `do concurrent` into production `lbm_step`; restored pure 2D `do concurrent` scaling in `swirltran_bench`; added `release_native` profile; upgraded `mac_coarray_solver.f90` to point-to-point `sync images` + `co_sum`/`co_max`; and added 2D-tile `experiments/coarray/lbm_coarray_solver.f90` (39 pure-Fortran test suites, `v1.5.0`).
 
 ### Distribution and future numerical work
 

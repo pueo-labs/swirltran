@@ -23,7 +23,7 @@ module swirltran_grid
 
   integer, parameter :: BC_WALL      = 1
   integer, parameter :: BC_PERIODIC  = 2
-  integer, parameter :: MAX_GRID_DIM = 2048
+  integer, parameter :: MAX_GRID_DIM = 4096
 
   type :: mac_grid_t
     integer :: nx = 0
@@ -63,7 +63,7 @@ contains
 
     st = status_ok()
     if (nx < 4 .or. ny < 4 .or. nx > MAX_GRID_DIM .or. ny > MAX_GRID_DIM) then
-      st = status_fail(STAT_INVALID_ARG, 'grid_init: nx, ny must be in 4..2048')
+      st = status_fail(STAT_INVALID_ARG, 'grid_init: nx, ny must be in 4..4096')
       return
     end if
     if (.not. ieee_is_finite(h)) then

@@ -2,17 +2,19 @@
 program check_png
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_palette, only: THEME_AMBER
-  use swirltran_gif, only: write_gif
+  use swirltran_palette, only: THEME_AMBER, DISPLAY_CRT
+  use swirltran_gif, only: write_gif, gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_rng, only: swirl_demo_field
-  use swirltran_png, only: crc32_bytes, adler32_bytes, write_rgb_png, &
+  use swirltran_png, only: crc32_bytes, adler32_bytes, encode_rgb_png_bytes, write_rgb_png, &
        write_field_png, write_palette_sheet_png, write_cinema_png, &
        write_bench_card_png, MAX_PNG_DIM, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
   implicit none
 
-  integer :: failures, i, u, ios, fsize, vw, vh, vframes
+  integer :: failures, i, u, ios, fsize, vw, vh, vframes, mem_len
   type(apng_writer_t) :: aw
+  type(gif_writer_t) :: gw
+  character(len=1), allocatable :: mem_png(:)
   character(len=1) :: v_crc(9), v_adler(9), iend_tag(4)
   character(len=9), parameter :: S_CRC   = '123456789'
   character(len=9), parameter :: S_ADLER = 'Wikipedia'
@@ -117,14 +119,37 @@ program check_png
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 
-  ! 7. Cinema bilinear PNG + Benchmark Scorecard PNG round-trip CRC verification.
+  ! 7. Cinema Catmull-Rom PNG (with CRT optics & DEFLATE compression) + Benchmark Scorecard PNG.
   call write_cinema_png(TMP_PNG, field, 16, 12, THEME_AMBER, 160, 96, &
-       'Jupiter Cinema', '160x96 ~ amber', st)
-  call expect(status_is_ok(st), 'write_cinema_png succeeded')
+       'Jupiter Cinema', '160x96 ~ amber', st, display_profile=DISPLAY_CRT)
+  call expect(status_is_ok(st), 'write_cinema_png with CRT optics succeeded')
+  inquire(file=TMP_PNG, size=fsize, iostat=ios)
+  call expect(ios == 0 .and. fsize < 160 * 96 * 3, &
+       'pure-Fortran DEFLATE compresses cinema PNG below raw RGB size')
   call verify_png_file(TMP_PNG, vw, vh, vframes, st)
   call expect(status_is_ok(st) .and. vw == 160 .and. vh == 96 .and. vframes == 1, &
        'verify_png_file validates cinema PNG dimensions and CRCs')
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+  if (ios == 0) close(u, status='delete', iostat=ios)
+
+  ! 7b. In-memory PNG byte encoder + streaming delta GIF writer.
+  call encode_rgb_png_bytes(rgb, 4, 3, mem_png, mem_len, st)
+  call expect(status_is_ok(st) .and. mem_len > 60 .and. iachar(mem_png(1)) == 137 .and. &
+       mem_png(2) == 'P', 'encode_rgb_png_bytes emits valid in-memory PNG')
+  if (allocated(mem_png)) deallocate(mem_png)
+
+  call gif_begin(gw, 'swirltran_test_stream.gif', 16, 12, 2, 12, THEME_AMBER, st)
+  call expect(status_is_ok(st), 'gif_begin 16x12 succeeded')
+  do i = 1, 3
+    call swirl_demo_field(field, 16, 12, i * 4, 42_i64)
+    call gif_add_field_frame(gw, field, st, display_profile=DISPLAY_CRT)
+    call expect(status_is_ok(st), 'gif_add_field_frame succeeded')
+  end do
+  call gif_finish(gw, st)
+  call expect(status_is_ok(st), 'gif_finish finalized streaming delta GIF')
+  inquire(file='swirltran_test_stream.gif', size=fsize, iostat=ios)
+  call expect(ios == 0 .and. fsize > 800, 'streaming delta GIF has valid byte size')
+  open(newunit=u, file='swirltran_test_stream.gif', status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 
   b_names = ['Retro CRT       ', '4K UHD          ']

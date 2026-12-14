@@ -23,7 +23,7 @@ module swirltran_tty
   public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
   public :: tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw
-  public :: tty_enable_mouse, tty_disable_mouse
+  public :: tty_set_vtime, tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
   public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
 
@@ -62,6 +62,7 @@ module swirltran_tty
     logical :: mouse_enabled = .false.
     logical :: has_saved_stty = .false.
     integer :: tty_unit = -1
+    integer :: vtime_tenths = 0
     integer :: color_mode = MODE_PLAIN
     character(len=512) :: saved_stty = ''
   end type tty_state_t
@@ -320,6 +321,7 @@ contains
       return
     end if
     tty%raw_active = .true.
+    tty%vtime_tenths = 0
 
     open(newunit=tty%tty_unit, file='/dev/tty', access='stream', &
          form='unformatted', action='read', status='old', iostat=ios)
@@ -332,6 +334,22 @@ contains
       tty%tty_open = .true.
     end if
   end subroutine tty_enter_raw
+
+  !> Set POSIX stty VTIME read timeout in tenths of a second (0=non-blocking, 1..5=kernel idle wait).
+  !> Wakes immediately on keypress with ~0% CPU burn while paused or in --eco mode (100% pure Fortran).
+  subroutine tty_set_vtime(tty, tenths)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: tenths
+    integer :: clamped, ex_st, cmd_st
+    character(len=64) :: cmd
+
+    if (.not. tty%raw_active) return
+    clamped = max(0, min(5, tenths))
+    if (clamped == tty%vtime_tenths) return
+    write(cmd, '(a,i0,a)') 'stty raw -echo min 0 time ', clamped, ' < /dev/tty 2>/dev/null'
+    call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+    if (cmd_st == 0 .and. ex_st == 0) tty%vtime_tenths = clamped
+  end subroutine tty_set_vtime
 
   !> Enable SGR 1006 button-drag mouse tracking (zero C, pure ANSI CSI).
   subroutine tty_enable_mouse(tty, unit_no)

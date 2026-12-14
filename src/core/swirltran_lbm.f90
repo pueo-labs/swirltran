@@ -366,13 +366,12 @@ contains
   end subroutine lbm_init_thermal_plumes
 
   !> Advance one pull-fused stream + Guo-forced BGK collision step (D2Q9 + D2Q5).
+  !> Uses a branch-free flat-array do concurrent interior fast path (SIMD + GPU offload
+  !> ready, zero derived-type indexing) whenever no solid obstacles are present.
   pure subroutine lbm_step(sim)
     type(lbm_sim_t), intent(inout) :: sim
-    integer :: nx, ny, i, j, q, ix, jy, bc
-    real(dp) :: inv_tau_f, inv_tau_t, guo_pref, fx, fy
-    real(dp) :: fl(0:8), gl(0:4), feq(0:8), geq(0:4)
-    real(dp) :: rho_c, ux_c, uy_c, t_c, cu, cf, src_q
-    logical :: x_oob, y_oob
+    integer :: nx, ny, i, j, edge, bc
+    real(dp) :: inv_tau_f, inv_tau_t, guo_pref
     real(dp), allocatable :: swap_tmp(:, :, :)
 
     nx = sim%nx
@@ -382,153 +381,31 @@ contains
     inv_tau_t = 1.0_dp / sim%tau_t
     guo_pref = 1.0_dp - 0.5_dp * inv_tau_f
 
-    do concurrent (j = 1:ny, i = 1:nx) local(q, ix, jy, x_oob, y_oob, fl, gl, feq, geq, &
-         rho_c, ux_c, uy_c, t_c, fx, fy, cu, cf, src_q)
-      if (sim%mask(i, j) == 0) then
-        sim%f_next(i, j, 0:8) = sim%f(i, j, 0:8)
-        sim%rho(i, j) = 1.0_dp
-        sim%ux(i, j) = 0.0_dp
-        sim%uy(i, j) = 0.0_dp
-        if (sim%thermal_on) then
-          sim%g_next(i, j, 0:4) = sim%g(i, j, 0:4)
-          sim%temp(i, j) = sim%t_ref
-        end if
+    if (nx >= 3 .and. ny >= 3 .and. all(sim%mask == 1)) then
+      if (sim%thermal_on) then
+        call lbm_interior_thermal_dc(sim%f, sim%f_next, sim%g, sim%g_next, &
+             sim%rho, sim%ux, sim%uy, sim%temp, nx, ny, &
+             inv_tau_f, inv_tau_t, sim%fx_body, sim%g_alpha, sim%t_ref)
       else
-        ! 1. Pull-stream D2Q9 populations with boundary & obstacle handling.
-        do q = 0, 8
-          if (bc == LBM_BC_PERIODIC) then
-            ix = modulo(i - 1 - CX9(q), nx) + 1
-            jy = modulo(j - 1 - CY9(q), ny) + 1
-            if (sim%mask(ix, jy) == 0) then
-              fl(q) = sim%f(i, j, OPP9(q))
-            else
-              fl(q) = sim%f(ix, jy, q)
-            end if
-          else if (bc == LBM_BC_CHANNEL) then
-            ix = modulo(i - 1 - CX9(q), nx) + 1
-            jy = j - CY9(q)
-            if (jy < 1 .or. jy > ny) then
-              fl(q) = sim%f(i, j, OPP9(q))
-            else if (sim%mask(ix, jy) == 0) then
-              fl(q) = sim%f(i, j, OPP9(q))
-            else
-              fl(q) = sim%f(ix, jy, q)
-            end if
-          else
-            ! LBM_BC_CAVITY_THERMAL: exact mass-conserving free-slip specular walls.
-            ix = i - CX9(q)
-            jy = j - CY9(q)
-            x_oob = (ix < 1 .or. ix > nx)
-            y_oob = (jy < 1 .or. jy > ny)
-            if (x_oob .and. y_oob) then
-              fl(q) = sim%f(i, j, OPP9(q))
-            else if (y_oob) then
-              if (sim%mask(ix, j) == 0) then
-                fl(q) = sim%f(i, j, OPP9(q))
-              else
-                fl(q) = sim%f(ix, j, FLIPY(q))
-              end if
-            else if (x_oob) then
-              if (sim%mask(i, jy) == 0) then
-                fl(q) = sim%f(i, j, OPP9(q))
-              else
-                fl(q) = sim%f(i, jy, FLIPX(q))
-              end if
-            else if (sim%mask(ix, jy) == 0) then
-              fl(q) = sim%f(i, j, OPP9(q))
-            else
-              fl(q) = sim%f(ix, jy, q)
-            end if
-          end if
-        end do
-
-        ! 2. Pull-stream D2Q5 temperature populations if thermal coupling is active.
-        t_c = sim%t_ref
-        if (sim%thermal_on) then
-          gl(0) = sim%g(i, j, 0)
-          if (bc == LBM_BC_PERIODIC) then
-            ix = modulo(i - 2, nx) + 1
-            gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
-            ix = modulo(i, nx) + 1
-            gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
-            jy = modulo(j - 2, ny) + 1
-            gl(2) = merge(sim%g(i, jy, 2), sim%g(i, j, 4), sim%mask(i, jy) == 1)
-            jy = modulo(j, ny) + 1
-            gl(4) = merge(sim%g(i, jy, 4), sim%g(i, j, 2), sim%mask(i, jy) == 1)
-          else
-            ! Periodic x for channel, adiabatic bounce-back for cavity walls; adiabatic obstacles.
-            if (bc == LBM_BC_CHANNEL) then
-              ix = modulo(i - 2, nx) + 1
-              gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
-              ix = modulo(i, nx) + 1
-              gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
-            else
-              if (i == 1) then
-                gl(1) = sim%g(1, j, 3)
-              else if (sim%mask(i - 1, j) == 0) then
-                gl(1) = sim%g(i, j, 3)
-              else
-                gl(1) = sim%g(i - 1, j, 1)
-              end if
-              if (i == nx) then
-                gl(3) = sim%g(nx, j, 1)
-              else if (sim%mask(i + 1, j) == 0) then
-                gl(3) = sim%g(i, j, 1)
-              else
-                gl(3) = sim%g(i + 1, j, 3)
-              end if
-            end if
-            if (j == 1) then
-              gl(2) = (sim%t_bot / 3.0_dp) - sim%g(i, 1, 4)
-            else if (sim%mask(i, j - 1) == 0) then
-              gl(2) = sim%g(i, j, 4)
-            else
-              gl(2) = sim%g(i, j - 1, 2)
-            end if
-            if (j == ny) then
-              gl(4) = (sim%t_top / 3.0_dp) - sim%g(i, ny, 2)
-            else if (sim%mask(i, j + 1) == 0) then
-              gl(4) = sim%g(i, j, 2)
-            else
-              gl(4) = sim%g(i, j + 1, 4)
-            end if
-          end if
-          t_c = gl(0) + gl(1) + gl(2) + gl(3) + gl(4)
-        end if
-
-        ! 3. Macroscopic density, body force (Guo), and velocity.
-        rho_c = max(1.0e-12_dp, fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + &
-                    fl(5) + fl(6) + fl(7) + fl(8))
-        fx = sim%fx_body
-        fy = 0.0_dp
-        if (sim%thermal_on) fy = sim%g_alpha * (t_c - sim%t_ref)
-        ux_c = ((fl(1) - fl(3) + fl(5) - fl(6) - fl(7) + fl(8)) + 0.5_dp * fx) / rho_c
-        uy_c = ((fl(2) - fl(4) + fl(5) + fl(6) - fl(7) - fl(8)) + 0.5_dp * fy) / rho_c
-
-        sim%rho(i, j) = rho_c
-        sim%ux(i, j) = ux_c
-        sim%uy(i, j) = uy_c
-        if (sim%thermal_on) sim%temp(i, j) = t_c
-
-        ! 4. BGK collision + Guo forcing source term.
-        call lbm_eq9_dp(rho_c, ux_c, uy_c, feq)
-        do q = 0, 8
-          cu = real(CX9(q), dp) * ux_c + real(CY9(q), dp) * uy_c
-          cf = real(CX9(q), dp) * fx + real(CY9(q), dp) * fy
-          src_q = guo_pref * W9(q) * ( &
-               3.0_dp * ((real(CX9(q), dp) - ux_c) * fx + (real(CY9(q), dp) - uy_c) * fy) + &
-               9.0_dp * cu * cf)
-          sim%f_next(i, j, q) = fl(q) - inv_tau_f * (fl(q) - feq(q)) + src_q
-        end do
-
-        if (sim%thermal_on) then
-          call lbm_eq5_dp(t_c, ux_c, uy_c, geq)
-          do q = 0, 4
-            sim%g_next(i, j, q) = gl(q) - inv_tau_t * (gl(q) - geq(q))
-          end do
-        end if
+        call lbm_interior_iso_dc(sim%f, sim%f_next, sim%rho, sim%ux, sim%uy, &
+             nx, ny, inv_tau_f, sim%fx_body)
       end if
-    end do
+      ! Exact boundary ring (top/bottom edges + left/right interior edges).
+      do edge = 1, 2
+        j = merge(1, ny, edge == 1)
+        do i = 1, nx
+          call lbm_step_cell_general(sim, i, j, bc, inv_tau_f, inv_tau_t, guo_pref)
+        end do
+      end do
+      do j = 2, ny - 1
+        call lbm_step_cell_general(sim, 1, j, bc, inv_tau_f, inv_tau_t, guo_pref)
+        call lbm_step_cell_general(sim, nx, j, bc, inv_tau_f, inv_tau_t, guo_pref)
+      end do
+    else
+      do concurrent (j = 1:ny, i = 1:nx)
+        call lbm_step_cell_general(sim, i, j, bc, inv_tau_f, inv_tau_t, guo_pref)
+      end do
+    end if
 
     call move_alloc(sim%f, swap_tmp)
     call move_alloc(sim%f_next, sim%f)
@@ -540,6 +417,286 @@ contains
     end if
     sim%step_count = sim%step_count + 1
   end subroutine lbm_step
+
+  !> Branch-free flat-array GPU/SIMD interior D2Q9+D2Q5 kernel (real64).
+  pure subroutine lbm_interior_thermal_dc(f, fn, g, gn, rho, ux, uy, temp, nx, ny, &
+       inv_tau_f, inv_tau_t, fx_body, g_alpha, t_ref)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: f(nx, ny, 0:8), g(nx, ny, 0:4)
+    real(dp), intent(inout) :: fn(nx, ny, 0:8), gn(nx, ny, 0:4)
+    real(dp), intent(inout) :: rho(nx, ny), ux(nx, ny), uy(nx, ny), temp(nx, ny)
+    real(dp), intent(in) :: inv_tau_f, inv_tau_t, fx_body, g_alpha, t_ref
+    integer :: i, j
+    real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4
+    real(dp) :: tc, rc, inv_r, uxc, uyc, u2, base_u, ux3, uy3, uxp, uxm
+    real(dp) :: bx, by, bp, bm, r_w0, r_wa, r_wd, fy, gp, om_f, om_t
+    real(dp) :: itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, t_a
+    real(dp) :: s0, s1, s2, s3, s4, s5, s6, s7, s8, uf_dot
+    real(dp), parameter :: W0 = 4.0_dp / 9.0_dp, WA = 1.0_dp / 9.0_dp, WD = 1.0_dp / 36.0_dp
+    real(dp), parameter :: T0 = 1.0_dp / 3.0_dp, TA = 1.0_dp / 6.0_dp
+
+    om_f = 1.0_dp - inv_tau_f; om_t = 1.0_dp - inv_tau_t; gp = 1.0_dp - 0.5_dp * inv_tau_f
+    itf_w0 = inv_tau_f * W0; itf_wa = inv_tau_f * WA; itf_wd = inv_tau_f * WD
+    itt_t0 = inv_tau_t * T0; itt_ta = inv_tau_t * TA
+    gp_w0 = gp * W0; gp_wa = gp * WA; gp_wd = gp * WD
+
+    do concurrent (j = 2:ny - 1, i = 2:nx - 1) local( &
+         f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
+         tc, rc, inv_r, uxc, uyc, u2, base_u, ux3, uy3, uxp, uxm, &
+         bx, by, bp, bm, r_w0, r_wa, r_wd, fy, t_a, uf_dot, s0, s1, s2, s3, s4, s5, s6, s7, s8)
+      f0 = f(i, j, 0);     f1 = f(i - 1, j, 1);     f2 = f(i, j - 1, 2)
+      f3 = f(i + 1, j, 3); f4 = f(i, j + 1, 4);     f5 = f(i - 1, j - 1, 5)
+      f6 = f(i + 1, j - 1, 6); f7 = f(i + 1, j + 1, 7); f8 = f(i - 1, j + 1, 8)
+      g0 = g(i, j, 0);     g1 = g(i - 1, j, 1);     g2 = g(i, j - 1, 2)
+      g3 = g(i + 1, j, 3); g4 = g(i, j + 1, 4)
+
+      tc = g0 + g1 + g2 + g3 + g4
+      rc = max(1.0e-12_dp, f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8)
+      inv_r = 1.0_dp / rc
+      fy = g_alpha * (tc - t_ref)
+      uxc = ((f1 - f3 + f5 - f6 - f7 + f8) + 0.5_dp * fx_body) * inv_r
+      uyc = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_dp * fy) * inv_r
+      rho(i, j) = rc; ux(i, j) = uxc; uy(i, j) = uyc; temp(i, j) = tc
+
+      u2 = 1.5_dp * (uxc * uxc + uyc * uyc); base_u = 1.0_dp - u2
+      ux3 = 3.0_dp * uxc; uy3 = 3.0_dp * uyc; uxp = ux3 + uy3; uxm = ux3 - uy3
+      bx = base_u + 0.5_dp * ux3 * ux3; by = base_u + 0.5_dp * uy3 * uy3
+      bp = base_u + 0.5_dp * uxp * uxp; bm = base_u + 0.5_dp * uxm * uxm
+      r_w0 = itf_w0 * rc; r_wa = itf_wa * rc; r_wd = itf_wd * rc
+
+      uf_dot = -3.0_dp * (uxc * fx_body + uyc * fy)
+      s0 = uf_dot
+      s1 = uf_dot + 3.0_dp * fx_body + 9.0_dp * uxc * fx_body
+      s2 = uf_dot + 3.0_dp * fy      + 9.0_dp * uyc * fy
+      s3 = uf_dot - 3.0_dp * fx_body + 9.0_dp * uxc * fx_body
+      s4 = uf_dot - 3.0_dp * fy      + 9.0_dp * uyc * fy
+      s5 = uf_dot + 3.0_dp * (fx_body + fy) + 9.0_dp * (uxc + uyc) * (fx_body + fy)
+      s6 = uf_dot + 3.0_dp * (fy - fx_body) + 9.0_dp * (uyc - uxc) * (fy - fx_body)
+      s7 = uf_dot - 3.0_dp * (fx_body + fy) + 9.0_dp * (uxc + uyc) * (fx_body + fy)
+      s8 = uf_dot + 3.0_dp * (fx_body - fy) + 9.0_dp * (uxc - uyc) * (fx_body - fy)
+
+      fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * s0
+      fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * s1
+      fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * s2
+      fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * s3
+      fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * s4
+      fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * s5
+      fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * s6
+      fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * s7
+      fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * s8
+
+      t_a = itt_ta * tc
+      gn(i, j, 0) = om_t * g0 + itt_t0 * tc
+      gn(i, j, 1) = om_t * g1 + t_a * (1.0_dp + ux3)
+      gn(i, j, 2) = om_t * g2 + t_a * (1.0_dp + uy3)
+      gn(i, j, 3) = om_t * g3 + t_a * (1.0_dp - ux3)
+      gn(i, j, 4) = om_t * g4 + t_a * (1.0_dp - uy3)
+    end do
+  end subroutine lbm_interior_thermal_dc
+
+  !> Branch-free flat-array GPU/SIMD interior isothermal D2Q9 kernel (real64).
+  pure subroutine lbm_interior_iso_dc(f, fn, rho, ux, uy, nx, ny, inv_tau_f, fx_body)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: f(nx, ny, 0:8)
+    real(dp), intent(inout) :: fn(nx, ny, 0:8)
+    real(dp), intent(inout) :: rho(nx, ny), ux(nx, ny), uy(nx, ny)
+    real(dp), intent(in) :: inv_tau_f, fx_body
+    integer :: i, j
+    real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8
+    real(dp) :: rc, inv_r, uxc, uyc, u2, base_u, ux3, uy3, uxp, uxm
+    real(dp) :: bx, by, bp, bm, r_w0, r_wa, r_wd, gp, om_f
+    real(dp) :: itf_w0, itf_wa, itf_wd, gp_w0, gp_wa, gp_wd
+    real(dp) :: uf_dot, f3x, f6ux, f9uy
+    real(dp), parameter :: W0 = 4.0_dp / 9.0_dp, WA = 1.0_dp / 9.0_dp, WD = 1.0_dp / 36.0_dp
+
+    om_f = 1.0_dp - inv_tau_f; gp = 1.0_dp - 0.5_dp * inv_tau_f
+    itf_w0 = inv_tau_f * W0; itf_wa = inv_tau_f * WA; itf_wd = inv_tau_f * WD
+    gp_w0 = gp * W0; gp_wa = gp * WA; gp_wd = gp * WD
+
+    do concurrent (j = 2:ny - 1, i = 2:nx - 1) local( &
+         f0, f1, f2, f3, f4, f5, f6, f7, f8, rc, inv_r, uxc, uyc, u2, base_u, &
+         ux3, uy3, uxp, uxm, bx, by, bp, bm, r_w0, r_wa, r_wd, uf_dot, f3x, f6ux, f9uy)
+      f0 = f(i, j, 0);     f1 = f(i - 1, j, 1);     f2 = f(i, j - 1, 2)
+      f3 = f(i + 1, j, 3); f4 = f(i, j + 1, 4);     f5 = f(i - 1, j - 1, 5)
+      f6 = f(i + 1, j - 1, 6); f7 = f(i + 1, j + 1, 7); f8 = f(i - 1, j + 1, 8)
+
+      rc = max(1.0e-12_dp, f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8)
+      inv_r = 1.0_dp / rc
+      uxc = ((f1 - f3 + f5 - f6 - f7 + f8) + 0.5_dp * fx_body) * inv_r
+      uyc = (f2 - f4 + f5 + f6 - f7 - f8) * inv_r
+      rho(i, j) = rc; ux(i, j) = uxc; uy(i, j) = uyc
+
+      u2 = 1.5_dp * (uxc * uxc + uyc * uyc); base_u = 1.0_dp - u2
+      ux3 = 3.0_dp * uxc; uy3 = 3.0_dp * uyc; uxp = ux3 + uy3; uxm = ux3 - uy3
+      bx = base_u + 0.5_dp * ux3 * ux3; by = base_u + 0.5_dp * uy3 * uy3
+      bp = base_u + 0.5_dp * uxp * uxp; bm = base_u + 0.5_dp * uxm * uxm
+      r_w0 = itf_w0 * rc; r_wa = itf_wa * rc; r_wd = itf_wd * rc
+
+      uf_dot = -3.0_dp * uxc * fx_body
+      f3x = 3.0_dp * fx_body; f6ux = 6.0_dp * uxc * fx_body; f9uy = 9.0_dp * uyc * fx_body
+
+      fn(i, j, 0) = om_f * f0 + r_w0 * base_u + gp_w0 * uf_dot
+      fn(i, j, 1) = om_f * f1 + r_wa * (bx + ux3) + gp_wa * (f3x + f6ux)
+      fn(i, j, 2) = om_f * f2 + r_wa * (by + uy3) + gp_wa * uf_dot
+      fn(i, j, 3) = om_f * f3 + r_wa * (bx - ux3) + gp_wa * (f6ux - f3x)
+      fn(i, j, 4) = om_f * f4 + r_wa * (by - uy3) + gp_wa * uf_dot
+      fn(i, j, 5) = om_f * f5 + r_wd * (bp + uxp) + gp_wd * (f3x + f6ux + f9uy)
+      fn(i, j, 6) = om_f * f6 + r_wd * (bm - uxm) + gp_wd * (f6ux - f3x - f9uy)
+      fn(i, j, 7) = om_f * f7 + r_wd * (bp - uxp) + gp_wd * (f6ux - f3x + f9uy)
+      fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f3x + f6ux - f9uy)
+    end do
+  end subroutine lbm_interior_iso_dc
+
+  !> Exact boundary/obstacle cell updater (used on border ring or masked domains).
+  pure subroutine lbm_step_cell_general(sim, i, j, bc, inv_tau_f, inv_tau_t, guo_pref)
+    type(lbm_sim_t), intent(inout) :: sim
+    integer, intent(in) :: i, j, bc
+    real(dp), intent(in) :: inv_tau_f, inv_tau_t, guo_pref
+    integer :: nx, ny, q, ix, jy
+    real(dp) :: fx, fy, fl(0:8), gl(0:4), feq(0:8), geq(0:4)
+    real(dp) :: rho_c, ux_c, uy_c, t_c, cu, cf, src_q
+    logical :: x_oob, y_oob
+
+    nx = sim%nx; ny = sim%ny
+    if (sim%mask(i, j) == 0) then
+      sim%f_next(i, j, 0:8) = sim%f(i, j, 0:8)
+      sim%rho(i, j) = 1.0_dp
+      sim%ux(i, j) = 0.0_dp
+      sim%uy(i, j) = 0.0_dp
+      if (sim%thermal_on) then
+        sim%g_next(i, j, 0:4) = sim%g(i, j, 0:4)
+        sim%temp(i, j) = sim%t_ref
+      end if
+      return
+    end if
+    do q = 0, 8
+      if (bc == LBM_BC_PERIODIC) then
+        ix = modulo(i - 1 - CX9(q), nx) + 1
+        jy = modulo(j - 1 - CY9(q), ny) + 1
+        if (sim%mask(ix, jy) == 0) then
+          fl(q) = sim%f(i, j, OPP9(q))
+        else
+          fl(q) = sim%f(ix, jy, q)
+        end if
+      else if (bc == LBM_BC_CHANNEL) then
+        ix = modulo(i - 1 - CX9(q), nx) + 1
+        jy = j - CY9(q)
+        if (jy < 1 .or. jy > ny) then
+          fl(q) = sim%f(i, j, OPP9(q))
+        else if (sim%mask(ix, jy) == 0) then
+          fl(q) = sim%f(i, j, OPP9(q))
+        else
+          fl(q) = sim%f(ix, jy, q)
+        end if
+      else
+        ix = i - CX9(q)
+        jy = j - CY9(q)
+        x_oob = (ix < 1 .or. ix > nx)
+        y_oob = (jy < 1 .or. jy > ny)
+        if (x_oob .and. y_oob) then
+          fl(q) = sim%f(i, j, OPP9(q))
+        else if (y_oob) then
+          if (sim%mask(ix, j) == 0) then
+            fl(q) = sim%f(i, j, OPP9(q))
+          else
+            fl(q) = sim%f(ix, j, FLIPY(q))
+          end if
+        else if (x_oob) then
+          if (sim%mask(i, jy) == 0) then
+            fl(q) = sim%f(i, j, OPP9(q))
+          else
+            fl(q) = sim%f(i, jy, FLIPX(q))
+          end if
+        else if (sim%mask(ix, jy) == 0) then
+          fl(q) = sim%f(i, j, OPP9(q))
+        else
+          fl(q) = sim%f(ix, jy, q)
+        end if
+      end if
+    end do
+
+    t_c = sim%t_ref
+    if (sim%thermal_on) then
+      gl(0) = sim%g(i, j, 0)
+      if (bc == LBM_BC_PERIODIC) then
+        ix = modulo(i - 2, nx) + 1
+        gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
+        ix = modulo(i, nx) + 1
+        gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
+        jy = modulo(j - 2, ny) + 1
+        gl(2) = merge(sim%g(i, jy, 2), sim%g(i, j, 4), sim%mask(i, jy) == 1)
+        jy = modulo(j, ny) + 1
+        gl(4) = merge(sim%g(i, jy, 4), sim%g(i, j, 2), sim%mask(i, jy) == 1)
+      else
+        if (bc == LBM_BC_CHANNEL) then
+          ix = modulo(i - 2, nx) + 1
+          gl(1) = merge(sim%g(ix, j, 1), sim%g(i, j, 3), sim%mask(ix, j) == 1)
+          ix = modulo(i, nx) + 1
+          gl(3) = merge(sim%g(ix, j, 3), sim%g(i, j, 1), sim%mask(ix, j) == 1)
+        else
+          if (i == 1) then
+            gl(1) = sim%g(1, j, 3)
+          else if (sim%mask(i - 1, j) == 0) then
+            gl(1) = sim%g(i, j, 3)
+          else
+            gl(1) = sim%g(i - 1, j, 1)
+          end if
+          if (i == nx) then
+            gl(3) = sim%g(nx, j, 1)
+          else if (sim%mask(i + 1, j) == 0) then
+            gl(3) = sim%g(i, j, 1)
+          else
+            gl(3) = sim%g(i + 1, j, 3)
+          end if
+        end if
+        if (j == 1) then
+          gl(2) = (sim%t_bot / 3.0_dp) - sim%g(i, 1, 4)
+        else if (sim%mask(i, j - 1) == 0) then
+          gl(2) = sim%g(i, j, 4)
+        else
+          gl(2) = sim%g(i, j - 1, 2)
+        end if
+        if (j == ny) then
+          gl(4) = (sim%t_top / 3.0_dp) - sim%g(i, ny, 2)
+        else if (sim%mask(i, j + 1) == 0) then
+          gl(4) = sim%g(i, j, 2)
+        else
+          gl(4) = sim%g(i, j + 1, 4)
+        end if
+      end if
+      t_c = gl(0) + gl(1) + gl(2) + gl(3) + gl(4)
+    end if
+
+    rho_c = max(1.0e-12_dp, fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + &
+                fl(5) + fl(6) + fl(7) + fl(8))
+    fx = sim%fx_body
+    fy = 0.0_dp
+    if (sim%thermal_on) fy = sim%g_alpha * (t_c - sim%t_ref)
+    ux_c = ((fl(1) - fl(3) + fl(5) - fl(6) - fl(7) + fl(8)) + 0.5_dp * fx) / rho_c
+    uy_c = ((fl(2) - fl(4) + fl(5) + fl(6) - fl(7) - fl(8)) + 0.5_dp * fy) / rho_c
+
+    sim%rho(i, j) = rho_c
+    sim%ux(i, j) = ux_c
+    sim%uy(i, j) = uy_c
+    if (sim%thermal_on) sim%temp(i, j) = t_c
+
+    call lbm_eq9_dp(rho_c, ux_c, uy_c, feq)
+    do q = 0, 8
+      cu = real(CX9(q), dp) * ux_c + real(CY9(q), dp) * uy_c
+      cf = real(CX9(q), dp) * fx + real(CY9(q), dp) * fy
+      src_q = guo_pref * W9(q) * ( &
+           3.0_dp * ((real(CX9(q), dp) - ux_c) * fx + (real(CY9(q), dp) - uy_c) * fy) + &
+           9.0_dp * cu * cf)
+      sim%f_next(i, j, q) = fl(q) - inv_tau_f * (fl(q) - feq(q)) + src_q
+    end do
+
+    if (sim%thermal_on) then
+      call lbm_eq5_dp(t_c, ux_c, uy_c, geq)
+      do q = 0, 4
+        sim%g_next(i, j, q) = gl(q) - inv_tau_t * (gl(q) - geq(q))
+      end do
+    end if
+  end subroutine lbm_step_cell_general
 
   !> Copy macroscopic velocity and temperature (optional) fields.
   pure subroutine lbm_macro_fields(sim, ux_out, uy_out, t_out)
