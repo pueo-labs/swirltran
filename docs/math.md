@@ -1,6 +1,6 @@
 # The mathematics of swirltran
 
-Status: implemented and verified (Waves 0 through 22; 32 pure-Fortran test suites). Every kernel in the [roadmap](../ROADMAP.md) is documented here with its equation, discrete operator, boundary conditions, stability and consistency analysis, test oracle and tolerance, and its fit for the compile-only GPU plan ([#14](https://github.com/pueo-labs/swirltran/issues/14)). All of it is hand-written standard Fortran 2018: no BLAS, no LAPACK, no FFT library, no borrowed kernels.
+The [roadmap](../ROADMAP.md) links the solvers and their validation history. The notes below cover discrete operators, boundary conditions, stability, consistency and test oracles. See [verification and limits](math/verification.md) for the rectangular MAC reflection and the shallow-water budget.
 
 | File | Content |
 |---|---|
