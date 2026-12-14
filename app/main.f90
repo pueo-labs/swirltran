@@ -9,7 +9,7 @@ program swirltran_main
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: STAT_HYGIENE_FAIL, status_t, status_ok, &
-       status_fail, status_is_ok
+       status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_P39, &
        THEME_THERMAL, THEME_ICE, THEME_ANOMALY, NUM_THEMES, LUT_SIZE, &
@@ -74,8 +74,7 @@ program swirltran_main
        EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, &
        earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
        earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
-       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_render_rgb, &
-       earth_render_scalar
+       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -91,7 +90,7 @@ program swirltran_main
   use swirltran_scene, only: scene_pack_t, scene_init, scene_read, scene_destroy
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_prov_init_default, &
-       scene_read_provenance, &
+       scene_read_provenance, scene_frame_is_unavailable, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
        scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
        scene_sanitize_ascii
@@ -133,7 +132,7 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '1.2.1'
+  character(len=*), parameter :: APP_VERSION = '1.3.0'
   type(tui_palette_state_t) :: solo_pstate
   character(len=64) :: solo_toast
   character(len=24) :: help_topic
@@ -273,6 +272,18 @@ program swirltran_main
 
   call parse_cli(ok)
   if (.not. ok) error stop 2
+
+  if (len_trim(apng_path) > 0) then
+    if (apng_path == screenshot_path) then
+      write(error_unit, '(a)') '--record-apng and --screenshot require distinct output paths'
+      error stop 2
+    end if
+    if (run_earth .or. run_quad .or. run_bench .or. run_crysis .or. bench_sweep .or. &
+         len_trim(replay_dir) > 0 .or. show_palette) then
+      write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
+      error stop 2
+    end if
+  end if
 
   mode = detect_color_mode()
   select case (trim(color_arg))
@@ -717,14 +728,71 @@ program swirltran_main
 
 contains
 
+  !> Stream the exact field used for each standalone scene, including paused frames.
+  subroutine record_scene_frame(movie, field, tid, target_fps, tty)
+    type(apng_writer_t), intent(inout) :: movie
+    real(sp), intent(in) :: field(:, :)
+    integer, intent(in) :: tid, target_fps
+    type(tty_state_t), intent(inout) :: tty
+    type(status_t) :: result, cleanup
+
+    if (len_trim(apng_path) == 0) return
+    result = status_ok()
+    if (.not. movie%active) then
+      call apng_begin(movie, trim(apng_path), size(field, 1), size(field, 2), 2, min(30, target_fps), result)
+    end if
+    if (status_is_ok(result)) call apng_add_field_frame(movie, field, tid, result, display_profile=display_prof)
+    if (.not. status_is_ok(result)) then
+      call tty_restore(tty, output_unit)
+      if (movie%active) call apng_finish(movie, cleanup)
+      write(error_unit, '(a)') trim(result%message)
+      error stop 1
+    end if
+  end subroutine record_scene_frame
+
+  subroutine finish_scene_movie(movie)
+    type(apng_writer_t), intent(inout) :: movie
+    type(status_t) :: result
+
+    if (len_trim(apng_path) == 0) return
+    if (.not. movie%active) then
+      write(error_unit, '(a)') 'Recording stopped before the first frame'
+      error stop 1
+    end if
+    call apng_finish(movie, result)
+    if (.not. status_is_ok(result)) then
+      write(error_unit, '(a)') trim(result%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', movie%frame_count, ' frames): ', trim(apng_path)
+  end subroutine finish_scene_movie
+
   subroutine parse_cli(parsed_ok)
     logical, intent(out) :: parsed_ok
-    integer :: argc, i, x_pos, w_val, h_val
+    integer :: argc, i, x_pos, w_val, h_val, arg_len, arg_stat
     logical :: ok_num
     character(len=128) :: arg, val
 
     parsed_ok = .true.
     argc = command_argument_count()
+    ! Never open a truncated path or echo terminal controls from an argument.
+    block
+      character(len=len(screenshot_path)) :: token
+      integer :: k
+      do i = 1, argc
+        call get_command_argument(i, token, length=arg_len, status=arg_stat)
+        if (arg_stat /= 0 .or. arg_len > len(token)) then
+          write(error_unit, '(a,i0,a)') 'Command argument ', i, ' exceeds 256 bytes or is unreadable'
+          parsed_ok = .false.; return
+        end if
+        do k = 1, arg_len
+          if (iachar(token(k:k)) < 32 .or. iachar(token(k:k)) == 127) then
+            write(error_unit, '(a,i0,a)') 'Command argument ', i, ' contains a control character'
+            parsed_ok = .false.; return
+          end if
+        end do
+      end do
+    end block
     i = 1
     do while (i <= argc)
       call get_command_argument(i, arg)
@@ -1530,7 +1598,7 @@ contains
   subroutine print_version()
     write(output_unit, '(a)') &
          'swirltran ' // APP_VERSION // &
-         ' (100% standard Fortran 2018 fluid & weather simulator, 2026+ TUI Studio, 33 verified oracles)'
+         ' (100% standard Fortran 2018 fluid & weather simulator, offline studio)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -2182,6 +2250,7 @@ contains
     type(moist_diag_t) :: dg
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -2245,6 +2314,7 @@ contains
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call moist_display_field(sim, disp)
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -2284,6 +2354,7 @@ contains
       call renderer_destroy(r)
     end if
 
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -2351,6 +2422,7 @@ contains
     type(convect_diag_t) :: dg
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -2414,6 +2486,7 @@ contains
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call convect_temperature_field(sim, disp, anomaly_only=(cur_tid == THEME_ANOMALY))
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -2452,6 +2525,7 @@ contains
       call renderer_destroy(r)
     end if
 
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -2791,6 +2865,7 @@ contains
     type(karman_sim_t) :: sim
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -2846,6 +2921,7 @@ contains
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call karman_display_field(sim, disp)
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -2875,6 +2951,7 @@ contains
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -2914,6 +2991,7 @@ contains
     type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -2984,6 +3062,7 @@ contains
         end if
       end if
       call vort_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -3013,6 +3092,7 @@ contains
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -3054,6 +3134,7 @@ contains
     type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -3129,6 +3210,7 @@ contains
       end if
       if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
       call kh_display_field(sim, disp)
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -3159,6 +3241,7 @@ contains
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -3387,6 +3470,7 @@ contains
     type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -3462,6 +3546,7 @@ contains
         end if
       end if
       call vort_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -3491,6 +3576,7 @@ contains
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -3967,6 +4053,7 @@ contains
     type(activity_tracker_t) :: tr
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -4059,6 +4146,7 @@ contains
         end if
       end if
       call swe_display_field(sim, disp, signed_mode=(cur_tid == THEME_ANOMALY))
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -4090,6 +4178,7 @@ contains
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -5964,10 +6053,10 @@ contains
     type(asc_grid_t) :: ag
     type(status_t) :: rst
     integer, allocatable :: rgb(:, :, :), png_rgb(:, :, :)
-    real(sp), allocatable :: sc_fld(:, :)
     character(len=:), allocatable :: frame_buf
-    character(len=220) :: footer_s, sub_s
-    character(len=80) :: title_s
+    character(len=220) :: footer_s
+    character(len=160) :: data_title, data_details
+    character(len=220) :: legend
     character(len=16) :: p_low, l_low, d_low
     integer :: vw, vh, term_c, term_r, nframes, f, row_c, i, j, ios, ev_i, kc, dk, rand_d
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h, c_top(3), c_bot(3)
@@ -6027,6 +6116,8 @@ contains
       end if
     end if
 
+    data_title = 'LOCAL GRID'
+    data_details = 'User supplied global field'
     ! Optional external global dataset (.npy, .csv/.tsv, .asc, or SWRLPK01 pack).
     if (len_trim(data_path) > 0) then
       if (ends_with_ci(trim(data_path), '.npy')) then
@@ -6053,8 +6144,19 @@ contains
       else
         call scene_read(spk, trim(data_path), rst)
         if (status_is_ok(rst)) then
-          call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_path), rst, &
-               nodata=spk%nodata_value, south_to_north=.true.)
+          call scene_read_provenance(spk, trim(data_path), eprov, rst)
+          if (status_is_ok(rst)) then
+            if (scene_frame_is_unavailable(eprov, 1)) &
+                 rst = status_fail(STAT_INVALID_ARG, 'earth: first frame has no valid time or coverage')
+          end if
+          if (status_is_ok(rst)) then
+            data_title = scene_kind_badge(spk%scene_kind) // '  ' // scene_sanitize_ascii(eprov%product_id)
+            data_details = scene_sanitize_ascii(spk%field_names(1)) // ' ' // scene_sanitize_ascii(spk%field_units(1))
+            if (eprov%n_times > 0) data_details = trim(data_details) // '  valid ' // &
+                 scene_sanitize_ascii(eprov%valid_utc(1))
+            call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
+                 nodata=spk%nodata_value, south_to_north=.true.)
+          end if
           call scene_destroy(spk)
         end if
       end if
@@ -6064,6 +6166,12 @@ contains
       end if
     end if
 
+    if (sim%has_ext_data) then
+      write(legend, '(i0,a,i0,a,i0,a,i0,a)') sim%ext_nx, 'x', sim%ext_ny, '  missing ', &
+           sim%ext_missing, '/', sim%ext_nx * sim%ext_ny, '  hatched'
+      data_details = trim(data_details) // '  ' // trim(legend)
+    end if
+
     cur_tid = tid_in
     cur_disp = display_prof
     call palette_init(lut, cur_tid, rst)
@@ -6071,7 +6179,7 @@ contains
       call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
 
-    allocate(rgb(3, vw, vh), sc_fld(vw, vh))
+    allocate(rgb(3, vw, vh))
     fcap = max(4096, (vw + 4) * (vh / 2 + 4) * 44 + 4096)
     allocate(character(len=fcap) :: frame_buf)
 
@@ -6165,11 +6273,7 @@ contains
             else if (kc == iachar('s')) then
               allocate(png_rgb(3, 1120, 640))
               call earth_render_rgb(sim, lut, cur_disp, png_rgb, 1120, 640, 1.0_dp)
-              write(title_s, '(a,a,a,a)') 'SWIRLTRAN EARTH ~ ', trim(earth_proj_name(sim%proj)), &
-                   ' ~ ', trim(earth_layer_name(sim%layer))
-              call write_earth_showcase_png('earth_snap.png', png_rgb, 1120, 640, trim(title_s), &
-                   'Rossby-Haurwitz R=4 Planetary Jets ~ Hemispheric Coriolis Cyclones', &
-                   'swirltran earth ~ 100% Fortran 2018', rst)
+              call save_earth_view('earth_snap.png', sim, lut, png_rgb, data_title, data_details, rst)
               deallocate(png_rgb)
             end if
           else if (ev%kind == EV_MOUSE) then
@@ -6230,7 +6334,10 @@ contains
         fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
         if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
         if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
-          if (sim%alert_frames > 0) then
+          if (sim%layer == EARTH_LAYER_DATA) then
+            footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
+            c_top = [235, 240, 248]; c_bot = [10, 14, 22]
+          else if (sim%alert_frames > 0) then
             footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
             c_top = [255, 118, 86]; c_bot = [22, 10, 14]
           else
@@ -6269,18 +6376,7 @@ contains
       png_h = merge(cinema_h, 640, cinema_mode)
       allocate(png_rgb(3, png_w, png_h))
       call earth_render_rgb(sim, lut, cur_disp, png_rgb, png_w, png_h, 1.0_dp)
-      write(title_s, '(a,a,a,a)') 'SWIRLTRAN EARTH ~ ', trim(earth_proj_name(sim%proj)), &
-           ' ~ ', trim(earth_layer_name(sim%layer))
-      if (sim%has_ext_data) then
-        sub_s = 'External Global Dataset: ' // trim(sim%ext_label)
-      else if (sim%n_disasters > 0) then
-        write(sub_s, '(a,i0,a,a)') 'Active Disasters (', sim%n_disasters, '): ', &
-             trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
-      else
-        sub_s = 'Williamson Rossby-Haurwitz R=4 Jets ~ Hemispheric Coriolis Cyclones'
-      end if
-      call write_earth_showcase_png(trim(cap_path), png_rgb, png_w, png_h, trim(title_s), &
-           trim(sub_s), 'swirltran earth ~ 100% Fortran 2018', rst)
+      call save_earth_view(trim(cap_path), sim, lut, png_rgb, data_title, data_details, rst)
       deallocate(png_rgb)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message); call earth_destroy(sim); error stop 1
@@ -6290,17 +6386,44 @@ contains
     end if
 
     if (is_headless .or. color_mode == MODE_PLAIN) then
-      call earth_render_scalar(sim, sc_fld, vw, vh)
-      write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
-           'earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
+      if (sim%layer == EARTH_LAYER_DATA) then
+        write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
+        write(output_unit, '(a,g0.6,a,g0.6)') 'source range ', sim%ext_min, ' to ', sim%ext_max
+      else
+        write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
+           'synthetic earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
            trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
            maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), '..', &
            maxval(sim%temp_c), ' C]'
+      end if
     end if
 
-    deallocate(rgb, sc_fld)
+    deallocate(rgb)
     call earth_destroy(sim)
   end subroutine run_earth_mode
+
+  !> A single labeling path for interactive snapshots and command-line captures.
+  subroutine save_earth_view(path, sim, lut, rgb, data_title, data_details, st)
+    character(len=*), intent(in) :: path, data_title, data_details
+    type(earth_sim_t), intent(in) :: sim
+    type(palette_lut_t), intent(in) :: lut
+    integer, intent(in) :: rgb(:, :, :)
+    type(status_t), intent(out) :: st
+    character(len=160) :: title, subtitle, legend
+
+    if (sim%layer == EARTH_LAYER_DATA) then
+      write(legend, '(a,g0.5,a,g0.5,a)') 'Scale  ', sim%ext_min, '  to  ', sim%ext_max, '   /   Preview only'
+      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(data_title), &
+           trim(data_details), trim(legend), st, scale_lut=lut)
+    else
+      title = 'SWIRLTRAN EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
+      subtitle = 'Synthetic Rossby-Haurwitz R=4 Jets ~ Hemispheric Coriolis Cyclones'
+      if (sim%n_disasters > 0) write(subtitle, '(a,i0,a,a)') 'Synthetic Disasters (', sim%n_disasters, ')  ', &
+           trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
+      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+           trim(subtitle), 'swirltran earth ~ 100% Fortran 2018', st)
+    end if
+  end subroutine save_earth_view
 
   pure subroutine buf_append(buf, pos, s)
     character(len=*), intent(inout) :: buf
@@ -6343,6 +6466,7 @@ contains
     type(lbm_sim_t) :: sim
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
@@ -6411,6 +6535,7 @@ contains
         end do
       end if
       call lbm_display_field(sim, disp)
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -6447,6 +6572,7 @@ contains
       call renderer_destroy(r)
     end if
 
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
@@ -6485,6 +6611,7 @@ contains
 
     type(renderer_t) :: r
     type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
     type(status_t) :: rst
     real(sp), allocatable :: field(:, :)
     real(dp), allocatable :: gen_ms(:), build_ms(:), write_ms(:), total_ms(:), fbytes(:)
@@ -6541,6 +6668,7 @@ contains
       else
         call swirl_demo_field(field, w, h, f, DEMO_SEED)
       end if
+      call record_scene_frame(movie, field, tid, target_fps, tty)
       call system_clock(c_gen)
 
       if (color_mode == MODE_PLAIN) then
@@ -6595,6 +6723,7 @@ contains
     call tty_restore(tty, output_unit)
     call renderer_destroy(r)
 
+    call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), field, w, h, tid, 'swirltran field', rst)
       if (.not. status_is_ok(rst)) then

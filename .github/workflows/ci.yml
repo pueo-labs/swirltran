@@ -47,6 +47,16 @@ jobs:
       - name: fpm build (default)
         run: fpm build
 
+      - name: Verify registry packaging without uploading
+        run: |
+          fpm publish --show-package-version
+          fpm build --dump fpm_model.json
+          # The container uid differs from the host checkout owner. Scope Git trust
+          # to this runner checkout and the single command that archives HEAD.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" \
+            fpm publish --dry-run --token offline-placeholder
+          rm -f fpm_model.json
+
       - name: fpm test (default)
         run: fpm test
 
@@ -103,6 +113,7 @@ jobs:
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-globe.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-disasters.png
           python3 tools/swirltran_fetch.py list
+          fpm run --profile release --runner "python3 -B tools/check_open_meteo.py"
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
           fpm run --profile release -- --preset thermal --headless --size 160x96 --frames 60
           fpm run --profile release -- --demo clouds --headless --size 160x96 --frames 60
@@ -448,6 +459,128 @@ jobs:
           fpm run --profile release -- --preset shallow-water --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset gyre --particles --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
+
+  coverage:
+    name: Fortran line coverage and CLI artifacts
+    runs-on: ubuntu-latest
+    container: gcc:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: fortran-lang/setup-fpm@5659ecca26f004e0f3cb178692869f61afdbb2d9 # v12
+        with:
+          fpm-version: latest
+          github-token: ${{ github.token }}
+      - name: Instrument the production sources and run the Fortran suites
+        run: |
+          fpm build --flag "-std=f2018 -O0 -g --coverage" --link-flag "--coverage"
+          fpm test --flag "-std=f2018 -O0 -g --coverage" --link-flag "--coverage"
+      - name: Exercise batch, terminal, import and image paths in a temporary directory
+        run: |
+          set -eu
+          exe=$(find "$PWD/build" -type f -path '*/app/swirltran' -print -quit)
+          test -x "$exe"
+          python3 -B tools/check_open_meteo.py "$exe"
+          tmp=$(mktemp -d)
+          cp -R scenarios "$tmp/"
+          cd "$tmp"
+          mkdir -p docs/media scene csv asc hurdat
+          printf '1,2,3,4\n4,5,6,7\n5,6,7,8\n6,7,8,9\n' > field.csv
+          run() { "$exe" "$@" >last.log || { cat last.log; exit 1; }; }
+          run
+          run --version
+          run --help-all
+          for topic in scenes data studio optics bench; do run help "$topic"; done
+          run list
+          run themes
+          run --palette-test --screenshot palette.png
+          run --color truecolor
+          run --color 256 list
+          run --plain
+          run solar
+          run buoy
+          run hurdat2
+          for archive in scenarios/*.txt; do run open "$archive"; done
+          run --sha256 field.csv
+          run open field.csv --headless --frames 1
+          run import field.csv --out csv
+          run import scenarios/cascade_ridge.asc --out asc
+          run --gen-scene puget_sound_pscz --size 80x48 --frames 8 --out scene
+          run --replay csv --query 3,2
+          run --replay csv --field 1 --frame 1 --color truecolor --frames 2
+          run --analyze-pack scene
+          run --replay scene --headless --frames 2
+          run --hurdat2 scenarios/hurdat2_legends.txt --storm PATRICIA --size 64x32 \
+            --screenshot p.png --record-apng p_anim.png --out hurdat
+          run bench --solver both --size 32x16 --steps 5 --reps 5 --jsonl bench.jsonl
+          run crysis --max-tier 1 --reps 5 --screenshot card.png
+          run quad --headless --frames 2 --screenshot quad.png
+          run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
+          run earth csv --color 256 --frames 2 --screenshot grid.png
+          run earth --layer vort --headless --frames 1
+          run earth --layer clouds --disaster meteor --frames 1 --headless
+          run earth field.csv --headless --frames 1
+          run earth scenarios/cascade_ridge.asc --headless --frames 1
+          run play --headless --menu --frames 10 --size 64x32
+          run play --act-sec 2 --fps 10 --frames 245 --size 64x32 --headless --screenshot show.png
+          run smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 3
+          run tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 3
+          run smoke --advection bilinear --pressure sor --no-hud --frames 2 --size 64x32 --stats --color 256
+          run noise --hysteresis 3 --decay 0.8 --afterglow 120 --no-sync --no-alt --plain --frames 2
+          for method in loop fft mg dct; do
+            run smoke --pressure "$method" --frames 2 --headless --size 32x16
+          done
+          for scene in smoke lbm clouds karman kh cyclone rt thermal fujiwhara gyre jupiter shallow-water tsunami noise play; do
+            run "$scene" --size 64x32 --frames 2 --fps 60 --color truecolor --stats --particles \
+              --screenshot "$scene.png" --record-apng "$scene-anim.png"
+            run --verify-png "$scene.png"
+            run --verify-png "$scene-anim.png"
+            grep -F 'frames=2,' last.log
+            run "$scene" --size 64x32 --frames 2 --headless --theme anomaly --stats
+            run "$scene" --size 64x32 --frames 1 --plain
+          done
+          for file in scenarios/*.nml; do run --scenario "$file" --headless --size 64x32 --frames 2; done
+          run --capture-readme
+          for image in docs/media/*.png; do run --verify-png "$image"; done
+          if "$exe" kh --record-apng same.png --screenshot same.png --frames 1 2>error.log; then exit 1; fi
+          grep -F 'distinct output paths' error.log
+          test ! -e same.png
+          if "$exe" earth --headless --record-apng bad.png --frames 1 2>error.log; then exit 1; fi
+          grep -F 'supports individual fluid scenes' error.log
+          if "$exe" kh --screenshot "$(printf '%0260d' 1)" --frames 1 2>error.log; then exit 1; fi
+          grep -F 'exceeds 256 bytes' error.log
+          if "$exe" "$(printf 'bad\033name')" 2>error.log; then exit 1; fi
+          grep -F 'contains a control character' error.log
+          # Missing option arguments must terminate with a usage error, never a crash.
+          for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
+            disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
+            hurdat2 storm buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
+            screenshot record-apng preset ri atwood re beta ra pr demo mode theme fps seconds frames hysteresis \
+            decay afterglow size; do
+            rc=0
+            "$exe" "--$flag" >last.log 2>error.log || rc=$?
+            test "$rc" -eq 2 || { echo "unexpected exit $rc for --$flag"; exit 1; }
+            grep -F -- "--$flag" error.log
+          done
+      - name: Require 80 percent across src and app together
+        run: |
+          export LC_ALL=C
+          gcov -n $(find build -name '*.gcno') > /tmp/lines.txt
+          awk '
+            /^File / { prod = ($0 ~ /\047(src|app)\//); next }
+            prod && /^Lines executed:/ {
+              split($2,a,":")
+              hits += int(a[2] * $4 / 100 + 0.5)
+              total += $4
+              prod = 0
+            }
+            END {
+              if (total < 1) exit 1
+              printf "Fortran src + app: %d/%d lines (%.2f%%)\n", hits, total, 100 * hits / total
+              if (hits < 0.8 * total) exit 1
+            }' /tmp/lines.txt
 
   flang-verify:
     name: LLVM Flang (2nd Fortran 2018 compiler) build, test, 300 KB write check, and do concurrent parallel bench

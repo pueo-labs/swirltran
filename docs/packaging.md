@@ -23,31 +23,57 @@ rejection, and publish self-contained archives (bundling `LICENSE`, `README.md`,
 ## Fortran Ecosystem Registries (Tracked in Issue #41)
 
 `fpm.toml` already carries full package metadata (`version`, `license = "Apache-2.0"`,
-`author`, `homepage`, `categories`, `keywords`). Once `v1.0.0` is tagged:
+`author`, `homepage`, `categories`, `keywords`). The 1.0 milestone shipped. The current source version is `1.3.0`. Track independent publication status in [#41](https://github.com/pueo-labs/swirltran/issues/41).
 
 ### 1. `fortran-lang.org/packages` (`fortran-lang/webpage`)
 
-Submit a PR adding `swirltran` to `data/packages.yml`:
+Review the [listing criteria](https://fortran-lang.org/community/packages/),
+including the five-star maturity guideline. Use the package index request
+template to propose this entry in `data/package_index.yml` when eligible.
 
 ```yaml
 - name: swirltran
   description: Terminal fluid and weather simulation and numerical benchmark in 100% standard Fortran 2018.
   github: pueo-labs/swirltran
   license: Apache-2.0
-  categories: simulation visualization benchmark
+  categories: scientific graphics
   tags: cfd weather terminal fortran2018 fpm
 ```
 
 ### 2. `fpm-registry`
 
-Once the maintainer registers the `pueo-labs` namespace and token:
+Check the version separately from [registry publication](https://fpm.fortran-lang.org/registry/publish.html).
+The maintainer must configure the namespace and token before a permanent upload.
+Keep credentials outside the checkout and issue tracker.
 
 ```sh
 fpm publish --show-package-version
-fpm publish --token "$FPM_REGISTRY_TOKEN"
+fpm build --dump fpm_model.json
+fpm publish --dry-run --token offline-placeholder
 ```
 
-## Homebrew Tap Template (`pueo-labs/homebrew-swirltran` at `v1.0.0`)
+Use a clean checkout of the intended tag. The [custom module prefix](https://fpm.fortran-lang.org/registry/naming.html)
+`swirltran` preserves existing single-underscore imports and is subject to
+registry availability. The model dump must be present when the installed
+fpm invokes `git archive --add-file`. Use a Git version supporting this
+option. Inspect the staged archive, then the maintainer can use
+`fpm publish --token "$FPM_REGISTRY_TOKEN"` from the same checkout.
+Keep the dump out of source control.
+
+## Source checksum
+
+After the annotated tag is published, download the exact source tarball
+named by both recipes. Compute its SHA-256 independently of the binary
+checksums. Compare it with the digest recorded for the tag on issue #41
+before replacing the placeholders. These templates are for submissions.
+They do not imply an existing listing.
+
+```sh
+curl -fL https://github.com/pueo-labs/swirltran/archive/refs/tags/v1.3.0.tar.gz -o swirltran-source.tar.gz
+swirltran --sha256 swirltran-source.tar.gz
+```
+
+## Homebrew tap template for `pueo-labs/homebrew-swirltran`
 
 Homebrew formulas live in a separate tap repository (`Formula/swirltran.rb`),
 keeping this repository 100% Fortran:
@@ -56,7 +82,7 @@ keeping this repository 100% Fortran:
 class Swirltran < Formula
   desc "Terminal fluid and weather simulation and numerical benchmark in 100% Fortran 2018"
   homepage "https://github.com/pueo-labs/swirltran"
-  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v1.0.0.tar.gz"
+  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v1.3.0.tar.gz"
   sha256 "REPLACE_WITH_TAG_TARBALL_SHA256"
   license "Apache-2.0"
 
@@ -79,13 +105,13 @@ end
 
 ## conda-forge Recipe Template (`staged-recipes`, v1 `recipe.yaml` format)
 
-For scientific and atmospheric Python/conda users (`conda install -c conda-forge swirltran`):
+The optional conda-forge submission needs an accepting feedstock maintainer.
 
 ```yaml
 schema_version: 1
 
 context:
-  version: "1.0.0"
+  version: "1.3.0"
 
 package:
   name: swirltran

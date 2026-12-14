@@ -59,3 +59,40 @@ bed with constant depth admits a discrete geostrophic current with the
 half-cell averaging factor $\cos(k\Delta x/2)$ included. Both current
 directions, rest and a stationary slope are tested. Advection, viscosity
 and local tendencies are excluded from this balance diagnostic.
+
+## Planetary wave transport
+
+[Williamson et al. (1992), case 6](https://doi.org/10.1016/S0021-9991(05)80016-6)
+uses the Rossby-Haurwitz wave as an initial condition. As
+[St-Cyr et al. explain](https://www.image.ucar.edu/staff/amik/manuscripts/st-cyr_MWR.pdf),
+the analytic traveling wave solves the nondivergent barotropic vorticity
+equation. Global shallow-water evolution is a different problem. In the
+viewer the wave is prescribed. Storms, clouds and disaster effects are
+illustrative overlays and are excluded from the analytic test.
+
+Let $\lambda$ be longitude, $\phi$ latitude, $a$ the sphere radius,
+$\zeta$ the vertical component of relative vorticity and
+$f=2\Omega\sin\phi$. Parcel conservation of absolute vorticity gives
+
+$$R=\partial_t\zeta+\frac{u}{a\cos\phi}\partial_\lambda\zeta
++\frac{v}{a}(\partial_\phi\zeta+2\Omega\cos\phi)=0.$$
+
+`check_earth` samples the wind and vorticity functions independently.
+It uses centered differences of angular step h and time step
+$h/\Omega$, with the planetary derivative evaluated analytically.
+The maximum over 16 longitudes, nine latitudes from 80 S to 80 N and
+three times (0, 12 and 24 hours) tests the metric factors and phase
+motion together. Coordinate singularities at the poles are excluded.
+
+| h (radians) | Max absolute R (1/s squared) |
+|---:|---:|
+| 0.0100 | 5.320e-13 |
+| 0.0050 | 1.330e-13 |
+| 0.0025 | 3.325e-14 |
+
+These Windows gfortran debug measurements give second order under both
+refinements. Reversing only the instantaneous propagation direction gives
+1.237e-9 at the finest spacing. The test requires order 2 within 0.05,
+a finest residual under 1e-13 and at least a factor of 1000 separation
+from that negative control. It measures differential consistency of this
+analytic field. It gives no error bound on atmospheric predictions.

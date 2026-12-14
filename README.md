@@ -5,7 +5,9 @@
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-2ea44f)](README.md#the-language-rule)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**Where 1957 atmospheric physics meets luminous CRT and 4K OLED phosphor art.** A verified fluid & global weather simulator, 3D spinning Earth viewer with SimCity-style planetary disasters, public-data lab, reusable `fpm` library, and multi-resolution hardware benchmark written in **100% standard Fortran 2018** with zero external dependencies.
+**Fluid dynamics in phosphor light.** Explore shear instabilities, rising smoke, ocean currents and planetary waves in the terminal. The same solver library runs headlessly, reads offline scientific data, benchmarks numerical kernels and writes PNGs and looping animations. The entire application is standard Fortran 2018 with no external libraries.
+
+[What the numerical tests prove](docs/math/verification.md) · [Synthetic Earth and modeled weather](docs/earth.md) · [Roadmap](ROADMAP.md)
 
 | Amber smoke (`swirltran smoke`) | Kelvin-Helmholtz (`swirltran kh`) | Rayleigh-Taylor (`swirltran rt`) |
 |---|---|---|
@@ -21,20 +23,15 @@
 
 *Every PNG and looping 24-bit APNG above was computed and encoded directly by `swirltran`'s pure Fortran 2018 solvers, perceptual OKLab pipeline, and zero-dependency PNG/APNG/SDF engine. See [docs/gallery.md](docs/gallery.md) and [docs/studio.md](docs/studio.md).*
 
-```
-> be me
-> simulating weather since 1957
-> the language that did it is still the fastest thing at it
-> mfw whole-array math still beats my loops
-```
-
 ## Quickstart
 
-Download prebuilt static binaries from [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) (Linux x86_64, macOS arm64, Windows x86_64 + `SHA256SUMS.txt`), or build with **gfortran 15+** / **LLVM Flang 21+** and [fpm](https://fpm.fortran-lang.org/):
+Download prebuilt archives from [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) (Linux x86_64, macOS arm64, Windows x86_64 + `SHA256SUMS.txt`), or build with **gfortran 15+** / **LLVM Flang 21+** and [fpm](https://fpm.fortran-lang.org/):
 
 ```sh
 fpm install --profile release
 
+swirltran kh --headless --frames 120 --record-apng billows.png
+swirltran --verify-png billows.png
 swirltran play                         # 12-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
 swirltran earth                        # 3D spinning Global Weather Viewer (1-6 = Disasters, p = Map, l = Layer)
 swirltran earth --disaster all         # unleash Asteroid Lamb wave, Hypercane, Supervolcano, Aurora & Tsunami
@@ -45,11 +42,13 @@ swirltran open my_field.npy            # auto-open .npy, .csv, .asc, SWRLPK01 pa
 swirltran help                         # 1-screen accessible quickstart + topic guides (NO_COLOR=1 safe)
 ```
 
-## Highlights (34 Verified Pure-Fortran Test Suites)
+For a finite, non-interactive run, add `--frames N --headless`. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
+
+## Highlights (34 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Earth & Disasters** | `earth`, `earth --disaster all` | Williamson Rossby-Haurwitz jets (`div_S = 1.27e-10`), antisymmetric Coriolis, vector coastlines, 6 SimCity disasters, ERA5/Open-Meteo draping ([docs/earth.md](docs/earth.md)) |
+| **3D Earth & Disasters** | `earth`, `earth --disaster all` | Prescribed Rossby-Haurwitz wind with an absolute-vorticity check, illustrative disasters, labeled local data with a missing-coverage mask ([docs/earth.md](docs/earth.md)) |
 | **Studio & Quad Wall** | `play`, `quad`, `--display crt` | Auto-hiding 4s Cinema HUD, floating `Tab` Command Palette, 4-PDE multi-palette wall, OLED/CRT/Vector/LCD optics, 4K PNG/APNG ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
 | **12 Physics Solvers** | `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | Verified against Ghia-Ghia-Shin, Stommel, Rhines, Miles-Howard, Chandrasekhar, Sadourny, and Bolton/Newton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
 | **Universal Data Lab** | `open <path>`, `hurdat2`, `buoy`, `solar` | Native Fortran `.npy` (2D/3D/4D) & `.csv`/`.tsv`, NOAA archives, Cascadia/Mars DEMs, plus Hugging Face *The Well* / *PDEBench* / *ERA5* / *Open-Meteo* hub ([docs/datasets.md](docs/datasets.md)) |

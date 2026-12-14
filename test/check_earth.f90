@@ -79,6 +79,8 @@ program check_earth
   call expect(div_rel < 1.0e-7_dp, 'Rossby-Haurwitz spherical divergence == 0')
   call expect(vort_rel < 1.0e-6_dp, 'Rossby-Haurwitz spherical vorticity matches lap_S(psi)')
 
+  call test_absolute_vorticity_transport()
+
   ! 3. Built-in pure-Fortran world continental landmask check.
   call expect(earth_is_land_deg(-122.3_dp, 47.6_dp), 'Seattle (-122.3, 47.6) is land')
   call expect(earth_is_land_deg(-74.0_dp, 40.7_dp),  'New York (-74.0, 40.7) is land')
@@ -160,6 +162,40 @@ program check_earth
   call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
   call expect(maxval(rgb) > 80, 'attached external dataset renders cleanly on 3D globe')
 
+  block
+    real(sp) :: stripes(4, 2)
+    integer :: before(3, 120, 64)
+    real(dp) :: dx
+    ! Four cell centers, periodic west/east seam. No meridional variation.
+    stripes(1:2, :) = 0.0_sp
+    stripes(3:4, :) = 1.0_sp
+    call earth_attach_grid(sim, stripes, 'periodic stripes', st)
+    dx = 2.0_dp / sim%nlon
+    call expect(abs(sim%ext_field(1, 1) - (0.5_dp - dx)) < 1e-6_dp .and. &
+         abs(sim%ext_field(sim%nlon, sim%nlat) - (0.5_dp + dx)) < 1e-6_dp, 'periodic cell center seam')
+    stripes(4, 1) = -9999.0_sp
+    call earth_attach_grid(sim, stripes, 'partial coverage', st, nodata=-9999.0_sp, south_to_north=.true.)
+    call expect(sim%ext_missing == 1 .and. sim%ext_covered(1, 1) .and. &
+         .not. sim%ext_covered(sim%nlon, sim%nlat), 'valid zero and missing south-east corner remain distinct')
+    sim%proj = EARTH_PROJ_MAP
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, before, 120, 64, 1.0_dp)
+    call expect(all(before(:, 120, 64) == [112, 125, 145]), 'gap hatch survives coastal and grid overlays')
+    call earth_trigger_disaster(sim, EARTH_DIS_METEOR, -40.0_dp, 20.0_dp)
+    sim%show_drifters = .false.
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(all(rgb == before), 'imported cells exclude synthetic disasters and wind trails')
+    call earth_clear_disasters(sim)
+    sim%show_drifters = .true.
+    sim%proj = EARTH_PROJ_GLOBE
+    stripes = -9999.0_sp
+    call earth_attach_grid(sim, stripes, 'empty', st, nodata=-9999.0_sp)
+    call expect(.not. status_is_ok(st) .and. sim%ext_missing == 1, 'reject empty grid and preserve prior attachment')
+    stripes = -5.0_sp
+    call earth_attach_grid(sim, stripes, 'constant', st)
+    call expect(abs(sim%ext_min + 5.0_sp) < 1e-6_sp .and. all(abs(sim%ext_field - 0.5_sp) < 1e-6_sp), &
+         'uniform field retains physical value at neutral level')
+  end block
+
   ! 6. SimCity-style planetary disasters physics & rendering checks.
   sim%layer = EARTH_LAYER_WIND
   base_max_w = maxval(sim%speed_ms)
@@ -201,6 +237,46 @@ program check_earth
   write(output_unit, '(a)') 'check_earth: all passed'
 
 contains
+
+  !> Inviscid barotropic vorticity equation on the sphere. Use only sampled
+  !> fields, never the production phase-speed expression, to form the budget.
+  subroutine test_absolute_vorticity_transport()
+    real(dp) :: h, dt, lon, lat, time, u, v, tendency, advect, dlon, dlat
+    real(dp) :: residual(3), wrong, p
+    integer :: level, ix, iy, it
+
+    residual = 0.0_dp
+    wrong = 0.0_dp
+    do level = 1, 3
+      h = 0.01_dp / 2**(level - 1)
+      dt = h / EARTH_OMEGA
+      do it = 0, 2
+        time = 43200.0_dp * it
+        do iy = -4, 4
+          lat = 20.0_dp * iy * DEG2RAD
+          do ix = 0, 15
+            lon = -PI_DP + ix * PI_DP / 8
+            call earth_rh_wind(lon, lat, time, u, v)
+            tendency = (earth_rh_vorticity(lon, lat, time + dt) - earth_rh_vorticity(lon, lat, time - dt)) / (2*dt)
+            dlon = (earth_rh_vorticity(lon+h, lat, time) - earth_rh_vorticity(lon-h, lat, time)) / (2*h)
+            dlat = (earth_rh_vorticity(lon, lat+h, time) - earth_rh_vorticity(lon, lat-h, time)) / (2*h) &
+                 + 2*EARTH_OMEGA*cos(lat)
+            advect = (u * dlon / cos(lat) + v * dlat) / EARTH_RADIUS_M
+            residual(level) = max(residual(level), abs(tendency + advect))
+            ! Reversing the wave's propagation reverses its instantaneous time derivative.
+            if (level == 3) wrong = max(wrong, abs(advect - tendency))
+          end do
+        end do
+      end do
+    end do
+    do level = 2, 3
+      p = log(residual(level-1) / residual(level)) / log(2.0_dp)
+      call expect(abs(p - 2.0_dp) < 0.05_dp, 'absolute vorticity residual converges at second order')
+    end do
+    write(output_unit, '(a,3es11.3,a,es11.3)') 'Barotropic residuals (1/s^2) ', residual, ' reversed ', wrong
+    call expect(residual(3) < 1.0e-13_dp .and. wrong > 1000*residual(3), 'propagation direction and budget')
+  end subroutine test_absolute_vorticity_transport
+
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

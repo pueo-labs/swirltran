@@ -177,7 +177,11 @@ contains
 
   !> Write an 8-bit RGB truecolor PNG from rgb(3, width, height) in 0..255.
   !> Row y=1 is the top row of the image.
-  subroutine write_rgb_png(path, rgb, width, height, st)
+  subroutine write_rgb_png(path, rgb, width, height, st, description)
+    character(len=*), intent(in), optional :: description
+    character(len=1), allocatable :: payload(:)
+    character(len=:), allocatable :: metadata
+    integer :: i
     character(len=*), intent(in) :: path
     integer, intent(in) :: width, height
     integer, intent(in) :: rgb(3, width, height)
@@ -219,6 +223,15 @@ contains
     ihdr(12) = achar(0)  ! filter = adaptive
     ihdr(13) = achar(0)  ! interlace = none
     if (ios == 0) call write_chunk(u, 'IHDR', ihdr, 13, ios)
+    if (ios == 0 .and. present(description)) then
+      metadata = 'Description' // achar(0) // trim(description)
+      allocate(payload(len(metadata)))
+      do i = 1, len(metadata)
+        payload(i) = metadata(i:i)
+        if (i > 12 .and. (iachar(payload(i)) < 32 .or. iachar(payload(i)) > 126)) payload(i) = '?'
+      end do
+      call write_chunk(u, 'tEXt', payload, size(payload), ios)
+    end if
     if (ios == 0) call write_chunk(u, 'IDAT', zbuf, z_len, ios)
     empty_buf(1) = achar(0)
     if (ios == 0) call write_chunk(u, 'IEND', empty_buf, 0, ios)
@@ -1427,7 +1440,9 @@ contains
 
   !> Render a pure-Fortran Global Weather Earth Showcase PNG (supports HiDPI & 4K UHD)
   !> with a translucent obsidian SDF corner telemetry card over the rendered RGB globe/map.
-  subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st)
+  subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st, scale_lut)
+    type(palette_lut_t), intent(in), optional :: scale_lut
+    integer :: x, left, right, y, idx
     character(len=*), intent(in) :: path, title, subtitle, footer_txt
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb_in(3, w, h)
@@ -1460,6 +1475,10 @@ contains
     card_w = min(real(w, sp) - 2.0_sp * pad, tw + 56.0_sp * sc)
     card_h = 58.0_sp * sc
 
+    if (present(scale_lut)) then
+      card_w = max(card_w, min(360.0_sp * sc, real(w, sp) - 2.0_sp * pad))
+      card_h = 73.0_sp * sc
+    end if
     ! Top-left museum telemetry card with soft elevated drop shadow.
     call draw_rrect_shadow(img, w, h, pad, pad + 5.0_sp * sc, card_w, card_h, &
          11.0_sp * sc, 16.0_sp * sc, 0.48_sp)
@@ -1482,7 +1501,17 @@ contains
            real(h, sp) - pad - 19.0_sp * sc, fs2, 0.072_sp, trim(footer_txt), acc_hi, adv_x)
     end if
 
-    call write_rgb_png(path, img, w, h, st)
+    if (present(scale_lut)) then
+      left = max(1, nint(pad + 34.0_sp * sc))
+      right = min(w, nint(pad + card_w - 22.0_sp * sc))
+      y = min(h, nint(pad + 55.0_sp * sc))
+      do x = left, right
+        idx = (x - left) * (LUT_SIZE - 1) / max(1, right - left)
+        img(:, x, y:min(h, y + nint(5.0_sp * sc))) = spread(scale_lut%rgb(:, idx), 2, &
+             min(h - y, nint(5.0_sp * sc)) + 1)
+      end do
+    end if
+    call write_rgb_png(path, img, w, h, st, trim(title) // ' | ' // trim(subtitle) // ' | ' // trim(footer_txt))
     deallocate(img)
   end subroutine write_earth_showcase_png
 

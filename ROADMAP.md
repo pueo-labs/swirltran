@@ -1,6 +1,6 @@
 # Roadmap
 
-Status: `v1.0.0` released (Waves 0 through 24 implemented and verified in CI; 33 pure-Fortran test suites across Linux x86_64 on GCC 16.2.0 and LLVM Flang 22.1.8, macOS arm64, and Windows x86_64). Waves are ordered; each one has an exit criterion that can be checked, so a wave is either done or not. Dates are intentionally absent. Every wave obeys [the language rule](README.md#the-language-rule): standard Fortran 2018, no C, no OpenMP, no libraries, optional extras in one module that is off by default.
+**v1.3.0** adds numerical budget checks, reliable standalone recording and traceable global data previews. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -33,6 +33,8 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 22 | Jupiter Rhines zonal jets & Great Red Spot, NOAA SWPC space weather & aurora (`--solar`), 12-act adaptive OLED/CRT gallery, 3-round security/UX hardening (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 | 23 | 2026+ Pure-Fortran TUI Studio (`swirltran_tui`), floating Command Palette (`Tab`), zero-flag 1-word CLI (`swirltran play`, `jupiter`, `hurdat2`), 2026 terminal auto-detection & real terminal auto-fit (`v0.10.0`) (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 | 24 | Unified 2026+ TUI across all 12 standalone/specialized solvers, live `r` reset & `[`/`]` FPS speed, pure-Fortran Studio TUI showcase PNG (`swirltran-studio-tui.png`), and `v1.0.0` release (done) | #41 (`v1.0.0`) | Linux (GCC + Flang) / macOS / Windows |
+| 25 | Rectangular MAC reflection and signed curl, shallow-water repair volume and geostrophic residual | #64, #65, #66 | Linux / macOS / Windows |
+| 26 | Modeled snapshot provenance, geographic rendering, independent wave transport, import safety, APNG and executable coverage | #63, #68, #69, #70, #71, #72 | Linux / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -245,10 +247,21 @@ Implemented and verified in CI (33 pure-Fortran test suites across Linux GCC 16.
 - Added `write_studio_tui_png` in `src/core/swirltran_png.f90` (pure-Fortran rounded translucent glass compositing + 5x7 bitmap pixel font) generating and CRC-32 verifying `docs/media/swirltran-studio-tui.png` in `--capture-readme` and CI.
 - Promoted `fpm.toml`, `CITATION.cff`, `app/main.f90`, and `CHANGELOG.md` to `1.0.0` and published `v1.0.0` clean-host-verified 3-OS archives + `SHA256SUMS.txt`.
 
-## Post-`v1.0.0` External Ecosystem Submissions (Issue #41)
+## From v1.0 to v1.3
 
-All technical, numerical, UX, cross-OS, multi-compiler, clean-host portability, and `v1.0.0` release gates (Waves 0-24) are complete on green `main`. Remaining external registry submissions are tracked in Issue #41:
-1. Submit `swirltran` `v1.0.0` to `fortran-lang/webpage` (`fortran-lang.org/packages`), `fpm-registry` (`fpm publish`), `pueo-labs/homebrew-swirltran`, and `conda-forge/staged-recipes` using the verified `v1.0.0` archive SHA-256 and templates in [docs/packaging.md](docs/packaging.md).
+The [v1.1 and v1.2 releases](CHANGELOG.md) added the data lab, Quad Wall, Earth, cinema exports and benchmark optimizations.
+
+### Wave 25. Numerical verification
+
+The [MAC and shallow-water checks](docs/math/verification.md) cover grid reflection, a manufactured pressure solution, geostrophic force balance and the post-RK4 floor budget. The fully wet wave must recover fourth-order temporal convergence. A repaired step must report the added volume and fail the headless conservation gate.
+
+### Wave 26. Data, art, security and QA
+
+The offline Open-Meteo fixture must preserve all 288 cell positions, discriminate a gap from calm wind and carry one valid time through the Fortran viewer into the exported PNG. A malformed snapshot must leave no partial output. The planetary wave must satisfy the absolute-vorticity equation under refinement. Every standalone solver must emit a verifiable two-frame animation. CI measures the combined executable and library line coverage with an 80% minimum.
+
+### Distribution and future numerical work
+
+[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. The [research review](docs/research.md) outlines a possible shoreline comparison. Near-dry inundation remains outside the present solver's domain.
 
 ## Resolved and remaining open questions
 
@@ -257,4 +270,4 @@ All technical, numerical, UX, cross-OS, multi-compiler, clean-host portability, 
 - **Interrupt handling (resolved, Waves 1 and 8):** raw mode catches Ctrl-C (byte 3) and `'q'` (byte 113) and restores exact `stty -g`, verified in real Linux x86_64 and macOS arm64 PTYs ([docs/keyboard-results.md](docs/keyboard-results.md)).
 - **Single vs double precision (resolved, Waves 2, 3, and 6):** `real32` for display runs with `real64` transform bases and pairwise reductions; benchmarks report both `real32` and `real64` plus exact `rel_L2` drift (`3.5e-5` at `512x512`).
 - **Multi-terminal and multi-compiler verification (resolved, Wave 18):** 4 real terminals measured for 60 seconds ([docs/renderer-results.md](docs/renderer-results.md)) and 2 independent Fortran 2018 compilers (`GCC 16.2.0` + `LLVM Flang 22.1.8`) verified in CI ([docs/benchmarks.md](docs/benchmarks.md)).
-- **Remaining release action (open):** Issue #41 (`v1.0.0` tag and ecosystem package registry submissions when the owner is ready).
+- **External distribution:** See issue #41 for the registry and tap submissions still outstanding.

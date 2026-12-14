@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -34,6 +35,7 @@ import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -81,6 +83,8 @@ def write_swrlpk01_pack(
     archive_object: str = "",
     archive_sha256: str = "",
     redistribution: str = "Open scientific dataset",
+    source_geometry: str = "",
+    missingness_policy: str = "",
     scene_kind: str = "model",
     bbox: Optional[Tuple[float, float, float, float]] = None,
     valid_times: Optional[Sequence[str]] = None,
@@ -186,6 +190,8 @@ def write_swrlpk01_pack(
   archive_sha256     = '{sha_hex}'
   source_url         = '{sanitize_nml_str(source_url, 120)}'
   redistribution     = '{sanitize_nml_str(redistribution, 120)}'
+  source_geometry    = '{sanitize_nml_str(source_geometry)}'
+  missingness_policy = '{sanitize_nml_str(missingness_policy)}'
   has_explicit_scale = .true.
   scale_min          = {vmin:.8e}
   scale_max          = {vmax:.8e}
@@ -333,18 +339,20 @@ def read_csv_grid_stdlib(path: Path) -> Tuple[int, int, List[float]]:
     return nx, ny, slab
 
 
-def http_fetch_bytes(url: str, headers: Optional[Dict[str, str]] = None) -> Tuple[bytes, str]:
+def http_fetch_bytes(url: str, headers: Optional[Dict[str, str]] = None, *,
+                     max_bytes: int = MAX_DOWNLOAD_BYTES) -> Tuple[bytes, str]:
     req_headers = {"User-Agent": "swirltran-fetch/1.1"}
     if headers:
         req_headers.update(headers)
     token = os.environ.get("HF_TOKEN")
-    if token and "huggingface.co" in url:
-        req_headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=req_headers)
+    origin = urllib.parse.urlsplit(url)
+    if token and origin.scheme == "https" and origin.netloc.lower() in ("huggingface.co", "huggingface.co:443"):
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
-        data = resp.read(MAX_DOWNLOAD_BYTES + 1)
-    if len(data) > MAX_DOWNLOAD_BYTES:
-        raise RuntimeError(f"Download exceeded {MAX_DOWNLOAD_BYTES} byte safety cap: {url}")
+        data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise RuntimeError(f"Download exceeded {max_bytes} byte safety cap: {url}")
     return data, hashlib.sha256(data).hexdigest()
 
 
@@ -719,57 +727,92 @@ class NoaaHurdat2Adapter(DatasetAdapter):
 @register_adapter
 class OpenMeteoGlobalAdapter(DatasetAdapter):
     name = "open-meteo-global"
-    category = "Live Global Weather"
-    summary = "Free zero-key global weather snapshot (wind_speed_10m, temperature_2m, cloud_cover) for swirltran earth"
+    category = "Modeled weather"
+    summary = "Coarse Open-Meteo current model snapshot for swirltran earth"
     homepage = "https://open-meteo.com/"
-    scale_note = "Fetches real-time global equirectangular grid into SWRLPK01; open with `swirltran earth <dir>`"
+    scale_note = "Samples 24 x 12 cell centers at 15 degree spacing. No storm or navigation use."
     example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-global --field wind_speed_10m --out data/earth_live"
+    endpoint = "https://api.open-meteo.com/v1/forecast"
+    # Provider spelling, ASCII pack spelling, accepted physical range.
+    fields = {
+        "wind_speed_10m": ("km/h", "km/h", 0, 1000),
+        "temperature_2m": ("\u00b0C", "C", -150, 100),
+        "cloud_cover": ("%", "%", 0, 100),
+        "pressure_msl": ("hPa", "hPa", 500, 1200),
+    }
+
+    @staticmethod
+    def number(value: Any, low: float, high: float) -> float:
+        if type(value) not in (float, int) or not low <= value <= high:
+            raise ValueError("Invalid Open-Meteo coordinate or field value")
+        return float(value)
 
     def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
         field = (args.field or "wind_speed_10m").strip()
-        units_map = {
-            "wind_speed_10m": "km/h",
-            "temperature_2m": "C",
-            "cloud_cover": "%",
-            "pressure_msl": "hPa",
-        }
-        units = args.units if (args.units and args.units != "1") else units_map.get(field, "1")
-        nlon, nlat = 24, 12
-        lons = [-172.5 + i * (360.0 / nlon) for i in range(nlon)]
-        lats = [82.5 - j * (165.0 / (nlat - 1)) for j in range(nlat)]
-        slab = [0.0] * (nlon * nlat)
-        for j, lat in enumerate(lats):
-            lat_s = ",".join(f"{lat:.2f}" for _ in lons)
-            lon_s = ",".join(f"{lo:.2f}" for lo in lons)
-            url = (
-                f"https://api.open-meteo.com/v1/forecast?"
-                f"latitude={lat_s}&longitude={lon_s}&current={urllib.parse.quote(field)}"
+        if field not in self.fields:
+            raise ValueError("Unsupported Open-Meteo field")
+        provider_unit, unit, low, high = self.fields[field]
+        if args.units not in ("", "1", unit, provider_unit):
+            raise ValueError(f"Expected {unit} for {field}")
+        if out_dir.exists() or out_dir.is_symlink():
+            raise ValueError("Choose a new snapshot directory")
+        nx, ny = 24, 12
+        lons = [-172.5 + 15 * i for i in range(nx)]
+        slab = [NODATA] * (nx * ny)
+        valid = None
+        digest = hashlib.sha256()
+        for j in range(ny):
+            lat = 82.5 - 15 * j
+            params = urllib.parse.urlencode({
+                "latitude": ",".join([str(lat)] * nx),
+                "longitude": ",".join(map(str, lons)),
+                "current": field, "timezone": "GMT", "cell_selection": "nearest",
+            }, safe=",")
+            raw, _ = http_fetch_bytes(f"{self.endpoint}?{params}", max_bytes=1024 * 1024)
+            digest.update(raw)
+            items = json.loads(raw)
+            if not isinstance(items, list) or len(items) != nx:
+                raise ValueError(f"Expected {nx} locations at latitude {lat}")
+            for i, rec in enumerate(items):
+                if not isinstance(rec, dict) or rec.get("utc_offset_seconds") != 0:
+                    raise ValueError("Expected Open-Meteo GMT records")
+                # Provider grid centers can differ slightly from requested coordinates.
+                y = self.number(rec.get("latitude"), -90, 90)
+                x = self.number(rec.get("longitude"), -180, 180)
+                if abs(y - lat) >= 7.5 or abs(x - lons[i]) >= 7.5:
+                    raise ValueError("Open-Meteo response outside requested cell")
+                cur, units = rec.get("current"), rec.get("current_units")
+                if not isinstance(cur, dict) or not isinstance(units, dict) or units.get(field) != provider_unit:
+                    raise ValueError(f"Missing current data or unexpected units for {field}")
+                if units.get("time") != "iso8601" or not isinstance(cur.get("time"), str):
+                    raise ValueError("Expected ISO 8601 valid time")
+                stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                if valid is not None and valid != stamp:
+                    raise ValueError("Mixed Open-Meteo valid times. Retry the whole snapshot.")
+                valid = stamp
+                if cur.get(field) is not None:
+                    slab[(ny - 1 - j) * nx + i] = self.number(cur[field], low, high)
+        missing = slab.count(NODATA)
+        if missing == len(slab):
+            raise ValueError("Open-Meteo field has no coverage")
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        # Stage beside the destination so readers only see complete snapshots.
+        with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
+            stage = Path(tmp) / "snapshot"
+            ck = write_swrlpk01_pack(
+                stage, nx=nx, ny=ny, nt=1, field_names=[field], field_units=[unit],
+                slabs_col_major=[slab], scene_id="open_meteo_global", scene_kind="model",
+                title=f"Open-Meteo {field}", source_desc=f"Open-Meteo current model retrieved {retrieved}",
+                product_id="Open-Meteo", source_url=self.endpoint, archive_sha256=digest.hexdigest(),
+                archive_object=f"12 consecutive forecast responses for {field} retrieved {retrieved}",
+                source_geometry="24x12 WGS84 cell centers at 15 degrees, south to north",
+                missingness_policy=f"NODATA for null or absent values. Missing {missing}/{len(slab)}",
+                redistribution="Open-Meteo CC BY 4.0, see provider terms", valid_times=[valid],
+                bbox=(-180, 180, -90, 90), dx_m=1667923.9, dy_m=1667923.9, dt_s=900,
             )
-            raw, _ = http_fetch_bytes(url, timeout=30)
-            parsed = json.loads(raw.decode("utf-8"))
-            items = parsed if isinstance(parsed, list) else [parsed]
-            j_out = nlat - 1 - j
-            for i, rec in enumerate(items[:nlon]):
-                val = rec.get("current", {}).get(field, NODATA)
-                slab[j_out * nlon + i] = float(val) if val is not None else NODATA
-        ck = write_scene_pack(
-            out_dir,
-            f"Open-Meteo Global {field}",
-            nlon,
-            nlat,
-            1,
-            1,
-            [slab],
-            field_names=[field],
-            field_units=[units],
-            source_kind="observed_archive",
-            source_label="Open-Meteo Global Forecast API (zero-key public weather)",
-            source_url=self.homepage,
-        )
-        return (
-            f"Fetched live global {field} ({nlon}x{nlat}) -> {out_dir} (checksum=0x{ck})\n"
-            f"View on 3D spinning Earth: swirltran earth {out_dir}"
-        )
+            stage.rename(out_dir)
+        return f"Open-Meteo modeled {field} valid {valid} missing {missing}/{len(slab)} -> {out_dir} (checksum=0x{ck})"
 
 
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
@@ -873,7 +916,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.adapter not in ADAPTERS:
             print(f"Unknown adapter: {args.adapter}", file=sys.stderr)
             return 2
-        print(ADAPTERS[args.adapter].fetch(Path(args.out), args))
+        try:
+            print(ADAPTERS[args.adapter].fetch(Path(args.out), args))
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(f"Fetch failed: {ascii(str(exc))}", file=sys.stderr)
+            return 2
         return 0
     return 0
 

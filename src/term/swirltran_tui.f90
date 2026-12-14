@@ -719,7 +719,7 @@ contains
          fg_seq(color_mode, txt) // 'Luminous OLED/CRT fluid & geophysical physics in your terminal' // &
          repeat(' ', max(1, W - 64)) // fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_V // '  ' // &
-         fg_seq(color_mode, dim_c) // '33 verified Fortran oracles ' // GLYPH_MIDDOT // &
+         fg_seq(color_mode, dim_c) // '34 Fortran test suites ' // GLYPH_MIDDOT // &
          ' zero C ' // GLYPH_MIDDOT // ' zero OpenMP ' // GLYPH_MIDDOT // ' zero deps' // &
          repeat(' ', max(1, W - 64)) // fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_ML // repeat(BOX_H, W) // &
