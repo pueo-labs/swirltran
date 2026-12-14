@@ -1,6 +1,6 @@
 # Roadmap
 
-**v1.3.1** corrects frame selection and source provenance, checks imported array sizes before allocation and verifies PNG and animation structure in bounded memory. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
+**v1.4.0** adds user-local installers, the `swirltran swirlmark` benchmark command and full-size GIFs from the Fortran renderer. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -263,6 +263,10 @@ The offline Open-Meteo fixture must preserve all 288 cell positions, discriminat
 ### Wave 27. File integrity and replay
 
 A 513-frame Fortran-order tensor must keep its last frame and label through import and replay. Local sources must have matching SHA-256 digests. Frame ranges must use one-based indices and stop at the end of the pack. Conflicting output paths must fail before writing. The PNG verifier must reject a missing animation frame even when all remaining chunk CRCs match. CI compares the documented manifest with the Fortran generator.
+
+### Wave 28. Installation, SwirlMark and animated gallery
+
+Each installer must verify the selected release, support a repeat install, reject an altered archive and launch the packaged examples outside a checkout. All eight README animations must link to full-size GIFs. SwirlMark must use the same name in the CLI, help, scorecard and quad wall.
 
 ### Distribution and future numerical work
 

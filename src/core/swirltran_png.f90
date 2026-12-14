@@ -1244,7 +1244,7 @@ contains
     deallocate(img)
   end subroutine write_cinema_png
 
-  !> Render a pure-Fortran "Can It Run Swirltran?" Hardware Benchmark Scorecard PNG
+  !> Render a pure-Fortran SwirlMark Hardware Benchmark Scorecard PNG
   !> with luminous amber phosphor aesthetic and SDF geometric monospace typography.
   subroutine write_bench_card_png(path, hw_label, triad_gbs, score, verdict, ntiers, &
        tier_names, tier_nx, tier_ny, mac_mcups, mac_fps, lbm_mlups, lbm_fps, st)
@@ -1302,7 +1302,7 @@ contains
     ! Header banner.
     call draw_glow_dot(img, IMG_W, IMG_H, 52.0_sp, 54.0_sp, 4.8_sp, 14.0_sp, acc_hi, glow_c)
     call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 46.0_sp, 16.0_sp, 0.090_sp, &
-         'CAN IT RUN SWIRLTRAN?', acc_hi, adv_x)
+         'SWIRLMARK', acc_hi, adv_x)
     call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 70.0_sp, 10.6_sp, 0.068_sp, &
          trim(hw_label), txt_dim, adv_x)
 
@@ -1389,9 +1389,9 @@ contains
     end do
     call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, real(IMG_H - 42, sp), 9.8_sp, 0.068_sp, &
          '100% Standard Fortran 2018 ~ MAC RB-SOR20 (amber) ~ LBM D2Q9+D2Q5 (teal)', txt_dim, adv_x)
-    tw = measure_sdf_text('swirltran crysis', 9.8_sp)
+    tw = measure_sdf_text('swirltran swirlmark', 9.8_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 48, sp) - tw, real(IMG_H - 42, sp), &
-         9.8_sp, 0.074_sp, 'swirltran crysis', mid, adv_x)
+         9.8_sp, 0.074_sp, 'swirltran swirlmark', mid, adv_x)
 
     call write_rgb_png(path, img, IMG_W, IMG_H, st)
     deallocate(img)
@@ -1466,9 +1466,9 @@ contains
     call draw_glow_dot(img, IMG_W, IMG_H, 32.0_sp, real(IMG_H - 19, sp), 3.4_sp, 9.0_sp, acc_hi, glow_c)
     call draw_sdf_text(img, IMG_W, IMG_H, 46.0_sp, real(IMG_H - 24, sp), 10.2_sp, 0.070_sp, &
          trim(footer_txt), txt_dim, adv_x)
-    tw = measure_sdf_text('swirltran quad ~ swirltran crysis', 10.2_sp)
+    tw = measure_sdf_text('swirltran quad ~ swirltran swirlmark', 10.2_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw, real(IMG_H - 24, sp), &
-         10.2_sp, 0.076_sp, 'swirltran quad ~ swirltran crysis', mid, adv_x)
+         10.2_sp, 0.076_sp, 'swirltran quad ~ swirltran swirlmark', mid, adv_x)
 
     call write_rgb_png(path, img, IMG_W, IMG_H, st)
     deallocate(img)

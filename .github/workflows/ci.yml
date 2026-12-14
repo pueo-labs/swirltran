@@ -93,9 +93,9 @@ jobs:
           fpm run --profile release -- buoy
           fpm run --profile release -- solar
           fpm run --profile release -- bench --scale small --steps 5 --reps 5
-          fpm run --profile release -- crysis --max-tier 1 --reps 5 --screenshot /tmp/crysis_card.png
-          fpm run --profile release -- --verify-png /tmp/crysis_card.png
-          rm -f /tmp/crysis_card.png
+          fpm run --profile release -- swirlmark --max-tier 1 --reps 5 --screenshot /tmp/swirlmark_card.png
+          fpm run --profile release -- --verify-png /tmp/swirlmark_card.png
+          rm -f /tmp/swirlmark_card.png
           fpm run --profile release -- quad --headless --frames 5 --screenshot /tmp/quad_wall.png
           fpm run --profile release -- --verify-png /tmp/quad_wall.png
           rm -f /tmp/quad_wall.png
@@ -164,10 +164,52 @@ jobs:
           COLORTERM=truecolor fpm run -- --demo noise --fps 60 --frames 60 --no-alt --stats > /tmp/noise_out.txt
           tail -n 12 /tmp/noise_out.txt
 
+      - name: Install twice outside checkout, resolve examples and reject altered bundles
+        run: &verify-installer |
+          set -eu
+          work=$(mktemp -d)
+          export HOME="$work/user profile"
+          mkdir -p "$HOME"
+          case "$(uname -s)" in
+            Linux) platform=linux-x86_64 ;;
+            Darwin) platform=macos-arm64 ;;
+          esac
+          version=$(awk -F'"' '/^version = /{print $2}' fpm.toml)
+          name="swirltran-v$version-$platform"
+          fpm install --compiler "${FC:-gfortran}" --profile strict --prefix "$work/$name"
+          cp -R scenarios "$work/$name/"
+          cp install.sh "$work"
+          cd "$work"
+          tar -czf "$name.tar.gz" "$name"
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$name.tar.gz" > SHA256SUMS.txt
+          else
+            shasum -a 256 "$name.tar.gz" > SHA256SUMS.txt
+          fi
+          sh install.sh --from-dir .
+          sh install.sh --from-dir .
+          export PATH="$HOME/.local/bin:$PATH"
+          swirltran --scenario scenarios/jupiter.nml --headless --size 64x32 --frames 2
+          swirltran hurdat2
+          swirltran buoy
+          swirltran solar
+          swirltran --sha256 scenarios/hurdat2_legends.txt
+          printf X >> "$name.tar.gz"
+          if sh install.sh --from-dir . >failure.log 2>&1; then exit 1; fi
+          grep 'SHA-256 mismatch' failure.log
+          swirltran --version
+
       - name: Capture and validate pure-Fortran PNG screenshots (100% Fortran CRC-32 verifier)
         run: |
           mkdir -p docs/media
           fpm run --profile release -- --capture-readme
+          for scene in earth-globe earth-disasters smoke kh rt gyre jupiter patricia; do
+            for suffix in -preview ''; do
+              gif="docs/media/swirltran-$scene$suffix.gif"
+              test "$(head -c 6 "$gif")" = GIF89a
+              test "$(tail -c 1 "$gif")" = ';'
+            done
+          done
           for png in docs/media/swirltran-amber.png docs/media/swirltran-green.png \
                      docs/media/swirltran-thermal.png docs/media/swirltran-clouds.png \
                      docs/media/swirltran-karman.png docs/media/swirltran-cyclone.png \
@@ -218,7 +260,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swirltran-screenshots
-          path: docs/media/*.png
+          path: |
+            docs/media/*.png
+            docs/media/*.gif
           retention-days: 7
 
       - name: Verify keyboard experiment compiles and runs on a Linux PTY
@@ -353,6 +397,9 @@ jobs:
           fpm build --compiler "${FC}" --profile strict
           fpm test --compiler "${FC}" --profile strict
 
+      - name: Verify the macOS installer
+        run: *verify-installer
+
       - name: Verify keyboard experiment and BSD stty -g on a real macOS PTY (Issue #4)
         run: |
           "${FC}" -std=f2018 -pedantic -Wall -Wextra experiments/keyboard/test_keyboard.f90 -o /tmp/test_keyboard_mac
@@ -460,6 +507,38 @@ jobs:
           fpm run --profile release -- --preset gyre --particles --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
 
+      - name: Verify the Windows installer away from the checkout
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'test profile'
+          $version = (Select-String '^version = "([^"]+)"' fpm.toml).Matches[0].Groups[1].Value
+          $name = "swirltran-v$version-windows-x86_64"
+          $bundle = Join-Path $env:RUNNER_TEMP $name
+          fpm install --profile strict --prefix $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'fpm install failed' }
+          Copy-Item -Recurse -LiteralPath scenarios -Destination $bundle
+          Copy-Item -LiteralPath install.ps1 -Destination $env:RUNNER_TEMP
+          Set-Location -LiteralPath $env:RUNNER_TEMP
+          Compress-Archive -LiteralPath $bundle -DestinationPath "$name.zip"
+          $hash = (Get-FileHash -LiteralPath "$name.zip").Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content -Encoding ascii SHA256SUMS.txt
+          .\install.ps1 -FromDirectory . -NoPath
+          .\install.ps1 -FromDirectory . -NoPath
+          swirltran --scenario scenarios/jupiter.nml --headless --size 64x32 --frames 2
+          if ($LASTEXITCODE -ne 0) { throw 'installed scenario failed' }
+          foreach ($demo in 'hurdat2','buoy','solar') {
+            swirltran $demo
+            if ($LASTEXITCODE -ne 0) { throw $demo }
+          }
+          Add-Content -LiteralPath "$name.zip" -Value X
+          try {
+            .\install.ps1 -FromDirectory . -NoPath
+            throw 'Accepted damaged archive'
+          } catch {
+            if ($_.Exception.Message -ne 'SHA-256 mismatch') { throw }
+          }
+          swirltran --version
+
   coverage:
     name: Fortran line coverage and CLI artifacts
     runs-on: ubuntu-latest
@@ -566,7 +645,7 @@ jobs:
           run --hurdat2 scenarios/hurdat2_legends.txt --storm PATRICIA --size 64x32 \
             --screenshot p.png --record-apng p_anim.png --out hurdat
           run bench --solver both --size 32x16 --steps 5 --reps 5 --jsonl bench.jsonl
-          run crysis --max-tier 1 --reps 5 --screenshot card.png
+          run swirlmark --max-tier 1 --reps 5 --screenshot card.png
           run quad --headless --frames 2 --screenshot quad.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth csv --color 256 --frames 2 --screenshot grid.png

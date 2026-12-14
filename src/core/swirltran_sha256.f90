@@ -5,6 +5,7 @@
 !> Zero C interop, zero external libraries, terminal-free.
 module swirltran_sha256
   use swirltran_kinds, only: i64
+  use swirltran_scenario, only: example_path
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   implicit none
@@ -187,7 +188,8 @@ contains
   end subroutine sha256_string
 
   !> Stream-hash any local file with FIPS 180-4 SHA-256 (zero external libs).
-  subroutine sha256_file(path, hex_out, st)
+  subroutine sha256_file(path, hex_out, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
     character(len=64), intent(out) :: hex_out
     type(status_t), intent(out) :: st
@@ -195,6 +197,7 @@ contains
     character(len=1) :: buf(CHUNK)
     type(sha256_ctx_t) :: ctx
     integer(i64) :: fsize, rem
+    character(len=:), allocatable :: resolved
     integer :: u, ios, nread, i, ic
 
     st = status_ok()
@@ -213,13 +216,14 @@ contains
     end do
 
     fsize = -1_i64
-    inquire(file=trim(path), size=fsize, iostat=ios)
+    resolved = example_path(path, examples)
+    inquire(file=resolved, size=fsize, iostat=ios)
     if (ios /= 0 .or. fsize < 0_i64) then
       st = status_fail(STAT_IO_ERROR, 'sha256_file: cannot stat ' // trim(path))
       return
     end if
 
-    open(newunit=u, file=trim(path), access='stream', form='unformatted', &
+    open(newunit=u, file=resolved, access='stream', form='unformatted', &
          action='read', status='old', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'sha256_file: cannot open ' // trim(path))

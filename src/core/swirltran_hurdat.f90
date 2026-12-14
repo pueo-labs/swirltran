@@ -18,7 +18,7 @@ module swirltran_hurdat
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scenario, only: is_safe_file_path
+  use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
        scene_write, is_safe_scene_dir
   use swirltran_scene_display, only: PROV_MAX_FRAMES, scene_prov_t, &
@@ -412,8 +412,10 @@ contains
   end subroutine hurdat_destroy
 
   !> Read an official NOAA NHC HURDAT2 plain-ASCII CSV file (Atlantic or Pacific).
-  subroutine hurdat_read_file(path, arch, st)
+  subroutine hurdat_read_file(path, arch, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
+    character(len=:), allocatable :: resolved
     type(hurdat_archive_t), intent(out) :: arch
     type(status_t), intent(out) :: st
 
@@ -430,7 +432,8 @@ contains
       return
     end if
 
-    open(newunit=u, file=trim(path), status='old', action='read', form='formatted', iostat=ios)
+    resolved = example_path(path, examples)
+    open(newunit=u, file=resolved, status='old', action='read', form='formatted', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'hurdat_read_file: cannot open HURDAT2 file')
       return
@@ -911,7 +914,8 @@ contains
 
   !> Compile a selected HURDAT2 storm into a versioned SWRLPK01 scene pack +
   !> provenance.nml sidecar (fields: wind_kt [kt] and mslp_hpa [hPa]).
-  subroutine hurdat_export_scene_pack(storm, out_dir, nx, ny, src_path, st)
+  subroutine hurdat_export_scene_pack(storm, out_dir, nx, ny, src_path, st, examples)
+    character(len=*), intent(in), optional :: examples
     type(hurdat_storm_t), intent(in) :: storm
     character(len=*), intent(in) :: out_dir, src_path
     integer, intent(in) :: nx, ny
@@ -984,7 +988,7 @@ contains
     prov%archive_object = scene_sanitize_ascii(src_path)
     src_sha = repeat('0', 64)
     if (len_trim(src_path) > 0) then
-      call sha256_file(trim(src_path), src_sha, shst)
+      call sha256_file(trim(src_path), src_sha, shst, examples)
       if (.not. status_is_ok(shst)) src_sha = repeat('0', 64)
     end if
     prov%archive_sha256 = src_sha

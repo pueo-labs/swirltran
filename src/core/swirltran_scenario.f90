@@ -15,7 +15,7 @@ module swirltran_scenario
 
   public :: SCENARIO_FORMAT_VERSION, MAX_INPUT_EVENTS
   public :: scenario_cfg_t, input_event_t, input_log_t
-  public :: scenario_defaults, scenario_read_nml, is_safe_file_path
+  public :: scenario_defaults, scenario_read_nml, is_safe_file_path, example_path
   public :: input_log_clear, input_log_append, input_log_read, input_log_write
   public :: input_log_poll_frame
 
@@ -75,6 +75,23 @@ contains
     end do
   end function is_safe_file_path
 
+  !> Resolve only missing, validated examples for read-only access. The
+  !> working directory wins, and output paths are never redirected.
+  function example_path(path, examples) result(resolved)
+    character(len=*), intent(in) :: path
+    character(len=*), intent(in), optional :: examples
+    character(len=:), allocatable :: resolved
+    logical :: exists
+
+    resolved = trim(path)
+    if (.not.present(examples)) return
+    if (len_trim(examples) == 0) return
+    if (index(path, 'scenarios/') /= 1 .or. len_trim(path) <= 10) return
+    if (.not.is_safe_file_path(path) .or. index(path(11:), '/') /= 0) return
+    inquire(file=resolved, exist=exists)
+    if (.not.exists) resolved = trim(examples) // '/' // resolved
+  end function example_path
+
   pure function sanitize_nml_token(s) result(out)
     character(len=*), intent(in) :: s
     character(len=32) :: out
@@ -109,8 +126,10 @@ contains
   end subroutine scenario_defaults
 
   !> Read and validate a versioned Fortran namelist scenario file.
-  subroutine scenario_read_nml(path, cfg, st)
+  subroutine scenario_read_nml(path, cfg, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
+    character(len=:), allocatable :: resolved
     type(scenario_cfg_t), intent(out) :: cfg
     type(status_t), intent(out) :: st
     integer :: u, ios
@@ -138,7 +157,8 @@ contains
     ri = cfg%ri; atwood = cfg%atwood
     afterglow_ms = cfg%afterglow_ms
 
-    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    resolved = example_path(path, examples)
+    open(newunit=u, file=resolved, status='old', action='read', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'scenario_read_nml: cannot open ' // trim(path))
       return

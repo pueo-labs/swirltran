@@ -105,12 +105,12 @@ Running the strict `rel_l2_vs_loop` receipt on **LLVM Flang 22.1.8** immediately
 1. **Triad DCE:** LLVM `-O3` dead-code-eliminated a pure repeated `a = b + s*c` loop until `measure_triad_gbs` varied `scalar` per repetition and fed a Fortran `volatile` sink (`triad BW = 14.87 GB/s` serial on Flang 22.1.8).
 2. **Nested `cshift`:** LLVM Flang 22.1.8 silently miscompiled nested `cshift(cshift(f(:,:,q), s1, dim=1), s2, dim=2)` in LBM `whole_array`. Replacing nested `cshift` with pure whole-array periodic array-section pulls restored `0.00E+00` equivalence across both compilers.
 
-## "Can It Run Swirltran?" Multi-Resolution Ladder (`Retro CRT` -> `4K UHD`)
+## SwirlMark Multi-Resolution Ladder (`Retro CRT` -> `4K UHD`)
 
 Reproduce the 6-tier stress ladder and pure-Fortran scorecard PNG locally:
 
 ```sh
-fpm run --profile release -- crysis --jsonl bench_crysis.jsonl --screenshot bench_card.png
+fpm run --profile release -- swirlmark --jsonl bench_swirlmark.jsonl --screenshot bench_card.png
 ```
 
 Measured on **AMD Ryzen 9 5950X (Zen 3, 16C/32T)** using single-thread standard Fortran 2018 with our branch-free SIMD boundary-peeled LBM + bit-exact L2-cache temporal wavefront RB-SOR (`GCC 16.2.0 -std=f2018 -O3`, triad `25.19 GB/s`, and `-O3 -march=native`, triad `24.98 GB/s`) alongside the exact-equation **NVIDIA GeForce RTX 4090 (SM 8.9, 128 SMs, 24 GB VRAM)** GPU roofline reference (`CUDA 13.1 nvcc -O3 -arch=sm_89`, triad `903.17 GB/s`):
