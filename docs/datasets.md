@@ -136,23 +136,29 @@ swirltran open my_simulation.npy --theme thermal
 swirltran open home_weather_grid.csv --theme amber
 swirltran open scenarios/hurdat2_legends.txt --storm PATRICIA
 
-# Or compile any local .npy / .csv / .asc into a versioned SWRLPK01 pack + provenance.nml
+# Create the pack directories first. Choose fresh locations for each import.
+mkdir -p data/my_pack data/home_pack
 swirltran import my_simulation.npy --out data/my_pack
 swirltran import home_weather_grid.csv --out data/home_pack
 ```
 
-### Extensible Adapter Hub (`tools/swirltran_fetch.py`, Strictly Outside Fortran)
+The native reader accepts one [NumPy array](https://numpy.org/doc/stable/reference/generated/numpy.lib.format.html) per file. Axes are `(y,x)`, `(time,y,x)` or `(time,channel,y,x)`. The header must supply a float dtype, a Boolean `fortran_order` and the shape. Header size is limited to 65,535 bytes. The data length must match exactly. The reader checks this before allocating the scene and reads blocks of up to 4,096 values. Both spatial axes must be 2 to 4,096 cells. Allow at most eight channels, 1,000 frames and 64 million values overall. Values outside the finite `real32` range become missing.
 
-For multi-terabyte Hugging Face SciML suites, petabyte-scale global reanalyses, live NOAA feeds, or custom home sensor pipelines, `tools/swirltran_fetch.py` provides a modular plugin registry that streams only the requested slice into a verified `SWRLPK01` + `provenance.nml` pack (with exact SHA-256 and FNV-1a receipts):
+Grid row one is the northern row in the input file. A plain text header is optional. Mixed numbers and text in the first CSV row are ambiguous and rejected. Use a consistent column count and unquoted cells. Empty cells, `NA`, `NaN`, `MM`, `null` and `nodata` denote missing values. The stored `real32` code `-9999` is reserved for missing data. Adjacent representable values remain valid. Native import and direct replay report the scene checksum and SHA-256 of the source file. Keep the file unchanged while reading it.
+
+### Optional adapter hub (`tools/swirltran_fetch.py`)
+
+This separate Python utility prepares local files for offline viewing. Some adapters need optional packages such as h5py, NumPy or xarray. Downloads have a size limit of 512 MiB per request, with tighter limits for weather snapshots. Download digests record the bytes received. Compare them with a trusted reference when one is available. Only use `--adapter-file` with code you trust because the adapter runs as Python in your account.
 
 | Adapter | Ecosystem | What It Connects |
 |---|---|---|
 | `hf-the-well` | Hugging Face (`polymathic-ai/the_well`, 15 TB) | 2D Rayleigh-Benard, shear layers, turbulent radiative layers, MHD, Euler, active matter |
 | `hf-pdebench` | PDEBench (2D CFD / NS / SWE / Diff-React) | Single trajectory slice extraction from multi-GB PDEBench HDF5 archives |
-| `weatherbench2` | Google WeatherBench 2 / Copernicus ERA5 | Global atmospheric Zarr/NetCDF slices (`z500`, `t850`, `u10`/`v10`, `tcwv`) with exact lat/lon bbox |
-| `hf-generic` | Any Hugging Face Hub dataset (`--repo` + `--file`) | Direct `/resolve/main/` fetch + SHA-256 verification + auto-conversion to `SWRLPK01` |
+| `weatherbench2` | Google WeatherBench 2 / Copernicus ERA5 | Local Zarr/NetCDF slices. Check axis order and coordinates before geographic use |
+| `hf-generic` | Any Hugging Face Hub dataset (`--repo` + `--file`) | Single-file download with SHA-256 receipt. Supported arrays can be converted to `SWRLPK01` |
 | `noaa-hurdat2` / `noaa-ndbc` / `noaa-swpc` | NOAA Public Domain Feeds (zero API keys) | Latest full HURDAT2 archive, any of 1,300+ live NDBC buoys, live SWPC geomagnetic DGD |
-| `local` & `--adapter-file` | Home & Custom Pipelines | `.npy`, `.npz`, `.csv`, `.tsv`, `.h5`, `.nc`, or a 15-line custom Python plugin for home weather stations / MQTT / IoT grids |
+| `open-meteo-global` | Modeled weather | [One timestamped global snapshot](earth.md) with explicit units and a missing-cell mask |
+| `local` & `--adapter-file` | Home and custom pipelines | `.npy`, `.npz`, `.csv`, `.tsv`, `.h5`, `.hdf5` or a trusted custom converter |
 
 ```sh
 # Browse all built-in dataset adapters and recipes
@@ -171,4 +177,4 @@ swirltran open data/buoy_46041.txt
 python tools/swirltran_fetch.py convert home_sensors.dat --adapter-file my_adapter.py --out data/home_pack
 ```
 
-Any 2D or 3D slice compiled to `SWRLPK01` ([docs/scene-pack.md](scene-pack.md)) supports up to `4096x4096` grids, fixed physical scales, cell-by-cell `(lat, lon)` queries, and direct comparison against `swirltran`'s analytical PDE oracles (`check_ghia`, `check_convection`, `check_kh`, `check_rt`, `check_gyre`, `check_jupiter`, `check_swe`). See [docs/embedding-and-vision.md](embedding-and-vision.md).
+Use `--query IX,IY` on a [scene pack](scene-pack.md). Geographic queries require a valid bounding box. The [solver checks](math/verification.md) verify specific numerical cases independently of imported data.

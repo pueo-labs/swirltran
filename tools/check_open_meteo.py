@@ -1,4 +1,4 @@
-"""Completely offline acceptance checks for the optional Open-Meteo adapter."""
+"""Offline acceptance checks for Open-Meteo and the shared scene writer."""
 
 import hashlib
 import io
@@ -148,6 +148,33 @@ class Snapshot(unittest.TestCase):
                     req = mock.call_args[0][0]
                     self.assertEqual(req.has_header("Authorization"), url == "https://huggingface.co/example")
                     self.assertNotIn("Authorization", req.headers)
+
+
+    def test_local_tensor_parity(self):
+        src = self.pack.parent / "grid.npy"
+        header = b"{'descr':'<f4','shape':(257,2,2),'fortran_order':False,}\n"
+        raw = b"\x93NUMPY\x01\x00" + struct.pack("<H", len(header)) + header
+        raw += struct.pack("<4f", -9999, -9998, 0, 1) * 257
+        src.write_bytes(raw)
+        args = ["convert", src.as_posix(), "--out", self.pack.as_posix(), "--max-frames", "257"]
+        self.assertEqual(hub.main(args), 0)
+        prov = (self.pack / "provenance.nml").read_text()
+        self.assertIn(hashlib.sha256(raw).hexdigest(), prov)
+        self.assertIn("FRAME-0257", prov)
+        outputs = []
+        for path in [src, self.pack]:
+            result = subprocess.run([EXE, "open", path.as_posix(), "--frame", "257", "--headless"],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("no_cov=1", result.stdout)
+            self.assertIn("-9998.00", result.stdout)
+            outputs.append(result.stdout.split("checksum=0x")[1][:8])
+        self.assertEqual(outputs[0], outputs[1])
+        for invalid in (raw + b"x", raw[:-1], raw.replace(b"False", b"None ")):
+            src.write_bytes(invalid)
+            with self.assertRaises(ValueError):
+                hub.read_npy_stdlib(src)
+        self.network.assert_not_called()
 
 
 if __name__ == "__main__":

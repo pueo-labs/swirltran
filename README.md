@@ -25,6 +25,8 @@
 
 ## Quickstart
 
+[Version 1.3.1](CHANGELOG.md) fixes replay selection, import checksums and capture conflicts. The [user guide](docs/users-guide.md) covers keyboard controls, headless recording and verification.
+
 Download prebuilt archives from [GitHub Releases](https://github.com/pueo-labs/swirltran/releases) (Linux x86_64, macOS arm64, Windows x86_64 + `SHA256SUMS.txt`), or build with **gfortran 15+** / **LLVM Flang 21+** and [fpm](https://fpm.fortran-lang.org/):
 
 ```sh
@@ -38,11 +40,12 @@ swirltran earth --disaster all         # unleash Asteroid Lamb wave, Hypercane, 
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran crysis --screenshot card.png # "Can It Run Swirltran?" Retro CRT -> 4K UHD SwirlMark benchmark
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 pure-Fortran fluid wallpaper
-swirltran open my_field.npy            # auto-open .npy, .csv, .asc, SWRLPK01 packs, or NOAA archives
+swirltran open my_field.npy            # inspect an offline array or scene pack
+swirltran open my_field.npy --frame 1 --frames 1 --headless --screenshot first.png
 swirltran help                         # 1-screen accessible quickstart + topic guides (NO_COLOR=1 safe)
 ```
 
-For a finite, non-interactive run, add `--frames N --headless`. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
+For a finite, non-interactive run, add `--frames N --headless`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. Run the bundled NOAA shortcuts from a directory containing `scenarios/`. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
 ## Highlights (34 Pure-Fortran Test Suites)
 

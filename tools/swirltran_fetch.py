@@ -43,6 +43,17 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 NODATA = -9999.0
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB safety cap per streamed slice
 MAX_PACK_DIM = 4096
+MAX_PACK_FRAMES = 1000
+MAX_PACK_ELEMENTS = 64_000_000
+
+
+def file_sha256(src: Path) -> str:
+    """Hash large local scientific files without materializing them in memory."""
+    digest = hashlib.sha256()
+    with src.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 # ---------------------------------------------------------------------------
@@ -96,8 +107,14 @@ def write_swrlpk01_pack(
     nfields = len(field_names)
     if nx < 2 or ny < 2 or nx > MAX_PACK_DIM or ny > MAX_PACK_DIM:
         raise ValueError(f"Grid dimensions {nx}x{ny} out of valid range 2..{MAX_PACK_DIM}")
-    if nt < 1 or nfields < 1 or len(slabs_col_major) != nt * nfields:
+    if not 1 <= nt <= MAX_PACK_FRAMES or not 1 <= nfields <= 8 or len(field_units) != nfields:
+        raise ValueError("Expected 1..1000 frames and 1..8 named fields with matching units")
+    if nx * ny * nt * nfields > MAX_PACK_ELEMENTS:
+        raise ValueError("Scene exceeds the 64 million element limit")
+    if len(slabs_col_major) != nt * nfields:
         raise ValueError("Slab count must equal nt * nfields")
+    if valid_times is not None and len(valid_times) != nt:
+        raise ValueError("Expected exactly one time label per frame")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # Quantize to float32 and compute scale bounds on field 1.
@@ -114,7 +131,7 @@ def write_swrlpk01_pack(
                 fv = NODATA
             else:
                 fv = struct.unpack("<f", struct.pack("<f", float(v)))[0]
-                if is_f1 and abs(fv - NODATA) > 1.0:
+                if is_f1 and fv != NODATA:
                     vmin = fv if vmin is None else min(vmin, fv)
                     vmax = fv if vmax is None else max(vmax, fv)
             qslab.append(fv)
@@ -177,7 +194,6 @@ def write_swrlpk01_pack(
     has_bbox = ".true." if bbox is not None else ".false."
     lon_min, lon_max, lat_min, lat_max = bbox if bbox is not None else (0.0, 0.0, 0.0, 0.0)
     t_list = list(valid_times) if valid_times else [f"FRAME-{i:04d}" for i in range(1, nt + 1)]
-    t_list = t_list[:min(len(t_list), 64)]
     time_lines = "\n".join(
         f"  valid_utc({i}) = '{sanitize_nml_str(ts, 32)}'" for i, ts in enumerate(t_list, start=1)
     )
@@ -217,6 +233,8 @@ def write_swrlpk01_pack(
 
 def read_npy_stdlib(path: Path) -> Tuple[Tuple[int, ...], List[float], bool]:
     """Pure-stdlib NumPy .npy reader supporting v1/v2/v3 <f4/<f8 tensors."""
+    if path.stat().st_size > 8 * MAX_PACK_ELEMENTS + 65535 + 12:
+        raise ValueError("NumPy file exceeds the supported tensor size")
     raw = path.read_bytes()
     if len(raw) < 10 or raw[:6] != b"\x93NUMPY":
         raise ValueError(f"{path}: invalid .npy magic")
@@ -225,29 +243,41 @@ def read_npy_stdlib(path: Path) -> Tuple[Tuple[int, ...], List[float], bool]:
         hlen = struct.unpack("<H", raw[8:10])[0]
         off = 10 + hlen
         hdr_text = raw[10:off].decode("latin1")
-    elif maj in (2, 3):
+    elif maj in (2, 3) and len(raw) >= 12:
         hlen = struct.unpack("<I", raw[8:12])[0]
         off = 12 + hlen
         hdr_text = raw[12:off].decode("latin1")
     else:
         raise ValueError(f"{path}: unsupported .npy version {maj}")
 
+    if raw[7] != 0 or hlen > 65535 or off > len(raw) or not hdr_text.endswith("\n"):
+        raise ValueError("Invalid NumPy version or header length")
     import ast
-    hdr = ast.literal_eval(hdr_text.strip())
+    node = ast.parse(hdr_text.strip(), mode="eval").body
+    if not isinstance(node, ast.Dict) or len(node.keys) != 3:
+        raise ValueError("Expected a NumPy dictionary with three keys")
+    hdr = ast.literal_eval(node)
+    if set(hdr) != {"descr", "fortran_order", "shape"} or type(hdr["fortran_order"]) is not bool:
+        raise ValueError("Invalid NumPy metadata")
     descr = str(hdr["descr"])
-    fortran_order = bool(hdr.get("fortran_order", False))
-    shape = tuple(int(d) for d in hdr["shape"])
-    n_elems = 1
-    for d in shape:
-        n_elems *= d
+    fortran_order = hdr["fortran_order"]
+    shape = hdr["shape"]
+    if (not isinstance(shape, tuple) or not 2 <= len(shape) <= 4
+            or any(type(d) is not int or not 1 <= d <= MAX_PACK_DIM for d in shape)
+            or min(shape[-2:]) < 2 or (len(shape) >= 3 and shape[0] > MAX_PACK_FRAMES)
+            or (len(shape) == 4 and shape[1] > 8) or math.prod(shape) > MAX_PACK_ELEMENTS):
+        raise ValueError("NumPy shape exceeds scene bounds")
+    n_elems = math.prod(shape)
     payload = raw[off:]
     if descr in ("<f4", "=f4", "f4"):
-        vals = list(struct.unpack(f"<{n_elems}f", payload[: 4 * n_elems]))
+        fmt = "f"
     elif descr in ("<f8", "=f8", "f8"):
-        vals = list(struct.unpack(f"<{n_elems}d", payload[: 8 * n_elems]))
+        fmt = "d"
     else:
         raise ValueError(f"{path}: unsupported dtype {descr} (need <f4 or <f8)")
-    return shape, vals, fortran_order
+    if len(payload) != n_elems * struct.calcsize("<" + fmt):
+        raise ValueError("NumPy payload length mismatch")
+    return shape, [v for (v,) in struct.iter_unpack("<" + fmt, payload)], fortran_order
 
 
 def tensor_to_col_major_slabs(
@@ -267,8 +297,12 @@ def tensor_to_col_major_slabs(
     else:
         raise ValueError(f"Expected 2D, 3D, or 4D tensor, got shape {shape}")
 
-    nt_use = min(nt, max(1, max_frames))
-    nc_use = min(nc, 8)
+    nt_use = min(nt, max_frames)
+    if not 1 <= nt_use <= MAX_PACK_FRAMES or not 1 <= nc <= 8:
+        raise ValueError("Expected 1..1000 frames and 1..8 channels")
+    if not (2 <= nx <= MAX_PACK_DIM and 2 <= ny <= MAX_PACK_DIM) or nx * ny * nt_use * nc > MAX_PACK_ELEMENTS:
+        raise ValueError("Requested tensor exceeds scene bounds")
+    nc_use = nc
     slabs: List[List[float]] = []
     for t in range(nt_use):
         for c in range(nc_use):
@@ -447,7 +481,7 @@ class LocalHomeAdapter(DatasetAdapter):
     example_cmd = "python tools/swirltran_fetch.py convert field.npy --out data/my_pack"
 
     def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
-        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        sha = file_sha256(src)
         ext = src.suffix.lower()
         fname = args.field or src.stem[:32]
         units = args.units or "1"
@@ -511,7 +545,7 @@ class HuggingFaceTheWellAdapter(DatasetAdapter):
     )
 
     def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
-        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        sha = file_sha256(src)
         nx, ny, nt, nc, fnames, slabs = _extract_hdf5_slice(
             src, args.field, args.sample, args.max_frames
         )
@@ -545,7 +579,7 @@ class HuggingFacePDEBenchAdapter(DatasetAdapter):
     )
 
     def convert(self, src: Path, out_dir: Path, args: argparse.Namespace) -> str:
-        sha = hashlib.sha256(src.read_bytes()).hexdigest()
+        sha = file_sha256(src)
         nx, ny, nt, nc, fnames, slabs = _extract_hdf5_slice(
             src, args.field, args.sample, args.max_frames
         )
@@ -877,7 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--max-frames", type=int, default=24, help="Max time frames to extract (default: 24)")
 
     pf = sub.add_parser("fetch", help="Fetch a verified public dataset slice (HF Hub or NOAA)")
-    pf.add_argument("adapter", help="Adapter name (hf-generic, noaa-ndbc, noaa-swpc, noaa-hurdat2)")
+    pf.add_argument("adapter", help="Adapter name (hf-generic, noaa-ndbc, noaa-swpc, noaa-hurdat2, open-meteo-global)")
     pf.add_argument("--out", required=True, help="Output file or SWRLPK01 pack directory")
     pf.add_argument("--repo", default="", help="Hugging Face dataset repo (org/name)")
     pf.add_argument("--file", default="", help="File path inside Hugging Face repo")
@@ -910,7 +944,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.adapter not in ADAPTERS:
             print(f"Unknown adapter: {args.adapter}", file=sys.stderr)
             return 2
-        print(ADAPTERS[args.adapter].convert(src, out_dir, args))
+        try:
+            print(ADAPTERS[args.adapter].convert(src, out_dir, args))
+        except (ValueError, OSError, RuntimeError, SyntaxError, TypeError) as exc:
+            print(f"Conversion failed: {ascii(str(exc))}", file=sys.stderr)
+            return 2
         return 0
     if args.cmd == "fetch":
         if args.adapter not in ADAPTERS:

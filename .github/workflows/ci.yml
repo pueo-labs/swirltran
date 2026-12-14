@@ -489,6 +489,7 @@ jobs:
           grep -Fx "version: \"$version\"" CITATION.cff
           grep -F "## [$version]" CHANGELOG.md
           tmp=$(mktemp -d)
+          sed -n '/^! swirltran scene pack manifest (format v1)$/,/^```$/p' docs/scene-pack.md | sed '$d' > "$tmp/example.nml"
           cp -R scenarios "$tmp/"
           cd "$tmp"
           mkdir -p docs/media scene csv asc hurdat
@@ -496,6 +497,11 @@ jobs:
           run() { "$exe" "$@" >last.log || { cat last.log; exit 1; }; }
           run
           run --version
+          mkdir conduction
+          run --gen-scene dry_conduction --size 8x4 --frames 2 --out conduction
+          diff -u example.nml conduction/scene.nml
+          run open conduction --query 1,1 --frame 2
+          grep -F '0.875' last.log
           run --help-all
           for topic in scenes data studio optics bench; do run help "$topic"; done
           run list
@@ -554,7 +560,8 @@ jobs:
           reject '--proj' earth --proj unknown
           reject '--layer' earth --layer unknown
           reject '--disaster' earth --disaster unknown
-          test ! -e skipped.png && test ! -e movie.png
+          test ! -e skipped.png
+          test ! -e movie.png
           test "$digest" = "$(sha256sum field.csv | cut -d' ' -f1)"
           run --hurdat2 scenarios/hurdat2_legends.txt --storm PATRICIA --size 64x32 \
             --screenshot p.png --record-apng p_anim.png --out hurdat
