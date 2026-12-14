@@ -21,8 +21,9 @@ program check_earth
        earth_sim_t, earth_disaster_from_name, earth_trigger_disaster, &
        earth_clear_disasters, &
        earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity, &
-       earth_is_land_deg, earth_init, earth_destroy, earth_step, &
-       earth_attach_grid, earth_render_rgb, earth_render_scalar
+       earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
+       earth_init, earth_destroy, earth_step, &
+       earth_attach_grid, earth_attach_atmosphere, earth_render_rgb, earth_render_scalar
   implicit none
 
   real(dp), parameter :: PI_DP   = 3.14159265358979323846_dp
@@ -93,6 +94,29 @@ program check_earth
   call expect(.not. earth_is_land_deg(-150.0_dp, 0.0_dp), 'Mid-Pacific is ocean')
   call expect(.not. earth_is_land_deg(-35.0_dp, 25.0_dp), 'Mid-Atlantic is ocean')
   call expect(.not. earth_is_land_deg(75.0_dp, -20.0_dp), 'Mid-Indian Ocean is ocean')
+
+  ! 3b. Natural Blue Marble elevation (mountains & bathymetry) and surface biomes.
+  block
+    real(dp) :: el_him, el_and, el_pac, el_amz, el_sah, el_ant
+    integer :: c_pac(3), c_amz(3), c_sah(3), c_ant(3)
+    el_him = earth_elevation_m(86.9_dp, 28.0_dp, .true.)
+    el_and = earth_elevation_m(-70.0_dp, -20.0_dp, .true.)
+    el_pac = earth_elevation_m(-150.0_dp, 0.0_dp, .false.)
+    el_amz = earth_elevation_m(-60.0_dp, -3.0_dp, .true.)
+    el_sah = earth_elevation_m(12.0_dp, 23.0_dp, .true.)
+    el_ant = earth_elevation_m(0.0_dp, -82.0_dp, .true.)
+    call expect(el_him > 4000.0_dp, 'Himalayas elevation > 4000 m')
+    call expect(el_and > 2500.0_dp, 'Andes elevation > 2500 m')
+    call expect(el_pac < -500.0_dp, 'Mid-Pacific ocean depth < -500 m')
+    call earth_surface_rgb(-150.0_dp, 0.0_dp, .false., el_pac, c_pac)
+    call earth_surface_rgb(-60.0_dp, -3.0_dp, .true., el_amz, c_amz)
+    call earth_surface_rgb(12.0_dp, 23.0_dp, .true., el_sah, c_sah)
+    call earth_surface_rgb(0.0_dp, -82.0_dp, .true., el_ant, c_ant)
+    call expect(c_pac(3) > c_pac(2) .and. c_pac(3) > c_pac(1), 'Mid-Pacific ocean renders blue')
+    call expect(c_amz(2) > c_amz(1) .and. c_amz(2) > c_amz(3), 'Amazon basin renders green forest')
+    call expect(c_sah(1) > c_sah(3) + 25, 'Sahara renders warm desert ochre/brown')
+    call expect(c_ant(1) > 200 .and. c_ant(2) > 200 .and. c_ant(3) > 210, 'Antarctica renders polar ice')
+  end block
 
   ! 4. Initialize global weather simulation and check hemispheric cyclone polarity.
   call earth_init(sim, 180, 90, 2026_i64, st)
@@ -226,6 +250,40 @@ program check_earth
               maxval(rgb) > 180, 'all 6 simultaneous disasters stay finite and render brightly')
   call earth_clear_disasters(sim)
   call expect(sim%n_disasters == 0, 'earth_clear_disasters resets active disaster count')
+
+  ! 7. Live multi-field global atmosphere attachment (u_ms, v_ms, clouds, temp_c).
+  block
+    real(sp) :: au(36, 18), av(36, 18), ac(36, 18), at(36, 18), bad_u(2, 2)
+    integer :: ai, aj
+    do aj = 1, 18
+      do ai = 1, 36
+        au(ai, aj) = 14.0_sp * cos(real(aj - 9, sp) * 0.18_sp)
+        av(ai, aj) = 3.5_sp * sin(real(ai, sp) * 0.25_sp)
+        ac(ai, aj) = 0.25_sp + 0.5_sp * real(mod(ai + aj, 2), sp)
+        at(ai, aj) = 28.0_sp - 2.5_sp * abs(real(aj, sp) - 9.5_sp)
+      end do
+    end do
+    au(1, 1) = -9999.0_sp
+    call earth_attach_atmosphere(sim, au, av, ac, at, 'Live Open-Meteo Test', st, &
+         nodata=-9999.0_sp, south_to_north=.true.)
+    call expect(status_is_ok(st) .and. sim%has_real_atmo, &
+         'earth_attach_atmosphere attaches 4-field live global weather cleanly')
+    call earth_step(sim)
+    call expect(sim%has_real_atmo .and. all(ieee_is_finite(sim%speed_ms)) .and. &
+                all(ieee_is_finite(sim%clouds)) .and. all(ieee_is_finite(sim%temp_c)), &
+         'earth_step preserves real atmosphere and finite fields')
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%layer = EARTH_LAYER_WIND
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(maxval(rgb) > 100, 'real atmosphere renders on 3D Blue Marble globe')
+    sim%proj = EARTH_PROJ_MAP
+    sim%layer = EARTH_LAYER_CLOUDS
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(maxval(rgb) > 100, 'real atmosphere renders on 2D Blue Marble world map')
+    bad_u = 1.0_sp
+    call earth_attach_atmosphere(sim, bad_u, av, ac, at, 'Mismatched', st)
+    call expect(.not. status_is_ok(st), 'earth_attach_atmosphere rejects mismatched array shapes')
+  end block
 
   deallocate(rgb, sc, ext_g)
   call earth_destroy(sim)

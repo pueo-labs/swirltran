@@ -687,8 +687,7 @@ contains
     if (color_mode == MODE_PLAIN) then
       write(unit_no, '(a)') ''
       write(unit_no, '(a,a,a)') '  swirltran ', trim(version_str), &
-           ' - 100% Fortran 2018 fluid & weather simulator'
-      write(unit_no, '(a)') '  > be me | simulating weather since 1957 | zero dependencies'
+           ' - fluid, weather, and geophysical simulation studio'
       write(unit_no, '(a)') ''
       call write_welcome_swatch(unit_no, THEME_AMBER, color_mode, 44)
       call write_welcome_swatch(unit_no, THEME_P31, color_mode, 44)
@@ -697,11 +696,12 @@ contains
       write(unit_no, '(a)') ''
       write(unit_no, '(a,a)') '  display: ', trim(cap_str)
       write(unit_no, '(a)') '  quick launch:'
-      write(unit_no, '(a)') '    swirltran play                  12-scene OLED/CRT studio (auto-hide HUD, Tab)'
-      write(unit_no, '(a)') '    swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
+      write(unit_no, '(a)') '    swirltran play                  Interactive fluid studio (auto-hide HUD, Tab)'
+      write(unit_no, '(a)') '    swirltran earth                 3D Blue Marble Global Weather Viewer (p=map, l=layer)'
+      write(unit_no, '(a)') '    swirltran lava                  Thermal two-phase Lava Lamp convection'
       write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
-      write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K bench'
-      write(unit_no, '(a)') '    swirltran open <file|dir>       Open .npy, .csv, .asc, NOAA, or scene pack'
+      write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K CPU & GPU fluid benchmark'
+      write(unit_no, '(a)') '    swirltran open <file|dir>       Open .nc, .vtk, .npy, .csv, .asc, NOAA, or packs'
       write(unit_no, '(a)') '    swirltran help [topic]          Focused guides: scenes, studio, optics, data'
       write(unit_no, '(a)') ''
       return
@@ -714,14 +714,14 @@ contains
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_TL // BOX_H // ' ' // &
          bold_seq(color_mode) // fg_seq(color_mode, acc) // 'swirltran ' // trim(version_str) // &
          reset_seq(color_mode) // fg_seq(color_mode, mid) // ' ' // &
-         repeat(BOX_H, max(1, W - 33 - len_trim(version_str))) // ' 100% Fortran 2018 ' // &
+         repeat(BOX_H, max(1, W - 32 - len_trim(version_str))) // ' Simulation Studio ' // &
          BOX_H // BOX_TR // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_V // '  ' // &
-         fg_seq(color_mode, txt) // 'Luminous OLED/CRT fluid & geophysical physics in your terminal' // &
-         repeat(' ', max(1, W - 64)) // fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
+         fg_seq(color_mode, txt) // 'Real-time fluid dynamics, global atmosphere, and scientific data lab' // &
+         repeat(' ', max(1, W - 70)) // fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_V // '  ' // &
-         fg_seq(color_mode, dim_c) // '34 Fortran test suites ' // GLYPH_MIDDOT // &
-         ' zero C ' // GLYPH_MIDDOT // ' zero OpenMP ' // GLYPH_MIDDOT // ' zero deps' // &
+         fg_seq(color_mode, dim_c) // 'OKLab optics ' // GLYPH_MIDDOT // &
+         ' Kitty/Sixel/Sextant ' // GLYPH_MIDDOT // ' NetCDF/VTK ' // GLYPH_MIDDOT // ' offline core' // &
          repeat(' ', max(1, W - 64)) // fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_ML // repeat(BOX_H, W) // &
          BOX_MR // reset_seq(color_mode)
@@ -740,17 +740,19 @@ contains
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_ML // repeat(BOX_H, W) // &
          BOX_MR // reset_seq(color_mode)
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran play', 'Interactive 12-scene studio (Tab menu)')
+         'swirltran play', 'Interactive fluid studio (Tab menu)')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran earth', '3D spinning Global Weather Viewer')
+         'swirltran earth', '3D Blue Marble Global Weather Viewer')
+    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
+         'swirltran lava', 'Thermal two-phase Lava Lamp convection')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran quad', '4-PDE live multi-palette Command Wall')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran swirlmark', 'Retro -> 4K bench')
+         'swirltran swirlmark', 'Retro -> 4K CPU & GPU benchmark')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran open <path>', 'Auto-open .npy, .csv, .asc, NOAA, packs')
+         'swirltran open <path>', 'Open .nc, .vtk, .npy, .csv, .asc, NOAA')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran jupiter --4k out.png', 'Export silky 4K UHD Fortran wallpaper')
+         'swirltran jupiter --4k out.png', 'Export 4K UHD cinema fluid wallpaper')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran hurdat2', 'NOAA Hurricane Patricia / Katrina lab')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
@@ -775,11 +777,11 @@ contains
 
     write(unit_no, '(a)') ''
     if (color_mode == MODE_PLAIN) then
-      write(unit_no, '(a,a,a)') 'swirltran ', trim(version_str), ' catalog (100% standard Fortran 2018)'
+      write(unit_no, '(a,a,a)') 'swirltran ', trim(version_str), ' catalog'
     else
       write(unit_no, '(a)') '  ' // bold_seq(color_mode) // fg_seq(color_mode, acc) // &
            'swirltran ' // trim(version_str) // ' catalog' // reset_seq(color_mode) // &
-           fg_seq(color_mode, dim_c) // '  (100% standard Fortran 2018, zero deps)' // reset_seq(color_mode)
+           fg_seq(color_mode, dim_c) // '  (offline physics & data studio)' // reset_seq(color_mode)
     end if
     write(unit_no, '(a)') ''
     write(unit_no, '(a)') '  Interactive Studio & Live Solvers (run: swirltran <scene>):'
@@ -838,11 +840,11 @@ contains
 
     if (color_mode == MODE_PLAIN) then
       write(unit_no, '(a,a,a)') 'swirltran ', trim(version_str), &
-           ' - fluid and weather simulator in 100% standard Fortran 2018'
+           ' - fluid, weather, and geophysical simulation studio'
     else
       write(unit_no, '(a)') bold_seq(color_mode) // fg_seq(color_mode, acc) // &
            'swirltran ' // trim(version_str) // reset_seq(color_mode) // &
-           ' - fluid and weather simulator in 100% standard Fortran 2018'
+           ' - fluid, weather, and geophysical simulation studio'
     end if
     write(unit_no, '(a)') 'Usage: swirltran [command|scene] [options]'
     write(unit_no, '(a)') ''
@@ -909,15 +911,17 @@ contains
       call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and kernel benchmarks:')
       write(unit_no, '(a)') '  swirltran swirlmark               6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
       write(unit_no, '(a)') '  swirltran swirlmark --max-tier 4  Run up to 1080p FHD (1=Retro..6=4K)'
-      write(unit_no, '(a)') '  swirltran swirlmark --screenshot F Export pure-Fortran Benchmark Scorecard PNG'
+      write(unit_no, '(a)') '  swirltran swirlmark --compare-cpu Compare target throughput against 1T CPU baseline'
+      write(unit_no, '(a)') '  swirltran swirlmark --screenshot F Export Benchmark Scorecard PNG'
       write(unit_no, '(a)') '  swirltran swirlmark --jsonl F      Export machine-readable JSONL rows'
+      write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run full-rig CPU 1T + CPU Multi-Core + GPU ladder'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
       write(unit_no, '(a)') '  Options: --solver mac|lbm|both  --steps N  --reps N (>= 5)  --size WxH'
       return
 
     case ('data', 'open', 'datasets')
-      call write_section_hdr(unit_no, color_mode, acc, 'Universal Offline Data Lab (Zero Network in Fortran):')
+      call write_section_hdr(unit_no, color_mode, acc, 'Offline Data Lab (Local Files Only):')
       write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
       write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'
       write(unit_no, '(a)') '  swirltran info <path> [--json]    Inspect grid shape, fields, units, and SHA-256'
@@ -935,8 +939,9 @@ contains
       write(unit_no, '(a)') '  --frame N --frames K --field F    Start at frame N, play up to K, show field F'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
-      call write_section_hdr(unit_no, color_mode, acc, 'Hugging Face & Big-Dataset Adapter Hub (outside Fortran):')
-      write(unit_no, '(a)') '  python tools/swirltran_fetch.py list     Browse The Well, PDEBench, ERA5, NOAA'
+      call write_section_hdr(unit_no, color_mode, acc, 'Live Weather & Dataset Adapter Hub (tools/swirltran_fetch.py):')
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py fetch open-meteo-earth --out live_earth'
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py list     Browse Open-Meteo, The Well, PDEBench, NOAA'
       write(unit_no, '(a)') '  python tools/swirltran_fetch.py convert slice.h5 --adapter hf-the-well --out D'
       return
 
@@ -945,7 +950,7 @@ contains
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
       write(unit_no, '(a)') '  play | studio | --art   12-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
-      write(unit_no, '(a)') '  <scene>                 jupiter, gyre, rt, kh, smoke, clouds, thermal,'
+      write(unit_no, '(a)') '  <scene>                 jupiter, lava, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
@@ -981,7 +986,7 @@ contains
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
       write(unit_no, '(a)') '  --frame N --field F     One-based replay start or query/analysis selection'
       write(unit_no, '(a)') '  --gen-scene CASE --out DIR  --bench / --bench-sweep / --bench-all --jsonl F'
-      write(unit_no, '(a)') '  --swirlmark [--max-tier 1..6] --steps N --reps N --headless --stats --version'
+      write(unit_no, '(a)') '  --swirlmark [--max-tier 1..6] [--compare-cpu] --steps N --reps N --headless --stats --version'
       return
 
     case default
@@ -990,11 +995,11 @@ contains
       write(unit_no, '(a)') '  swirltran play                  12-scene OLED/CRT studio (Tab = menu, h = HUD)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
-      write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, gyre, rt, kh, lbm...'
+      write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, lava, gyre, rt, kh, lbm...'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
-      write(unit_no, '(a)') '  swirltran swirlmark             Retro -> 4K UHD ladder'
-      write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export silky 3840x2160 pure-Fortran PNG'
+      write(unit_no, '(a)') '  swirltran swirlmark             Retro -> 4K UHD CPU/GPU ladder'
+      write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export 3840x2160 4K PNG'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
       write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .npy, .csv, .asc, SWRLPK01, NOAA'
@@ -1019,10 +1024,10 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 35
+    integer, parameter :: N_CMDS = 36
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
-         'quad            ', 'studio          ', 'jupiter         ', &
+         'lava            ', 'quad            ', 'studio          ', 'jupiter         ', &
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
@@ -1178,7 +1183,7 @@ contains
     case (5); left_txt = 'o  /  m';            right_txt = 'Toggle RK2 drifters / field view'
     case (6); left_txt = 'v  /  r';            right_txt = 'Inject vortex pulse / reset scene'
     case (7); left_txt = '[  /  ]  /  a';      right_txt = 'Slower / faster FPS / lock gallery'
-    case (8); left_txt = 's';                  right_txt = 'Save WYSIWYG pure-Fortran PNG snap'
+    case (8); left_txt = 's';                  right_txt = 'Save WYSIWYG PNG snapshot'
     case (9); left_txt = 'h  /  ?';            right_txt = 'HUD (Auto-Hide/Pin/Placard/Zen) / Help'
     case (10); left_txt = 'Mouse Left-Drag';   right_txt = 'Stir fluid or spin vortices live'
     case (11); left_txt = 'Mouse Right-Drag';  right_txt = 'Paint solid walls (smoke) / counter-spin'

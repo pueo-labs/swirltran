@@ -316,7 +316,7 @@ contains
       return
     end if
     write(unit_no, '(a)') repeat('=', 72)
-    write(unit_no, '(a)') 'SWIRLTRAN FIELD DIFF (100% Fortran 2018)'
+    write(unit_no, '(a)') 'SWIRLTRAN FIELD DIFF'
     write(unit_no, '(a)') repeat('-', 72)
     write(unit_no, '(a,a,a,a)') 'A: ', trim(label_a), '   checksum=0x', d%cksum_a
     write(unit_no, '(a,a,a,a)') 'B: ', trim(label_b), '   checksum=0x', d%cksum_b

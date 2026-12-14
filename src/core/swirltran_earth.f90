@@ -34,10 +34,11 @@ module swirltran_earth
             EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, MAX_DISASTERS
   public :: earth_sim_t
   public :: earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity
-  public :: earth_is_land_deg, earth_layer_name, earth_proj_name
+  public :: earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
+            earth_layer_name, earth_proj_name
   public :: earth_disaster_name, earth_disaster_from_name
   public :: earth_trigger_disaster, earth_clear_disasters
-  public :: earth_init, earth_destroy, earth_step, earth_attach_grid
+  public :: earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere
   public :: earth_render_rgb, earth_render_scalar
 
   real(dp), parameter :: PI_DP          = 3.14159265358979323846_dp
@@ -106,6 +107,7 @@ module swirltran_earth
     integer :: proj = EARTH_PROJ_GLOBE
     integer :: layer = EARTH_LAYER_WIND
     logical :: has_ext_data = .false.
+    logical :: has_real_atmo = .false.
     character(len=128) :: ext_label = ''
     integer :: ext_missing = 0, ext_nx = 0, ext_ny = 0
     logical, allocatable :: ext_covered(:, :)
@@ -115,6 +117,10 @@ module swirltran_earth
     ! Global equirectangular grids: i=1..nlon (-180..+180), j=1..nlat (+90..-90, top=North).
     logical, allocatable :: land(:, :)
     logical, allocatable :: coast(:, :)
+    real(sp), allocatable :: elev_m(:, :)
+    real(sp), allocatable :: dh_e(:, :)
+    real(sp), allocatable :: dh_n(:, :)
+    integer, allocatable :: surf_rgb(:, :, :)
     real(sp), allocatable :: u_ms(:, :)
     real(sp), allocatable :: v_ms(:, :)
     real(sp), allocatable :: speed_ms(:, :)
@@ -314,8 +320,38 @@ contains
     call earth_recompute_atmosphere(sim, init_clouds=.false.)
   end subroutine earth_clear_disasters
 
-  !> Built-in pure-Fortran world continental landmask (lon in [-180,180], lat in [-90,90]).
+  !> Built-in pure-Fortran world continental landmask (lon in [-180,180], lat in [-90,90])
+  !> with smooth 3D spherical fractal coastline detail (zero dateline seam).
   pure logical function earth_is_land_deg(lon_in, lat_in) result(is_land)
+    real(dp), intent(in) :: lon_in, lat_in
+    real(dp) :: lon, lat, ex, ey, ez, clat, w_lon, w_lat, amp
+
+    is_land = .false.
+    lat = lat_in
+    if (lat < -90.0_dp .or. lat > 90.0_dp) return
+    lon = modulo(lon_in + 180.0_dp, 360.0_dp) - 180.0_dp
+
+    ! Organic 3D spherical domain warp so continental coastlines look natural, never polygonal.
+    clat = cos(lat * DEG2RAD)
+    ex = clat * cos(lon * DEG2RAD)
+    ey = clat * sin(lon * DEG2RAD)
+    ez = sin(lat * DEG2RAD)
+    amp = 0.92_dp * (1.0_dp - smoothstep_dp(74.0_dp, 90.0_dp, abs(lat)))
+    ! Keep narrow island chains crisp (UK, Japan, NZ, Cuba, Madagascar, Iceland).
+    if ((lon >= -12.0_dp .and. lon <= 4.0_dp .and. lat >= 49.0_dp .and. lat <= 60.0_dp) .or. &
+        (lon >= 127.0_dp .and. lon <= 148.0_dp .and. lat >= 30.0_dp .and. lat <= 46.5_dp) .or. &
+        (lon >= 165.0_dp .and. lon <= 180.0_dp .and. lat >= -48.0_dp .and. lat <= -33.0_dp) .or. &
+        (lon >= -86.0_dp .and. lon <= -68.0_dp .and. lat >= 17.0_dp .and. lat <= 24.5_dp) .or. &
+        (lon >= 42.0_dp .and. lon <= 52.0_dp .and. lat >= -27.0_dp .and. lat <= -11.0_dp)) then
+      amp = 0.30_dp
+    end if
+    w_lon = amp * (2.0_dp * fbm3_dp(ex * 7.5_dp + 3.1_dp, ey * 7.5_dp - 1.7_dp, ez * 7.5_dp + 0.9_dp, 3) - 1.0_dp)
+    w_lat = amp * (2.0_dp * fbm3_dp(ex * 7.5_dp - 2.3_dp, ey * 7.5_dp + 4.2_dp, ez * 7.5_dp - 1.4_dp, 3) - 1.0_dp)
+    is_land = raw_land_deg(wrap_lon(lon + w_lon), max(-89.9_dp, min(89.9_dp, lat + w_lat)))
+  end function earth_is_land_deg
+
+  !> Higher-fidelity world continental & island landmask before fractal coastal detail.
+  pure logical function raw_land_deg(lon_in, lat_in) result(is_land)
     real(dp), intent(in) :: lon_in, lat_in
     real(dp) :: lon, lat
 
@@ -324,49 +360,70 @@ contains
     if (lat < -90.0_dp .or. lat > 90.0_dp) return
     lon = modulo(lon_in + 180.0_dp, 360.0_dp) - 180.0_dp
 
-    ! Antarctica + Antarctic Peninsula.
-    if (lat <= -71.0_dp) then
-      is_land = .true.
-      return
-    end if
-    if (lat <= -64.0_dp .and. lon >= -66.0_dp .and. lon <= -54.0_dp) then
-      is_land = .true.
-      return
-    end if
-    if (lat <= -67.0_dp .and. lon >= 45.0_dp .and. lon <= 145.0_dp) then
-      is_land = .true.
-      return
-    end if
-
-    ! North America (Alaska, Canada, US, Mexico, Central America).
-    if (lon >= -168.0_dp .and. lon <= -52.0_dp .and. lat >= 7.0_dp .and. lat <= 73.0_dp) then
+    ! Antarctica (smooth sculpted polar continent + Antarctic Peninsula, no stepped blocks).
+    if (lat <= -63.0_dp) then
       block
-        real(dp), parameter :: na_x(26) = [ &
-             -166.0_dp, -156.0_dp, -140.0_dp, -124.0_dp, -96.0_dp, -92.0_dp, &
-             -82.0_dp,  -78.0_dp,  -64.0_dp,  -54.0_dp,  -60.0_dp, -67.0_dp, &
-             -74.0_dp,  -81.0_dp,  -80.0_dp,  -83.0_dp,  -90.0_dp, -97.0_dp, &
-             -96.0_dp,  -87.0_dp,  -78.0_dp,  -84.0_dp, -105.0_dp,-116.0_dp, &
-             -124.0_dp, -150.0_dp ]
-        real(dp), parameter :: na_y(26) = [ &
-              60.0_dp,   71.0_dp,   69.0_dp,   70.0_dp,   68.0_dp,  60.0_dp, &
-              53.0_dp,   62.0_dp,   60.0_dp,   52.0_dp,   46.0_dp,  44.0_dp, &
-              40.0_dp,   31.0_dp,   25.0_dp,   29.0_dp,   29.0_dp,  26.0_dp, &
-              19.0_dp,   15.0_dp,    8.0_dp,   10.0_dp,   19.0_dp,  32.0_dp, &
-              48.0_dp,   60.0_dp ]
-        if (pip_lonlat(lon, lat, na_x, na_y)) then
+        real(dp) :: ant_edge
+        ant_edge = -70.5_dp + 3.8_dp * cos((lon - 85.0_dp) * DEG2RAD) - &
+                   4.2_dp * exp(-((wrap_lon(lon + 170.0_dp)) / 22.0_dp)**2) - &
+                   3.5_dp * exp(-((wrap_lon(lon + 42.0_dp)) / 18.0_dp)**2) + &
+                   7.2_dp * exp(-((wrap_lon(lon + 61.0_dp)) / 6.0_dp)**2)
+        if (lat <= ant_edge) then
           is_land = .true.
           return
         end if
       end block
     end if
 
+    ! North America (Alaska, Canada w/ Hudson Bay, US w/ Florida, Mexico w/ Baja & Yucatan, Central America).
+    if (lon >= -168.0_dp .and. lon <= -52.0_dp .and. lat >= 7.0_dp .and. lat <= 73.0_dp) then
+      block
+        real(dp), parameter :: na_x(36) = [ &
+             -166.0_dp, -158.0_dp, -141.0_dp, -124.0_dp, -102.0_dp,  -95.0_dp, &
+              -94.0_dp,  -87.0_dp,  -79.0_dp,  -78.0_dp,  -66.0_dp,  -55.0_dp, &
+              -59.0_dp,  -65.0_dp,  -69.0_dp,  -72.5_dp,  -75.5_dp,  -80.2_dp, &
+              -79.8_dp,  -82.6_dp,  -84.5_dp,  -90.0_dp,  -97.2_dp,  -96.0_dp, &
+              -91.0_dp,  -87.2_dp,  -88.2_dp,  -83.5_dp,  -77.5_dp,  -85.0_dp, &
+              -98.0_dp, -106.0_dp, -110.5_dp, -117.5_dp, -124.6_dp, -151.0_dp ]
+        real(dp), parameter :: na_y(36) = [ &
+               60.0_dp,   71.0_dp,   69.5_dp,   70.0_dp,   68.5_dp,   63.5_dp, &
+               58.5_dp,   55.0_dp,   52.5_dp,   62.0_dp,   60.0_dp,   52.0_dp, &
+               45.5_dp,   44.5_dp,   42.0_dp,   40.6_dp,   35.5_dp,   31.0_dp, &
+               25.2_dp,   25.6_dp,   29.8_dp,   29.2_dp,   26.0_dp,   19.2_dp, &
+               18.6_dp,   21.2_dp,   16.0_dp,   14.5_dp,    8.0_dp,   10.5_dp, &
+               16.0_dp,   21.5_dp,   29.0_dp,   32.8_dp,   48.2_dp,   60.5_dp ]
+        if (pip_lonlat(lon, lat, na_x, na_y)) then
+          is_land = .true.
+          return
+        end if
+      end block
+      ! Baja California peninsula.
+      if (lon >= -117.0_dp .and. lon <= -109.2_dp .and. lat >= 22.8_dp .and. lat <= 32.5_dp) then
+        if (abs((lon + 112.8_dp) + 0.62_dp * (lat - 27.6_dp)) < 1.35_dp) then
+          is_land = .true.; return
+        end if
+      end if
+      ! Baffin & Canadian Arctic Archipelago.
+      if (lon >= -116.0_dp .and. lon <= -62.0_dp .and. lat >= 63.0_dp .and. lat <= 79.0_dp) then
+        block
+          real(dp), parameter :: bf_x(7) = [-83.0_dp, -73.0_dp, -62.5_dp, -65.5_dp, -72.0_dp, -79.0_dp, -85.0_dp]
+          real(dp), parameter :: bf_y(7) = [ 73.5_dp,  73.0_dp,  66.5_dp,  62.8_dp,  64.5_dp,  68.0_dp,  71.5_dp]
+          if (pip_lonlat(lon, lat, bf_x, bf_y)) then
+            is_land = .true.; return
+          end if
+        end block
+      end if
+    end if
+
     ! Greenland.
     if (lon >= -74.0_dp .and. lon <= -11.0_dp .and. lat >= 59.0_dp .and. lat <= 84.0_dp) then
       block
-        real(dp), parameter :: gl_x(9) = [ &
-             -52.0_dp, -68.0_dp, -55.0_dp, -30.0_dp, -14.0_dp, -21.0_dp, -35.0_dp, -44.0_dp, -49.0_dp ]
-        real(dp), parameter :: gl_y(9) = [ &
-              64.0_dp,  76.0_dp,  82.0_dp,  83.0_dp,  78.0_dp,  70.0_dp,  66.0_dp,  60.0_dp,  61.0_dp ]
+        real(dp), parameter :: gl_x(11) = [ &
+             -52.0_dp, -62.0_dp, -70.0_dp, -54.0_dp, -30.0_dp, -13.0_dp, &
+             -19.0_dp, -24.0_dp, -36.0_dp, -44.0_dp, -50.0_dp ]
+        real(dp), parameter :: gl_y(11) = [ &
+              64.0_dp,  72.0_dp,  77.0_dp,  82.5_dp,  83.2_dp,  78.5_dp, &
+              73.0_dp,  68.5_dp,  65.5_dp,  59.8_dp,  61.5_dp ]
         if (pip_lonlat(lon, lat, gl_x, gl_y)) then
           is_land = .true.
           return
@@ -375,14 +432,16 @@ contains
     end if
 
     ! South America.
-    if (lon >= -82.0_dp .and. lon <= -34.0_dp .and. lat >= -56.0_dp .and. lat <= 13.0_dp) then
+    if (lon >= -82.5_dp .and. lon <= -34.0_dp .and. lat >= -56.0_dp .and. lat <= 13.0_dp) then
       block
-        real(dp), parameter :: sa_x(16) = [ &
-             -78.0_dp, -72.0_dp, -62.0_dp, -50.0_dp, -35.0_dp, -38.5_dp, -41.5_dp, -49.0_dp, &
-             -57.5_dp, -65.0_dp, -67.0_dp, -73.0_dp, -73.0_dp, -71.0_dp, -81.0_dp, -80.0_dp ]
-        real(dp), parameter :: sa_y(16) = [ &
-               9.0_dp,  12.0_dp,  10.0_dp,   1.0_dp,  -6.0_dp, -15.0_dp, -22.5_dp, -28.0_dp, &
-             -38.0_dp, -45.0_dp, -55.0_dp, -52.0_dp, -40.0_dp, -18.0_dp,  -5.0_dp,   2.0_dp ]
+        real(dp), parameter :: sa_x(20) = [ &
+             -78.0_dp, -75.0_dp, -71.0_dp, -62.0_dp, -51.0_dp, -45.0_dp, -34.6_dp, -36.5_dp, &
+             -39.0_dp, -41.2_dp, -48.0_dp, -53.5_dp, -58.0_dp, -65.0_dp, -67.5_dp, -73.5_dp, &
+             -74.0_dp, -71.5_dp, -81.3_dp, -80.2_dp ]
+        real(dp), parameter :: sa_y(20) = [ &
+               8.8_dp,  11.0_dp,  12.2_dp,  10.2_dp,   1.8_dp,  -2.2_dp,  -6.2_dp, -10.5_dp, &
+             -15.5_dp, -22.5_dp, -26.5_dp, -33.5_dp, -38.5_dp, -46.0_dp, -55.0_dp, -52.5_dp, &
+             -40.5_dp, -18.2_dp,  -4.8_dp,   2.2_dp ]
         if (pip_lonlat(lon, lat, sa_x, sa_y)) then
           is_land = .true.
           return
@@ -390,17 +449,19 @@ contains
       end block
     end if
 
-    ! Europe (mainland including Scandinavia, Iberia, Italy, Balkans).
+    ! Europe (Iberia, France, Low Countries, Scandinavia w/ Baltic indentation, Italy boot, Greece/Balkans).
     if (lon >= -10.0_dp .and. lon <= 45.0_dp .and. lat >= 35.0_dp .and. lat <= 72.0_dp) then
       block
-        real(dp), parameter :: eu_x(21) = [ &
-              -9.0_dp,  -9.0_dp,  -2.0_dp,   2.0_dp,   9.0_dp,   5.0_dp,  12.0_dp,  28.0_dp, &
-              44.0_dp,  44.0_dp,  38.0_dp,  28.0_dp,  23.0_dp,  19.0_dp,  16.0_dp,  13.0_dp, &
-              10.0_dp,   5.0_dp,   3.0_dp,  -5.0_dp,  -9.0_dp ]
-        real(dp), parameter :: eu_y(21) = [ &
-              37.0_dp,  43.0_dp,  43.0_dp,  49.0_dp,  54.0_dp,  60.0_dp,  68.0_dp,  71.0_dp, &
-              67.0_dp,  46.0_dp,  45.0_dp,  41.0_dp,  37.0_dp,  40.0_dp,  39.0_dp,  44.0_dp, &
-              44.0_dp,  43.0_dp,  41.0_dp,  36.0_dp,  37.0_dp ]
+        real(dp), parameter :: eu_x(27) = [ &
+              -9.4_dp,  -9.0_dp,  -1.8_dp,  -4.5_dp,   2.5_dp,   8.5_dp,  10.5_dp,  19.0_dp, &
+              21.0_dp,  13.5_dp,   5.2_dp,  11.5_dp,  28.0_dp,  44.0_dp,  44.0_dp,  38.5_dp, &
+              29.0_dp,  26.0_dp,  23.5_dp,  20.0_dp,  16.5_dp,  18.0_dp,  15.5_dp,  12.0_dp, &
+               9.0_dp,   3.5_dp,  -5.6_dp ]
+        real(dp), parameter :: eu_y(27) = [ &
+              37.0_dp,  43.4_dp,  43.4_dp,  48.2_dp,  50.8_dp,  54.2_dp,  57.5_dp,  54.8_dp, &
+              60.0_dp,  55.5_dp,  60.0_dp,  68.5_dp,  71.2_dp,  67.0_dp,  46.0_dp,  45.2_dp, &
+              41.2_dp,  40.8_dp,  36.8_dp,  39.8_dp,  43.5_dp,  40.2_dp,  38.2_dp,  44.0_dp, &
+              44.4_dp,  42.4_dp,  36.0_dp ]
         if (pip_lonlat(lon, lat, eu_x, eu_y)) then
           is_land = .true.
           return
@@ -408,18 +469,19 @@ contains
       end block
     end if
 
-    ! UK & Ireland + Iceland.
-    if (lon >= -10.5_dp .and. lon <= 2.0_dp .and. lat >= 50.0_dp .and. lat <= 59.0_dp) then
+    ! Great Britain, Ireland, and Iceland.
+    if (lon >= -10.8_dp .and. lon <= 2.2_dp .and. lat >= 49.8_dp .and. lat <= 59.0_dp) then
       block
-        real(dp), parameter :: uk_x(7) = [-6.0_dp, -5.0_dp, -1.5_dp, 1.8_dp, 1.2_dp, -5.5_dp, -9.5_dp]
-        real(dp), parameter :: uk_y(7) = [50.2_dp, 58.6_dp, 57.5_dp, 52.5_dp, 51.0_dp, 50.2_dp, 53.0_dp]
-        if (pip_lonlat(lon, lat, uk_x, uk_y)) then
+        real(dp), parameter :: gb_x(8) = [-5.8_dp, -5.2_dp, -2.0_dp, 1.9_dp, 1.5_dp, -1.2_dp, -4.8_dp, -5.8_dp]
+        real(dp), parameter :: gb_y(8) = [50.1_dp, 58.6_dp, 57.7_dp, 52.6_dp, 50.9_dp, 50.5_dp, 51.6_dp, 50.1_dp]
+        real(dp), parameter :: ir_x(6) = [-10.3_dp, -8.2_dp, -5.8_dp, -6.2_dp, -9.8_dp, -10.3_dp]
+        real(dp), parameter :: ir_y(6) = [ 52.0_dp, 55.2_dp, 54.6_dp, 52.1_dp, 51.5_dp,  52.0_dp]
+        if (pip_lonlat(lon, lat, gb_x, gb_y) .or. pip_lonlat(lon, lat, ir_x, ir_y)) then
           is_land = .true.
           return
         end if
       end block
     end if
-    ! Iceland (diamond polygon).
     if (lon >= -24.8_dp .and. lon <= -13.2_dp .and. lat >= 63.2_dp .and. lat <= 66.7_dp) then
       block
         real(dp), parameter :: ic_x(6) = [-24.0_dp, -21.5_dp, -15.0_dp, -13.5_dp, -18.5_dp, -23.0_dp]
@@ -431,17 +493,17 @@ contains
       end block
     end if
 
-    ! Africa.
+    ! Africa (clean Red Sea separation from Arabia, Horn of Africa, Gulf of Guinea, Cape).
     if (lon >= -18.0_dp .and. lon <= 52.0_dp .and. lat >= -35.5_dp .and. lat <= 37.5_dp) then
       block
-        real(dp), parameter :: af_x(21) = [ &
-              -6.0_dp,  10.0_dp,  12.0_dp,  25.0_dp,  33.0_dp,  39.0_dp,  43.0_dp,  51.0_dp, &
-              41.0_dp,  40.0_dp,  33.0_dp,  28.0_dp,  19.0_dp,  15.0_dp,  12.0_dp,   9.0_dp, &
-               2.0_dp,  -8.0_dp, -17.0_dp, -16.0_dp, -10.0_dp ]
-        real(dp), parameter :: af_y(21) = [ &
-              36.0_dp,  37.0_dp,  33.0_dp,  32.0_dp,  31.0_dp,  20.0_dp,  12.0_dp,  11.0_dp, &
-              -2.0_dp, -15.0_dp, -26.0_dp, -33.0_dp, -35.0_dp, -26.0_dp, -16.0_dp,  -1.0_dp, &
-               6.0_dp,   5.0_dp,  15.0_dp,  21.0_dp,  31.0_dp ]
+        real(dp), parameter :: af_x(25) = [ &
+              -6.0_dp,   3.0_dp,  10.5_dp,  11.5_dp,  19.5_dp,  25.0_dp,  32.6_dp,  34.5_dp, &
+              37.5_dp,  42.8_dp,  51.4_dp,  45.0_dp,  40.5_dp,  40.0_dp,  35.5_dp,  32.5_dp, &
+              28.0_dp,  19.5_dp,  15.0_dp,  12.0_dp,   9.2_dp,   2.5_dp,  -8.0_dp, -17.4_dp, -12.5_dp ]
+        real(dp), parameter :: af_y(25) = [ &
+              35.8_dp,  36.8_dp,  37.2_dp,  33.2_dp,  30.6_dp,  32.0_dp,  31.4_dp,  27.5_dp, &
+              21.0_dp,  12.5_dp,  11.8_dp,   3.0_dp,  -3.0_dp, -15.0_dp, -24.0_dp, -27.5_dp, &
+             -33.2_dp, -34.8_dp, -26.5_dp, -16.0_dp,  -1.0_dp,   6.2_dp,   4.8_dp,  14.8_dp,  27.5_dp ]
         if (pip_lonlat(lon, lat, af_x, af_y)) then
           is_land = .true.
           return
@@ -457,24 +519,34 @@ contains
       end if
     end if
 
-    ! Asia (Arabia, Anatolia, India, SE Asia, China, Korea, Siberia, Kamchatka).
-    if (lon >= 26.0_dp .and. lon <= 179.0_dp .and. lat >= 1.0_dp .and. lat <= 78.0_dp) then
+    ! Asia (Arabia w/ Red Sea & Persian Gulf, Anatolia, India, Indochina/Malay, China, Korea, Siberia, Kamchatka).
+    if (lon >= 26.0_dp .and. lon <= 179.5_dp .and. lat >= 1.0_dp .and. lat <= 78.0_dp) then
       block
-        real(dp), parameter :: as_x(30) = [ &
-              44.0_dp,  60.0_dp,  75.0_dp, 105.0_dp, 138.0_dp, 175.0_dp, 165.0_dp, 162.0_dp, &
-             156.0_dp, 141.0_dp, 136.0_dp, 129.0_dp, 126.0_dp, 121.0_dp, 122.0_dp, 114.0_dp, &
-             109.0_dp, 104.0_dp, 100.0_dp,  98.0_dp,  90.0_dp,  80.0_dp,  77.0_dp,  68.0_dp, &
-              57.0_dp,  59.0_dp,  44.0_dp,  35.0_dp,  27.0_dp,  40.0_dp ]
-        real(dp), parameter :: as_y(30) = [ &
-              67.0_dp,  70.0_dp,  73.0_dp,  77.0_dp,  72.0_dp,  66.0_dp,  60.0_dp,  55.0_dp, &
-              51.0_dp,  54.0_dp,  44.0_dp,  35.0_dp,  38.0_dp,  39.0_dp,  31.0_dp,  22.0_dp, &
-              12.0_dp,   2.0_dp,  13.0_dp,  16.0_dp,  22.0_dp,  13.0_dp,   8.0_dp,  24.0_dp, &
-              25.0_dp,  22.0_dp,  13.0_dp,  28.0_dp,  39.0_dp,  46.0_dp ]
+        real(dp), parameter :: as_x(36) = [ &
+              44.0_dp,  60.0_dp,  75.0_dp, 105.0_dp, 138.0_dp, 178.0_dp, 166.0_dp, 161.5_dp, &
+             156.5_dp, 141.0_dp, 135.5_dp, 129.0_dp, 127.0_dp, 124.5_dp, 120.5_dp, 122.0_dp, &
+             114.5_dp, 109.2_dp, 105.0_dp, 103.5_dp, 100.0_dp,  98.2_dp,  90.5_dp,  80.5_dp, &
+              77.2_dp,  72.5_dp,  67.0_dp,  57.0_dp,  50.0_dp,  56.5_dp,  59.5_dp,  44.5_dp, &
+              35.0_dp,  35.5_dp,  26.8_dp,  40.0_dp ]
+        real(dp), parameter :: as_y(36) = [ &
+              67.0_dp,  70.0_dp,  73.5_dp,  77.5_dp,  72.5_dp,  66.0_dp,  60.0_dp,  55.0_dp, &
+              51.0_dp,  54.0_dp,  44.0_dp,  35.2_dp,  34.8_dp,  39.5_dp,  39.0_dp,  31.2_dp, &
+              22.2_dp,  12.0_dp,   9.0_dp,   1.5_dp,  12.8_dp,  16.2_dp,  22.2_dp,  13.2_dp, &
+               8.1_dp,  20.5_dp,  24.8_dp,  25.5_dp,  29.5_dp,  25.8_dp,  22.2_dp,  12.8_dp, &
+              28.2_dp,  36.8_dp,  39.5_dp,  46.0_dp ]
         if (pip_lonlat(lon, lat, as_x, as_y)) then
           is_land = .true.
           return
         end if
       end block
+    end if
+
+    ! Sri Lanka + Taiwan (organic teardrop ellipses, zero rectangles).
+    if (((lon - 80.7_dp) / 1.1_dp)**2 + ((lat - 7.8_dp) / 1.9_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
+    end if
+    if (((lon - 121.0_dp) / 1.0_dp)**2 + ((lat - 23.6_dp) / 1.8_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
     end if
 
     ! Japan archipelago.
@@ -485,40 +557,59 @@ contains
       end if
     end if
 
-    ! Maritime Continent: Sumatra, Borneo, Papua New Guinea, Philippines.
+    ! Maritime Continent: Sumatra, Java, Borneo, Sulawesi, Papua New Guinea, Philippines (curved polygons).
     if (lon >= 95.0_dp .and. lon <= 106.0_dp .and. lat >= -6.0_dp .and. lat <= 5.5_dp) then
-      if (abs((lon - 101.0_dp) + 0.85_dp * lat) < 2.2_dp) then
+      if (abs((lon - 101.0_dp) + 0.85_dp * lat) < 2.1_dp) then
         is_land = .true.; return
       end if
     end if
-    if (lon >= 109.0_dp .and. lon <= 119.0_dp .and. lat >= -3.5_dp .and. lat <= 6.5_dp) then
-      is_land = .true.; return
+    if (lon >= 105.5_dp .and. lon <= 115.0_dp .and. lat >= -9.0_dp .and. lat <= -5.8_dp) then
+      if (abs((lat + 7.2_dp) + 0.16_dp * (lon - 110.0_dp)) < 1.15_dp) then
+        is_land = .true.; return
+      end if
     end if
-    if (lon >= 131.0_dp .and. lon <= 150.0_dp .and. lat >= -10.0_dp .and. lat <= -1.0_dp) then
-      if (abs((lat + 5.0_dp) + 0.30_dp * (lon - 140.0_dp)) < 3.0_dp) then
+    if (lon >= 108.5_dp .and. lon <= 119.2_dp .and. lat >= -4.0_dp .and. lat <= 7.2_dp) then
+      block
+        real(dp), parameter :: bo_x(8) = [109.2_dp, 111.5_dp, 116.8_dp, 118.8_dp, 117.5_dp, 116.0_dp, 111.8_dp, 109.5_dp]
+        real(dp), parameter :: bo_y(8) = [  1.8_dp,   3.5_dp,   6.8_dp,   5.2_dp,   1.0_dp,  -3.2_dp,  -3.5_dp,  -1.2_dp]
+        if (pip_lonlat(lon, lat, bo_x, bo_y)) then
+          is_land = .true.; return
+        end if
+      end block
+    end if
+    if (lon >= 118.5_dp .and. lon <= 125.0_dp .and. lat >= -5.5_dp .and. lat <= 1.8_dp) then
+      if (((lon - 120.8_dp) / 1.6_dp)**2 + ((lat + 1.8_dp) / 3.2_dp)**2 <= 1.0_dp) then
+        is_land = .true.; return
+      end if
+    end if
+    if (lon >= 131.0_dp .and. lon <= 150.5_dp .and. lat >= -10.5_dp .and. lat <= -0.8_dp) then
+      if (abs((lat + 5.0_dp) + 0.30_dp * (lon - 140.0_dp)) < 2.8_dp) then
         is_land = .true.; return
       end if
     end if
     if (lon >= 119.5_dp .and. lon <= 126.5_dp .and. lat >= 6.0_dp .and. lat <= 18.5_dp) then
-      if (abs(lon - 122.5_dp) < 2.2_dp) then
+      if (((lon - 122.2_dp) / 1.9_dp)**2 + ((lat - 13.0_dp) / 5.4_dp)**2 <= 1.0_dp) then
         is_land = .true.; return
       end if
     end if
 
-    ! Australia.
-    if (lon >= 112.0_dp .and. lon <= 154.5_dp .and. lat >= -40.0_dp .and. lat <= -10.5_dp) then
+    ! Australia + Tasmania.
+    if (lon >= 112.0_dp .and. lon <= 154.5_dp .and. lat >= -43.8_dp .and. lat <= -10.5_dp) then
       block
-        real(dp), parameter :: au_x(12) = [ &
-             114.0_dp, 122.0_dp, 131.0_dp, 136.0_dp, 142.0_dp, 146.0_dp, &
-             153.5_dp, 150.0_dp, 141.0_dp, 131.0_dp, 115.0_dp, 113.0_dp ]
-        real(dp), parameter :: au_y(12) = [ &
-             -22.0_dp, -17.0_dp, -12.0_dp, -15.0_dp, -11.0_dp, -18.0_dp, &
-             -28.0_dp, -37.5_dp, -38.0_dp, -32.0_dp, -34.0_dp, -26.0_dp ]
+        real(dp), parameter :: au_x(16) = [ &
+             114.0_dp, 122.0_dp, 130.5_dp, 136.0_dp, 137.0_dp, 141.0_dp, 142.8_dp, 146.5_dp, &
+             153.8_dp, 152.2_dp, 150.2_dp, 141.0_dp, 135.5_dp, 128.0_dp, 115.0_dp, 113.0_dp ]
+        real(dp), parameter :: au_y(16) = [ &
+             -22.0_dp, -17.0_dp, -12.0_dp, -12.2_dp, -15.8_dp, -16.5_dp, -11.0_dp, -18.5_dp, &
+             -27.5_dp, -34.2_dp, -37.8_dp, -38.4_dp, -33.5_dp, -31.8_dp, -34.4_dp, -26.0_dp ]
         if (pip_lonlat(lon, lat, au_x, au_y)) then
           is_land = .true.
           return
         end if
       end block
+      if (((lon - 146.6_dp) / 1.8_dp)**2 + ((lat + 42.1_dp) / 1.4_dp)**2 <= 1.0_dp) then
+        is_land = .true.; return
+      end if
     end if
 
     ! New Zealand.
@@ -529,7 +620,7 @@ contains
       end if
     end if
 
-    ! Cuba (curved crescent polygon).
+    ! Cuba & Hispaniola.
     if (lon >= -85.2_dp .and. lon <= -74.0_dp .and. lat >= 19.6_dp .and. lat <= 23.4_dp) then
       block
         real(dp), parameter :: cu_x(6) = [-84.9_dp, -81.0_dp, -76.5_dp, -74.2_dp, -77.8_dp, -83.2_dp]
@@ -540,7 +631,360 @@ contains
         end if
       end block
     end if
-  end function earth_is_land_deg
+    if (((lon + 71.4_dp) / 2.6_dp)**2 + ((lat - 18.9_dp) / 1.1_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
+    end if
+  end function raw_land_deg
+
+  !> Global elevation model [meters]: >0 on land (major mountain belts + plateaus + hills),
+  !> <0 in ocean (continental shelves & deep basins). 100% pure deterministic Fortran 2018.
+  pure real(dp) function earth_elevation_m(lon_in, lat_in, is_land_opt) result(elev)
+    real(dp), intent(in) :: lon_in, lat_in
+    logical, intent(in), optional :: is_land_opt
+    real(dp) :: lon, lat, ex, ey, ez, clat, f_base, f_ridge, m, shelf
+    logical :: is_land
+
+    lon = wrap_lon(lon_in)
+    lat = max(-90.0_dp, min(90.0_dp, lat_in))
+    if (present(is_land_opt)) then
+      is_land = is_land_opt
+    else
+      is_land = earth_is_land_deg(lon, lat)
+    end if
+
+    clat = cos(lat * DEG2RAD)
+    ex = clat * cos(lon * DEG2RAD)
+    ey = clat * sin(lon * DEG2RAD)
+    ez = sin(lat * DEG2RAD)
+    f_base  = fbm3_dp(ex * 5.2_dp + 1.1_dp, ey * 5.2_dp - 2.4_dp, ez * 5.2_dp + 0.7_dp, 3)
+    f_ridge = ridged3_dp(ex * 11.0_dp - 0.8_dp, ey * 11.0_dp + 1.9_dp, ez * 11.0_dp + 3.2_dp, 3)
+
+    if (.not. is_land) then
+      ! Smooth 8-direction + 2-ring coastal shelf distance (no hard stepped outline!).
+      shelf = 0.0_dp
+      block
+        real(dp), parameter :: dx1(8) = [1.4_dp, -1.4_dp, 0.0_dp, 0.0_dp, 1.0_dp, -1.0_dp, 1.0_dp, -1.0_dp]
+        real(dp), parameter :: dy1(8) = [0.0_dp,  0.0_dp, 1.4_dp, -1.4_dp, 1.0_dp, 1.0_dp, -1.0_dp, -1.0_dp]
+        real(dp), parameter :: dx2(8) = [3.8_dp, -3.8_dp, 0.0_dp, 0.0_dp, 2.7_dp, -2.7_dp, 2.7_dp, -2.7_dp]
+        real(dp), parameter :: dy2(8) = [0.0_dp,  0.0_dp, 3.6_dp, -3.6_dp, 2.5_dp, 2.5_dp, -2.5_dp, -2.5_dp]
+        integer :: k_s, h1, h2
+        h1 = 0; h2 = 0
+        do k_s = 1, 8
+          if (raw_land_deg(wrap_lon(lon + dx1(k_s)), max(-89.5_dp, min(89.5_dp, lat + dy1(k_s))))) h1 = h1 + 1
+          if (raw_land_deg(wrap_lon(lon + dx2(k_s)), max(-89.5_dp, min(89.5_dp, lat + dy2(k_s))))) h2 = h2 + 1
+        end do
+        shelf = min(1.0_dp, 0.14_dp * real(h1, dp) + 0.06_dp * real(h2, dp))
+      end block
+      ! Shallow tropical/epicontinental seas: Caribbean, Sunda/SE Asia, North Sea, Med, Persian Gulf.
+      shelf = max(shelf, 0.52_dp * exp(-(((lon + 78.0_dp) / 11.0_dp)**2 + ((lat - 21.0_dp) / 6.0_dp)**2)))
+      shelf = max(shelf, 0.56_dp * exp(-(((lon - 109.0_dp) / 14.0_dp)**2 + ((lat - 1.0_dp) / 9.0_dp)**2)))
+      shelf = max(shelf, 0.44_dp * exp(-(((lon - 3.0_dp) / 6.0_dp)**2 + ((lat - 56.0_dp) / 4.5_dp)**2)))
+      shelf = max(shelf, 0.36_dp * exp(-(((lon - 16.0_dp) / 16.0_dp)**2 + ((lat - 35.5_dp) / 4.5_dp)**2)))
+      shelf = max(shelf, 0.58_dp * exp(-(((lon - 51.0_dp) / 5.0_dp)**2 + ((lat - 26.5_dp) / 3.5_dp)**2)))
+      shelf = max(shelf, 0.48_dp * exp(-(((lon - 148.0_dp) / 6.0_dp)**2 + ((lat + 18.0_dp) / 6.0_dp)**2)))
+      elev = -4600.0_dp * (1.0_dp - 0.86_dp * shelf) + 950.0_dp * (f_base - 0.5_dp)
+      elev = min(-25.0_dp, elev)
+      return
+    end if
+
+    ! Base continental interior topography (plains, basins, shields).
+    m = 120.0_dp + 480.0_dp * f_base + 220.0_dp * f_ridge
+
+    ! North America: Alaska Range, Canadian/US Rockies, Sierra/Cascades, Sierra Madre, Appalachians.
+    if (lon < -50.0_dp .and. lat > 5.0_dp) then
+      m = max(m, ridge_m(lon, lat, -154.0_dp, 62.5_dp, -138.0_dp, 60.5_dp, 3.6_dp, 4200.0_dp) * (0.55_dp + 0.60_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -130.0_dp, 58.0_dp, -114.0_dp, 49.0_dp, 4.2_dp, 3800.0_dp) * (0.55_dp + 0.60_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -114.0_dp, 49.0_dp, -106.0_dp, 35.0_dp, 5.4_dp, 4300.0_dp) * (0.58_dp + 0.58_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -122.0_dp, 48.0_dp, -118.0_dp, 36.0_dp, 2.4_dp, 3600.0_dp) * (0.55_dp + 0.60_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -108.0_dp, 31.0_dp,  -97.0_dp, 18.0_dp, 3.5_dp, 3500.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  -84.0_dp, 34.5_dp,  -71.0_dp, 44.5_dp, 2.8_dp, 1850.0_dp) * (0.60_dp + 0.50_dp * f_ridge))
+    end if
+
+    ! South America: Andes Cordillera (Colombia -> Altiplano -> Patagonia) + Brazilian Highlands.
+    if (lon >= -84.0_dp .and. lon <= -34.0_dp .and. lat <= 14.0_dp) then
+      m = max(m, ridge_m(lon, lat, -76.0_dp,   7.5_dp, -77.5_dp,  -5.0_dp, 3.0_dp, 5100.0_dp) * (0.58_dp + 0.58_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -77.5_dp,  -5.0_dp, -68.5_dp, -21.0_dp, 4.0_dp, 6400.0_dp) * (0.62_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -68.5_dp, -21.0_dp, -72.0_dp, -52.0_dp, 3.2_dp, 5400.0_dp) * (0.58_dp + 0.58_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, -48.0_dp, -12.0_dp, -43.0_dp, -22.0_dp, 4.5_dp, 1650.0_dp) * (0.60_dp + 0.45_dp * f_base))
+    end if
+
+    ! Europe: Alps, Pyrenees, Carpathians, Scandinavian Mts, Caucasus.
+    if (lon >= -12.0_dp .and. lon <= 54.0_dp .and. lat >= 34.0_dp .and. lat <= 72.0_dp) then
+      m = max(m, ridge_m(lon, lat,   5.5_dp, 45.2_dp,  15.5_dp, 47.0_dp, 2.6_dp, 4200.0_dp) * (0.55_dp + 0.62_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  -2.5_dp, 43.0_dp,   3.0_dp, 42.4_dp, 1.8_dp, 3000.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  18.5_dp, 49.0_dp,  25.5_dp, 45.5_dp, 2.4_dp, 2400.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,   7.0_dp, 60.5_dp,  18.0_dp, 68.5_dp, 3.0_dp, 2300.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  39.0_dp, 43.5_dp,  48.0_dp, 41.0_dp, 2.4_dp, 4800.0_dp) * (0.55_dp + 0.62_dp * f_ridge))
+    end if
+
+    ! Africa: Atlas Mountains, Ethiopian Highlands, East African Rift, Drakensberg.
+    if (lon >= -18.0_dp .and. lon <= 52.0_dp .and. lat >= -36.0_dp .and. lat <= 38.0_dp) then
+      m = max(m, ridge_m(lon, lat,  -8.0_dp, 31.0_dp,   8.0_dp, 35.5_dp, 2.5_dp, 3500.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  36.0_dp, 14.0_dp,  40.5_dp,  6.0_dp, 4.2_dp, 3900.0_dp) * (0.62_dp + 0.52_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  35.5_dp,  3.0_dp,  34.0_dp,-12.0_dp, 3.5_dp, 3200.0_dp) * (0.55_dp + 0.55_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  29.5_dp,-25.0_dp,  27.0_dp,-32.0_dp, 2.8_dp, 2800.0_dp) * (0.55_dp + 0.50_dp * f_ridge))
+    end if
+
+    ! Asia: Himalayas, Tibetan Plateau, Karakoram, Tian Shan, Zagros, Iranian Plateau, Urals, Altai.
+    if (lon >= 26.0_dp .and. lon <= 165.0_dp .and. lat >= 10.0_dp .and. lat <= 75.0_dp) then
+      ! Broad Tibetan Plateau + organically jagged Himalayan/Karakoram/Tian Shan chains.
+      m = max(m, 4400.0_dp * exp(-(((lon - 88.0_dp) / 14.0_dp)**2 + ((lat - 33.5_dp) / 6.2_dp)**2)) * &
+                 (0.60_dp + 0.55_dp * f_base) * (0.72_dp + 0.42_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  74.0_dp, 35.5_dp,  82.0_dp, 29.8_dp, 3.8_dp, 7800.0_dp) * (0.52_dp + 0.62_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  82.0_dp, 29.8_dp,  95.5_dp, 27.8_dp, 4.0_dp, 8400.0_dp) * (0.55_dp + 0.62_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  70.0_dp, 38.5_dp,  89.0_dp, 43.0_dp, 4.0_dp, 5400.0_dp) * (0.35_dp + 0.82_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  85.0_dp, 49.0_dp, 102.0_dp, 45.0_dp, 4.4_dp, 3700.0_dp) * (0.35_dp + 0.78_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  45.0_dp, 36.5_dp,  57.0_dp, 28.0_dp, 4.4_dp, 3600.0_dp) * (0.38_dp + 0.76_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  30.0_dp, 38.5_dp,  44.0_dp, 39.5_dp, 4.0_dp, 2800.0_dp) * (0.38_dp + 0.72_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat,  59.5_dp, 52.0_dp,  61.5_dp, 67.5_dp, 3.0_dp, 1750.0_dp) * (0.40_dp + 0.68_dp * f_ridge))
+    end if
+
+    ! Oceania & Polar Ice Domes: Great Dividing Range, NZ Southern Alps, Greenland & Antarctic Domes.
+    if (lon >= 140.0_dp .and. lat < -12.0_dp) then
+      m = max(m, ridge_m(lon, lat, 146.0_dp, -18.0_dp, 148.5_dp, -37.0_dp, 2.8_dp, 2000.0_dp) * (0.55_dp + 0.50_dp * f_ridge))
+      m = max(m, ridge_m(lon, lat, 168.0_dp, -45.5_dp, 173.5_dp, -41.5_dp, 1.8_dp, 3400.0_dp) * (0.55_dp + 0.60_dp * f_ridge))
+    end if
+    if (lon >= -68.0_dp .and. lon <= -14.0_dp .and. lat >= 60.0_dp) then
+      m = max(m, 2900.0_dp * exp(-(((lon + 41.0_dp) / 14.0_dp)**2 + ((lat - 72.5_dp) / 8.5_dp)**2)))
+    end if
+    if (lat <= -65.0_dp) then
+      m = max(m, 3400.0_dp * smoothstep_dp(66.0_dp, 79.0_dp, -lat) * (0.85_dp + 0.25_dp * f_base))
+    end if
+
+    elev = max(10.0_dp, m)
+  end function earth_elevation_m
+
+  !> Natural-color Blue Marble surface albedo RGB (0..255) for (lon, lat):
+  !> lush forest greens, savanna olive, desert ochre/brown, mountain granite & snow caps,
+  !> polar ice sheets, and deep-to-shallow sapphire/turquoise ocean.
+  pure subroutine earth_surface_rgb(lon_in, lat_in, is_land, elev_m, surf_rgb)
+    real(dp), intent(in) :: lon_in, lat_in, elev_m
+    logical, intent(in) :: is_land
+    integer, intent(out) :: surf_rgb(3)
+    real(dp) :: lon, lat, alat, ex, ey, ez, clat, n1, n2
+    real(dp) :: arid, lush, boreal, tundra, ice_f, mtn_f, rock_f, snow_f, snowline_m
+    real(dp) :: r, g, b, tr, tg, tb, shelf_t, deep_t, sea_ice
+
+    lon = wrap_lon(lon_in)
+    lat = max(-90.0_dp, min(90.0_dp, lat_in))
+    alat = abs(lat)
+    clat = cos(lat * DEG2RAD)
+    ex = clat * cos(lon * DEG2RAD)
+    ey = clat * sin(lon * DEG2RAD)
+    ez = sin(lat * DEG2RAD)
+    n1 = fbm3_dp(ex * 6.0_dp + 2.7_dp, ey * 6.0_dp - 1.3_dp, ez * 6.0_dp + 4.1_dp, 3)
+    n2 = fbm3_dp(ex * 14.0_dp - 3.5_dp, ey * 14.0_dp + 2.1_dp, ez * 14.0_dp - 0.8_dp, 2)
+
+    if (.not. is_land) then
+      ! Rich Blue Marble ocean: deep sapphire basins fading smoothly into coastal turquoise shelves.
+      shelf_t = smoothstep_dp(-2400.0_dp, -140.0_dp, elev_m)
+      deep_t  = smoothstep_dp(-4800.0_dp, -1800.0_dp, elev_m)
+      r = 12.0_dp + 10.0_dp * deep_t + 18.0_dp * shelf_t + 6.0_dp * (n1 - 0.5_dp)
+      g = 46.0_dp + 28.0_dp * deep_t + 46.0_dp * shelf_t + 10.0_dp * (n1 - 0.5_dp)
+      b = 112.0_dp + 36.0_dp * deep_t + 30.0_dp * shelf_t + 14.0_dp * (n1 - 0.5_dp)
+      ! Subtle sea-ice pack edge near extreme poles.
+      sea_ice = smoothstep_dp(76.0_dp, 85.0_dp, alat + 3.0_dp * (n1 - 0.5_dp))
+      r = r * (1.0_dp - 0.72_dp * sea_ice) + 196.0_dp * (0.72_dp * sea_ice)
+      g = g * (1.0_dp - 0.72_dp * sea_ice) + 216.0_dp * (0.72_dp * sea_ice)
+      b = b * (1.0_dp - 0.72_dp * sea_ice) + 234.0_dp * (0.72_dp * sea_ice)
+      surf_rgb = [max(0, min(255, nint(r))), max(0, min(255, nint(g))), max(0, min(255, nint(b)))]
+      return
+    end if
+
+    ! Major global desert & semi-arid basins (golden sand, warm brown ochre, terracotta).
+    arid = 0.0_dp
+    ! Sahara & Sahel.
+    arid = max(arid, 1.05_dp * exp(-(((lon - 10.0_dp) / 26.0_dp)**2 + ((lat - 23.0_dp) / 8.5_dp)**2)))
+    ! Arabian, Syrian, and Iranian deserts.
+    arid = max(arid, 1.02_dp * exp(-(((lon - 47.0_dp) / 14.0_dp)**2 + ((lat - 23.5_dp) / 9.5_dp)**2)))
+    ! Central Asia, Taklamakan, and Gobi deserts.
+    arid = max(arid, 0.92_dp * exp(-(((lon - 84.0_dp) / 24.0_dp)**2 + ((lat - 41.5_dp) / 6.5_dp)**2)))
+    ! Australian Outback.
+    arid = max(arid, 0.96_dp * exp(-(((lon - 131.0_dp) / 15.0_dp)**2 + ((lat + 24.5_dp) / 7.0_dp)**2)))
+    ! US Southwest / Sonora / Great Basin.
+    arid = max(arid, 0.86_dp * exp(-(((lon + 111.0_dp) / 9.5_dp)**2 + ((lat - 33.5_dp) / 7.5_dp)**2)))
+    ! Atacama & Patagonian steppe.
+    arid = max(arid, 0.80_dp * exp(-(((lon + 69.0_dp) / 4.8_dp)**2 + ((lat + 32.0_dp) / 13.0_dp)**2)))
+    ! Kalahari / Namib & Horn of Africa.
+    arid = max(arid, 0.82_dp * exp(-(((lon - 19.5_dp) / 7.0_dp)**2 + ((lat + 24.0_dp) / 6.5_dp)**2)))
+    arid = max(arid, 0.74_dp * exp(-(((lon - 45.5_dp) / 6.5_dp)**2 + ((lat - 7.5_dp) / 5.5_dp)**2)))
+    arid = max(0.0_dp, min(1.0_dp, arid + 0.24_dp * (n1 - 0.5_dp) + 0.10_dp * (n2 - 0.5_dp)))
+
+    ! Lush tropical & temperate vegetation belts (Amazon, Congo, SE Asia, East US, Europe, East Asia).
+    lush = 0.0_dp
+    lush = max(lush, 0.98_dp * exp(-(((lon + 60.0_dp) / 16.0_dp)**2 + ((lat + 4.0_dp) / 11.5_dp)**2)))
+    lush = max(lush, 0.94_dp * exp(-(((lon - 20.0_dp) / 14.0_dp)**2 + ((lat - 0.5_dp) / 8.0_dp)**2)))
+    lush = max(lush, 0.95_dp * exp(-(((lon - 114.0_dp) / 24.0_dp)**2 + ((lat - 3.0_dp) / 14.0_dp)**2)))
+    lush = max(lush, 0.78_dp * exp(-(((lon + 85.0_dp) / 16.0_dp)**2 + ((lat - 38.0_dp) / 11.0_dp)**2)))
+    lush = max(lush, 0.76_dp * exp(-(((lon - 12.0_dp) / 20.0_dp)**2 + ((lat - 49.0_dp) / 8.5_dp)**2)))
+    lush = max(lush, 0.74_dp * exp(-(((lon - 116.0_dp) / 18.0_dp)**2 + ((lat - 31.0_dp) / 11.0_dp)**2)))
+    lush = max(0.0_dp, min(1.0_dp, lush * (1.0_dp - 0.85_dp * arid)))
+
+    ! Base temperate green / meadow + tropical jungle emerald blend.
+    r = 68.0_dp - 36.0_dp * lush + 26.0_dp * (n1 - 0.5_dp) + 12.0_dp * (n2 - 0.5_dp)
+    g = 122.0_dp - 22.0_dp * lush + 22.0_dp * (n1 - 0.5_dp) + 14.0_dp * (n2 - 0.5_dp)
+    b = 56.0_dp - 16.0_dp * lush + 10.0_dp * (n1 - 0.5_dp)
+
+    ! Boreal pine forest (52..66 deg) & Arctic tundra (>65 deg).
+    boreal = smoothstep_dp(49.0_dp, 59.0_dp, alat) * (1.0_dp - smoothstep_dp(63.0_dp, 71.0_dp, alat)) * &
+             (1.0_dp - 0.7_dp * arid)
+    tundra = smoothstep_dp(62.0_dp, 71.0_dp, alat)
+    r = r * (1.0_dp - 0.65_dp * boreal) + 42.0_dp * (0.65_dp * boreal)
+    g = g * (1.0_dp - 0.65_dp * boreal) + 84.0_dp * (0.65_dp * boreal)
+    b = b * (1.0_dp - 0.65_dp * boreal) + 52.0_dp * (0.65_dp * boreal)
+    r = r * (1.0_dp - 0.60_dp * tundra) + 114.0_dp * (0.60_dp * tundra)
+    g = g * (1.0_dp - 0.60_dp * tundra) + 116.0_dp * (0.60_dp * tundra)
+    b = b * (1.0_dp - 0.60_dp * tundra) + 88.0_dp * (0.60_dp * tundra)
+
+    ! Blend into savanna ochre -> warm desert sand / red-brown Outback earth.
+    if (arid > 0.02_dp) then
+      ! Australia & US SW lean warmer terracotta-brown; Sahara/Arabia golden sand.
+      if ((lon > 110.0_dp .and. lat < -10.0_dp) .or. (lon < -95.0_dp .and. lat > 20.0_dp)) then
+        tr = 178.0_dp + 24.0_dp * (n2 - 0.5_dp)
+        tg = 118.0_dp + 20.0_dp * (n2 - 0.5_dp)
+        tb = 74.0_dp  + 14.0_dp * (n2 - 0.5_dp)
+      else
+        tr = 196.0_dp + 24.0_dp * (n2 - 0.5_dp)
+        tg = 164.0_dp + 20.0_dp * (n2 - 0.5_dp)
+        tb = 114.0_dp + 16.0_dp * (n2 - 0.5_dp)
+      end if
+      r = r * (1.0_dp - arid) + tr * arid
+      g = g * (1.0_dp - arid) + tg * arid
+      b = b * (1.0_dp - arid) + tb * arid
+    end if
+
+    ! Mountain elevation bands: organic brown foothills -> rocky sierra -> jagged snow-capped crests!
+    mtn_f  = smoothstep_dp(750.0_dp, 2100.0_dp, elev_m)
+    rock_f = smoothstep_dp(2100.0_dp, 4200.0_dp, elev_m)
+    snowline_m = max(2100.0_dp, 5450.0_dp - 42.0_dp * alat + 750.0_dp * (n1 - 0.5_dp) - 550.0_dp * n2)
+    snow_f = smoothstep_dp(snowline_m - 350.0_dp, snowline_m + 650.0_dp, elev_m)
+
+    ! Foothills warm mountain brown / sienna.
+    r = r * (1.0_dp - 0.72_dp * mtn_f) + (128.0_dp + 24.0_dp * (n2 - 0.5_dp)) * (0.72_dp * mtn_f)
+    g = g * (1.0_dp - 0.72_dp * mtn_f) + (102.0_dp + 18.0_dp * (n2 - 0.5_dp)) * (0.72_dp * mtn_f)
+    b = b * (1.0_dp - 0.72_dp * mtn_f) + (72.0_dp  + 14.0_dp * (n2 - 0.5_dp)) * (0.72_dp * mtn_f)
+    ! High alpine granite brown-gray & Tibetan plateau warm ochre-stone.
+    r = r * (1.0_dp - 0.68_dp * rock_f) + (152.0_dp + 22.0_dp * (n2 - 0.5_dp)) * (0.68_dp * rock_f)
+    g = g * (1.0_dp - 0.68_dp * rock_f) + (134.0_dp + 18.0_dp * (n2 - 0.5_dp)) * (0.68_dp * rock_f)
+    b = b * (1.0_dp - 0.68_dp * rock_f) + (112.0_dp + 16.0_dp * (n2 - 0.5_dp)) * (0.68_dp * rock_f)
+
+    ! Polar ice sheets (Antarctica, full Greenland ice dome, extreme Arctic) + alpine snow crests.
+    ice_f = smoothstep_dp(63.5_dp, 68.5_dp, -lat)
+    if (lon >= -72.0_dp .and. lon <= -11.0_dp .and. lat >= 60.0_dp) then
+      ice_f = max(ice_f, 0.92_dp * smoothstep_dp(60.5_dp, 64.5_dp, lat) * (0.78_dp + 0.22_dp * n1))
+    end if
+    ice_f = max(ice_f, smoothstep_dp(74.0_dp, 81.0_dp, alat))
+    snow_f = max(snow_f, ice_f)
+
+    r = r * (1.0_dp - snow_f) + 232.0_dp * snow_f
+    g = g * (1.0_dp - snow_f) + 239.0_dp * snow_f
+    b = b * (1.0_dp - snow_f) + 248.0_dp * snow_f
+
+    surf_rgb = [max(0, min(255, nint(r))), max(0, min(255, nint(g))), max(0, min(255, nint(b)))]
+  end subroutine earth_surface_rgb
+
+  !> Smooth distance ridge elevation [m] along a great-circle-like lon/lat segment.
+  pure real(dp) function ridge_m(lon, lat, x1, y1, x2, y2, w_deg, peak_m) result(h)
+    real(dp), intent(in) :: lon, lat, x1, y1, x2, y2, w_deg, peak_m
+    real(dp) :: dx, dy, px, py, c_lat, denom, t, d2
+
+    c_lat = max(0.25_dp, cos(0.5_dp * (y1 + y2) * DEG2RAD))
+    dx = (x2 - x1) * c_lat
+    dy = y2 - y1
+    px = (lon - x1) * c_lat
+    py = lat - y1
+    denom = max(1.0e-9_dp, dx * dx + dy * dy)
+    t = max(0.0_dp, min(1.0_dp, (px * dx + py * dy) / denom))
+    d2 = (px - t * dx)**2 + (py - t * dy)**2
+    h = peak_m * exp(-d2 / max(0.1_dp, w_deg * w_deg))
+  end function ridge_m
+
+  !> Deterministic 3D spherical fractal Brownian motion in [0, 1] (zero seam, zero pole pinch).
+  pure real(dp) function fbm3_dp(x, y, z, octaves) result(val)
+    real(dp), intent(in) :: x, y, z
+    integer, intent(in) :: octaves
+    real(dp) :: amp, freq, norm
+    integer :: k
+
+    val = 0.0_dp
+    amp = 0.5_dp
+    freq = 1.0_dp
+    norm = 0.0_dp
+    do k = 1, octaves
+      val = val + amp * vnoise3_dp(x * freq, y * freq, z * freq)
+      norm = norm + amp
+      amp = amp * 0.5_dp
+      freq = freq * 2.03_dp
+    end do
+    val = val / max(1.0e-9_dp, norm)
+  end function fbm3_dp
+
+  !> Deterministic 3D ridged multifractal in [0, 1] for sharp alpine mountain spines.
+  pure real(dp) function ridged3_dp(x, y, z, octaves) result(val)
+    real(dp), intent(in) :: x, y, z
+    integer, intent(in) :: octaves
+    real(dp) :: amp, freq, norm, r
+    integer :: k
+
+    val = 0.0_dp
+    amp = 0.55_dp
+    freq = 1.0_dp
+    norm = 0.0_dp
+    do k = 1, octaves
+      r = 1.0_dp - abs(2.0_dp * vnoise3_dp(x * freq, y * freq, z * freq) - 1.0_dp)
+      val = val + amp * r * r
+      norm = norm + amp
+      amp = amp * 0.48_dp
+      freq = freq * 2.07_dp
+    end do
+    val = val / max(1.0e-9_dp, norm)
+  end function ridged3_dp
+
+  !> Smooth trilinear 3D value noise in [0, 1] using pure integer hashing.
+  pure real(dp) function vnoise3_dp(x, y, z) result(v)
+    real(dp), intent(in) :: x, y, z
+    integer :: ix, iy, iz
+    real(dp) :: fx, fy, fz, ux, uy, uz
+    real(dp) :: c000, c100, c010, c110, c001, c101, c011, c111
+    real(dp) :: x00, x10, x01, x11, y0, y1
+
+    ix = floor(x); iy = floor(y); iz = floor(z)
+    fx = x - real(ix, dp); fy = y - real(iy, dp); fz = z - real(iz, dp)
+    ux = fx * fx * (3.0_dp - 2.0_dp * fx)
+    uy = fy * fy * (3.0_dp - 2.0_dp * fy)
+    uz = fz * fz * (3.0_dp - 2.0_dp * fz)
+
+    c000 = hash3_dp(ix,     iy,     iz)
+    c100 = hash3_dp(ix + 1, iy,     iz)
+    c010 = hash3_dp(ix,     iy + 1, iz)
+    c110 = hash3_dp(ix + 1, iy + 1, iz)
+    c001 = hash3_dp(ix,     iy,     iz + 1)
+    c101 = hash3_dp(ix + 1, iy,     iz + 1)
+    c011 = hash3_dp(ix,     iy + 1, iz + 1)
+    c111 = hash3_dp(ix + 1, iy + 1, iz + 1)
+
+    x00 = c000 + (c100 - c000) * ux
+    x10 = c010 + (c110 - c010) * ux
+    x01 = c001 + (c101 - c001) * ux
+    x11 = c011 + (c111 - c011) * ux
+    y0  = x00 + (x10 - x00) * uy
+    y1  = x01 + (x11 - x01) * uy
+    v   = y0 + (y1 - y0) * uz
+  end function vnoise3_dp
+
+  pure real(dp) function hash3_dp(ix, iy, iz) result(h)
+    integer, intent(in) :: ix, iy, iz
+    integer(i64) :: k
+
+    ! Overflow-safe under -ftrapv: mask inputs to 20 bits before linear mixing.
+    k = iand(int(ix, i64) + 1048576_i64, 1048575_i64) * 1597334677_i64 + &
+        iand(int(iy, i64) + 1048576_i64, 1048575_i64) * 3812015801_i64 + &
+        iand(int(iz, i64) + 1048576_i64, 1048575_i64) * 2798796415_i64
+    k = ieor(iand(k, 2147483647_i64), ishft(iand(k, 2147483647_i64), -13))
+    k = iand(k, 268435455_i64) * 2654435761_i64
+    k = ieor(k, ishft(k, -16))
+    h = real(iand(k, 65535_i64), dp) / 65535.0_dp
+  end function hash3_dp
 
   !> Initialize global weather viewer and precompute world land/coast masks.
   subroutine earth_init(sim, nlon, nlat, seed, st)
@@ -562,9 +1006,9 @@ contains
     sim%step_count = 0
     sim%sim_hours = 0.0_dp
     sim%dt_hours = 0.35_dp
-    sim%cam_lon_deg = -38.0_dp
-    sim%cam_lat_deg = 22.0_dp
-    sim%sun_lon_deg = -60.0_dp
+    sim%cam_lon_deg = -44.0_dp
+    sim%cam_lat_deg = 20.0_dp
+    sim%sun_lon_deg = -58.0_dp
     sim%auto_spin = .true.
     sim%show_drifters = .true.
     sim%show_grid = .true.
@@ -580,20 +1024,27 @@ contains
     end do
 
     allocate(sim%land(nlon, nlat), sim%coast(nlon, nlat))
+    allocate(sim%elev_m(nlon, nlat), sim%dh_e(nlon, nlat), sim%dh_n(nlon, nlat))
+    allocate(sim%surf_rgb(3, nlon, nlat))
     allocate(sim%u_ms(nlon, nlat), sim%v_ms(nlon, nlat), sim%speed_ms(nlon, nlat))
     allocate(sim%clouds(nlon, nlat), sim%clouds_tmp(nlon, nlat))
     allocate(sim%temp_c(nlon, nlat), sim%vort(nlon, nlat))
 
-    ! Build world continental landmask and 1-cell coastline outline.
+    ! Build world continental landmask, global elevation, natural biomes, and mountain relief.
     do j = 1, nlat
       lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(nlat, dp)
       do i = 1, nlon
         lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(nlon, dp)
         sim%land(i, j) = earth_is_land_deg(lon_d, lat_d)
+        u1 = earth_elevation_m(lon_d, lat_d, sim%land(i, j))
+        sim%elev_m(i, j) = real(u1, sp)
+        call earth_surface_rgb(lon_d, lat_d, sim%land(i, j), u1, sim%surf_rgb(:, i, j))
       end do
     end do
 
     sim%coast = .false.
+    sim%dh_e = 0.0_sp
+    sim%dh_n = 0.0_sp
     do j = 1, nlat
       jm = max(1, j - 1)
       jp = min(nlat, j + 1)
@@ -605,6 +1056,8 @@ contains
               (.not. sim%land(i, jm)) .or. (.not. sim%land(i, jp))) then
             sim%coast(i, j) = .true.
           end if
+          sim%dh_e(i, j) = (max(0.0_sp, sim%elev_m(ip, j)) - max(0.0_sp, sim%elev_m(im, j))) * 0.5_sp
+          sim%dh_n(i, j) = (max(0.0_sp, sim%elev_m(i, jm)) - max(0.0_sp, sim%elev_m(i, jp))) * 0.5_sp
         end if
       end do
     end do
@@ -643,6 +1096,10 @@ contains
     type(earth_sim_t), intent(inout) :: sim
     if (allocated(sim%land)) deallocate(sim%land)
     if (allocated(sim%coast)) deallocate(sim%coast)
+    if (allocated(sim%elev_m)) deallocate(sim%elev_m)
+    if (allocated(sim%dh_e)) deallocate(sim%dh_e)
+    if (allocated(sim%dh_n)) deallocate(sim%dh_n)
+    if (allocated(sim%surf_rgb)) deallocate(sim%surf_rgb)
     if (allocated(sim%u_ms)) deallocate(sim%u_ms)
     if (allocated(sim%v_ms)) deallocate(sim%v_ms)
     if (allocated(sim%speed_ms)) deallocate(sim%speed_ms)
@@ -762,6 +1219,111 @@ contains
     sim%layer = EARTH_LAYER_DATA
   end subroutine earth_attach_grid
 
+  !> Attach a real multi-field global weather snapshot (u_ms, v_ms, cloud fraction 0..1, temp C)
+  !> onto Earth so real global winds, clouds, temperature, and vorticity drive the Blue Marble globe.
+  subroutine earth_attach_atmosphere(sim, u_in, v_in, cl_in, t_in, label, st, nodata, south_to_north)
+    type(earth_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: u_in(:, :), v_in(:, :), cl_in(:, :), t_in(:, :)
+    character(len=*), intent(in) :: label
+    type(status_t), intent(out) :: st
+    real(sp), intent(in), optional :: nodata
+    logical, intent(in), optional :: south_to_north
+    integer :: gx, gy, i, j, im, ip, jm, jp
+    real(dp) :: fx, fy, dlon_m, dlat_m, cphi, lat_r, u_v, v_v, c_v, t_v
+    logical :: flip_ns, has_nd
+    real(sp) :: nd_val
+
+    st = status_ok()
+    gx = size(u_in, 1); gy = size(u_in, 2)
+    if (gx < 2 .or. gy < 2 .or. size(v_in, 1) /= gx .or. size(v_in, 2) /= gy .or. &
+        size(cl_in, 1) /= gx .or. size(cl_in, 2) /= gy .or. &
+        size(t_in, 1) /= gx .or. size(t_in, 2) /= gy .or. sim%nlon < 2 .or. sim%nlat < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_attach_atmosphere: mismatched or invalid grid dimensions')
+      return
+    end if
+    flip_ns = .false.
+    if (present(south_to_north)) flip_ns = south_to_north
+    has_nd = present(nodata)
+    nd_val = -9999.0_sp
+    if (has_nd) nd_val = nodata
+
+    do j = 1, sim%nlat
+      fy = 0.5_dp + (real(j, dp) - 0.5_dp) * real(gy, dp) / real(sim%nlat, dp)
+      if (flip_ns) fy = real(gy, dp) + 1.0_dp - fy
+      fy = max(1.0_dp, min(real(gy, dp), fy))
+      do i = 1, sim%nlon
+        fx = 0.5_dp + (real(i, dp) - 0.5_dp) * real(gx, dp) / real(sim%nlon, dp)
+        u_v = sample_clean_dp(u_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+        v_v = sample_clean_dp(v_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+        c_v = sample_clean_dp(cl_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+        t_v = sample_clean_dp(t_in, gx, gy, fx, fy, has_nd, nd_val, 12.0_dp)
+        ! Accept clouds either in [0, 1] or percent [0, 100].
+        if (c_v > 1.5_dp) c_v = c_v * 0.01_dp
+        sim%u_ms(i, j)     = real(u_v, sp)
+        sim%v_ms(i, j)     = real(v_v, sp)
+        sim%speed_ms(i, j) = real(sqrt(u_v * u_v + v_v * v_v), sp)
+        sim%clouds(i, j)   = real(max(0.0_dp, min(1.0_dp, c_v)), sp)
+        sim%temp_c(i, j)   = real(t_v, sp)
+      end do
+    end do
+
+    ! Compute spherical relative vorticity zeta = (dv/dlon - d(u cos phi)/dlat) / (R cos phi).
+    dlat_m = EARTH_RADIUS_M * (PI_DP / real(sim%nlat, dp))
+    do j = 1, sim%nlat
+      lat_r = (90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD
+      cphi = max(0.18_dp, cos(lat_r))
+      dlon_m = EARTH_RADIUS_M * cphi * (2.0_dp * PI_DP / real(sim%nlon, dp))
+      jm = max(1, j - 1); jp = min(sim%nlat, j + 1)
+      do i = 1, sim%nlon
+        im = merge(sim%nlon, i - 1, i == 1)
+        ip = merge(1, i + 1, i == sim%nlon)
+        sim%vort(i, j) = real( &
+             (real(sim%v_ms(ip, j), dp) - real(sim%v_ms(im, j), dp)) / (2.0_dp * dlon_m) - &
+             (real(sim%u_ms(i, jm), dp) - real(sim%u_ms(i, jp), dp)) / (2.0_dp * dlat_m), sp)
+      end do
+    end do
+
+    sim%has_real_atmo = .true.
+    sim%has_ext_data = .false.
+    sim%ext_label = trim(label)
+    sim%layer = EARTH_LAYER_WIND
+  end subroutine earth_attach_atmosphere
+
+  pure real(dp) function sample_clean_dp(arr, nx, ny, fx, fy, has_nd, nd_val, fallback) result(val)
+    integer, intent(in) :: nx, ny
+    real(sp), intent(in) :: arr(nx, ny), nd_val
+    real(dp), intent(in) :: fx, fy, fallback
+    logical, intent(in) :: has_nd
+    integer :: ix0, ix1, iy0, iy1
+    real(dp) :: tx, ty, w00, w10, w01, w11, wsum, vsum
+    logical :: ok00, ok10, ok01, ok11
+
+    ix0 = modulo(floor(fx) - 1, nx) + 1
+    ix1 = modulo(ix0, nx) + 1
+    tx  = fx - floor(fx)
+    iy0 = max(1, min(ny, floor(fy)))
+    iy1 = min(ny, iy0 + 1)
+    ty  = max(0.0_dp, min(1.0_dp, fy - real(iy0, dp)))
+    ok00 = is_valid_cell(arr(ix0, iy0), has_nd, nd_val)
+    ok10 = is_valid_cell(arr(ix1, iy0), has_nd, nd_val)
+    ok01 = is_valid_cell(arr(ix0, iy1), has_nd, nd_val)
+    ok11 = is_valid_cell(arr(ix1, iy1), has_nd, nd_val)
+    w00 = merge((1.0_dp - tx) * (1.0_dp - ty), 0.0_dp, ok00)
+    w10 = merge(tx            * (1.0_dp - ty), 0.0_dp, ok10)
+    w01 = merge((1.0_dp - tx) * ty,            0.0_dp, ok01)
+    w11 = merge(tx            * ty,            0.0_dp, ok11)
+    wsum = w00 + w10 + w01 + w11
+    if (wsum > 1.0e-9_dp) then
+      vsum = w00 * merge(real(arr(ix0, iy0), dp), 0.0_dp, ok00) + &
+             w10 * merge(real(arr(ix1, iy0), dp), 0.0_dp, ok10) + &
+             w01 * merge(real(arr(ix0, iy1), dp), 0.0_dp, ok01) + &
+             w11 * merge(real(arr(ix1, iy1), dp), 0.0_dp, ok11)
+      val = vsum / wsum
+    else
+      val = fallback
+    end if
+  end function sample_clean_dp
+
   pure logical function is_valid_cell(v, has_nd, nd_val) result(ok)
     real(sp), intent(in) :: v, nd_val
     logical, intent(in) :: has_nd
@@ -804,24 +1366,26 @@ contains
       sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 1.15_dp)
     end if
 
-    call earth_recompute_atmosphere(sim, init_clouds=.false.)
+    if (.not. sim%has_real_atmo) then
+      call earth_recompute_atmosphere(sim, init_clouds=.false.)
 
-    ! Semi-Lagrangian spherical cloud advection + ITCZ/cyclone condensation relaxation.
-    do j = 1, sim%nlat
-      cphi = max(0.18_dp, cos((90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / &
-                 real(sim%nlat, dp)) * DEG2RAD))
-      do i = 1, sim%nlon
-        dlon_deg = (real(sim%u_ms(i, j), dp) * dt_sec * 3.0_dp) / &
-                   (EARTH_RADIUS_M * cphi) * RAD2DEG
-        dlat_deg = (real(sim%v_ms(i, j), dp) * dt_sec * 3.0_dp) / EARTH_RADIUS_M * RAD2DEG
-        src_i = real(i, dp) - dlon_deg * real(sim%nlon, dp) / 360.0_dp
-        src_j = real(j, dp) + dlat_deg * real(sim%nlat, dp) / 180.0_dp
-        cl_adv = sample_global_sp(sim%clouds, sim%nlon, sim%nlat, src_i, src_j)
-        cl_eq  = equilibrium_cloud_cell(sim, i, j)
-        sim%clouds_tmp(i, j) = max(0.0_sp, min(1.0_sp, 0.88_sp * cl_adv + 0.12_sp * cl_eq))
+      ! Semi-Lagrangian spherical cloud advection + ITCZ/cyclone condensation relaxation.
+      do j = 1, sim%nlat
+        cphi = max(0.18_dp, cos((90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / &
+                   real(sim%nlat, dp)) * DEG2RAD))
+        do i = 1, sim%nlon
+          dlon_deg = (real(sim%u_ms(i, j), dp) * dt_sec * 3.0_dp) / &
+                     (EARTH_RADIUS_M * cphi) * RAD2DEG
+          dlat_deg = (real(sim%v_ms(i, j), dp) * dt_sec * 3.0_dp) / EARTH_RADIUS_M * RAD2DEG
+          src_i = real(i, dp) - dlon_deg * real(sim%nlon, dp) / 360.0_dp
+          src_j = real(j, dp) + dlat_deg * real(sim%nlat, dp) / 180.0_dp
+          cl_adv = sample_global_sp(sim%clouds, sim%nlon, sim%nlat, src_i, src_j)
+          cl_eq  = equilibrium_cloud_cell(sim, i, j)
+          sim%clouds_tmp(i, j) = max(0.0_sp, min(1.0_sp, 0.88_sp * cl_adv + 0.12_sp * cl_eq))
+        end do
       end do
-    end do
-    sim%clouds = sim%clouds_tmp
+      sim%clouds = sim%clouds_tmp
+    end if
 
     ! Advance spherical wind-stream drifters with RK2 on the sphere.
     do k = 1, N_DRIFTERS
@@ -864,9 +1428,11 @@ contains
     real(dp) :: ex, ey, ez, dis_ux(MAX_DISASTERS), dis_uy(MAX_DISASTERS), dis_uz(MAX_DISASTERS)
     integer :: px, py, ii, jj, kidx, base_rgb(3), w_rgb(3), acc_rgb(3), out_c(3), sp_c(3), k
     integer :: x0, y0, x1, y1, s, nsteps, dx, dy, max_jump2, dr_rad, ox, oy
-    real(dp) :: sx, sy, c_lon, c_lat, s_lon, s_lat, vx, vy, vz, d_vis, x_p, y_p, d_r2, ice_f
+    real(dp) :: sx, sy, c_lon, c_lat, s_lon, s_lat, vx, vy, vz, d_vis, x_p, y_p, d_r2
+    real(dp) :: elev_v, gx_h, gy_h, hill_s, cl_v, cl_sh, cl_a, jet_a, sun_e, sun_n, glint
     logical :: on_land, on_coast, on_grid, hi_res
     logical, allocatable :: h_land(:, :)
+    real(sp), allocatable :: h_elev(:, :)
     integer :: star_h
 
     pasp = 1.0_dp
@@ -895,10 +1461,11 @@ contains
       cp0 = cos(phi0)
       aa_rim = (1.0_dp + 1.5_dp * inv_rad)**2
 
-      ! Single-pass HiDPI landmask (1 PIP/pixel instead of 5 -> 5x faster & uniform 1px shore!).
+      ! Single-pass HiDPI landmask & elevation cache (crisp 1px shores + 3D mountain hillshade).
       if (hi_res) then
-        allocate(h_land(out_w, out_h))
+        allocate(h_land(out_w, out_h), h_elev(out_w, out_h))
         h_land = .false.
+        h_elev = -3000.0_sp
         do py = 1, out_h
           yn = (cy - real(py, dp)) * inv_rad
           do px = 1, out_w
@@ -913,7 +1480,10 @@ contains
             else
               lon_r = lam0
             end if
-            h_land(px, py) = earth_is_land_deg(wrap_lon(lon_r * RAD2DEG), lat_r * RAD2DEG)
+            lon_d = wrap_lon(lon_r * RAD2DEG)
+            lat_d = lat_r * RAD2DEG
+            h_land(px, py) = earth_is_land_deg(lon_d, lat_d)
+            h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, h_land(px, py)), sp)
           end do
         end do
       end if
@@ -989,14 +1559,27 @@ contains
             on_coast = on_land .and. ( &
                  (.not. h_land(max(1, px - 1), py)) .or. (.not. h_land(min(out_w, px + 1), py)) .or. &
                  (.not. h_land(px, max(1, py - 1))) .or. (.not. h_land(px, min(out_h, py + 1))) )
+            elev_v = real(h_elev(px, py), dp)
+            call earth_surface_rgb(lon_d, lat_d, on_land, elev_v, base_rgb)
+            if (on_land) then
+              gx_h = real(max(0.0_sp, h_elev(min(out_w, px + 1), py)) - &
+                          max(0.0_sp, h_elev(max(1, px - 1), py)), dp)
+              gy_h = real(max(0.0_sp, h_elev(px, max(1, py - 1))) - &
+                          max(0.0_sp, h_elev(px, min(out_h, py + 1))), dp)
+            else
+              gx_h = 0.0_dp; gy_h = 0.0_dp
+            end if
           else
             on_land  = sim%land(ii, jj)
             on_coast = sim%coast(ii, jj)
+            base_rgb = sim%surf_rgb(:, ii, jj)
+            gx_h = real(sim%dh_e(ii, jj), dp)
+            gy_h = real(sim%dh_n(ii, jj), dp)
           end if
           on_grid  = .false.
           if (sim%show_grid) then
-            if (abs(modulo(lat_d + 90.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.72_dp .or. &
-                abs(modulo(lon_d + 180.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.72_dp / max(0.25_dp, clat)) then
+            if (abs(modulo(lat_d + 90.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.55_dp .or. &
+                abs(modulo(lon_d + 180.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.55_dp / max(0.25_dp, clat)) then
               on_grid = .true.
             end if
           end if
@@ -1005,61 +1588,88 @@ contains
           kidx = max(0, min(LUT_SIZE - 1, nint(wf * real(LUT_SIZE - 1, dp))))
           w_rgb = lut%rgb(:, kidx)
 
-          ! Day/night terminator with 23.4 deg seasonal tilt + twilight + ocean sun glint + city lights.
+          ! Day/night terminator (23.4 deg axial tilt) + 3D mountain hillshade relief!
           sun_dot = clat * cos(lon_r - sun_lon_r) * 0.9178_dp + slat * 0.3971_dp
-          sun_day = smoothstep_dp(-0.22_dp, 0.30_dp, sun_dot)
+          sun_day = smoothstep_dp(-0.20_dp, 0.28_dp, sun_dot)
           twi     = exp(-((sun_dot + 0.02_dp) / 0.16_dp)**2)
-          shade   = (0.58_dp + 0.42_dp * sun_day) * (0.72_dp + 0.28_dp * sqrt(max(0.0_dp, z)))
-
+          sun_e   = -sin(lon_r - sun_lon_r) * 0.9178_dp
+          sun_n   = -slat * cos(lon_r - sun_lon_r) * 0.9178_dp + clat * 0.3971_dp
+          hill_s  = 1.0_dp
           if (on_land) then
-            ice_f = smoothstep_dp(68.0_dp, 78.0_dp, abs(lat_d))
-            base_rgb(1) = nint(26.0_dp + 54.0_dp * ice_f)
-            base_rgb(2) = nint(33.0_dp + 58.0_dp * ice_f)
-            base_rgb(3) = nint(40.0_dp + 64.0_dp * ice_f)
-          else
-            base_rgb = [5, 11, 20]
+            hill_s = max(0.62_dp, min(1.34_dp, 1.0_dp - (gx_h * sun_e + gy_h * sun_n) * 0.00048_dp))
+          end if
+          shade = (0.24_dp + 0.88_dp * sun_day) * (0.78_dp + 0.24_dp * sqrt(max(0.0_dp, z))) * hill_s
+
+          ! Natural Blue Marble Earth base + balanced atmospheric weather & cloud layers.
+          out_c(1) = min(255, nint(real(base_rgb(1), dp) * shade + 18.0_dp * twi * (0.4_dp + 0.6_dp * z)))
+          out_c(2) = min(255, nint(real(base_rgb(2), dp) * shade +  8.0_dp * twi * (0.4_dp + 0.6_dp * z)))
+          out_c(3) = min(255, nint(real(base_rgb(3), dp) * shade +  4.0_dp * (1.0_dp - sun_day)))
+
+          if (sim%layer == EARTH_LAYER_WIND) then
+            ! Translucent atmospheric clouds + soft drop shadow + luminous jet-stream ribbons
+            ! so blue oceans, green forests, brown deserts, and snowy mountains stay rich and clear.
+            cl_v  = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi, fj), dp)
+            cl_sh = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi - 0.8_dp, fj + 0.6_dp), dp)
+            if (cl_sh > 0.22_dp) then
+              out_c = nint(real(out_c, dp) * (1.0_dp - 0.18_dp * (cl_sh - 0.22_dp) * sun_day))
+            end if
+            cl_a = min(0.68_dp, 0.66_dp * smoothstep_dp(0.18_dp, 0.88_dp, cl_v))
+            if (cl_a > 0.01_dp) then
+              gl_val = (0.30_dp + 0.72_dp * sun_day) * (0.85_dp + 0.15_dp * sqrt(max(0.0_dp, z)))
+              out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + (242.0_dp * gl_val + 26.0_dp * twi) * cl_a))
+              out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + (246.0_dp * gl_val + 14.0_dp * twi) * cl_a))
+              out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + (252.0_dp * gl_val) * cl_a))
+            end if
+            jet_a = 0.28_dp * smoothstep_dp(0.46_dp, 0.94_dp, wf)
+            if (jet_a > 0.01_dp) then
+              ! Luminous ice-cyan / pale-gold high-altitude jet streaks (never muddies blue ocean).
+              out_c(1) = min(255, nint(out_c(1) + (195.0_dp + 0.20_dp * w_rgb(1)) * (0.45_dp + 0.55_dp * sun_day) * jet_a))
+              out_c(2) = min(255, nint(out_c(2) + (215.0_dp + 0.15_dp * w_rgb(2)) * (0.45_dp + 0.55_dp * sun_day) * jet_a))
+              out_c(3) = min(255, nint(out_c(3) + (235.0_dp + 0.10_dp * w_rgb(3)) * (0.45_dp + 0.55_dp * sun_day) * jet_a))
+            end if
+          else if (sim%layer == EARTH_LAYER_CLOUDS) then
+            ! NASA Visible Earth cloud deck over sunlit Blue Marble topography.
+            cl_sh = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi - 0.9_dp, fj + 0.7_dp), dp)
+            if (cl_sh > 0.18_dp) then
+              out_c = nint(real(out_c, dp) * (1.0_dp - 0.24_dp * (cl_sh - 0.18_dp) * sun_day))
+            end if
+            cl_a = min(0.92_dp, 0.92_dp * smoothstep_dp(0.10_dp, 0.85_dp, wf))
+            gl_val = (0.28_dp + 0.74_dp * sun_day) * (0.85_dp + 0.15_dp * sqrt(max(0.0_dp, z)))
+            out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + (244.0_dp * gl_val + 28.0_dp * twi) * cl_a))
+            out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + (248.0_dp * gl_val + 14.0_dp * twi) * cl_a))
+            out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + (254.0_dp * gl_val) * cl_a))
+          else if (sim%layer == EARTH_LAYER_TEMP .or. sim%layer == EARTH_LAYER_VORT) then
+            ! Semi-transparent scientific layer keeping oceans and mountain relief legible underneath.
+            gl_val = 0.54_dp
+            out_c(1) = min(255, nint(out_c(1) * (1.0_dp - gl_val) + w_rgb(1) * shade * gl_val))
+            out_c(2) = min(255, nint(out_c(2) * (1.0_dp - gl_val) + w_rgb(2) * shade * gl_val))
+            out_c(3) = min(255, nint(out_c(3) * (1.0_dp - gl_val) + w_rgb(3) * shade * gl_val))
           end if
 
-          gl_val = min(0.92_dp, 0.22_dp + 0.78_dp * sqrt(max(0.0_dp, wf)))
-          if (sim%layer == EARTH_LAYER_CLOUDS) gl_val = min(0.95_dp, 0.90_dp * wf)
-          if (sim%layer == EARTH_LAYER_TEMP .or. sim%layer == EARTH_LAYER_DATA) gl_val = 0.76_dp
-
-          out_c(1) = nint((base_rgb(1) * (1.0_dp - gl_val) + w_rgb(1) * gl_val) * shade)
-          out_c(2) = nint((base_rgb(2) * (1.0_dp - gl_val) + w_rgb(2) * gl_val) * shade)
-          out_c(3) = nint((base_rgb(3) * (1.0_dp - gl_val) + w_rgb(3) * gl_val) * shade)
-
-          ! Subtle semi-transparent cloud wisps + ocean sun glint + warm nightside city glow
-          ! on synthetic layers only (excluded when displaying imported EARTH_LAYER_DATA).
+          ! Ocean specular sun glint + clustered warm amber nightside city lights (synthetic layers only).
           if (sim%layer /= EARTH_LAYER_DATA) then
             if ((.not. on_land) .and. sun_dot > 0.35_dp .and. z > 0.25_dp) then
-              ! Specular solar reflection over sunlit open ocean.
-              out_c(1) = min(255, out_c(1) + nint(36.0_dp * (sun_dot * z)**6))
-              out_c(2) = min(255, out_c(2) + nint(44.0_dp * (sun_dot * z)**6))
-              out_c(3) = min(255, out_c(3) + nint(54.0_dp * (sun_dot * z)**6))
-            else if (on_land .and. sun_day < 0.28_dp .and. abs(lat_d) < 58.0_dp) then
-              ! Warm amber nightside urban-corridor glow along temperate land.
-              if (mod(abs(nint(lon_d * 3.0_dp) * 37 + nint(lat_d * 3.0_dp) * 73), 19) == 0) then
-                out_c(1) = min(255, out_c(1) + nint(62.0_dp * (1.0_dp - sun_day)))
-                out_c(2) = min(255, out_c(2) + nint(44.0_dp * (1.0_dp - sun_day)))
-                out_c(3) = min(255, out_c(3) + nint(16.0_dp * (1.0_dp - sun_day)))
+              glint = (sun_dot * z)**7
+              out_c(1) = min(255, out_c(1) + nint(52.0_dp * glint))
+              out_c(2) = min(255, out_c(2) + nint(62.0_dp * glint))
+              out_c(3) = min(255, out_c(3) + nint(72.0_dp * glint))
+            else if (on_land .and. sun_day < 0.26_dp .and. abs(lat_d) < 58.0_dp) then
+              if (mod(abs(nint(lon_d * 3.0_dp) * 37 + nint(lat_d * 3.0_dp) * 73), 17) == 0) then
+                out_c(1) = min(255, out_c(1) + nint(92.0_dp * (1.0_dp - sun_day)))
+                out_c(2) = min(255, out_c(2) + nint(68.0_dp * (1.0_dp - sun_day)))
+                out_c(3) = min(255, out_c(3) + nint(24.0_dp * (1.0_dp - sun_day)))
               end if
             end if
           end if
 
-          if (on_grid .and. .not. on_coast) out_c = min(255, out_c + [11, 15, 21])
-          if (on_coast) then
-            out_c(1) = min(255, nint(0.55_dp * out_c(1) + 0.45_dp * (acc_rgb(1) + 55)))
-            out_c(2) = min(255, nint(0.55_dp * out_c(2) + 0.45_dp * (acc_rgb(2) + 55)))
-            out_c(3) = min(255, nint(0.55_dp * out_c(3) + 0.45_dp * (acc_rgb(3) + 55)))
-          end if
+          ! Faint ocean-only graticule (never clutters continents; no wireframe coastline outline!).
+          if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
 
           ! Day-weighted sapphire Rayleigh rim + subtle warm amber-coral twilight horizon.
           limb = (1.0_dp - z) * (1.0_dp - z) * (1.0_dp - z)
-          out_c(1) = min(255, out_c(1) + nint(limb * ((0.14_dp * acc_rgb(1) + 22.0_dp) * (0.35_dp + 0.65_dp * sun_day) + &
-                     34.0_dp * twi)))
-          out_c(2) = min(255, out_c(2) + nint(limb * ((0.28_dp * acc_rgb(2) + 74.0_dp) * (0.35_dp + 0.65_dp * sun_day) + &
-                     16.0_dp * twi)))
-          out_c(3) = min(255, out_c(3) + nint(limb * ((0.44_dp * acc_rgb(3) + 150.0_dp) * (0.35_dp + 0.65_dp * sun_day))))
+          out_c(1) = min(255, out_c(1) + nint(limb * (34.0_dp * (0.35_dp + 0.65_dp * sun_day) + 32.0_dp * twi)))
+          out_c(2) = min(255, out_c(2) + nint(limb * (96.0_dp * (0.35_dp + 0.65_dp * sun_day) + 16.0_dp * twi)))
+          out_c(3) = min(255, out_c(3) + nint(limb * (186.0_dp * (0.35_dp + 0.65_dp * sun_day))))
 
           if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
             call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
@@ -1100,6 +1710,7 @@ contains
         end do
       end do
       if (allocated(h_land)) deallocate(h_land)
+      if (allocated(h_elev)) deallocate(h_elev)
 
       ! Project luminous resolution-scaled wind-stream drifters onto front hemisphere.
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
@@ -1151,12 +1762,13 @@ contains
     else
       ! 2D Equirectangular World Map (-180..+180 lon, +90..-90 lat).
       if (hi_res) then
-        allocate(h_land(out_w, out_h))
+        allocate(h_land(out_w, out_h), h_elev(out_w, out_h))
         do py = 1, out_h
           lat_d = 90.0_dp - (real(py, dp) - 0.5_dp) * 180.0_dp / real(out_h, dp)
           do px = 1, out_w
             lon_d = -180.0_dp + (real(px, dp) - 0.5_dp) * 360.0_dp / real(out_w, dp)
             h_land(px, py) = earth_is_land_deg(lon_d, lat_d)
+            h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, h_land(px, py)), sp)
           end do
         end do
       end if
@@ -1184,14 +1796,27 @@ contains
                  (.not. h_land(merge(1, px + 1, px == out_w), py)) .or. &
                  (.not. h_land(px, max(1, py - 1))) .or. &
                  (.not. h_land(px, min(out_h, py + 1))) )
+            elev_v = real(h_elev(px, py), dp)
+            call earth_surface_rgb(lon_d, lat_d, on_land, elev_v, base_rgb)
+            if (on_land) then
+              gx_h = real(max(0.0_sp, h_elev(merge(1, px + 1, px == out_w), py)) - &
+                          max(0.0_sp, h_elev(merge(out_w, px - 1, px == 1), py)), dp)
+              gy_h = real(max(0.0_sp, h_elev(px, max(1, py - 1))) - &
+                          max(0.0_sp, h_elev(px, min(out_h, py + 1))), dp)
+            else
+              gx_h = 0.0_dp; gy_h = 0.0_dp
+            end if
           else
             on_land  = sim%land(ii, jj)
             on_coast = sim%coast(ii, jj)
+            base_rgb = sim%surf_rgb(:, ii, jj)
+            gx_h = real(sim%dh_e(ii, jj), dp)
+            gy_h = real(sim%dh_n(ii, jj), dp)
           end if
           on_grid  = .false.
           if (sim%show_grid) then
-            if (abs(modulo(lat_d + 90.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.7_dp .or. &
-                abs(modulo(lon_d + 180.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.7_dp) then
+            if (abs(modulo(lat_d + 90.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.55_dp .or. &
+                abs(modulo(lon_d + 180.0_dp + 1.0_dp, 30.0_dp) - 1.0_dp) < 0.55_dp) then
               on_grid = .true.
             end if
           end if
@@ -1200,33 +1825,48 @@ contains
           kidx = max(0, min(LUT_SIZE - 1, nint(wf * real(LUT_SIZE - 1, dp))))
           w_rgb = lut%rgb(:, kidx)
 
-          sun_dot = clat * cos(lon_r - sun_lon_r)
-          sun_day = smoothstep_dp(-0.20_dp, 0.25_dp, sun_dot)
-          shade = 0.74_dp + 0.26_dp * sun_day
-
+          sun_dot = clat * cos(lon_r - sun_lon_r) * 0.9178_dp + slat * 0.3971_dp
+          sun_day = smoothstep_dp(-0.20_dp, 0.28_dp, sun_dot)
+          twi     = exp(-((sun_dot + 0.02_dp) / 0.16_dp)**2)
+          hill_s  = 1.0_dp
           if (on_land) then
-            ice_f = smoothstep_dp(68.0_dp, 78.0_dp, abs(lat_d))
-            base_rgb(1) = nint(25.0_dp + 54.0_dp * ice_f)
-            base_rgb(2) = nint(32.0_dp + 58.0_dp * ice_f)
-            base_rgb(3) = nint(39.0_dp + 64.0_dp * ice_f)
-          else
-            base_rgb = [5, 10, 18]
+            hill_s = max(0.66_dp, min(1.30_dp, 1.0_dp - (gx_h * 0.72_dp - gy_h * 0.68_dp) * 0.00042_dp))
+          end if
+          shade = (0.58_dp + 0.48_dp * sun_day) * hill_s
+
+          out_c(1) = min(255, nint(real(base_rgb(1), dp) * shade + 12.0_dp * twi))
+          out_c(2) = min(255, nint(real(base_rgb(2), dp) * shade +  5.0_dp * twi))
+          out_c(3) = min(255, nint(real(base_rgb(3), dp) * shade))
+
+          if (sim%layer == EARTH_LAYER_WIND) then
+            cl_v  = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi, fj), dp)
+            cl_a  = min(0.60_dp, 0.58_dp * smoothstep_dp(0.20_dp, 0.88_dp, cl_v))
+            if (cl_a > 0.01_dp) then
+              gl_val = 0.62_dp + 0.38_dp * sun_day
+              out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + 242.0_dp * gl_val * cl_a))
+              out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + 246.0_dp * gl_val * cl_a))
+              out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + 252.0_dp * gl_val * cl_a))
+            end if
+            jet_a = 0.26_dp * smoothstep_dp(0.46_dp, 0.94_dp, wf)
+            if (jet_a > 0.01_dp) then
+              out_c(1) = min(255, nint(out_c(1) + 210.0_dp * (0.60_dp + 0.40_dp * sun_day) * jet_a))
+              out_c(2) = min(255, nint(out_c(2) + 225.0_dp * (0.60_dp + 0.40_dp * sun_day) * jet_a))
+              out_c(3) = min(255, nint(out_c(3) + 242.0_dp * (0.60_dp + 0.40_dp * sun_day) * jet_a))
+            end if
+          else if (sim%layer == EARTH_LAYER_CLOUDS) then
+            cl_a = min(0.90_dp, 0.90_dp * smoothstep_dp(0.10_dp, 0.85_dp, wf))
+            gl_val = 0.60_dp + 0.40_dp * sun_day
+            out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + 244.0_dp * gl_val * cl_a))
+            out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + 248.0_dp * gl_val * cl_a))
+            out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + 254.0_dp * gl_val * cl_a))
+          else if (sim%layer == EARTH_LAYER_TEMP .or. sim%layer == EARTH_LAYER_VORT) then
+            gl_val = 0.54_dp
+            out_c(1) = min(255, nint(out_c(1) * (1.0_dp - gl_val) + w_rgb(1) * shade * gl_val))
+            out_c(2) = min(255, nint(out_c(2) * (1.0_dp - gl_val) + w_rgb(2) * shade * gl_val))
+            out_c(3) = min(255, nint(out_c(3) * (1.0_dp - gl_val) + w_rgb(3) * shade * gl_val))
           end if
 
-          gl_val = min(0.92_dp, 0.24_dp + 0.76_dp * sqrt(max(0.0_dp, wf)))
-          if (sim%layer == EARTH_LAYER_CLOUDS) gl_val = min(0.95_dp, 0.90_dp * wf)
-          if (sim%layer == EARTH_LAYER_TEMP .or. sim%layer == EARTH_LAYER_DATA) gl_val = 0.76_dp
-
-          out_c(1) = nint((base_rgb(1) * (1.0_dp - gl_val) + w_rgb(1) * gl_val) * shade)
-          out_c(2) = nint((base_rgb(2) * (1.0_dp - gl_val) + w_rgb(2) * gl_val) * shade)
-          out_c(3) = nint((base_rgb(3) * (1.0_dp - gl_val) + w_rgb(3) * gl_val) * shade)
-
-          if (on_grid .and. .not. on_coast) out_c = min(255, out_c + [10, 14, 20])
-          if (on_coast) then
-            out_c(1) = min(255, nint(0.55_dp * out_c(1) + 0.45_dp * (acc_rgb(1) + 55)))
-            out_c(2) = min(255, nint(0.55_dp * out_c(2) + 0.45_dp * (acc_rgb(2) + 55)))
-            out_c(3) = min(255, nint(0.55_dp * out_c(3) + 0.45_dp * (acc_rgb(3) + 55)))
-          end if
+          if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
           if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
             call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
           else if (sim%n_disasters > 0) then
@@ -1263,6 +1903,7 @@ contains
         end do
       end do
       if (allocated(h_land)) deallocate(h_land)
+      if (allocated(h_elev)) deallocate(h_elev)
 
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         do k = 1, N_DRIFTERS

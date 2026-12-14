@@ -54,10 +54,13 @@ swirltran swirlmark --max-tier 1
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
 swirltran play                         # 12-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
-swirltran earth                        # 3D spinning Global Weather Viewer (1-6 = Disasters, p = Map, l = Layer)
+swirltran earth                        # 3D Blue Marble Earth (1-6 = Disasters, p = Map, l = Layer)
 swirltran earth --disaster all         # unleash Asteroid Lamb wave, Hypercane, Supervolcano, Aurora & Tsunami
+swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (b = heat pulse, drag = stir)
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
-swirltran swirlmark --screenshot card.png # full benchmark with a shareable scorecard
+swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
+bash tools/swirlmark.sh                # full-rig CPU 1-Core + CPU Multi-Core + GPU offload ladder
+python3 tools/swirltran_fetch.py fetch open-meteo-earth --out live_earth && swirltran earth live_earth # live global weather
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
 swirltran kh --gfx kitty --contours --shade # Kitty/Sixel/Sextant/Braille inline graphics + contours + 2.5D relief
 swirltran smoke --scale tiny --eco     # low-CPU potato-PC / slow-SSH mode (--record-gif loop.gif)
@@ -73,23 +76,23 @@ For a finite, non-interactive run, add `--frames N --headless`. Live keyboard co
 
 Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 1.5.0](CHANGELOG.md) for changes.
 
-## Highlights (39 Pure-Fortran Test Suites)
+## Highlights (40 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Earth & Disasters** | `earth`, `earth --disaster all` | Prescribed Rossby-Haurwitz wind with absolute-vorticity check, 23.4 deg solar tilt, ocean glint, nightside lights, labeled local data with missing-coverage mask ([docs/earth.md](docs/earth.md)) |
-| **Studio, Inline Gfx & Optics** | `play`, `quad`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
-| **12 Physics Solvers (up to 4K)** | `jupiter`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 5-smooth O(N log N) FFT solvers (`4096x4096`), zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
+| **3D Blue Marble Earth & Live Weather** | `earth`, `earth --disaster all`, `open-meteo-earth` | Natural biomes, 3D hillshaded mountains, bathymetry, Rossby-Haurwitz wind with absolute-vorticity check, 23.4 deg solar tilt, ocean glint, nightside lights, live Open-Meteo multi-field atmosphere ingest ([docs/earth.md](docs/earth.md)) |
+| **Studio, Inline Gfx & Optics** | `play`, `quad`, `lava`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
+| **13 Physics Solvers (up to 4K)** | `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 5-smooth O(N log N) FFT solvers (`4096x4096`), coupled Cahn-Hilliard thermal two-phase lava lamp, zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
 | **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
 | **3-Line Fortran Library** | `use swirltran_viz` / `swirltran_live` | Drop into any `fpm.toml` for zero-dep OKLab PNGs, APNGs, delta GIFs, 3-panel diff PNGs, and `fit_terminal` SSH/Slurm-safe live monitors ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
 
 ## SwirlMark (`swirltran swirlmark`)
 
-![SwirlMark scorecard for a six-tier CPU run](docs/media/swirltran-bench-card.png)
+![SwirlMark scorecard for a six-tier CPU and GPU run](docs/media/swirltran-bench-card.png)
 
-Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Boltzmann kernels at six sizes from 160 x 96 through 3840 x 2160. Each tier checks the result against the reference loop before scoring. Add `--screenshot card.png` to save your scorecard or `--jsonl rows.jsonl` for the underlying measurements.
+Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Boltzmann kernels at six sizes from 160 x 96 through 3840 x 2160, or run `bash tools/swirlmark.sh` to benchmark CPU 1-Core, CPU Multi-Core, and GPU Offload side by side from the exact same standard Fortran 2018 source. Each tier checks the result against the reference loop before scoring. Add `--compare-cpu`, `--screenshot card.png`, or `--jsonl rows.jsonl` for CPU-vs-target comparison and machine-readable logs.
 
-The example above is a single CPU run. Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
+The scorecard above shows a real six-tier GPU offload run with its in-binary CPU single-core speedup on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`). Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
 
 ## The language rule
 

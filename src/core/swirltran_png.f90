@@ -1376,12 +1376,12 @@ contains
     call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp) + adv_x + 8.0_sp, real(py_cur, sp), &
          13.5_sp, 0.068_sp, 'studio', acc, adv_x)
     ! Version pill badge.
-    text_w = measure_sdf_text('v1.2', 9.5_sp)
+    text_w = measure_sdf_text('v1.5', 9.5_sp)
     pill_w = text_w + 14.0_sp
     call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
          8.0_sp + adv_x + 12.0_sp, real(cy0 + 20, sp), pill_w, 18.0_sp, 5.0_sp, key_bg, 0.95_sp, key_bd, 0.80_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
-         8.0_sp + adv_x + 19.0_sp, real(cy0 + 24, sp), 9.5_sp, 0.068_sp, 'v1.2', txt_dim, text_w)
+         8.0_sp + adv_x + 19.0_sp, real(cy0 + 24, sp), 9.5_sp, 0.068_sp, 'v1.5', txt_dim, text_w)
     ! Top-right [Esc] keycap pill.
     text_w = measure_sdf_text('Esc', 10.0_sp)
     pill_w = text_w + 16.0_sp
@@ -1619,7 +1619,8 @@ contains
   !> Render a pure-Fortran SwirlMark Hardware Benchmark Scorecard PNG
   !> with luminous amber phosphor aesthetic and SDF geometric monospace typography.
   subroutine write_bench_card_png(path, hw_label, triad_gbs, score, verdict, ntiers, &
-       tier_names, tier_nx, tier_ny, mac_mcups, mac_fps, lbm_mlups, lbm_fps, st)
+       tier_names, tier_nx, tier_ny, mac_mcups, mac_fps, lbm_mlups, lbm_fps, st, &
+       target_label, cpu_score)
     character(len=*), intent(in) :: path, hw_label, verdict
     real(sp), intent(in) :: triad_gbs
     integer, intent(in) :: score, ntiers
@@ -1627,13 +1628,15 @@ contains
     integer, intent(in) :: tier_nx(ntiers), tier_ny(ntiers)
     real(sp), intent(in) :: mac_mcups(ntiers), mac_fps(ntiers), lbm_mlups(ntiers), lbm_fps(ntiers)
     type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: target_label
+    integer, intent(in), optional :: cpu_score
     integer, parameter :: IMG_W = 960, IMG_H = 560
     integer, allocatable :: img(:, :, :)
     integer :: x, y, k, n_show, ry
-    real(sp) :: dx_n, dy_n, glow_bg, adv_x, tw, bar_w, max_mcups, frac
-    integer :: bg0(3), card_c(3), acc(3), acc_hi(3), glow_c(3), mid(3)
+    real(sp) :: dx_n, dy_n, glow_bg, adv_x, tw, tw_t, bar_w, max_mcups, frac, rx_p
+    integer :: bg0(3), card_c(3), acc(3), acc_hi(3), glow_c(3), mid(3), teal_c(3)
     integer :: txt_hi(3), txt_dim(3), txt_mute(3), div_c(3), dark_fg(3), track_c(3)
-    character(len=32) :: s_score, s_triad, s_dim, s_mac, s_lbm, s_fps
+    character(len=40) :: s_score, s_triad, s_dim, s_mac, s_lbm, s_fps, s_tgt, s_cmp
 
     st = status_ok()
     if (ntiers < 1) then
@@ -1653,6 +1656,7 @@ contains
     div_c    = [ 42,  47,  60]
     dark_fg  = [ 14,  12,  10]
     track_c  = [ 28,  32,  44]
+    teal_c   = [ 92, 208, 196]
 
     allocate(img(3, IMG_W, IMG_H))
     ! Deep obsidian backdrop with warm amber radial horizon aura.
@@ -1671,12 +1675,20 @@ contains
     call draw_sdf_rrect(img, IMG_W, IMG_H, 24.0_sp, 22.0_sp, real(IMG_W - 48, sp), &
          real(IMG_H - 44, sp), 14.0_sp, card_c, 0.90_sp, mid, 0.55_sp)
 
-    ! Header banner.
+    ! Header banner (clip long compiler URLs cleanly so they never overlap the right-side score).
     call draw_glow_dot(img, IMG_W, IMG_H, 52.0_sp, 54.0_sp, 4.8_sp, 14.0_sp, acc_hi, glow_c)
     call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 46.0_sp, 16.0_sp, 0.090_sp, &
          'SWIRLMARK', acc_hi, adv_x)
-    call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 70.0_sp, 10.6_sp, 0.068_sp, &
-         trim(hw_label), txt_dim, adv_x)
+    block
+      character(len=64) :: hw_short
+      integer :: paren_p
+      hw_short = trim(adjustl(hw_label))
+      paren_p = index(hw_short, '(http')
+      if (paren_p > 4) hw_short = trim(hw_short(1:paren_p - 1))
+      if (len_trim(hw_short) > 60) hw_short = hw_short(1:57) // '...'
+      call draw_sdf_text(img, IMG_W, IMG_H, 70.0_sp, 70.0_sp, 10.6_sp, 0.068_sp, &
+           trim(hw_short), txt_dim, adv_x)
+    end block
 
     ! Right-side SwirlMark Score + Verdict badge.
     write(s_score, '(i0)') score
@@ -1687,16 +1699,38 @@ contains
     call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 46, sp) - tw, 72.0_sp, 9.2_sp, 0.068_sp, &
          'SWIRLMARK SCORE', txt_mute, adv_x)
 
-    ! Verdict pill + STREAM triad bandwidth pill.
+    ! Verdict pill + Target badge + STREAM triad + optional GPU/CPU speedup pill.
     tw = measure_sdf_text(trim(verdict), 11.0_sp)
     call draw_sdf_rrect(img, IMG_W, IMG_H, 46.0_sp, 98.0_sp, tw + 24.0_sp, 26.0_sp, 7.0_sp, &
          acc, 0.96_sp, acc_hi, 0.50_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, 58.0_sp, 105.0_sp, 11.0_sp, 0.090_sp, &
          trim(verdict), dark_fg, adv_x)
+    rx_p = 46.0_sp + tw + 36.0_sp
 
-    write(s_triad, '(a,f6.1,a)') 'STREAM Triad: ', triad_gbs, ' GB/s'
-    call draw_sdf_text(img, IMG_W, IMG_H, 46.0_sp + tw + 42.0_sp, 105.0_sp, 11.0_sp, 0.070_sp, &
+    s_tgt = ''
+    if (present(target_label)) s_tgt = trim(target_label)
+    if (len_trim(s_tgt) > 0) then
+      tw_t = measure_sdf_text(trim(s_tgt), 10.2_sp)
+      call draw_sdf_rrect(img, IMG_W, IMG_H, rx_p, 98.0_sp, tw_t + 20.0_sp, 26.0_sp, 7.0_sp, &
+           [22, 34, 46], 0.94_sp, teal_c, 0.55_sp)
+      call draw_sdf_text(img, IMG_W, IMG_H, rx_p + 10.0_sp, 105.0_sp, 10.2_sp, 0.082_sp, &
+           trim(s_tgt), teal_c, adv_x)
+      rx_p = rx_p + tw_t + 32.0_sp
+    end if
+
+    write(s_mac, '(f7.1)') triad_gbs
+    s_triad = 'STREAM Triad: ' // trim(adjustl(s_mac)) // ' GB/s'
+    call draw_sdf_text(img, IMG_W, IMG_H, rx_p, 105.0_sp, 11.0_sp, 0.072_sp, &
          trim(s_triad), mid, adv_x)
+    rx_p = rx_p + adv_x + 22.0_sp
+    if (present(cpu_score)) then
+      if (cpu_score > 0) then
+        write(s_lbm, '(f6.2)') real(score, sp) / real(cpu_score, sp)
+        write(s_cmp, '(a,i0,a,a,a)') 'CPU ', cpu_score, ' (', trim(adjustl(s_lbm)), 'x)'
+        call draw_sdf_text(img, IMG_W, IMG_H, rx_p, 105.0_sp, 10.6_sp, 0.076_sp, &
+             trim(s_cmp), teal_c, adv_x)
+      end if
+    end if
 
     ! Table header divider & column labels.
     do x = 44, IMG_W - 44
@@ -1760,7 +1794,7 @@ contains
       call blend_pixel(img, IMG_W, IMG_H, x, IMG_H - 54, div_c, 0.85_sp)
     end do
     call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, real(IMG_H - 42, sp), 9.8_sp, 0.068_sp, &
-         '100% Standard Fortran 2018 ~ MAC RB-SOR20 (amber) ~ LBM D2Q9+D2Q5 (teal)', txt_dim, adv_x)
+         'MAC RB-SOR20 (amber) ~ LBM D2Q9+D2Q5 (teal) ~ Verified FP32/FP64 receipts', txt_dim, adv_x)
     tw = measure_sdf_text('swirltran swirlmark', 9.8_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 48, sp) - tw, real(IMG_H - 42, sp), &
          9.8_sp, 0.074_sp, 'swirltran swirlmark', mid, adv_x)
@@ -1816,11 +1850,11 @@ contains
     call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp + adv_x + 10.0_sp, 28.0_sp, 14.5_sp, 0.070_sp, &
          'quad-physics command wall', acc, adv_x)
 
-    tw = measure_sdf_text('4 LIVE PDEs ~ 4 OKLAB PALETTES ~ 100% FORTRAN 2018', 10.0_sp)
+    tw = measure_sdf_text('4 LIVE PDEs ~ 4 OKLAB PALETTES ~ REAL-TIME TELEMETRY', 10.0_sp)
     call draw_sdf_rrect(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 22.0_sp, 22.0_sp, &
          tw + 22.0_sp, 24.0_sp, 6.0_sp, [18, 22, 32], 0.92_sp, mid, 0.55_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 11.0_sp, 29.0_sp, &
-         10.0_sp, 0.072_sp, '4 LIVE PDEs ~ 4 OKLAB PALETTES ~ 100% FORTRAN 2018', acc_hi, adv_x)
+         10.0_sp, 0.072_sp, '4 LIVE PDEs ~ 4 OKLAB PALETTES ~ REAL-TIME TELEMETRY', acc_hi, adv_x)
 
     ! 4 simultaneously evolved PDE viewports in 2x2 rounded glass frames.
     call draw_quad_panel(img, IMG_W, IMG_H, 24,  66, PW, PH, f1, nx, ny, t1, lbl1, eq1, st)
@@ -1868,45 +1902,45 @@ contains
     allocate(img(3, w, h))
     img = rgb_in
 
-    acc_hi  = [255, 214, 130]
-    glow_c  = [232, 134,  34]
-    mid     = [184, 146,  86]
-    txt_hi  = [238, 241, 248]
-    txt_dim = [154, 166, 184]
-    card_c  = [ 10,  14,  22]
+    acc_hi  = [132, 226, 255]
+    glow_c  = [ 56, 162, 242]
+    mid     = [118, 158, 210]
+    txt_hi  = [244, 248, 255]
+    txt_dim = [174, 192, 218]
+    card_c  = [ 10,  15,  26]
 
     sc = max(0.75_sp, real(h, sp) / 640.0_sp)
     pad = 22.0_sp * sc
-    fs1 = 15.0_sp * sc
-    fs2 = 10.2_sp * sc
+    fs1 = 14.5_sp * sc
+    fs2 = 10.0_sp * sc
     tw = max(measure_sdf_text(trim(title), fs1), measure_sdf_text(trim(subtitle), fs2))
     card_w = min(real(w, sp) - 2.0_sp * pad, tw + 56.0_sp * sc)
-    card_h = 58.0_sp * sc
+    card_h = 56.0_sp * sc
 
     if (present(scale_lut)) then
       card_w = max(card_w, min(360.0_sp * sc, real(w, sp) - 2.0_sp * pad))
-      card_h = 73.0_sp * sc
+      card_h = 72.0_sp * sc
     end if
-    ! Top-left museum telemetry card with soft elevated drop shadow.
+    ! Modern frosted glass telemetry card with soft ambient shadow & cool hairline border.
     call draw_rrect_shadow(img, w, h, pad, pad + 5.0_sp * sc, card_w, card_h, &
-         11.0_sp * sc, 16.0_sp * sc, 0.48_sp)
-    call draw_sdf_rrect(img, w, h, pad, pad, card_w, card_h, 11.0_sp * sc, &
-         card_c, 0.80_sp, mid, 0.58_sp)
-    call draw_glow_dot(img, w, h, pad + 20.0_sp * sc, pad + 21.0_sp * sc, &
-         4.0_sp * sc, 11.0_sp * sc, acc_hi, glow_c)
-    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 13.0_sp * sc, fs1, 0.088_sp, &
+         12.0_sp * sc, 18.0_sp * sc, 0.44_sp)
+    call draw_sdf_rrect(img, w, h, pad, pad, card_w, card_h, 12.0_sp * sc, &
+         card_c, 0.74_sp, mid, 0.44_sp)
+    call draw_glow_dot(img, w, h, pad + 20.0_sp * sc, pad + 20.0_sp * sc, &
+         3.8_sp * sc, 11.0_sp * sc, acc_hi, glow_c)
+    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 12.0_sp * sc, fs1, 0.086_sp, &
          trim(title), txt_hi, adv_x)
-    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 36.0_sp * sc, fs2, 0.068_sp, &
+    call draw_sdf_text(img, w, h, pad + 34.0_sp * sc, pad + 35.0_sp * sc, fs2, 0.068_sp, &
          trim(subtitle), txt_dim, adv_x)
 
-    ! Subtle bottom-right signature pill.
+    ! Minimal corner telemetry pill (only rendered when footer_txt is non-empty).
     if (len_trim(footer_txt) > 0) then
       tw = measure_sdf_text(trim(footer_txt), fs2)
       call draw_sdf_rrect(img, w, h, real(w, sp) - pad - tw - 24.0_sp * sc, &
-           real(h, sp) - pad - 28.0_sp * sc, tw + 24.0_sp * sc, 28.0_sp * sc, &
-           8.0_sp * sc, card_c, 0.72_sp, mid, 0.42_sp)
+           real(h, sp) - pad - 27.0_sp * sc, tw + 24.0_sp * sc, 27.0_sp * sc, &
+           9.0_sp * sc, card_c, 0.68_sp, mid, 0.36_sp)
       call draw_sdf_text(img, w, h, real(w, sp) - pad - tw - 12.0_sp * sc, &
-           real(h, sp) - pad - 19.0_sp * sc, fs2, 0.072_sp, trim(footer_txt), acc_hi, adv_x)
+           real(h, sp) - pad - 18.0_sp * sc, fs2, 0.070_sp, trim(footer_txt), txt_dim, adv_x)
     end if
 
     if (present(scale_lut)) then

@@ -636,7 +636,7 @@ contains
     type(radar_stats_t), intent(in) :: s
 
     write(unit_no, '(a)') '========================================================================'
-    write(unit_no, '(a)') 'SWIRLTRAN QUANTITATIVE SCENE-PACK ANALYSIS (100% Fortran 2018)'
+    write(unit_no, '(a)') 'SWIRLTRAN QUANTITATIVE SCENE-PACK ANALYSIS'
     write(unit_no, '(a)') '------------------------------------------------------------------------'
     write(unit_no, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0)') &
          'pack: [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &

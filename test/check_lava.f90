@@ -1,0 +1,70 @@
+!> Verification suite for the pure-Fortran thermal two-phase Lava Lamp solver.
+program check_lava
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_lava, only: lava_sim_t, lava_diag_t, lava_init, lava_destroy, &
+       lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, lava_display_field, lava_checksum
+  implicit none
+
+  type(lava_sim_t) :: sim
+  type(lava_diag_t) :: dg
+  type(status_t) :: st
+  real(sp), allocatable :: disp(:, :)
+  integer :: failures, k
+  integer(i64) :: ck0, ck1
+
+  failures = 0
+
+  call lava_init(sim, 64, 48, 2026_i64, st)
+  call expect(status_is_ok(st), 'lava_init 64x48 succeeds')
+  ck0 = lava_checksum(sim)
+
+  call lava_pulse_heat(sim)
+  call lava_stir(sim, 0.5_sp, 0.4_sp, 0.6_sp)
+  do k = 1, 25
+    call lava_step(sim, st)
+    if (.not. status_is_ok(st)) exit
+  end do
+  call expect(status_is_ok(st), '25 Cahn-Hilliard + Boussinesq lava steps succeed')
+
+  call lava_diagnostics(sim, dg)
+  ck1 = lava_checksum(sim)
+  call expect(all(ieee_is_finite(sim%grid%dye)) .and. all(ieee_is_finite(sim%temp)), &
+       'wax phase and temperature stay finite')
+  call expect(dg%ke > 0.0_dp .and. dg%div_sf < 1.0e-4_dp, &
+       'buoyant convection develops with incompressible projection')
+  call expect(dg%wax_mass > 10.0_dp .and. abs(dg%mass_drift) < 0.15_dp, &
+       'wax phase mass remains bounded and well-conserved')
+  call expect(ck1 /= ck0, 'wax blobs evolve dynamically')
+
+  allocate(disp(64, 48))
+  call lava_display_field(sim, disp)
+  call expect(minval(disp) >= 0.0_sp .and. maxval(disp) <= 1.0_sp .and. maxval(disp) > 0.65_sp, &
+       'lava_display_field stays in [0, 1] with luminous wax cores')
+  deallocate(disp)
+  call lava_destroy(sim)
+
+  ! Reject invalid grid dimensions cleanly.
+  call lava_init(sim, 4, 4, 1_i64, st)
+  call expect(.not. status_is_ok(st), 'lava_init rejects undersized grid')
+
+  if (failures > 0) then
+    write(*, '(a,i0,a)') 'check_lava: ', failures, ' failed'
+    error stop 1
+  end if
+  write(*, '(a,es9.2,a,es9.2,a,f6.3)') 'check_lava: all passed (ke=', dg%ke, &
+       ' div_sf=', dg%div_sf, ' mean_T=', dg%mean_temp, ')'
+
+contains
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_lava

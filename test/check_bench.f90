@@ -2,29 +2,48 @@
 program check_bench
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_bench, only: SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
-       measure_triad_gbs, run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
-       swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score, &
-       rbsor_wavefront_f32, rbsor_wavefront_f64
+  use swirltran_bench, only: VAR_LOOP, SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
+       measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
+       run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
+       swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, &
+       swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64
   implicit none
 
   integer :: failures, k, u, ios
-  real(dp) :: triad_med, triad_min, triad_max
+  real(dp) :: triad_med, triad_min, triad_max, dc_med, dc_min, dc_max
   type(bench_row_t) :: rows(6)
-  type(swirlmark_tier_t) :: ctier(1)
+  type(swirlmark_tier_t) :: ctier(1), ltier(1)
   type(status_t) :: st
   character(len=*), parameter :: TMP_JSONL = 'swirltran_bench_test.jsonl'
   character(len=512) :: line
-  character(len=16) :: tname
+  character(len=16) :: tname, tgt_id
+  character(len=32) :: tgt_lbl
   character(len=28) :: verdict
   integer :: nlines, tnx, tny, tsteps, cscore
 
   failures = 0
 
-  ! 1. Triad bandwidth kernel sanity.
+  ! 1. Triad bandwidth kernels (explicit_loop + do_concurrent) sanity.
   call measure_triad_gbs(200000, 5, triad_med, triad_min, triad_max)
   call expect(triad_med > 0.01_dp .and. triad_min <= triad_med .and. triad_med <= triad_max, &
        'triad bandwidth kernel returns ordered positive GB/s')
+  call measure_triad_dc_gbs(200000, 5, dc_med, dc_min, dc_max)
+  call expect(dc_med > 0.01_dp .and. dc_min <= dc_med .and. dc_med <= dc_max, &
+       'do_concurrent triad bandwidth kernel returns ordered positive GB/s')
+
+  ! 1b. Target detection across GPU (AMD, NVIDIA, generic), Multi-Core CPU, and 1T CPU.
+  call swirlmark_detect_target(tgt_id, tgt_lbl)
+  call expect(len_trim(tgt_id) > 0 .and. len_trim(tgt_lbl) > 0, 'live target detection returns non-empty strings')
+  call swirlmark_detect_target(tgt_id, tgt_lbl, '-O3 --offload-arch=gfx1151 -fdo-concurrent=device')
+  call expect(trim(tgt_id) == 'gpu-amd', 'detects AMD GPU offload flags')
+  call swirlmark_detect_target(tgt_id, tgt_lbl, '-O3 -stdpar=gpu')
+  call expect(trim(tgt_id) == 'gpu-nvidia', 'detects NVIDIA GPU offload flags')
+  call swirlmark_detect_target(tgt_id, tgt_lbl, '-O3 -fdo-concurrent=device')
+  call expect(trim(tgt_id) == 'gpu', 'detects generic GPU offload flags')
+  call swirlmark_detect_target(tgt_id, tgt_lbl, '-O3 -fdo-concurrent=host')
+  call expect(trim(tgt_id) == 'cpu-mp', 'detects multi-core CPU host flags')
+  call swirlmark_detect_target(tgt_id, tgt_lbl, '-O3 -march=native')
+  call expect(trim(tgt_id) == 'cpu-1t', 'detects single-core CPU default flags')
 
   ! 2. Multi-variant equivalence across explicit_loop, whole_array, do_concurrent
   !    in both real32 and real64, plus Float32 vs Float64 drift receipt.
@@ -81,6 +100,12 @@ program check_bench
   call expect(status_is_ok(st) .and. ctier(1)%mac_row%valid .and. ctier(1)%lbm_row%valid .and. &
        ctier(1)%mac_fps > 0.0_dp .and. ctier(1)%lbm_fps > 0.0_dp, &
        'run_swirlmark_tier(1) completes MAC + LBM with positive FPS and valid receipts')
+  call run_swirlmark_tier_variant(1, VAR_LOOP, 3, triad_med, ltier(1), st)
+  call expect(status_is_ok(st) .and. trim(ltier(1)%mac_row%variant) == 'explicit_loop' .and. &
+       trim(ltier(1)%lbm_row%variant) == 'explicit_loop' .and. ltier(1)%mac_fps > 0.0_dp, &
+       'run_swirlmark_tier_variant(1, VAR_LOOP) completes CPU 1T baseline cleanly')
+  call run_swirlmark_tier_variant(1, 99, 3, triad_med, ltier(1), st)
+  call expect(.not. status_is_ok(st), 'run_swirlmark_tier_variant rejects invalid variant id')
   call swirlmark_compute_score(ctier, 1, cscore, verdict)
   call expect(cscore > 0 .and. len_trim(verdict) > 0, 'swirlmark_compute_score produces positive SwirlMark + verdict')
 
