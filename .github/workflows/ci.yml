@@ -51,7 +51,10 @@ jobs:
         run: |
           fpm publish --show-package-version
           fpm build --dump fpm_model.json
-          fpm publish --dry-run --token offline-placeholder
+          # The container uid differs from the host checkout owner. Scope Git trust
+          # to this runner checkout and the single command that archives HEAD.
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD" \
+            fpm publish --dry-run --token offline-placeholder
           rm -f fpm_model.json
 
       - name: fpm test (default)
