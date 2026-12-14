@@ -22,11 +22,13 @@ module swirltran_scene
   public :: scene_init, scene_destroy, scene_write, scene_read
   public :: scene_compute_checksum, is_safe_scene_dir
 
+  character(len=*), parameter, public :: SWIRLTRAN_VERSION = '1.3.1'
   integer(i32), parameter :: SCENE_FORMAT_VERSION = 1_i32
   integer(i32), parameter :: ENDIAN_TAG = 16909060_i32  ! 0x01020304
   character(len=8), parameter :: SCENE_MAGIC = 'SWRLPK01'
   integer, parameter :: SCENE_MAX_FIELDS = 8
   integer, parameter :: SCENE_MAX_DIM = 4096
+  integer, parameter, public :: SCENE_MAX_FRAMES = 1000
   integer(i64), parameter :: SCENE_MAX_ELEMS = 64000000_i64  ! 256 MB cap
   integer(i64), parameter :: HEADER_BYTES = 40_i64
 
@@ -35,7 +37,7 @@ module swirltran_scene
     character(len=16) :: scene_kind = 'truth'
     character(len=64) :: scene_id = ''
     character(len=128) :: title = ''
-    character(len=32) :: generator_rev = 'swirltran-0.9.0'
+    character(len=32) :: generator_rev = 'swirltran-' // SWIRLTRAN_VERSION
     integer :: seed = 42
     integer :: nx = 0
     integer :: ny = 0
@@ -101,11 +103,12 @@ contains
     integer, intent(in) :: nx, ny, nt, nfields
     type(status_t), intent(out) :: st
     integer(i64) :: total_elems
+    integer :: alloc_stat
 
     st = status_ok()
     if (nx < 1 .or. ny < 1 .or. nt < 1 .or. nfields < 1 .or. &
         nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nt > 1000 .or. nfields > SCENE_MAX_FIELDS) then
+        nt > SCENE_MAX_FRAMES .or. nfields > SCENE_MAX_FIELDS) then
       st = status_fail(STAT_INVALID_ARG, 'scene_init: invalid grid/time/field dimensions')
       return
     end if
@@ -118,7 +121,11 @@ contains
     sc%ny = ny
     sc%nt = nt
     sc%nfields = nfields
-    allocate(sc%data(nx, ny, nfields, nt))
+    allocate(sc%data(nx, ny, nfields, nt), stat=alloc_stat)
+    if (alloc_stat /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'scene_init: insufficient memory for scene data')
+      return
+    end if
     sc%data = 0.0_sp
   end subroutine scene_init
 
@@ -330,7 +337,7 @@ contains
     end if
     if (nx < 1 .or. ny < 1 .or. nt < 1 .or. nfields < 1 .or. &
         nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nt > 1000 .or. nfields > SCENE_MAX_FIELDS) then
+        nt > SCENE_MAX_FRAMES .or. nfields > SCENE_MAX_FIELDS) then
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read: dimensions out of bounds in scene.nml')
       return
     end if

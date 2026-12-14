@@ -894,7 +894,8 @@ contains
       write(unit_no, '(a)') '                          720p | 1080p | 1440p | 4k | auto (fits terminal)'
       write(unit_no, '(a)') '  --4k PATH.png           Export smooth bilinear 3840x2160 4K UHD wallpaper PNG'
       write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bilinear 1080p cinema PNG'
-      write(unit_no, '(a)') '  --record-apng PATH.png  Stream zero-dependency pure-Fortran Animated PNG'
+      write(unit_no, '(a)') '  --record-apng PATH.png  Record a standalone scene, play, noise or hurdat2'
+      write(unit_no, '(a)') '  --verify-png PATH.png   Check structure and chunk CRCs without decoding pixels'
       write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain (zero-ESC accessible)'
       return
 
@@ -917,6 +918,8 @@ contains
       write(unit_no, '(a)') '  swirltran hurdat2 [--storm NAME]  NOAA hurricane ACE, RI, Holland 1980 tracks'
       write(unit_no, '(a)') '  swirltran buoy  /  solar          NOAA NDBC wave power / SWPC aurora indices'
       write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
+      write(unit_no, '(a)') '  --frame N --frames K --field F    Start at frame N, play up to K, show field F'
+      write(unit_no, '(a)') '  swirltran open pack --frame 5 --frames 1 --headless --screenshot frame5.png'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Hugging Face & Big-Dataset Adapter Hub (outside Fortran):')
@@ -955,6 +958,7 @@ contains
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
+      write(unit_no, '(a)') '  --frame N --field F     One-based replay start or query/analysis selection'
       write(unit_no, '(a)') '  --gen-scene CASE --out DIR  --bench / --bench-sweep / --bench-all --jsonl F'
       write(unit_no, '(a)') '  --crysis [--max-tier 1..6] --steps N --reps N --headless --stats --version'
       return

@@ -483,6 +483,11 @@ jobs:
           exe=$(find "$PWD/build" -type f -path '*/app/swirltran' -print -quit)
           test -x "$exe"
           python3 -B tools/check_open_meteo.py "$exe"
+          version=$(awk -F'"' '/^version = / {print $2}' fpm.toml)
+          test -n "$version"
+          "$exe" --version | grep -F "swirltran $version ("
+          grep -Fx "version: \"$version\"" CITATION.cff
+          grep -F "## [$version]" CHANGELOG.md
           tmp=$(mktemp -d)
           cp -R scenarios "$tmp/"
           cd "$tmp"
@@ -505,13 +510,52 @@ jobs:
           for archive in scenarios/*.txt; do run open "$archive"; done
           run --sha256 field.csv
           run open field.csv --headless --frames 1
+          cp last.log direct.log
+          run --open field.csv --headless
+          cmp direct.log last.log
+          digest=$(sha256sum field.csv | cut -d' ' -f1)
+          grep -F "$digest" direct.log
           run import field.csv --out csv
+          grep -F "$digest" csv/provenance.nml
+          run --replay csv --headless
+          grep -F "$(grep ' frames=' direct.log)" last.log
           run import scenarios/cascade_ridge.asc --out asc
           run --gen-scene puget_sound_pscz --size 80x48 --frames 8 --out scene
+          grep -F "swirltran-$version'" scene/scene.nml
           run --replay csv --query 3,2
           run --replay csv --field 1 --frame 1 --color truecolor --frames 2
           run --analyze-pack scene
           run --replay scene --headless --frames 2
+          grep -F ' frames=2 ' last.log
+          run open scene --headless --frame 3 --frames 2
+          grep -F ' frame=3/8 ' last.log
+          grep -F ' frame=4/8 ' last.log
+          test "$(grep -c ' frame=' last.log)" -eq 2
+          run open scene --frame 8 --frames 4 --headless
+          grep -F ' frames=1 ' last.log
+          reject() {
+            message=$1
+            shift
+            rc=0
+            "$exe" "$@" >last.log 2>error.log || rc=$?
+            test "$rc" -eq 2 || { echo "unexpected exit $rc for $*"; exit 1; }
+            grep -F -- "$message" error.log
+          }
+          reject 'Invalid --frame' open field.csv --query 1,1 --frame 2
+          reject 'Invalid --frame' --analyze-pack scene --frame 9
+          reject 'Invalid --field' --analyze-pack csv --field 2
+          reject 'Choose one' open csv --query 1,1 --query-latlon 0,0
+          reject 'supports individual' open field.csv --record-apng skipped.png
+          reject 'distinct output paths' kh --record-apng ./movie.png --screenshot movie.png
+          reject 'distinct output paths' smoke --record-input foo.log --screenshot FOO.LOG
+          reject 'conflicts' open field.csv --screenshot ./field.csv
+          reject 'conflicts' open scene --screenshot scene/./fields.bin
+          reject 'Expected an output path' smoke --screenshot --headless
+          reject '--proj' earth --proj unknown
+          reject '--layer' earth --layer unknown
+          reject '--disaster' earth --disaster unknown
+          test ! -e skipped.png && test ! -e movie.png
+          test "$digest" = "$(sha256sum field.csv | cut -d' ' -f1)"
           run --hurdat2 scenarios/hurdat2_legends.txt --storm PATRICIA --size 64x32 \
             --screenshot p.png --record-apng p_anim.png --out hurdat
           run bench --solver both --size 32x16 --steps 5 --reps 5 --jsonl bench.jsonl

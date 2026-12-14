@@ -13,12 +13,13 @@
 module swirltran_ingest
   use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_kinds, only: sp, dp, i32, i64
+  use swirltran_sha256, only: sha256_file
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
   use swirltran_scenario, only: is_safe_file_path
   use swirltran_scene, only: scene_pack_t, SCENE_MAX_DIM, SCENE_MAX_FIELDS, scene_init, &
-       scene_destroy, scene_write, is_safe_scene_dir
+       scene_destroy, scene_write, is_safe_scene_dir, SCENE_MAX_FRAMES, scene_compute_checksum
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
        scene_write_provenance, scene_is_nodata, scene_kind_badge, &
        scene_sanitize_ascii
@@ -455,16 +456,16 @@ contains
       vmin = 0.0_sp; vmax = 1.0_sp
     end if
 
-    call scene_write(sc, trim(out_dir), st)
+    call scene_prov_init_default(prov)
+    call sha256_file(asc_path, prov%archive_sha256, st)
+    if (status_is_ok(st)) call scene_write(sc, trim(out_dir), st)
     if (.not. status_is_ok(st)) then
       call scene_destroy(sc); call asc_destroy(ag); return
     end if
     pack_checksum = sc%payload_checksum
 
-    call scene_prov_init_default(prov)
     prov%product_id = 'ESRI_ASCII_GRID_LOCAL'
     prov%archive_object = scene_sanitize_ascii(asc_path)
-    prov%archive_sha256 = repeat('0', 64)
     prov%redistribution = 'Local user-supplied ESRI ASCII Grid'
     prov%has_explicit_scale = .true.
     prov%scale_min = vmin
@@ -858,6 +859,113 @@ contains
     deallocate(elev)
   end subroutine asc_to_obstacle_mask
 
+  !> Accept the three scalar-array metadata keys in any order. Consume
+  !> the entire dictionary so absent or duplicate keys cannot change layout.
+  subroutine parse_npy_header(hdr, dims, ndim, is_fortran, is_f64, st)
+    character(len=*), intent(in) :: hdr
+    integer, intent(out) :: dims(4), ndim
+    logical, intent(out) :: is_fortran, is_f64
+    type(status_t), intent(out) :: st
+    integer :: pos, first
+    logical :: seen_dtype, seen_order, seen_shape, ok
+    character(len=:), allocatable :: key, dtype
+
+    st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid dtype, order or shape dictionary')
+    dims = 1; ndim = 0
+    is_fortran = .false.; is_f64 = .false.
+    seen_dtype = .false.; seen_order = .false.; seen_shape = .false.
+    pos = 1
+    if (hdr(len(hdr):) /= achar(10)) return
+    if (.not. consume('{')) return
+    do
+      key = quoted_word()
+      if (.not. consume(':')) return
+      select case (key)
+      case ('descr')
+        if (seen_dtype) return
+        dtype = quoted_word()
+        select case (dtype)
+        case ('<f4', '=f4', 'f4')
+          is_f64 = .false.
+        case ('<f8', '=f8', 'f8')
+          is_f64 = .true.
+        case default
+          st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: expected little-endian float32 or float64')
+          return
+        end select
+        seen_dtype = .true.
+      case ('fortran_order')
+        if (seen_order) return
+        is_fortran = consume('True')
+        if (.not. is_fortran) then
+          if (.not. consume('False')) return
+        end if
+        seen_order = .true.
+      case ('shape')
+        if (seen_shape) return
+        if (.not. consume('(')) return
+        do
+          if (consume(')')) exit
+          if (ndim == size(dims)) return
+          first = pos
+          do while (pos < len(hdr))
+            if (hdr(pos:pos) < '0' .or. hdr(pos:pos) > '9') exit
+            pos = pos + 1
+          end do
+          if (pos == first) return
+          ndim = ndim + 1
+          call parse_strict_int(hdr(first:pos-1), dims(ndim), ok)
+          if (.not. ok .or. dims(ndim) < 1) return
+          if (consume(')')) exit
+          if (.not. consume(',')) return
+        end do
+        if (ndim < 2) return
+        seen_shape = .true.
+      case default
+        return
+      end select
+      if (consume('}')) exit
+      if (.not. consume(',')) return
+      if (consume('}')) exit
+    end do
+    if (.not. (seen_dtype .and. seen_order .and. seen_shape)) return
+    if (len_trim(hdr(pos:len(hdr)-1)) /= 0) return
+    st = status_ok()
+
+  contains
+    subroutine skip_spaces()
+      do while (pos < len(hdr))
+        if (hdr(pos:pos) /= ' ' .and. hdr(pos:pos) /= achar(9)) exit
+        pos = pos + 1
+      end do
+    end subroutine skip_spaces
+
+    logical function consume(word)
+      character(len=*), intent(in) :: word
+      call skip_spaces()
+      consume = .false.
+      if (pos + len(word) > len(hdr)) return
+      consume = hdr(pos:pos + len(word) - 1) == word
+      if (consume) pos = pos + len(word)
+    end function consume
+
+    function quoted_word() result(word)
+      character(len=:), allocatable :: word
+      character :: quote
+      integer :: n
+      call skip_spaces()
+      word = ''
+      quote = hdr(pos:pos)
+      if (quote /= "'" .and. quote /= '"') return
+      pos = pos + 1
+      n = index(hdr(pos:), quote) - 1
+      if (n < 1) return
+      if (index(hdr(pos:pos+n-1), ' ') > 0) return
+      word = hdr(pos:pos+n-1)
+      pos = pos + n + 1
+    end function quoted_word
+  end subroutine parse_npy_header
+
   !> Read a NumPy .npy v1.0/v2.0/v3.0 tensor (2D/3D/4D, little-endian float32 or float64)
   !> directly into a swirltran scene_pack_t + provenance sidecar (100% pure Fortran 2018).
   !> Supports C-order and Fortran-order tensors from Hugging Face, PyTorch, JAX, and SciPy.
@@ -867,15 +975,15 @@ contains
     type(scene_prov_t), intent(out) :: prov
     type(status_t), intent(out) :: st
     integer :: u, ios, maj, minv, hdr_len, ndim, dims(4), i, j, c, t, nx, ny, nf, nt
-    integer :: p1, p2, p_sh, p_end, cur, val_i
-    integer(i64) :: n_elems, idx
+    integer, parameter :: BLOCK_LEN = 4096
+    integer :: n, k, offset, rem_idx
+    integer(i64) :: n_elems, file_len, data_pos
     character(len=1) :: magic(6), ver(2), hl2(2), hl4(4)
     character(len=1), allocatable :: hdr_bytes(:)
     character(len=:), allocatable :: hdr
-    character(len=16) :: descr, tok
-    logical :: is_fortran, is_f64, ok_num, first_v
-    real(sp), allocatable :: raw32(:)
-    real(dp), allocatable :: raw64(:)
+    logical :: is_fortran, is_f64, first_v
+    integer(i32) :: raw32(BLOCK_LEN)
+    integer(i64) :: raw64(BLOCK_LEN)
     real(sp) :: v_sp, vmin, vmax
     real(dp) :: v_dp
 
@@ -894,7 +1002,10 @@ contains
     end if
 
     read(u, iostat=ios) magic, ver
-    if (ios /= 0 .or. iachar(magic(1)) /= 147 .or. magic(2) /= 'N' .or. &
+    if (ios /= 0) then
+      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: incomplete NumPy signature'); return
+    end if
+    if (iachar(magic(1)) /= 147 .or. magic(2) /= 'N' .or. &
         magic(3) /= 'U' .or. magic(4) /= 'M' .or. magic(5) /= 'P' .or. magic(6) /= 'Y') then
       close(u)
       st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid NumPy .npy magic')
@@ -903,6 +1014,9 @@ contains
 
     maj = iachar(ver(1))
     minv = iachar(ver(2))
+    if (minv /= 0) then
+      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: unsupported .npy minor version'); return
+    end if
     if (maj == 1) then
       read(u, iostat=ios) hl2
       if (ios /= 0) then
@@ -923,7 +1037,7 @@ contains
       st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: unsupported .npy version')
       return
     end if
-    if (minv < 0 .or. hdr_len < 16 .or. hdr_len > 65536) then
+    if (hdr_len < 16 .or. hdr_len > 65535) then
       close(u)
       st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid .npy header length')
       return
@@ -942,83 +1056,10 @@ contains
     end do
     deallocate(hdr_bytes)
 
-    ! Parse 'descr' dtype.
-    descr = ''
-    p1 = index(hdr, "'descr'")
-    if (p1 == 0) p1 = index(hdr, '"descr"')
-    if (p1 > 0) then
-      p1 = p1 + 7
-      do while (p1 <= hdr_len)
-        if (hdr(p1:p1) == "'" .or. hdr(p1:p1) == '"') exit
-        p1 = p1 + 1
-      end do
-      p2 = p1 + 1
-      do while (p2 <= hdr_len)
-        if (hdr(p2:p2) == "'" .or. hdr(p2:p2) == '"') exit
-        p2 = p2 + 1
-      end do
-      if (p2 > p1 + 1 .and. p2 <= hdr_len) descr = hdr(p1 + 1:min(p2 - 1, p1 + len(descr)))
+    call parse_npy_header(hdr, dims, ndim, is_fortran, is_f64, st)
+    if (.not. status_is_ok(st)) then
+      close(u); return
     end if
-
-    if (trim(descr) == '<f4' .or. trim(descr) == '=f4' .or. trim(descr) == 'f4') then
-      is_f64 = .false.
-    else if (trim(descr) == '<f8' .or. trim(descr) == '=f8' .or. trim(descr) == 'f8') then
-      is_f64 = .true.
-    else
-      close(u)
-      st = status_fail(STAT_FORMAT_ERROR, &
-           'npy_read_to_scene_pack: need little-endian float32 (<f4) or float64 (<f8), got ' // &
-           scene_sanitize_ascii(descr))
-      return
-    end if
-
-    ! Parse 'fortran_order'.
-    is_fortran = .false.
-    p1 = index(hdr, 'fortran_order')
-    if (p1 > 0) then
-      p2 = index(hdr(p1:min(hdr_len, p1 + 40)), 'True')
-      if (p2 > 0) is_fortran = .true.
-    end if
-
-    ! Parse 'shape': (d1, d2[, d3[, d4]]).
-    p_sh = index(hdr, 'shape')
-    if (p_sh == 0) then
-      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: missing shape'); return
-    end if
-    p1 = index(hdr(p_sh:hdr_len), '(')
-    p2 = index(hdr(p_sh:hdr_len), ')')
-    if (p1 == 0 .or. p2 == 0 .or. p2 <= p1 + 1) then
-      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: malformed shape tuple'); return
-    end if
-    p1 = p_sh + p1
-    p_end = p_sh + p2 - 2
-
-    ndim = 0
-    dims = 1
-    cur = p1
-    do while (cur <= p_end)
-      do while (cur <= p_end)
-        if (hdr(cur:cur) /= ' ' .and. hdr(cur:cur) /= ',') exit
-        cur = cur + 1
-      end do
-      if (cur > p_end) exit
-      p2 = cur
-      do while (p2 <= p_end)
-        if (hdr(p2:p2) == ' ' .or. hdr(p2:p2) == ',') exit
-        p2 = p2 + 1
-      end do
-      tok = hdr(cur:min(p2 - 1, cur + len(tok) - 1))
-      call parse_strict_int(tok, val_i, ok_num)
-      if (.not. ok_num .or. val_i < 1) then
-        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: invalid shape dim'); return
-      end if
-      ndim = ndim + 1
-      if (ndim > 4) then
-        close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: shape rank > 4 unsupported'); return
-      end if
-      dims(ndim) = val_i
-      cur = p2 + 1
-    end do
 
     if (ndim == 2) then
       nt = 1; nf = 1; ny = dims(1); nx = dims(2)
@@ -1033,115 +1074,78 @@ contains
     end if
 
     if (nx < 2 .or. ny < 2 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nf < 1 .or. nf > SCENE_MAX_FIELDS .or. nt < 1 .or. nt > 1000) then
+        nf < 1 .or. nf > SCENE_MAX_FIELDS .or. nt < 1 .or. nt > SCENE_MAX_FRAMES) then
       close(u)
       st = status_fail(STAT_INVALID_ARG, 'npy_read_to_scene_pack: tensor dimensions exceed safety bounds')
       return
     end if
 
+    ! Validate the exact extent before allocating even the destination array.
+    n_elems = int(nx, i64) * ny * nf * nt
+    inquire(unit=u, size=file_len, pos=data_pos, iostat=ios)
+    if (ios /= 0) then
+      close(u); st = status_fail(STAT_IO_ERROR, 'npy_read_to_scene_pack: cannot check file length'); return
+    end if
+    if (file_len - (data_pos - 1_i64) /= n_elems * merge(8_i64, 4_i64, is_f64)) then
+      close(u); st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: payload length mismatch'); return
+    end if
     call scene_init(sc, nx, ny, nt, nf, st)
     if (.not. status_is_ok(st)) then
       close(u)
       return
     end if
 
-    n_elems = int(nx, i64) * int(ny, i64) * int(nf, i64) * int(nt, i64)
+    ! scene_init caps the product at 64 million. Stream blocks in file order
+    ! instead of holding a second complete tensor alongside the scene.
     vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.
-
-    if (is_f64) then
-      allocate(raw64(n_elems))
-      read(u, iostat=ios) raw64
-      close(u)
+    do offset = 0, int(n_elems) - 1, BLOCK_LEN
+      n = min(BLOCK_LEN, int(n_elems) - offset)
+      if (is_f64) then
+        read(u, iostat=ios) raw64(:n)
+      else
+        read(u, iostat=ios) raw32(:n)
+      end if
       if (ios /= 0) then
-        deallocate(raw64); call scene_destroy(sc)
-        st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated float64 payload')
+        close(u); call scene_destroy(sc)
+        st = status_fail(STAT_IO_ERROR, 'npy_read_to_scene_pack: incomplete payload read')
         return
       end if
-      do t = 1, nt
-        do c = 1, nf
-          do j = 1, ny
-            do i = 1, nx
-              if (is_fortran) then
-                if (ndim == 2) then
-                  idx = int(j - 1, i64) + int(i - 1, i64) * int(ny, i64) + 1_i64
-                else if (ndim == 3) then
-                  idx = int(t - 1, i64) + int(j - 1, i64) * int(nt, i64) + &
-                        int(i - 1, i64) * int(nt, i64) * int(ny, i64) + 1_i64
-                else
-                  idx = int(t - 1, i64) + int(c - 1, i64) * int(nt, i64) + &
-                        int(j - 1, i64) * int(nt, i64) * int(nf, i64) + &
-                        int(i - 1, i64) * int(nt, i64) * int(nf, i64) * int(ny, i64) + 1_i64
-                end if
-              else
-                idx = (((int(t - 1, i64) * int(nf, i64) + int(c - 1, i64)) * int(ny, i64) + &
-                        int(j - 1, i64)) * int(nx, i64)) + int(i, i64)
-              end if
-              v_dp = raw64(idx)
-              if (.not. ieee_is_finite(v_dp) .or. abs(v_dp) > real(huge(1.0_sp), dp)) then
-                sc%data(i, ny - j + 1, c, t) = sc%nodata_value
-              else
-                v_sp = real(v_dp, sp)
-                sc%data(i, ny - j + 1, c, t) = v_sp
-                if (c == 1) then
-                  if (first_v) then
-                    vmin = v_sp; vmax = v_sp; first_v = .false.
-                  else
-                    vmin = min(vmin, v_sp); vmax = max(vmax, v_sp)
-                  end if
-                end if
-              end if
-            end do
-          end do
-        end do
+      do k = 1, n
+        ! Missing dimensions in (t, channel, y, x) have extent one.
+        rem_idx = offset + k - 1
+        if (is_fortran) then
+          t = mod(rem_idx, nt) + 1; rem_idx = rem_idx / nt
+          c = mod(rem_idx, nf) + 1; rem_idx = rem_idx / nf
+          j = ny - mod(rem_idx, ny)
+          i = rem_idx / ny + 1
+        else
+          i = mod(rem_idx, nx) + 1; rem_idx = rem_idx / nx
+          j = ny - mod(rem_idx, ny); rem_idx = rem_idx / ny
+          c = mod(rem_idx, nf) + 1
+          t = rem_idx / nf + 1
+        end if
+        ! Inspect IEEE exponent bits before any floating-point operation,
+        ! including comparisons on signaling NaNs in debug builds.
+        sc%data(i, j, c, t) = sc%nodata_value
+        if (is_f64) then
+          if (ibits(raw64(k), 52, 11) == 2047_i64) cycle
+          v_dp = transfer(raw64(k), 0.0_dp)
+          if (abs(v_dp) > real(huge(1.0_sp), dp)) cycle
+          v_sp = real(v_dp, sp)
+        else
+          if (ibits(raw32(k), 23, 8) == 255_i32) cycle
+          v_sp = transfer(raw32(k), 0.0_sp)
+        end if
+        sc%data(i, j, c, t) = v_sp
+        if (c /= 1 .or. scene_is_nodata(v_sp, sc%nodata_value)) cycle
+        if (first_v) then
+          vmin = v_sp; vmax = v_sp; first_v = .false.
+        else
+          vmin = min(vmin, v_sp); vmax = max(vmax, v_sp)
+        end if
       end do
-      deallocate(raw64)
-    else
-      allocate(raw32(n_elems))
-      read(u, iostat=ios) raw32
-      close(u)
-      if (ios /= 0) then
-        deallocate(raw32); call scene_destroy(sc)
-        st = status_fail(STAT_FORMAT_ERROR, 'npy_read_to_scene_pack: truncated float32 payload')
-        return
-      end if
-      do t = 1, nt
-        do c = 1, nf
-          do j = 1, ny
-            do i = 1, nx
-              if (is_fortran) then
-                if (ndim == 2) then
-                  idx = int(j - 1, i64) + int(i - 1, i64) * int(ny, i64) + 1_i64
-                else if (ndim == 3) then
-                  idx = int(t - 1, i64) + int(j - 1, i64) * int(nt, i64) + &
-                        int(i - 1, i64) * int(nt, i64) * int(ny, i64) + 1_i64
-                else
-                  idx = int(t - 1, i64) + int(c - 1, i64) * int(nt, i64) + &
-                        int(j - 1, i64) * int(nt, i64) * int(nf, i64) + &
-                        int(i - 1, i64) * int(nt, i64) * int(nf, i64) * int(ny, i64) + 1_i64
-                end if
-              else
-                idx = (((int(t - 1, i64) * int(nf, i64) + int(c - 1, i64)) * int(ny, i64) + &
-                        int(j - 1, i64)) * int(nx, i64)) + int(i, i64)
-              end if
-              v_sp = raw32(idx)
-              if (.not. ieee_is_finite(v_sp)) then
-                sc%data(i, ny - j + 1, c, t) = sc%nodata_value
-              else
-                sc%data(i, ny - j + 1, c, t) = v_sp
-                if (c == 1) then
-                  if (first_v) then
-                    vmin = v_sp; vmax = v_sp; first_v = .false.
-                  else
-                    vmin = min(vmin, v_sp); vmax = max(vmax, v_sp)
-                  end if
-                end if
-              end if
-            end do
-          end do
-        end do
-      end do
-      deallocate(raw32)
-    end if
+    end do
+    close(u)
 
     if (first_v .or. vmax <= vmin) then
       vmin = 0.0_sp; vmax = 1.0_sp
@@ -1155,7 +1159,7 @@ contains
       if (c == 1) then
         sc%field_names(c) = trim(field_name)
       else
-        write(sc%field_names(c), '(a,a,i0)') trim(field_name), '_', c
+        write(sc%field_names(c), '(a,a,i0)') field_name(:min(len_trim(field_name), len(sc%field_names(c))-2)), '_', c
       end if
       sc%field_units(c) = trim(field_units)
     end do
@@ -1163,7 +1167,11 @@ contains
     prov%loaded = .true.
     prov%product_id = 'NUMPY_NPY_LOCAL'
     prov%archive_object = scene_sanitize_ascii(path)
-    prov%archive_sha256 = repeat('0', 64)
+    sc%payload_checksum = scene_compute_checksum(sc)
+    call sha256_file(path, prov%archive_sha256, st)
+    if (.not. status_is_ok(st)) then
+      call scene_destroy(sc); return
+    end if
     prov%redistribution = 'Local user-supplied NumPy .npy scientific tensor'
     prov%has_explicit_scale = .true.
     prov%scale_min = vmin
@@ -1230,7 +1238,7 @@ contains
       pos = pos + 1
     end do
     i1 = pos - 1
-    if (pos <= n .and. line(pos:pos) == sep) then
+    if (pos <= n) then
       pos = pos + 1
       trailing_empty = (pos > n)
     else
@@ -1255,7 +1263,7 @@ contains
   pure function is_missing_token(tok) result(is_miss)
     character(len=*), intent(in) :: tok
     logical :: is_miss
-    character(len=16) :: low
+    character(len=len(tok)) :: low
     low = trim(tok)
     call to_lower_ascii(low)
     is_miss = (len_trim(low) == 0 .or. trim(low) == 'nan' .or. trim(low) == 'na' .or. &
@@ -1273,7 +1281,7 @@ contains
     character(len=16384) :: line
     character(len=64) :: tok
     character(len=1) :: sep
-    logical :: found, ok_num, has_sep, first_v, is_hdr, has_header, trail_empty, p2_hdr_done
+    logical :: found, ok_num, has_sep, first_v, is_hdr, has_header, trail_empty, p2_hdr_done, has_number
     real(dp) :: vdp
     real(sp) :: vsp, vmin, vmax
 
@@ -1330,6 +1338,7 @@ contains
       ! Count cells and check if first non-comment line is a non-numeric column header.
       row_cols = 0
       is_hdr = .false.
+      has_number = .false.
       trail_empty = .false.
       pos = 1
       do
@@ -1343,9 +1352,13 @@ contains
         if (nrows == 0 .and. (.not. has_header) .and. (.not. is_missing_token(tok))) then
           call parse_strict_dp(tok, vdp, ok_num)
           if (.not. ok_num) is_hdr = .true.
+          if (ok_num) has_number = .true.
         end if
       end do
       if (nrows == 0 .and. (.not. has_header) .and. is_hdr) then
+        if (has_number) then
+          close(u); st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: mixed numeric and text first row'); return
+        end if
         has_header = .true.
         cycle
       end if
@@ -1375,7 +1388,11 @@ contains
     end if
 
     ! Pass 2: parse exact values into south-to-north scene grid.
-    rewind(u)
+    rewind(u, iostat=ios)
+    if (ios /= 0) then
+      close(u); call scene_destroy(sc)
+      st = status_fail(STAT_IO_ERROR, 'csv_read_to_scene_pack: cannot rewind grid'); return
+    end if
     j = 0
     p2_hdr_done = (.not. has_header)
     vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.; n_valid = 0
@@ -1383,6 +1400,10 @@ contains
       line = ''
       read(u, '(a)', advance='no', iostat=ios) line
       if (ios == iostat_end .and. len_trim(line) == 0) exit
+      if (ios /= iostat_eor .and. ios /= iostat_end) then
+        close(u); call scene_destroy(sc)
+        st = status_fail(STAT_IO_ERROR, 'csv_read_to_scene_pack: cannot reread grid'); return
+      end if
       pos = 1
       do while (pos <= len_trim(line))
         if (line(pos:pos) /= ' ' .and. iachar(line(pos:pos)) /= 9 .and. iachar(line(pos:pos)) /= 13) exit
@@ -1401,13 +1422,18 @@ contains
       if (j > nrows) exit
       pos = 1
       trail_empty = .false.
-      do i = 1, ncols
+      do i = 1, ncols + 1
         if (sep == ' ') then
           call next_ws_token(line, pos, tok, found)
         else
           call next_csv_cell(line, pos, sep, tok, found, trail_empty)
         end if
-        if (.not. found .or. is_missing_token(tok)) then
+        if (found .neqv. (i <= ncols)) then
+          close(u); call scene_destroy(sc)
+          st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: column count changed during read'); return
+        end if
+        if (.not. found) exit
+        if (is_missing_token(tok)) then
           sc%data(i, nrows - j + 1, 1, 1) = sc%nodata_value
         else
           call parse_strict_dp(tok, vdp, ok_num)
@@ -1418,6 +1444,7 @@ contains
           end if
           vsp = real(vdp, sp)
           sc%data(i, nrows - j + 1, 1, 1) = vsp
+          if (scene_is_nodata(vsp, sc%nodata_value)) cycle
           n_valid = n_valid + 1
           if (first_v) then
             vmin = vsp; vmax = vsp; first_v = .false.
@@ -1429,6 +1456,10 @@ contains
     end do
     close(u)
 
+    if (j /= nrows) then
+      call scene_destroy(sc)
+      st = status_fail(STAT_FORMAT_ERROR, 'csv_read_to_scene_pack: row count changed during read'); return
+    end if
     if (n_valid == 0 .or. vmax <= vmin) then
       vmin = 0.0_sp; vmax = 1.0_sp
     end if
@@ -1443,7 +1474,11 @@ contains
     prov%loaded = .true.
     prov%product_id = 'CSV_GRID_LOCAL'
     prov%archive_object = scene_sanitize_ascii(path)
-    prov%archive_sha256 = repeat('0', 64)
+    sc%payload_checksum = scene_compute_checksum(sc)
+    call sha256_file(path, prov%archive_sha256, st)
+    if (.not. status_is_ok(st)) then
+      call scene_destroy(sc); return
+    end if
     prov%redistribution = 'Local user-supplied CSV/TSV grid'
     prov%has_explicit_scale = .true.
     prov%scale_min = vmin

@@ -20,6 +20,7 @@ module swirltran_earth
   use swirltran_palette, only: palette_lut_t, LUT_SIZE, DISPLAY_OLED, DISPLAY_CRT, &
        DISPLAY_VECTOR, DISPLAY_LCD
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
+  use swirltran_scene_display, only: scene_is_nodata
   implicit none
   private
 
@@ -765,9 +766,7 @@ contains
     real(sp), intent(in) :: v, nd_val
     logical, intent(in) :: has_nd
     ok = ieee_is_finite(v)
-    if (ok .and. has_nd) then
-      if (abs(real(v, dp) - real(nd_val, dp)) <= max(1.0e-5_dp, 1.0e-5_dp * abs(real(nd_val, dp)))) ok = .false.
-    end if
+    if (ok .and. has_nd) ok = .not. scene_is_nodata(v, nd_val)
   end function is_valid_cell
 
   !> Advance global Rossby-Haurwitz wave, synoptic cyclones, cloud advection,
