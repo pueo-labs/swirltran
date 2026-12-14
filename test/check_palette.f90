@@ -165,6 +165,39 @@ program check_palette
   call expect(rgb_to_256_xterm([38, 38, 38]) == 235, 'xterm [38,38,38] uses grey ramp 235')
   call expect(rgb_to_256_xterm([128, 128, 128]) == 244, 'xterm [128,128,128] uses grey ramp 244')
   call expect(rgb_to_256_xterm([255, 255, 255]) == 231, 'xterm [255,255,255] == 231')
+  block
+    integer :: ir, ig, ib, cand, best_ref, fast_idx, qrgb(3)
+    real(dp) :: qlab(3), clab(3), best_d, d2
+    integer, parameter :: SAMPLE_V(4) = [0, 85, 170, 255]
+    logical :: all_exact
+    all_exact = .true.
+    do ir = 1, 4
+      do ig = 1, 4
+        do ib = 1, 4
+          qrgb = [SAMPLE_V(ir), SAMPLE_V(ig), SAMPLE_V(ib)]
+          qlab = linear_to_oklab([srgb_to_linear(real(qrgb(1), dp) / 255.0_dp), &
+                                  srgb_to_linear(real(qrgb(2), dp) / 255.0_dp), &
+                                  srgb_to_linear(real(qrgb(3), dp) / 255.0_dp)])
+          best_d = huge(1.0_dp)
+          best_ref = 16
+          do cand = 16, 255
+            xrgb = xterm_256_rgb(cand)
+            clab = linear_to_oklab([srgb_to_linear(real(xrgb(1), dp) / 255.0_dp), &
+                                    srgb_to_linear(real(xrgb(2), dp) / 255.0_dp), &
+                                    srgb_to_linear(real(xrgb(3), dp) / 255.0_dp)])
+            d2 = (qlab(1) - clab(1))**2 + (qlab(2) - clab(2))**2 + (qlab(3) - clab(3))**2
+            if (d2 < best_d) then
+              best_d = d2
+              best_ref = cand
+            end if
+          end do
+          fast_idx = rgb_to_256_xterm(qrgb)
+          if (fast_idx /= best_ref) all_exact = .false.
+        end do
+      end do
+    end do
+    call expect(all_exact, 'table-driven rgb_to_256_xterm matches brute-force OKLab oracle across 4x4x4 cube')
+  end block
 
   ! 7. Tone map and persistence.
   call expect(tonemap_optical(0.0_sp, 2.0_sp) == 0.0_sp, 'tonemap(0) == 0')

@@ -7,6 +7,7 @@
 !>   - GFX_BRAILLE : Unicode Braille vector/oscilloscope filaments (2x4 = 8 dots/cell)
 !>   - GFX_HALF    : Standard Unicode half-block U+2580 (default handled by swirltran_render)
 module swirltran_gfx
+  use, intrinsic :: iso_fortran_env, only: int8
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
@@ -14,7 +15,7 @@ module swirltran_gfx
   use swirltran_palette, only: palette_lut_t, LUT_SIZE, bayer4_dither, rgb_to_256_xterm
   use swirltran_png, only: encode_rgb_png_bytes
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, &
-       sync_start, sync_end, reset_seq, cursor_home
+       sync_start, sync_end, reset_seq, cursor_home, bg_seq
   implicit none
   private
 
@@ -35,6 +36,79 @@ module swirltran_gfx
   character(len=1), parameter :: ESC = achar(27)
   character(len=64), parameter :: B64_TAB = &
        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+  character(len=3), parameter :: U8_STR(0:255) = [ &
+    '0  ', '1  ', '2  ', '3  ', '4  ', '5  ', '6  ', '7  ', '8  ', '9  ', '10 ', '11 ', '12 ', '13 ', '14 ', '15 ', &
+    '16 ', '17 ', '18 ', '19 ', '20 ', '21 ', '22 ', '23 ', '24 ', '25 ', '26 ', '27 ', '28 ', '29 ', '30 ', '31 ', &
+    '32 ', '33 ', '34 ', '35 ', '36 ', '37 ', '38 ', '39 ', '40 ', '41 ', '42 ', '43 ', '44 ', '45 ', '46 ', '47 ', &
+    '48 ', '49 ', '50 ', '51 ', '52 ', '53 ', '54 ', '55 ', '56 ', '57 ', '58 ', '59 ', '60 ', '61 ', '62 ', '63 ', &
+    '64 ', '65 ', '66 ', '67 ', '68 ', '69 ', '70 ', '71 ', '72 ', '73 ', '74 ', '75 ', '76 ', '77 ', '78 ', '79 ', &
+    '80 ', '81 ', '82 ', '83 ', '84 ', '85 ', '86 ', '87 ', '88 ', '89 ', '90 ', '91 ', '92 ', '93 ', '94 ', '95 ', &
+    '96 ', '97 ', '98 ', '99 ', '100', '101', '102', '103', '104', '105', '106', '107', '108', '109', '110', '111', &
+    '112', '113', '114', '115', '116', '117', '118', '119', '120', '121', '122', '123', '124', '125', '126', '127', &
+    '128', '129', '130', '131', '132', '133', '134', '135', '136', '137', '138', '139', '140', '141', '142', '143', &
+    '144', '145', '146', '147', '148', '149', '150', '151', '152', '153', '154', '155', '156', '157', '158', '159', &
+    '160', '161', '162', '163', '164', '165', '166', '167', '168', '169', '170', '171', '172', '173', '174', '175', &
+    '176', '177', '178', '179', '180', '181', '182', '183', '184', '185', '186', '187', '188', '189', '190', '191', &
+    '192', '193', '194', '195', '196', '197', '198', '199', '200', '201', '202', '203', '204', '205', '206', '207', &
+    '208', '209', '210', '211', '212', '213', '214', '215', '216', '217', '218', '219', '220', '221', '222', '223', &
+    '224', '225', '226', '227', '228', '229', '230', '231', '232', '233', '234', '235', '236', '237', '238', '239', &
+    '240', '241', '242', '243', '244', '245', '246', '247', '248', '249', '250', '251', '252', '253', '254', '255' ]
+  integer, parameter :: U8_LEN(0:255) = [ &
+      1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2,   2, &
+      2,   2,   2,   2,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3, &
+      3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3,   3 ]
+  integer, parameter :: SEXT_LEN(0:63) = [ &
+      1,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   3,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   3,   4,   4,   4,   4,   4, &
+      4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   1 ]
+  character(len=4), parameter :: SEXT_GLYPH(0:63) = [ &
+    '    ', achar(240)//achar(159)//achar(172)//achar(128), &
+    achar(240)//achar(159)//achar(172)//achar(129), achar(240)//achar(159)//achar(172)//achar(130), &
+    achar(240)//achar(159)//achar(172)//achar(131), achar(240)//achar(159)//achar(172)//achar(132), &
+    achar(240)//achar(159)//achar(172)//achar(133), achar(240)//achar(159)//achar(172)//achar(134), &
+    achar(240)//achar(159)//achar(172)//achar(135), achar(240)//achar(159)//achar(172)//achar(136), &
+    achar(240)//achar(159)//achar(172)//achar(137), achar(240)//achar(159)//achar(172)//achar(138), &
+    achar(240)//achar(159)//achar(172)//achar(139), achar(240)//achar(159)//achar(172)//achar(140), &
+    achar(240)//achar(159)//achar(172)//achar(141), achar(240)//achar(159)//achar(172)//achar(142), &
+    achar(240)//achar(159)//achar(172)//achar(143), achar(240)//achar(159)//achar(172)//achar(144), &
+    achar(240)//achar(159)//achar(172)//achar(145), achar(240)//achar(159)//achar(172)//achar(146), &
+    achar(240)//achar(159)//achar(172)//achar(147), achar(226)//achar(150)//achar(140)//' ', &
+    achar(240)//achar(159)//achar(172)//achar(148), achar(240)//achar(159)//achar(172)//achar(149), &
+    achar(240)//achar(159)//achar(172)//achar(150), achar(240)//achar(159)//achar(172)//achar(151), &
+    achar(240)//achar(159)//achar(172)//achar(152), achar(240)//achar(159)//achar(172)//achar(153), &
+    achar(240)//achar(159)//achar(172)//achar(154), achar(240)//achar(159)//achar(172)//achar(155), &
+    achar(240)//achar(159)//achar(172)//achar(156), achar(240)//achar(159)//achar(172)//achar(157), &
+    achar(240)//achar(159)//achar(172)//achar(158), achar(240)//achar(159)//achar(172)//achar(159), &
+    achar(240)//achar(159)//achar(172)//achar(160), achar(240)//achar(159)//achar(172)//achar(161), &
+    achar(240)//achar(159)//achar(172)//achar(162), achar(240)//achar(159)//achar(172)//achar(163), &
+    achar(240)//achar(159)//achar(172)//achar(164), achar(240)//achar(159)//achar(172)//achar(165), &
+    achar(240)//achar(159)//achar(172)//achar(166), achar(240)//achar(159)//achar(172)//achar(167), &
+    achar(226)//achar(150)//achar(144)//' ', achar(240)//achar(159)//achar(172)//achar(168), &
+    achar(240)//achar(159)//achar(172)//achar(169), achar(240)//achar(159)//achar(172)//achar(170), &
+    achar(240)//achar(159)//achar(172)//achar(171), achar(240)//achar(159)//achar(172)//achar(172), &
+    achar(240)//achar(159)//achar(172)//achar(173), achar(240)//achar(159)//achar(172)//achar(174), &
+    achar(240)//achar(159)//achar(172)//achar(175), achar(240)//achar(159)//achar(172)//achar(176), &
+    achar(240)//achar(159)//achar(172)//achar(177), achar(240)//achar(159)//achar(172)//achar(178), &
+    achar(240)//achar(159)//achar(172)//achar(179), achar(240)//achar(159)//achar(172)//achar(180), &
+    achar(240)//achar(159)//achar(172)//achar(181), achar(240)//achar(159)//achar(172)//achar(182), &
+    achar(240)//achar(159)//achar(172)//achar(183), achar(240)//achar(159)//achar(172)//achar(184), &
+    achar(240)//achar(159)//achar(172)//achar(185), achar(240)//achar(159)//achar(172)//achar(186), &
+    achar(240)//achar(159)//achar(172)//achar(187), '    ' ]
 
 contains
 
@@ -226,10 +300,12 @@ contains
     logical, intent(in), optional :: use_sync
     integer, parameter :: N_COL = 232
     integer, allocatable :: qidx(:, :)
-    logical :: used(0:N_COL - 1), band_used(0:N_COL - 1)
+    integer(int8), allocatable :: band_masks(:, :)
+    logical :: used(0:N_COL - 1)
+    integer :: col_slot(0:N_COL - 1), active_cols(N_COL)
     integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, mask, prev_m, run_len
-    integer :: cap, pos, rv, gv, bv, d_off, lum
-    logical :: do_sync, first_col
+    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m
+    logical :: do_sync
 
     st = status_ok()
     out_len = 0
@@ -241,30 +317,33 @@ contains
     do_sync = .true.
     if (present(use_sync)) do_sync = use_sync
 
-    allocate(qidx(w, h))
+    allocate(qidx(w, h), band_masks(w, N_COL))
+    do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, lum, ir, ig, ib, idx)
+      d_off = nint(bayer4_dither(x, y) * 32.0_sp)
+      r = max(0, min(255, rgb(1, x, y) + d_off))
+      g = max(0, min(255, rgb(2, x, y) + d_off))
+      b = max(0, min(255, rgb(3, x, y) + d_off))
+      if (abs(r - g) <= 10 .and. abs(g - b) <= 10 .and. abs(r - b) <= 10) then
+        lum = (r + g + b) / 3
+        idx = 216 + max(0, min(15, (lum * 15 + 127) / 255))
+      else
+        ir = max(0, min(5, (r * 5 + 127) / 255))
+        ig = max(0, min(5, (g * 5 + 127) / 255))
+        ib = max(0, min(5, (b * 5 + 127) / 255))
+        idx = 36 * ir + 6 * ig + ib
+      end if
+      qidx(x, y) = idx
+    end do
     used = .false.
     do y = 1, h
       do x = 1, w
-        d_off = nint(bayer4_dither(x, y) * 32.0_sp)
-        r = max(0, min(255, rgb(1, x, y) + d_off))
-        g = max(0, min(255, rgb(2, x, y) + d_off))
-        b = max(0, min(255, rgb(3, x, y) + d_off))
-        if (abs(r - g) <= 10 .and. abs(g - b) <= 10 .and. abs(r - b) <= 10) then
-          lum = (r + g + b) / 3
-          idx = 216 + max(0, min(15, (lum * 15 + 127) / 255))
-        else
-          ir = max(0, min(5, (r * 5 + 127) / 255))
-          ig = max(0, min(5, (g * 5 + 127) / 255))
-          ib = max(0, min(5, (b * 5 + 127) / 255))
-          idx = 36 * ir + 6 * ig + ib
-        end if
-        qidx(x, y) = idx
-        used(idx) = .true.
+        used(qidx(x, y)) = .true.
       end do
     end do
 
-    ! Worst-case buffer estimate: palette header + active colors per band.
-    cap = 64 + N_COL * 20 + ((h + 5) / 6) * (w * 3 + N_COL * 8) + 64
+    ! Worst-case buffer estimate: palette header + active colors per band + guaranteed trailer.
+    ! Reserve 32 trailing bytes so closing ESC \ and sync_end() are never truncated.
+    cap = 64 + N_COL * 24 + ((h + 5) / 6) * (w * 7 + N_COL * 8) + 64
     allocate(character(len=cap) :: buf)
     pos = 0
     if (do_sync) call put_s(buf, pos, sync_start())
@@ -290,31 +369,37 @@ contains
       call put_s(buf, pos, ';'); call put_u(buf, pos, bv)
     end do
 
-    ! Emit 6-row Sixel bands with !count RLE compression.
+    ! Emit 6-row Sixel bands via 1-pass unit-stride mask accumulation + !count RLE.
+    col_slot = 0
     do by = 1, h, 6
-      band_used = .false.
+      if (pos > cap - 32) exit
+      n_active = 0
       do dy = 0, 5
         yy = by + dy
         if (yy > h) exit
+        bit_m = shiftl(1, dy)
         do x = 1, w
-          band_used(qidx(x, yy)) = .true.
+          c = qidx(x, yy)
+          slot = col_slot(c)
+          if (slot == 0) then
+            n_active = n_active + 1
+            slot = n_active
+            col_slot(c) = slot
+            active_cols(slot) = c
+            band_masks(1:w, slot) = 0_int8
+          end if
+          band_masks(x, slot) = ior(band_masks(x, slot), int(bit_m, int8))
         end do
       end do
-      first_col = .true.
-      do c = 0, N_COL - 1
-        if (.not. band_used(c)) cycle
-        if (.not. first_col) call put_s(buf, pos, '$')
-        first_col = .false.
+
+      do slot = 1, n_active
+        c = active_cols(slot)
+        if (pos > cap - 32) exit
+        if (slot > 1) call put_s(buf, pos, '$')
         call put_s(buf, pos, '#'); call put_u(buf, pos, c)
         prev_m = -1; run_len = 0
         do x = 1, w
-          mask = 0
-          do dy = 0, 5
-            yy = by + dy
-            if (yy <= h) then
-              if (qidx(x, yy) == c) mask = ior(mask, shiftl(1, dy))
-            end if
-          end do
+          mask = int(band_masks(x, slot))
           if (mask == prev_m) then
             run_len = run_len + 1
           else
@@ -324,13 +409,17 @@ contains
         end do
         if (run_len > 0 .and. prev_m /= 0) call emit_sixel_run(buf, pos, prev_m, run_len)
       end do
-      if (by + 6 <= h) call put_s(buf, pos, '-')
+      do slot = 1, n_active
+        col_slot(active_cols(slot)) = 0
+      end do
+      if (by + 6 <= h .and. pos <= cap - 32) call put_s(buf, pos, '-')
     end do
 
+    if (pos > cap - 20) pos = cap - 20
     call put_s(buf, pos, ESC // '\')
     if (do_sync) call put_s(buf, pos, sync_end())
     out_len = pos
-    deallocate(qidx)
+    deallocate(qidx, band_masks)
   end subroutine gfx_build_sixel
 
   !> Build a Unicode 13 Sextant (2x3 = 6 subpixels/cell) frame from RGB(3, w, h).
@@ -345,7 +434,7 @@ contains
     integer :: ncols, nrows, col, row, x0, y0, sx, sy, bit_i, mask
     integer :: px(3, 6), fg(3), bg(3), cur_fg(3), cur_bg(3), n_hi, n_lo
     integer :: lum(6), l_min, l_max, thresh, cap, pos, fg256, bg256, cur_fg256, cur_bg256
-    logical :: do_sync
+    logical :: do_sync, fg_diff, bg_diff
     character(len=4) :: glyph
     integer :: glen
 
@@ -404,32 +493,71 @@ contains
         if (mode == MODE_PLAIN) then
           call put_s(buf, pos, merge('#', ' ', (l_min + l_max) > 32768))
         else
-          call sextant_utf8(mask, glyph, glen)
-          if (mask == 63) then
-            bg = fg; glyph(1:1) = ' '; glen = 1
-          else if (mask == 0) then
-            glyph(1:1) = ' '; glen = 1
-          end if
-          if (mode == MODE_256) then
-            fg256 = rgb_to_256_xterm(fg); bg256 = rgb_to_256_xterm(bg)
-            if (fg256 /= cur_fg256 .or. bg256 /= cur_bg256) then
-              call put_s(buf, pos, ESC // '[38;5;'); call put_u(buf, pos, fg256)
-              call put_s(buf, pos, ';48;5;'); call put_u(buf, pos, bg256); call put_s(buf, pos, 'm')
-              cur_fg256 = fg256; cur_bg256 = bg256
+          glyph = SEXT_GLYPH(mask)
+          glen  = SEXT_LEN(mask)
+          if (mask == 63) bg = fg
+          if (mask == 0 .or. mask == 63) then
+            ! Solid cell: emit 1-byte space with background only.
+            if (mode == MODE_256) then
+              bg256 = rgb_to_256_xterm(bg)
+              if (bg256 /= cur_bg256) then
+                call put_s(buf, pos, ESC // '[48;5;'); call put_u(buf, pos, bg256)
+                call put_s(buf, pos, 'm')
+                cur_bg256 = bg256
+              end if
+            else
+              if (bg(1) /= cur_bg(1) .or. bg(2) /= cur_bg(2) .or. bg(3) /= cur_bg(3)) then
+                call put_s(buf, pos, ESC // '[48;2;')
+                call put_u(buf, pos, bg(1)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(2)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(3)); call put_s(buf, pos, 'm')
+                cur_bg = bg
+              end if
             end if
+            call put_s(buf, pos, ' ')
           else
-            if (any(fg /= cur_fg) .or. any(bg /= cur_bg)) then
-              call put_s(buf, pos, ESC // '[38;2;')
-              call put_u(buf, pos, fg(1)); call put_s(buf, pos, ';')
-              call put_u(buf, pos, fg(2)); call put_s(buf, pos, ';')
-              call put_u(buf, pos, fg(3)); call put_s(buf, pos, ';48;2;')
-              call put_u(buf, pos, bg(1)); call put_s(buf, pos, ';')
-              call put_u(buf, pos, bg(2)); call put_s(buf, pos, ';')
-              call put_u(buf, pos, bg(3)); call put_s(buf, pos, 'm')
-              cur_fg = fg; cur_bg = bg
+            if (mode == MODE_256) then
+              fg256 = rgb_to_256_xterm(fg); bg256 = rgb_to_256_xterm(bg)
+              fg_diff = (fg256 /= cur_fg256); bg_diff = (bg256 /= cur_bg256)
+              if (fg_diff .and. bg_diff) then
+                call put_s(buf, pos, ESC // '[38;5;'); call put_u(buf, pos, fg256)
+                call put_s(buf, pos, ';48;5;'); call put_u(buf, pos, bg256); call put_s(buf, pos, 'm')
+                cur_fg256 = fg256; cur_bg256 = bg256
+              else if (fg_diff) then
+                call put_s(buf, pos, ESC // '[38;5;'); call put_u(buf, pos, fg256); call put_s(buf, pos, 'm')
+                cur_fg256 = fg256
+              else if (bg_diff) then
+                call put_s(buf, pos, ESC // '[48;5;'); call put_u(buf, pos, bg256); call put_s(buf, pos, 'm')
+                cur_bg256 = bg256
+              end if
+            else
+              fg_diff = (fg(1) /= cur_fg(1) .or. fg(2) /= cur_fg(2) .or. fg(3) /= cur_fg(3))
+              bg_diff = (bg(1) /= cur_bg(1) .or. bg(2) /= cur_bg(2) .or. bg(3) /= cur_bg(3))
+              if (fg_diff .and. bg_diff) then
+                call put_s(buf, pos, ESC // '[38;2;')
+                call put_u(buf, pos, fg(1)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, fg(2)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, fg(3)); call put_s(buf, pos, ';48;2;')
+                call put_u(buf, pos, bg(1)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(2)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(3)); call put_s(buf, pos, 'm')
+                cur_fg = fg; cur_bg = bg
+              else if (fg_diff) then
+                call put_s(buf, pos, ESC // '[38;2;')
+                call put_u(buf, pos, fg(1)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, fg(2)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, fg(3)); call put_s(buf, pos, 'm')
+                cur_fg = fg
+              else if (bg_diff) then
+                call put_s(buf, pos, ESC // '[48;2;')
+                call put_u(buf, pos, bg(1)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(2)); call put_s(buf, pos, ';')
+                call put_u(buf, pos, bg(3)); call put_s(buf, pos, 'm')
+                cur_bg = bg
+              end if
             end if
+            call put_s(buf, pos, glyph(1:glen))
           end if
-          call put_s(buf, pos, glyph(1:glen))
         end if
       end do
       if (mode /= MODE_PLAIN) then
@@ -481,7 +609,7 @@ contains
     if (mode /= MODE_PLAIN) then
       if (do_sync) call put_s(buf, pos, sync_start())
       call put_s(buf, pos, cursor_home())
-      call put_s(buf, pos, ESC // '[48;2;0;0;0m')
+      call put_s(buf, pos, bg_seq(mode, [0, 0, 0]))
     end if
     cur_fg = -1; cur_fg256 = -1
 
@@ -549,35 +677,6 @@ contains
     if (ios /= 0) st = status_fail(STAT_INVALID_ARG, 'gfx_write_bytes: output write failed')
   end subroutine gfx_write_bytes
 
-  !> Map 6-bit mask (0..63) to exact Unicode 13 Sextant UTF-8 glyph.
-  pure subroutine sextant_utf8(mask, glyph, glen)
-    integer, intent(in) :: mask
-    character(len=4), intent(out) :: glyph
-    integer, intent(out) :: glen
-    integer :: idx, cp
-
-    glyph = '    '
-    if (mask <= 0 .or. mask >= 63) then
-      glyph(1:1) = ' '; glen = 1
-    else if (mask == 21) then
-      ! U+258C LEFT HALF BLOCK (E2 96 8C)
-      glyph(1:1) = achar(226); glyph(2:2) = achar(150); glyph(3:3) = achar(140); glen = 3
-    else if (mask == 42) then
-      ! U+2590 RIGHT HALF BLOCK (E2 96 90)
-      glyph(1:1) = achar(226); glyph(2:2) = achar(150); glyph(3:3) = achar(144); glen = 3
-    else
-      idx = mask - 1
-      if (mask > 21) idx = idx - 1
-      if (mask > 42) idx = idx - 1
-      cp = 129792 + idx  ! U+1FB00 + idx
-      glyph(1:1) = achar(240 + shiftr(cp, 18))
-      glyph(2:2) = achar(128 + iand(shiftr(cp, 12), 63))
-      glyph(3:3) = achar(128 + iand(shiftr(cp, 6), 63))
-      glyph(4:4) = achar(128 + iand(cp, 63))
-      glen = 4
-    end if
-  end subroutine sextant_utf8
-
   pure subroutine emit_sixel_run(buf, pos, mask, rlen)
     character(len=*), intent(inout) :: buf
     integer, intent(inout) :: pos
@@ -612,7 +711,14 @@ contains
     character(len=12) :: d
     integer :: v, n, k
     v = max(0, val)
-    if (v == 0) then; call put_s(buf, pos, '0'); return; end if
+    if (v <= 255) then
+      n = U8_LEN(v)
+      if (pos + n <= len(buf)) then
+        buf(pos + 1:pos + n) = U8_STR(v)(1:n)
+        pos = pos + n
+      end if
+      return
+    end if
     n = 0
     do while (v > 0)
       n = n + 1; d(n:n) = achar(iachar('0') + mod(v, 10)); v = v / 10

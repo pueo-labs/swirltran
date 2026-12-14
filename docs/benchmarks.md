@@ -135,3 +135,23 @@ Architectural observations:
 - **Tiny grids (`160x96`) favor CPU over GPU on MAC:** 40 stride-2 RB-SOR sweeps per step are kernel-launch-latency bound on a GPU (`1,603 fps` vs `5,682 fps` CPU), whereas LBM's single pull-fused kernel immediately rockets to `122,621 fps`.
 - **L2 cache resonance at `512x512`:** the RTX 4090's 72 MB L2 cache holds the entire `512x512` LBM state (`29 MB`), sustaining **`21,713 MLUPS`** (`269%` of off-chip VRAM triad bandwidth!).
 - **4K UHD (`3840x2160`, 8.29M cells):** the RTX 4090 saturates its `903.2 GB/s` memory bus (`146%` modeled BW via L2 reuse) to deliver **`567.1 FPS`** on MAC Navier-Stokes and **`901.0 FPS`** on thermal LBM.
+
+### Gorgon Halo Unified-Memory APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`)
+
+Measured with `bash tools/swirlmark.sh --max-tier 6 --reps 5` using untouched standard Fortran 2018 source compiled with ROCm `amdflang 24.0.0` (zero `!$omp` directives, zero C, zero HIP; `OMPX_EAGER_ZERO_COPY_MAPS=1` for zero-copy unified memory on `gfx1151`):
+
+| Tier | Grid | CPU 1T (`-O3 -march=native`) MAC / LBM | CPU 16C (`-fdo-concurrent=host`) MAC / LBM | AMD GPU (`gfx1151`, `-fdo-concurrent=device`) MAC / LBM | GPU 4K/Tier FPS (MAC / LBM) |
+|---|---|---:|---:|---:|---:|
+| `Retro CRT` | `160x96` | `275.66` / `489.23` | `238.34` / `478.36` | `31.89` / `574.72` | `2,076.4` / `37,416.5 fps` |
+| `Ref 512` | `512x512` | `319.64` / `406.47` | `1136.53` / `373.12` | `369.73` / **`2283.69`** | `1,410.4` / **`8,711.6 fps`** |
+| `720p HD` | `1280x720` | `315.77` / `278.63` | `1655.55` / `395.61` | `592.44` / `979.33` | `642.8` / `1,062.6 fps` |
+| `1080p FHD` | `1920x1080` | `247.09` / `200.14` | **`1751.11`** / `421.09` | `703.63` / `1007.08` | `339.3` / `485.7 fps` |
+| `1440p QHD` | `2560x1440` | `203.36` / `224.17` | `1656.18` / `367.66` | **`765.29`** / `872.58` | `207.6` / `236.7 fps` |
+| `4K UHD` | `3840x2160` | `187.37` / `219.40` | **`1491.46`** (`179.8 fps`) / `408.78` | **`484.72`** / **`870.72`** | **`58.4` / `105.0 fps`** |
+| **Triad BW** | `16M real64` | `49.32 GB/s` | `108.68 GB/s` | **`200.17 GB/s`** | `384 MB` working set |
+| **SwirlMark** | Composite | **`2716`** (`1440P QHD TITAN`) | **`8134`** (`4K EXASCALE READY`) | **`7290`** (`4K EXASCALE READY`, `6.18x` vs CPU 1T ref) | All 6 tiers `PASS` |
+
+Key pure-Fortran 2018 kernel optimization wins on this APU (before vs after on the exact same machine):
+- **Mountain-Valley Diamond-Tiled Split Red/Black MAC (`steps_diamond_dc_f32`):** eliminates per-step pack/unpack and fuses `W = 5` RB-SOR sweeps per private L2-cache pass across independent `do concurrent` Mountain and Valley tiles, lifting 16-core 4K MAC from `287.6 MCUPS` to **`1491.46 MCUPS` (`179.8 FPS` at 4K UHD, `5.19x` speedup)** and CPU Multi-Core SwirlMark from `3403` to **`8134`** (`2.39x`).
+- **Device-resident Split Red/Black GPU MAC (`steps_dc_f32`):** replaces strided array slices and host Neumann BC syncs with unit-stride `(pr, pb)` planes and inline wall clamping, lifting `gfx1151` 4K MAC from `316.5` to **`484.72 MCUPS` (`58.4 FPS`)** and 1440p MAC to **`765.29 MCUPS` (`207.6 FPS`)**.
+- **Low-VGPR device-resident LBM (`lbm_dc_opt_sp`):** emitting D2Q5 thermal populations early before computing D2Q9 equilibria and folding the 4 periodic boundary edges into a single inline `do concurrent` ring boosted `gfx1151` Ref 512 LBM from `889.6` to **`2283.69 MLUPS` (`2.57x`, `8,711.6 FPS`)** and 4K LBM from `675.4` to **`870.72 MLUPS` (`105.0 FPS`)**, raising GPU SwirlMark from `4802` to **`7290`** (`+52%`).

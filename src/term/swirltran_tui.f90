@@ -5,6 +5,7 @@
 !> top of swirltran_render using DEC 2026 synchronized frames and OKLab phosphor
 !> accents, and degrades cleanly to zero-ESC plain ASCII in MODE_PLAIN.
 module swirltran_tui
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, palette_theme_name, &
@@ -714,7 +715,7 @@ contains
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_TL // BOX_H // ' ' // &
          bold_seq(color_mode) // fg_seq(color_mode, acc) // 'swirltran ' // trim(version_str) // &
          reset_seq(color_mode) // fg_seq(color_mode, mid) // ' ' // &
-         repeat(BOX_H, max(1, W - 32 - len_trim(version_str))) // ' Simulation Studio ' // &
+         repeat(BOX_H, max(1, W - 33 - len_trim(version_str))) // ' Simulation Studio ' // &
          BOX_H // BOX_TR // reset_seq(color_mode)
     write(unit_no, '(a)') '  ' // fg_seq(color_mode, mid) // BOX_V // '  ' // &
          fg_seq(color_mode, txt) // 'Real-time fluid dynamics, global atmosphere, and scientific data lab' // &
@@ -797,17 +798,18 @@ contains
              fg_seq(color_mode, txt) // trim(act%label) // reset_seq(color_mode)
       end if
     end do
+    write(unit_no, '(a)') '    earth           Planetary    3D Blue Marble Earth weather & NOAA storm tracks'
     write(unit_no, '(a)') '    tsunami         Waves        Variable-bathymetry tsunami shoaling (--terrain .asc)'
     write(unit_no, '(a)') ''
     write(unit_no, '(a)') '  Studio:   play | studio | gallery | --art   (Tab menu, arrows, Space pause, ? help, q quit)'
     write(unit_no, '(a)') '  Themes:   amber | green | p31 | p39 | thermal | ice | anomaly  (--theme NAME, live: t)'
     write(unit_no, '(a)') '  Optics:   oled | crt | vector | lcd                            (--display PROFILE, live: d)'
-    write(unit_no, '(a)') '  Scales:   retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
-    write(unit_no, '(a)') '  Data Lab: swirltran open <file|dir>  (auto-detects .npy, .csv, .asc, SWRLPK01, NOAA)'
-    write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Hugging Face The Well, PDEBench, ERA5)'
+    write(unit_no, '(a)') '  Scales:   tiny | retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
+    write(unit_no, '(a)') '  Data Lab: swirltran open <file|dir>  (auto-detects .nc, .vtk, .npy, .csv, .asc, SWRLPK01, NOAA)'
+    write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Open-Meteo, Hugging Face The Well, PDEBench, ERA5)'
     write(unit_no, '(a)') '  Terrains: scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc (--terrain)'
     write(unit_no, '(a)') '  Bench:    swirltran swirlmark (Retro -> 4K ladder) | swirltran bench | --bench-all'
-    write(unit_no, '(a)') '  Export:   --4k out.png | --cinema --screenshot hd.png | --record-apng anim.png'
+    write(unit_no, '(a)') '  Export:   --4k out.png | --cinema --screenshot hd.png | --record-apng anim.png | --record-gif anim.gif'
     write(unit_no, '(a)') ''
   end subroutine tui_write_catalog
 
@@ -852,8 +854,9 @@ contains
     select case (trim(tlow))
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
-      write(unit_no, '(a)') '  play / studio           12-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  play / studio           13-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
+      write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
       write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
       write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
       write(unit_no, '(a)') '  gyre                    Gulf Stream Stommel double-gyre + drifters'
@@ -949,7 +952,7 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   12-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  play | studio | --art   13-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
       write(unit_no, '(a)') '  <scene>                 jupiter, lava, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
@@ -993,7 +996,7 @@ contains
     case default
       ! Breathable, 1-screen accessible quickstart grouped by human intent.
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
-      write(unit_no, '(a)') '  swirltran play                  12-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran play                  13-scene OLED/CRT studio (Tab = menu, h = HUD)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
       write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, lava, gyre, rt, kh, lbm...'
@@ -1003,7 +1006,7 @@ contains
       write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export 3840x2160 4K PNG'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
-      write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .npy, .csv, .asc, SWRLPK01, NOAA'
+      write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .nc, .vtk, .npy, .csv, .asc, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  swirltran hurdat2 / buoy / solar  Analyze bundled NOAA public archives'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Key Controls & Accessibility:')
@@ -1012,7 +1015,7 @@ contains
       write(unit_no, '(a)') '  Accessible: set NO_COLOR=1 or --plain for zero-ESC screen-reader prose.'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Topic Help (Focused Guides):')
-      write(unit_no, '(a)') '  swirltran help scenes           All 12 verified physics scenes'
+      write(unit_no, '(a)') '  swirltran help scenes           All 13 verified physics scenes'
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
       write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'
@@ -1332,7 +1335,7 @@ contains
         bar = bar // density_char(lvl)
       end do
       bar = bar // '] ' // trim(adjustl(s_hi))
-      if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+      if (len_trim(units) > 0) bar = bar // ' ' // tui_sanitize_ascii(units)
       return
     end if
 
@@ -1344,7 +1347,7 @@ contains
     end do
     bar = bar // reset_seq(color_mode) // ' ' // fg_seq(color_mode, lut%rgb(:, 230)) // &
          trim(adjustl(s_hi))
-    if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+    if (len_trim(units) > 0) bar = bar // ' ' // tui_sanitize_ascii(units)
     bar = bar // reset_seq(color_mode)
   end function tui_build_colorbar
 
@@ -1355,6 +1358,7 @@ contains
     character(len=:), allocatable :: spark
     real(sp) :: lo, hi, span, t
     integer :: i, lvl, cp
+    logical :: has_fin
     character(len=3) :: u8
     character(len=8), parameter :: ASCII_SPARK = ' .:-=+*#'
 
@@ -1362,12 +1366,26 @@ contains
       spark = ''
       return
     end if
-    lo = minval(vals); hi = maxval(vals)
-    span = hi - lo
+    has_fin = .false.; lo = 0.0_sp; hi = 0.0_sp
+    do i = 1, n
+      if (ieee_is_finite(vals(i))) then
+        if (.not. has_fin) then
+          lo = vals(i); hi = vals(i); has_fin = .true.
+        else
+          if (vals(i) < lo) lo = vals(i)
+          if (vals(i) > hi) hi = vals(i)
+        end if
+      end if
+    end do
+    if ((.not. has_fin) .or. (0.5_sp * hi - 0.5_sp * lo > 0.45_sp * huge(1.0_sp))) then
+      span = 0.0_sp
+    else
+      span = hi - lo
+    end if
     if (color_mode == MODE_PLAIN) then
       spark = ''
       do i = 1, n
-        if (span > 1.0e-12_sp) then
+        if (ieee_is_finite(vals(i)) .and. span > 1.0e-12_sp) then
           t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
         else
           t = 0.5_sp
@@ -1380,7 +1398,7 @@ contains
 
     spark = fg_seq(color_mode, rgb_col)
     do i = 1, n
-      if (span > 1.0e-12_sp) then
+      if (ieee_is_finite(vals(i)) .and. span > 1.0e-12_sp) then
         t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
       else
         t = 0.5_sp

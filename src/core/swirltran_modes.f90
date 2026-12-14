@@ -3,14 +3,15 @@
 !> Terminal-free pure standard Fortran 2018 helper module:
 !>   - Resolves --scale small|medium|large|ultra|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 12-act real-physics playlist (all verified solvers:
+!>   - Defines the curated 13-act real-physics playlist (all verified solvers:
 !>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Taylor,
 !>     Rayleigh-Benard convection, Fujiwhara twin-cyclone merger, von Karman
 !>     vortex street, Rossby beta-plane vorticity, Gulf Stream double-gyre,
-!>     Jupiter zonal jets & Great Red Spot, rotating shallow water, and P39
-!>     long-persistence LBM D2Q9+D2Q5), whisper-quiet museum equation placards,
-!>     smoothstep CRT fade envelope with dark phosphor breath between acts, and
-!>     deterministic per-cycle seed progression.
+!>     Jupiter zonal jets & Great Red Spot, rotating shallow water, P39
+!>     long-persistence LBM D2Q9+D2Q5, and Cahn-Hilliard thermal Lava Lamp),
+!>     whisper-quiet museum equation placards, smoothstep CRT fade envelope with
+!>     dark phosphor breath between acts, and deterministic per-cycle seed
+!>     progression.
 module swirltran_modes
   use swirltran_kinds, only: sp, dp, i64
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -23,7 +24,8 @@ module swirltran_modes
   public :: ART_NUM_ACTS
   public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_RT, &
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
-            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, ART_ACT_LBM
+            ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
+            ART_ACT_LBM, ART_ACT_LAVA
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
   public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
@@ -31,7 +33,7 @@ module swirltran_modes
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS      = 12
+  integer, parameter :: ART_NUM_ACTS      = 13
   integer, parameter :: ART_ACT_SMOKE     = 1
   integer, parameter :: ART_ACT_KH        = 2
   integer, parameter :: ART_ACT_CLOUDS    = 3
@@ -44,6 +46,7 @@ module swirltran_modes
   integer, parameter :: ART_ACT_JUPITER   = 10
   integer, parameter :: ART_ACT_SWE       = 11
   integer, parameter :: ART_ACT_LBM       = 12
+  integer, parameter :: ART_ACT_LAVA      = 13
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -280,7 +283,7 @@ contains
       act%category = 'Waves'
       act%label = 'XI. Rotating Shallow Water (1938)'
       act%equation = 'omega^2 = f^2 + g H k^2 (Sadourny)  |  Ice'
-    case default
+    case (12)
       act%solver_kind = ART_ACT_LBM
       act%theme_id = THEME_P39
       act%warmup_steps = 45
@@ -290,6 +293,16 @@ contains
       act%category = 'Kinetic'
       act%label = 'XII. Lattice Boltzmann D2Q9'
       act%equation = 'f_i(x+c_i,t+1) = f_i + Omega_i  |  P39 Radar'
+    case default
+      act%solver_kind = ART_ACT_LAVA
+      act%theme_id = THEME_THERMAL
+      act%warmup_steps = 30
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%slug = 'lava'
+      act%category = 'Two-Phase'
+      act%label = 'XIII. Thermal Lava Lamp'
+      act%equation = 'dphi/dt + u.grad phi = M lap mu  |  Thermal'
     end select
   end function art_get_act
 
@@ -313,6 +326,8 @@ contains
 
     if (trim(low) == 'swe') low = 'shallow-water'
     if (trim(low) == 'rayleigh-taylor') low = 'rt'
+    if (trim(low) == 'lava-lamp' .or. trim(low) == 'lavalamp' .or. &
+        trim(low) == 'cahn-hilliard') low = 'lava'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)

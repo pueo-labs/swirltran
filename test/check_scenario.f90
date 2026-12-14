@@ -60,6 +60,9 @@ contains
     call expect(status_is_ok(st) .and. trim(cfg%mode) == 'shallow-water', 'read scenarios/shallow_water.nml')
     call scenario_read_nml('scenarios/tsunami.nml', cfg, st)
     call expect(status_is_ok(st) .and. trim(cfg%mode) == 'tsunami', 'read scenarios/tsunami.nml')
+    call scenario_read_nml('scenarios/lava.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'lava' .and. &
+         trim(cfg%theme) == 'thermal', 'read scenarios/lava.nml')
   end subroutine test_shipped_namelists
 
   subroutine test_namelist_rejections()

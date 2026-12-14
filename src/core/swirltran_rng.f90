@@ -205,7 +205,11 @@ contains
 
       ! Envelope vanishes at the warped branch point (wx, wy) = (0, 0).
       env = w2 / (w2 + 0.045_sp)
-      ang = atan2(wy, wx)
+      if (w2 > 0.0_sp) then
+        ang = atan2(wy, wx)
+      else
+        ang = 0.0_sp
+      end if
       spiral = 0.5_sp + 0.5_sp * sin(2.0_sp * ang + 7.5_sp * sqrt(w2 + 0.01_sp) - 1.5_sp * t)
       filaments = 0.5_sp + 0.5_sp * cos(3.2_sp * PI * wx - 2.4_sp * PI * wy + 1.1_sp * t)
 

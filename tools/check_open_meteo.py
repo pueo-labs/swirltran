@@ -229,6 +229,51 @@ class Snapshot(unittest.TestCase):
         v = subprocess.run([EXE, "--verify-png", image.as_posix()], text=True, capture_output=True)
         self.assertEqual(v.returncode, 0, v.stderr)
 
+    def test_open_meteo_earth_masks_nonfinite_as_nodata(self):
+        earth_nan = self.pack.parent / "earth_nan"
+
+        def nan_response(url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "current": {
+                        "time": "2026-12-14T12:00",
+                        "wind_speed_10m": float("nan") if idx == 0 else 10.0,
+                        "wind_direction_10m": 180.0,
+                        "cloud_cover": float("inf") if idx == 1 else 20.0,
+                        "temperature_2m": 15.0,
+                    },
+                }
+                for idx, (lat, lon) in enumerate(zip(qlats, qlons))
+            ]
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", nan_response), patch.object(hub.time, "sleep"):
+            rc = hub.main(["fetch", "open-meteo-earth", "--out", earth_nan.as_posix()])
+        self.assertEqual(rc, 0)
+        data = (earth_nan / "fields.bin").read_bytes()
+        vals = struct.unpack("<1152f", data[40:])
+        self.assertTrue(all(v == v and abs(v) < 1e30 for v in vals), "no NaN/Inf leaked into SWRLPK01")
+        # Row 0 (north -> y=11), col 0 in u_slab and v_slab must be exact NODATA (-9999.0).
+        self.assertEqual(vals[11 * 24 + 0], -9999.0)
+        self.assertEqual(vals[288 + 11 * 24 + 0], -9999.0)
+        # Row 0, col 1 in c_slab (offset 2*288) must be exact NODATA (-9999.0).
+        self.assertEqual(vals[576 + 11 * 24 + 1], -9999.0)
+
+    def test_hf_generic_rejects_unsafe_repo(self):
+        out_f = self.pack.parent / "hf_bad.npy"
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            rc = hub.main(["fetch", "hf-generic", "--repo", "../evil/repo", "--file", "a.npy", "--out", out_f.as_posix()])
+        self.assertEqual(rc, 2)
+        self.assertIn("Fetch failed", err.getvalue())
+        self.assertFalse(out_f.exists())
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

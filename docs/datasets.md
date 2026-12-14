@@ -103,7 +103,7 @@ downloads and SHA-256-verifies one archived NOAA NEXRAD Level II radar volume
 Marshall-Palmer (`Z = 200 R^1.6`) rain rates and lowland-vs-mountain orographic splits.
 See [docs/puget-sound-recipe.md](puget-sound-recipe.md).
 
-## 6. NOAA SWPC Daily Geomagnetic Indices & Auroral Oval (`--solar`)
+## 5. NOAA SWPC Daily Geomagnetic Indices & Auroral Oval (`--solar`)
 
 NOAA's Space Weather Prediction Center publishes the official daily planetary geomagnetic
 index archive (`DGD.txt`, US Government public domain, zero API keys):
@@ -124,14 +124,15 @@ What `src/core/swirltran_space.f90` computes in 100% pure Fortran 2018:
 fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
 ```
 
-## 7. Universal Local Data (`.npy`, `.csv`) & Extensible Hugging Face Adapter Hub
+## 6. Universal Local Data (`.nc`, `.vtk`, `.npy`, `.csv`, `--raw`) & Extensible Adapter Hub
 
 ### Zero-Dependency Pure-Fortran Native Ingest (`swirltran open` & `swirltran import`)
 
-`swirltran` natively parses **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`) and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python or C dependencies:
+`swirltran` natively parses **NetCDF-3** (`CDF-1`/`CDF-2`/`CDF-5`), **Legacy VTK** (`STRUCTURED_POINTS`/`STRUCTURED_GRID`), **raw binary streams** (`--raw`), **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`), and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python or C dependencies:
 
 ```sh
-# One-word smart opener: auto-detects .npy, .csv/.tsv, .asc, SWRLPK01 packs, HURDAT2, NDBC, SWPC
+# One-word smart opener: auto-detects .nc, .vtk, .npy, .csv/.tsv, .asc, SWRLPK01 packs, HURDAT2, NDBC, SWPC
+swirltran open my_field.nc --theme thermal
 swirltran open my_simulation.npy --theme thermal
 swirltran open home_weather_grid.csv --theme amber
 swirltran open scenarios/hurdat2_legends.txt --storm PATRICIA
@@ -157,7 +158,7 @@ This separate Python utility prepares local files for offline viewing. Some adap
 | `weatherbench2` | Google WeatherBench 2 / Copernicus ERA5 | Local Zarr/NetCDF slices. Check axis order and coordinates before geographic use |
 | `hf-generic` | Any Hugging Face Hub dataset (`--repo` + `--file`) | Single-file download with SHA-256 receipt. Supported arrays can be converted to `SWRLPK01` |
 | `noaa-hurdat2` / `noaa-ndbc` / `noaa-swpc` | NOAA Public Domain Feeds (zero API keys) | Latest full HURDAT2 archive, any of 1,300+ live NDBC buoys, live SWPC geomagnetic DGD |
-| `open-meteo-global` | Modeled weather | [One timestamped global snapshot](earth.md) with explicit units and a missing-cell mask |
+| `open-meteo-earth` / `open-meteo-global` | Modeled weather | [Timestamped global atmosphere snapshot](earth.md) (wind, clouds, 2m temperature, pressure) with explicit units and missing-cell mask |
 | `local` & `--adapter-file` | Home and custom pipelines | `.npy`, `.npz`, `.csv`, `.tsv`, `.h5`, `.hdf5` or a trusted custom converter |
 
 ```sh

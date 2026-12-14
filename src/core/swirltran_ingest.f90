@@ -434,7 +434,7 @@ contains
     sc%scene_kind = 'model'
     sc%scene_id = 'esri_asc_import'
     sc%title = 'ESRI ASCII Grid import: ' // scene_sanitize_ascii(asc_path)
-    sc%source_desc = 'Local ESRI ASCII Grid (.asc) imported directly by swirltran (pure Fortran 2018)'
+    sc%source_desc = 'Local ESRI ASCII Grid (.asc) imported by swirltran'
     sc%dx_m = ag%cellsize
     sc%dy_m = ag%cellsize
     sc%nodata_value = ag%nodata
@@ -526,7 +526,7 @@ contains
     else if (is_dbz) then
       echo_thr = -10.0_dp
     else
-      echo_thr = -1.0e20_dp
+      echo_thr = -huge(1.0_dp)
     end if
 
     ! Locate optional terrain / elevation companion field for orographic split.
@@ -567,10 +567,12 @@ contains
         if (val > echo_thr) then
           stats%n_echo = stats%n_echo + 1
           sum_echo = sum_echo + val
-          w = max(1.0e-3_dp, val - echo_thr)
-          sw = sw + w
-          wx = wx + w * real(i, dp)
-          wy = wy + w * real(j, dp)
+          if (echo_thr > -1.0e20_dp) then
+            w = max(1.0e-3_dp, val - echo_thr)
+            sw = sw + w
+            wx = wx + w * real(i, dp)
+            wy = wy + w * real(j, dp)
+          end if
 
           if (is_dbz) then
             r_mm = marshall_palmer_mmhr(val)
@@ -593,6 +595,20 @@ contains
         end if
       end do
     end do
+
+    if (n_v > 0 .and. echo_thr <= -1.0e20_dp) then
+      ! Weight non-dBZ generic fields relative to stats%min_valid to avoid ULP cancellation.
+      do j = 1, sc%ny
+        do i = 1, sc%nx
+          if (scene_is_nodata(sc%data(i, j, fld, f), sc%nodata_value)) cycle
+          val = real(sc%data(i, j, fld, f), dp)
+          w = max(1.0e-3_dp, val - stats%min_valid)
+          sw = sw + w
+          wx = wx + w * real(i, dp)
+          wy = wy + w * real(j, dp)
+        end do
+      end do
+    end if
 
     stats%n_valid = n_v
     if (stats%n_total > 0) then
@@ -1158,7 +1174,7 @@ contains
     sc%scene_kind = 'model'
     sc%scene_id = 'npy_tensor_import'
     sc%title = 'NumPy .npy tensor: ' // scene_sanitize_ascii(path)
-    sc%source_desc = 'Local NumPy .npy tensor loaded directly in pure Fortran 2018'
+    sc%source_desc = 'Local NumPy .npy tensor'
     do c = 1, nf
       if (c == 1) then
         sc%field_names(c) = trim(field_name)
@@ -1471,7 +1487,7 @@ contains
     sc%scene_kind = 'model'
     sc%scene_id = 'csv_grid_import'
     sc%title = 'Gridded CSV import: ' // scene_sanitize_ascii(path)
-    sc%source_desc = 'Local gridded CSV/TSV matrix loaded directly in pure Fortran 2018'
+    sc%source_desc = 'Local gridded CSV/TSV matrix'
     sc%field_names(1) = trim(field_name)
     sc%field_units(1) = trim(field_units)
 

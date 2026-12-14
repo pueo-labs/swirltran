@@ -25,18 +25,19 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 | `--preset shallow-water` | 2D nonlinear rotating shallow-water equations (f-plane) | Sadourny (1975) energy-conserving Arakawa C-grid + RK4; Poincare inertia-gravity waves & Rossby (1938) geostrophic adjustment |
 | `--preset tsunami` | 2D variable-bathymetry shallow-water wave shoaling | Well-balanced Sadourny C-grid (`B = g*(h+b) + KE`) over submerged volcanic seamounts & shelf (or real `--terrain FILE.asc`), Green's Law (`eta ~ H^(-1/4)`) |
 | `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
-| `--art` | Endless 12-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 12 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`) with smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), SGR 1006 mouse stirring, `1`-`9`/`0`/`-`/`=` act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
+| `--preset lava` | 2D two-phase Cahn-Hilliard + Boussinesq thermal Lava Lamp (`scenarios/lava.nml`) | Immiscible wax phase-field `phi`, chemical potential `mu = 2*phi*(1-phi)*(1-2*phi) - eps^2 lap(phi)`, Korteweg surface tension, thermal buoyancy inversion, tapered hourglass glass vessel, interactive `v` heat pulse & drag stir |
+| `--art` | Endless 13-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 13 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`) with smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), SGR 1006 mouse stirring, `1`-`9`/`0`/`-`/`=`/`\` act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
 | `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key, also supported in `&swirltran_scenario` namelists) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--hurdat2` / `--buoy` / `--solar` | Pure-Fortran NOAA HURDAT2, NDBC buoy & SWPC space weather lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG), NDBC ocean buoy telemetry (wave power kW/m, steepness, Beaufort), and SWPC `DGD.txt` geomagnetic indices (G1-G5 storm scale, Starkov auroral oval latitude) |
-| `--record-apng` / `--verify-png` | Zero-dependency Animated PNG export & CRC verifier | Streams spec-compliant looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
-| `--scale S` | Ergonomic grid-size preset (`small`, `medium`, `large`, `ultra`, `auto`) | Visual: `80x48`, `160x96`, `240x120`, `320x192`, or HiDPI terminal-fitted `auto` (up to `640x384`); Benchmark: `160x96`, `256x256`, `512x512` |
+| `--record-apng` / `--record-gif` / `--verify-png` | Zero-dependency DEFLATE PNG/APNG, delta GIF & CRC verifier | Streams compressed looping APNG (`acTL`/`fcTL`/`IDAT`/`fdAT`) or delta-cropped GIF89a and validates PNG/APNG signatures, CRC-32s, and sequence numbers in pure Fortran |
+| `--scale S` | Ergonomic grid-size preset (`tiny`, `retro`, `small`, `medium`, `large`, `ultra`, `720p`, `1080p`, `1440p`, `4k`, `auto`) | Visual: `64x36` (`tiny`), `80x48` (`small`), `160x96` (`medium`/`retro`), `240x120` (`large`), `320x192` (`ultra`), HD/4K presets, or terminal-fitted `auto` (up to `640x384`); Benchmark: `128x128` through `3840x2160` |
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
 ## 2. How the kernels are verified
 
-All 34 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
+All 40 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
 
 | Suite | Physical or numerical check | Representative result |
 |---|---|---|
@@ -69,7 +70,13 @@ All 34 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
-| `check_modes` | `--scale` visual/bench presets, `ultra`/`auto` clamping, 12-act `--art`, physics-adaptive dwell & smooth early fade | All 5 scale presets, 12 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
+| `check_lava` | Cahn-Hilliard two-phase Lava Lamp mass conservation, `div_sf`, buoyancy convection, stir/pulse & determinism | `div_sf <= 1e-5`, wax mass conserved cleanly, bit-exact determinism |
+| `check_fft` | 5-smooth mixed-radix (2, 3, 5) Stockham FFT & Makhoul DCT-II forward/inverse round-trip (even & odd `n`) | Machine-precision round-trip & orthonormal DCT-II parity (`<= 1e-12`) |
+| `check_netcdf` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, and raw binary read/write round-trip & fault rejection | Exact scalar/2D/record round-trips, signed `NC_BYTE`, path/bounds guards |
+| `check_analysis` | Field stats (quantiles, skew, histogram), `diff` metrics, 1D slices & 2D isotropic radial spectrum `E(k)` | Exact synthetic sine/Gaussian invariants and 3-panel diff PNG verification |
+| `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
+| `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
+| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 13-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 13 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
 | `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
@@ -78,7 +85,7 @@ All 34 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 # Install `swirltran` onto PATH (or prefix commands with `fpm run --profile release -- `)
 fpm install --profile release
 
-# Launch the 2026+ interactive 12-scene Phosphor Studio (auto-truecolor, auto-fitted)
+# Launch the 2026+ interactive 13-scene Phosphor Studio (auto-truecolor, auto-fitted)
 # Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, s snap, ? help, q quit
 swirltran play
 

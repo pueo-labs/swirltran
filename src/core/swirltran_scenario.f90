@@ -15,7 +15,7 @@ module swirltran_scenario
 
   public :: SCENARIO_FORMAT_VERSION, MAX_INPUT_EVENTS
   public :: scenario_cfg_t, input_event_t, input_log_t
-  public :: scenario_defaults, scenario_read_nml, is_safe_file_path, example_path
+  public :: scenario_defaults, scenario_read_nml, is_safe_file_path, example_path, example_dir
   public :: input_log_clear, input_log_append, input_log_read, input_log_write
   public :: input_log_poll_frame
 
@@ -91,6 +91,25 @@ contains
     inquire(file=resolved, exist=exists)
     if (.not.exists) resolved = trim(examples) // '/' // resolved
   end function example_path
+
+  !> Resolve a bundled scene-pack directory under scenarios/<name>/ when missing in CWD.
+  function example_dir(path, examples) result(resolved)
+    character(len=*), intent(in) :: path
+    character(len=*), intent(in), optional :: examples
+    character(len=:), allocatable :: resolved
+    logical :: exists
+
+    resolved = trim(path)
+    if (.not. present(examples)) return
+    if (len_trim(examples) == 0) return
+    if (index(path, 'scenarios/') /= 1 .or. len_trim(path) <= 10) return
+    if (.not. is_safe_file_path(path) .or. index(path(11:), '/') /= 0) return
+    inquire(file=resolved // '/scene.nml', exist=exists)
+    if (.not. exists) then
+      inquire(file=trim(examples) // '/' // resolved // '/scene.nml', exist=exists)
+      if (exists) resolved = trim(examples) // '/' // resolved
+    end if
+  end function example_dir
 
   pure function sanitize_nml_token(s) result(out)
     character(len=*), intent(in) :: s

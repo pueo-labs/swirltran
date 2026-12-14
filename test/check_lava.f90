@@ -7,12 +7,12 @@ program check_lava
        lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, lava_display_field, lava_checksum
   implicit none
 
-  type(lava_sim_t) :: sim
+  type(lava_sim_t) :: sim, sim2
   type(lava_diag_t) :: dg
   type(status_t) :: st
   real(sp), allocatable :: disp(:, :)
   integer :: failures, k
-  integer(i64) :: ck0, ck1
+  integer(i64) :: ck0, ck1, ck2
 
   failures = 0
 
@@ -44,6 +44,19 @@ program check_lava
        'lava_display_field stays in [0, 1] with luminous wax cores')
   deallocate(disp)
   call lava_destroy(sim)
+
+  ! Determinism check: identical seed + sequence reproduces bit-exact checksum.
+  call lava_init(sim2, 64, 48, 2026_i64, st)
+  call lava_pulse_heat(sim2)
+  call lava_stir(sim2, 0.5_sp, 0.4_sp, 0.6_sp)
+  do k = 1, 25
+    call lava_step(sim2, st)
+    if (.not. status_is_ok(st)) exit
+  end do
+  ck2 = lava_checksum(sim2)
+  call expect(status_is_ok(st) .and. ck2 == ck1, &
+       'direct-Laplacian Cahn-Hilliard lava solver is bit-exact deterministic')
+  call lava_destroy(sim2)
 
   ! Reject invalid grid dimensions cleanly.
   call lava_init(sim, 4, 4, 1_i64, st)

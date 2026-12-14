@@ -28,9 +28,14 @@ contains
     character(len=*), intent(in) :: name
     integer, intent(in) :: nx, ny, fps, count
     type(status_t), intent(out) :: st
+    if (nx < 1 .or. ny < 1 .or. fps < 1 .or. count < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'Invalid gallery dimensions or frame rate')
+      return
+    end if
     clip%stem = 'docs/media/swirltran-' // name
     allocate(clip%values(nx,ny,count))
     call apng_begin(clip%png, clip%stem // '-anim.png', nx, ny, 1, fps, st)
+    if (.not. status_is_ok(st)) deallocate(clip%values)
   end subroutine gallery_begin
 
   subroutine gallery_add(clip, field, theme, st)
@@ -54,44 +59,57 @@ contains
     integer :: count, delay
     character, allocatable :: frames(:,:,:)
     count = clip%png%frame_count
-    delay = 100 / clip%png%fps
+    delay = max(1, 100 / max(1, clip%png%fps))
     call apng_finish(clip%png, st)
-    if (.not.status_is_ok(st)) return
-    if (count /= size(clip%values,3)) then
+    if (.not.status_is_ok(st)) then
+      if (allocated(clip%values)) deallocate(clip%values)
+      return
+    end if
+    if (.not. allocated(clip%values) .or. count /= size(clip%values,3)) then
+      if (allocated(clip%values)) deallocate(clip%values)
       st = status_fail(STAT_INVALID_ARG, 'Incomplete gallery animation')
       return
     end if
     call palette_init(lut, clip%theme, st)
-    if (.not.status_is_ok(st)) return
+    if (.not.status_is_ok(st)) then
+      deallocate(clip%values)
+      return
+    end if
     allocate(frames(320,200,count))
     call sample_fields(clip%values, frames)
     call write_gif(clip%stem // '-preview.gif', frames, lut%rgb, delay, st)
-    if (.not.status_is_ok(st)) return
+    if (.not.status_is_ok(st)) then
+      deallocate(frames, clip%values)
+      return
+    end if
     deallocate(frames)
     allocate(frames(1024,640,count))
     call sample_fields(clip%values, frames)
     call write_gif(clip%stem // '.gif', frames, lut%rgb, delay, st)
+    deallocate(frames, clip%values)
   end subroutine gallery_finish
 
   ! Interpolate scalar samples at pixel centers before mapping through OKLab.
   subroutine sample_fields(q, frames)
     real(sp), intent(in) :: q(:,:,:)
     character, intent(out) :: frames(:,:,:)
-    integer :: x, y, t, i, j, nx, ny
+    integer :: x, y, t, i, j, i1, j1, nx, ny
     real(sp) :: fx, fy, a, b
     nx = size(q,1)
     ny = size(q,2)
     do y=1,size(frames,2)
       fy = min(real(ny,sp), max(1.0_sp, (y-0.5_sp)*ny/size(frames,2)+0.5_sp))
-      j = min(ny-1, int(fy))
-      fy = fy-j
+      j = max(1, min(ny-1, int(fy)))
+      j1 = min(ny, j+1)
+      fy = max(0.0_sp, min(1.0_sp, fy-j))
       do x=1,size(frames,1)
         fx = min(real(nx,sp), max(1.0_sp, (x-0.5_sp)*nx/size(frames,1)+0.5_sp))
-        i = min(nx-1, int(fx))
-        fx = fx-i
+        i = max(1, min(nx-1, int(fx)))
+        i1 = min(nx, i+1)
+        fx = max(0.0_sp, min(1.0_sp, fx-i))
         do t=1,size(frames,3)
-          a = (1-fx)*q(i,j,t) + fx*q(i+1,j,t)
-          b = (1-fx)*q(i,j+1,t) + fx*q(i+1,j+1,t)
+          a = (1-fx)*q(i,j,t) + fx*q(i1,j,t)
+          b = (1-fx)*q(i,j1,t) + fx*q(i1,j1,t)
           frames(x,y,t) = char(quantize_level((1-fy)*a+fy*b))
         end do
       end do
