@@ -21,6 +21,8 @@ module swirltran_earth
        DISPLAY_VECTOR, DISPLAY_LCD
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   use swirltran_scene_display, only: scene_is_nodata
+  use swirltran_hurdat, only: hurdat_storm_t, holland_b_param, holland_profile, &
+       haversine_km, hurdat_saffir_simpson
   implicit none
   private
 
@@ -39,6 +41,7 @@ module swirltran_earth
   public :: earth_disaster_name, earth_disaster_from_name
   public :: earth_trigger_disaster, earth_clear_disasters
   public :: earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere
+  public :: earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle
   public :: earth_render_rgb, earth_render_scalar
 
   real(dp), parameter :: PI_DP          = 3.14159265358979323846_dp
@@ -108,6 +111,21 @@ module swirltran_earth
     integer :: layer = EARTH_LAYER_WIND
     logical :: has_ext_data = .false.
     logical :: has_real_atmo = .false.
+    real(sp) :: atmo_vmax_ms = 56.0_sp
+    logical :: has_hurdat = .false.
+    character(len=16) :: hd_id = ''
+    character(len=32) :: hd_name = ''
+    integer :: hd_npts = 0
+    real(dp) :: hd_pos = 1.0_dp
+    real(dp) :: hd_step_rate = 0.50_dp
+    real(dp), allocatable :: hd_lon(:), hd_lat(:), hd_vmax_kt(:), hd_pmin(:)
+    real(dp), allocatable :: hd_rmw_km(:), hd_r34_km(:)
+    integer, allocatable :: hd_ymd(:), hd_hhmm(:)
+    real(dp) :: hd_cur_lon = 0.0_dp, hd_cur_lat = 0.0_dp
+    real(dp) :: hd_cur_vmax_kt = 0.0_dp, hd_cur_pmin = 1013.0_dp
+    real(dp) :: hd_cur_rmw_km = 40.0_dp, hd_cur_r34_km = 200.0_dp
+    character(len=8) :: hd_cur_cat = 'TS'
+    character(len=20) :: hd_cur_utc = ''
     character(len=128) :: ext_label = ''
     integer :: ext_missing = 0, ext_nx = 0, ext_ny = 0
     logical, allocatable :: ext_covered(:, :)
@@ -375,23 +393,29 @@ contains
       end block
     end if
 
-    ! North America (Alaska, Canada w/ Hudson Bay, US w/ Florida, Mexico w/ Baja & Yucatan, Central America).
+    ! North America (Alaska, Hudson Bay, East Coast, Florida, Gulf Coast, Texas, Yucatan, Central America, Pacific).
     if (lon >= -168.0_dp .and. lon <= -52.0_dp .and. lat >= 7.0_dp .and. lat <= 73.0_dp) then
       block
-        real(dp), parameter :: na_x(36) = [ &
+        real(dp), parameter :: na_x(52) = [ &
              -166.0_dp, -158.0_dp, -141.0_dp, -124.0_dp, -102.0_dp,  -95.0_dp, &
               -94.0_dp,  -87.0_dp,  -79.0_dp,  -78.0_dp,  -66.0_dp,  -55.0_dp, &
-              -59.0_dp,  -65.0_dp,  -69.0_dp,  -72.5_dp,  -75.5_dp,  -80.2_dp, &
-              -79.8_dp,  -82.6_dp,  -84.5_dp,  -90.0_dp,  -97.2_dp,  -96.0_dp, &
-              -91.0_dp,  -87.2_dp,  -88.2_dp,  -83.5_dp,  -77.5_dp,  -85.0_dp, &
-              -98.0_dp, -106.0_dp, -110.5_dp, -117.5_dp, -124.6_dp, -151.0_dp ]
-        real(dp), parameter :: na_y(36) = [ &
+              -59.0_dp,  -65.0_dp,  -69.5_dp,  -70.2_dp,  -73.8_dp,  -75.5_dp, &
+              -78.5_dp,  -81.1_dp,  -80.2_dp,  -80.4_dp,  -81.2_dp,  -82.6_dp, &
+              -82.8_dp,  -84.5_dp,  -87.5_dp,  -89.1_dp,  -90.8_dp,  -94.2_dp, &
+              -96.8_dp,  -97.2_dp,  -97.6_dp,  -96.2_dp,  -93.0_dp,  -90.6_dp, &
+              -89.8_dp,  -87.0_dp,  -87.6_dp,  -88.3_dp,  -83.6_dp,  -77.6_dp, &
+              -85.0_dp,  -93.0_dp, -100.5_dp, -105.5_dp, -110.5_dp, -114.2_dp, &
+             -117.2_dp, -124.4_dp, -134.0_dp, -151.0_dp ]
+        real(dp), parameter :: na_y(52) = [ &
                60.0_dp,   71.0_dp,   69.5_dp,   70.0_dp,   68.5_dp,   63.5_dp, &
                58.5_dp,   55.0_dp,   52.5_dp,   62.0_dp,   60.0_dp,   52.0_dp, &
-               45.5_dp,   44.5_dp,   42.0_dp,   40.6_dp,   35.5_dp,   31.0_dp, &
-               25.2_dp,   25.6_dp,   29.8_dp,   29.2_dp,   26.0_dp,   19.2_dp, &
-               18.6_dp,   21.2_dp,   16.0_dp,   14.5_dp,    8.0_dp,   10.5_dp, &
-               16.0_dp,   21.5_dp,   29.0_dp,   32.8_dp,   48.2_dp,   60.5_dp ]
+               45.5_dp,   44.5_dp,   43.0_dp,   41.6_dp,   40.6_dp,   35.5_dp, &
+               33.6_dp,   31.0_dp,   27.4_dp,   25.2_dp,   25.3_dp,   27.7_dp, &
+               29.4_dp,   29.9_dp,   30.3_dp,   29.1_dp,   29.2_dp,   29.6_dp, &
+               28.2_dp,   26.0_dp,   22.0_dp,   19.2_dp,   18.3_dp,   19.6_dp, &
+               21.3_dp,   21.5_dp,   19.0_dp,   16.0_dp,   14.8_dp,    8.2_dp, &
+               10.6_dp,   15.0_dp,   16.8_dp,   20.4_dp,   26.8_dp,   31.2_dp, &
+               32.6_dp,   48.3_dp,   57.5_dp,   60.5_dp ]
         if (pip_lonlat(lon, lat, na_x, na_y)) then
           is_land = .true.
           return
@@ -620,7 +644,7 @@ contains
       end if
     end if
 
-    ! Cuba & Hispaniola.
+    ! Cuba, Hispaniola, Jamaica, Puerto Rico, and Bahamas.
     if (lon >= -85.2_dp .and. lon <= -74.0_dp .and. lat >= 19.6_dp .and. lat <= 23.4_dp) then
       block
         real(dp), parameter :: cu_x(6) = [-84.9_dp, -81.0_dp, -76.5_dp, -74.2_dp, -77.8_dp, -83.2_dp]
@@ -630,6 +654,15 @@ contains
           return
         end if
       end block
+    end if
+    if (((lon + 77.3_dp) / 1.15_dp)**2 + ((lat - 18.15_dp) / 0.45_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
+    end if
+    if (((lon + 66.4_dp) / 0.85_dp)**2 + ((lat - 18.2_dp) / 0.35_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
+    end if
+    if (((lon + 77.9_dp) / 0.65_dp)**2 + ((lat - 24.4_dp) / 0.90_dp)**2 <= 1.0_dp) then
+      is_land = .true.; return
     end if
     if (((lon + 71.4_dp) / 2.6_dp)**2 + ((lat - 18.9_dp) / 1.1_dp)**2 <= 1.0_dp) then
       is_land = .true.; return
@@ -1109,9 +1142,20 @@ contains
     if (allocated(sim%vort)) deallocate(sim%vort)
     if (allocated(sim%ext_field)) deallocate(sim%ext_field)
     if (allocated(sim%ext_covered)) deallocate(sim%ext_covered)
+    if (allocated(sim%hd_lon)) deallocate(sim%hd_lon)
+    if (allocated(sim%hd_lat)) deallocate(sim%hd_lat)
+    if (allocated(sim%hd_vmax_kt)) deallocate(sim%hd_vmax_kt)
+    if (allocated(sim%hd_pmin)) deallocate(sim%hd_pmin)
+    if (allocated(sim%hd_rmw_km)) deallocate(sim%hd_rmw_km)
+    if (allocated(sim%hd_r34_km)) deallocate(sim%hd_r34_km)
+    if (allocated(sim%hd_ymd)) deallocate(sim%hd_ymd)
+    if (allocated(sim%hd_hhmm)) deallocate(sim%hd_hhmm)
     sim%nlon = 0
     sim%nlat = 0
     sim%has_ext_data = .false.
+    sim%has_real_atmo = .false.
+    sim%has_hurdat = .false.
+    sim%hd_npts = 0
   end subroutine earth_destroy
 
   !> Attach any external equirectangular global 2D dataset onto the Earth viewer.
@@ -1285,9 +1329,231 @@ contains
 
     sim%has_real_atmo = .true.
     sim%has_ext_data = .false.
+    sim%has_hurdat = .false.
+    sim%atmo_vmax_ms = max(18.0_sp, maxval(sim%speed_ms))
     sim%ext_label = trim(label)
     sim%layer = EARTH_LAYER_WIND
   end subroutine earth_attach_atmosphere
+
+  !> Attach a real NOAA NHC HURDAT2 tropical cyclone best track onto the 3D Earth
+  !> viewer using the exact Holland (1980) gradient-wind profile and real wind radii.
+  subroutine earth_attach_hurdat(sim, storm, st, start_idx, step_rate)
+    type(earth_sim_t), intent(inout) :: sim
+    type(hurdat_storm_t), intent(in) :: storm
+    type(status_t), intent(out) :: st
+    integer, intent(in), optional :: start_idx
+    real(dp), intent(in), optional :: step_rate
+    integer :: k, n, cnt, q, best_i
+    real(dp) :: r34_sum, r64_sum, r64_km, r34_km, rmw_km, p_val, v_val
+    integer :: c64
+
+    st = status_ok()
+    n = storm%npts
+    if (n < 2 .or. (.not. allocated(storm%pts)) .or. sim%nlon < 2 .or. sim%nlat < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_attach_hurdat: invalid storm or uninitialized earth sim')
+      return
+    end if
+
+    if (allocated(sim%hd_lon)) deallocate(sim%hd_lon)
+    if (allocated(sim%hd_lat)) deallocate(sim%hd_lat)
+    if (allocated(sim%hd_vmax_kt)) deallocate(sim%hd_vmax_kt)
+    if (allocated(sim%hd_pmin)) deallocate(sim%hd_pmin)
+    if (allocated(sim%hd_rmw_km)) deallocate(sim%hd_rmw_km)
+    if (allocated(sim%hd_r34_km)) deallocate(sim%hd_r34_km)
+    if (allocated(sim%hd_ymd)) deallocate(sim%hd_ymd)
+    if (allocated(sim%hd_hhmm)) deallocate(sim%hd_hhmm)
+
+    allocate(sim%hd_lon(n), sim%hd_lat(n), sim%hd_vmax_kt(n), sim%hd_pmin(n))
+    allocate(sim%hd_rmw_km(n), sim%hd_r34_km(n), sim%hd_ymd(n), sim%hd_hhmm(n))
+
+    best_i = 1
+    do k = 1, n
+      sim%hd_lon(k) = storm%pts(k)%lon
+      sim%hd_lat(k) = storm%pts(k)%lat
+      v_val = real(max(15, storm%pts(k)%vmax_kt), dp)
+      sim%hd_vmax_kt(k) = v_val
+      if (storm%pts(k)%pmin_hpa > 800 .and. storm%pts(k)%pmin_hpa < 1030) then
+        p_val = real(storm%pts(k)%pmin_hpa, dp)
+      else
+        ! Knaff-Zehr fallback only when HURDAT2 omits central pressure.
+        p_val = max(870.0_dp, 1013.25_dp - 0.0046_dp * v_val * v_val)
+      end if
+      sim%hd_pmin(k) = p_val
+      sim%hd_ymd(k)  = storm%pts(k)%yyyymmdd
+      sim%hd_hhmm(k) = storm%pts(k)%hhmm
+
+      cnt = 0; r34_sum = 0.0_dp
+      c64 = 0; r64_sum = 0.0_dp
+      do q = 1, 4
+        if (storm%pts(k)%r34_nm(q) > 0) then
+          cnt = cnt + 1; r34_sum = r34_sum + real(storm%pts(k)%r34_nm(q), dp)
+        end if
+        if (storm%pts(k)%r64_nm(q) > 0) then
+          c64 = c64 + 1; r64_sum = r64_sum + real(storm%pts(k)%r64_nm(q), dp)
+        end if
+      end do
+      if (cnt > 0) then
+        r34_km = (r34_sum / real(cnt, dp)) * 1.852_dp
+      else
+        r34_km = max(90.0_dp, min(320.0_dp, 1.9_dp * v_val))
+      end if
+      if (storm%pts(k)%rmw_nm > 0) then
+        rmw_km = real(storm%pts(k)%rmw_nm, dp) * 1.852_dp
+      else if (c64 > 0) then
+        r64_km = (r64_sum / real(c64, dp)) * 1.852_dp
+        rmw_km = max(22.0_dp, min(62.0_dp, 0.34_dp * r64_km))
+      else
+        rmw_km = max(22.0_dp, min(68.0_dp, 58.0_dp - 0.22_dp * v_val))
+      end if
+      sim%hd_r34_km(k) = max(85.0_dp, r34_km)
+      sim%hd_rmw_km(k) = rmw_km
+      if (sim%hd_vmax_kt(k) > sim%hd_vmax_kt(best_i)) best_i = k
+    end do
+
+    sim%has_hurdat   = .true.
+    sim%has_ext_data = .false.
+    sim%n_disasters  = 0
+    sim%hd_id        = trim(storm%storm_id)
+    ! Title-case the NOAA storm name cleanly (e.g. 'KATRINA' -> 'Katrina').
+    sim%hd_name = trim(adjustl(storm%name))
+    block
+      integer :: ic, ci
+      do ci = 2, len_trim(sim%hd_name)
+        ic = iachar(sim%hd_name(ci:ci))
+        if (ic >= iachar('A') .and. ic <= iachar('Z')) sim%hd_name(ci:ci) = achar(ic + 32)
+      end do
+    end block
+    sim%hd_npts      = n
+    sim%hd_step_rate = 0.50_dp
+    if (present(step_rate)) sim%hd_step_rate = max(0.0_dp, min(2.0_dp, step_rate))
+    sim%auto_spin    = .false.
+    sim%cam_lon_deg  = sim%hd_lon(best_i)
+    sim%cam_lat_deg  = sim%hd_lat(best_i)
+    sim%sun_lon_deg  = wrap_lon(sim%hd_lon(best_i) + 12.0_dp)
+    sim%layer        = EARTH_LAYER_WIND
+
+    if (present(start_idx)) then
+      call earth_set_hurdat_pos(sim, real(max(1, min(n, start_idx)), dp))
+    else
+      call earth_set_hurdat_pos(sim, real(best_i, dp))
+    end if
+  end subroutine earth_attach_hurdat
+
+  !> Position the attached real NOAA HURDAT2 storm at continuous track index pos (1..hd_npts)
+  !> and reconstruct the Holland (1980) gradient-wind + cloud field on the sphere.
+  subroutine earth_set_hurdat_pos(sim, pos)
+    type(earth_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: pos
+    integer :: i0, i1, i, j, ymd, hh, yr, mo, dy, hr, mn
+    real(dp) :: frac, lon_c, lat_c, vm_kt, vm_ms, pm, rmw_km, r34_km, b_par, sig
+    real(dp) :: lon_d, lat_d, dist_km, vg, pr, dlon, dlat, ang, infl, u_tot, v_tot, spiral, cl_h
+
+    if (.not. sim%has_hurdat .or. sim%hd_npts < 2) return
+    sim%hd_pos = max(1.0_dp, min(real(sim%hd_npts, dp), pos))
+    i0 = max(1, min(sim%hd_npts - 1, int(floor(sim%hd_pos))))
+    i1 = min(sim%hd_npts, i0 + 1)
+    frac = max(0.0_dp, min(1.0_dp, sim%hd_pos - real(i0, dp)))
+
+    lon_c  = sim%hd_lon(i0)     + frac * (sim%hd_lon(i1)     - sim%hd_lon(i0))
+    lat_c  = sim%hd_lat(i0)     + frac * (sim%hd_lat(i1)     - sim%hd_lat(i0))
+    vm_kt  = sim%hd_vmax_kt(i0) + frac * (sim%hd_vmax_kt(i1) - sim%hd_vmax_kt(i0))
+    pm     = sim%hd_pmin(i0)    + frac * (sim%hd_pmin(i1)    - sim%hd_pmin(i0))
+    rmw_km = sim%hd_rmw_km(i0)  + frac * (sim%hd_rmw_km(i1)  - sim%hd_rmw_km(i0))
+    r34_km = sim%hd_r34_km(i0)  + frac * (sim%hd_r34_km(i1)  - sim%hd_r34_km(i0))
+
+    sim%hd_cur_lon     = lon_c
+    sim%hd_cur_lat     = lat_c
+    sim%hd_cur_vmax_kt = vm_kt
+    sim%hd_cur_pmin    = pm
+    sim%hd_cur_rmw_km  = rmw_km
+    sim%hd_cur_r34_km  = r34_km
+    sim%hd_cur_cat     = hurdat_saffir_simpson(nint(vm_kt))
+
+    ymd = sim%hd_ymd(nint(sim%hd_pos))
+    hh  = sim%hd_hhmm(nint(sim%hd_pos))
+    yr  = ymd / 10000
+    mo  = mod(ymd / 100, 100)
+    dy  = mod(ymd, 100)
+    hr  = hh / 100
+    mn  = mod(hh, 100)
+    write(sim%hd_cur_utc, '(i4.4,a,i2.2,a,i2.2,1x,i2.2,a,i2.2,a)') &
+         yr, '-', mo, '-', dy, hr, ':', mn, 'Z'
+
+    vm_ms = vm_kt * 0.5144444444444445_dp
+    b_par = holland_b_param(vm_kt, pm)
+    sig   = merge(1.0_dp, -1.0_dp, lat_c >= 0.0_dp)
+
+    ! Start from calm subtropical/synoptic background unless real atmosphere is attached.
+    if (.not. sim%has_real_atmo) then
+      do j = 1, sim%nlat
+        lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
+        do i = 1, sim%nlon
+          lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(sim%nlon, dp)
+          sim%u_ms(i, j) = real(-8.5_dp * exp(-((abs(lat_d) - 15.0_dp) / 11.0_dp)**2) + &
+                                18.0_dp * exp(-((abs(lat_d) - 46.0_dp) / 10.0_dp)**2), sp)
+          sim%v_ms(i, j) = 0.0_sp
+          sim%clouds(i, j) = real(0.20_dp * exp(-((lat_d - 6.0_dp) / 7.0_dp)**2), sp)
+          sim%temp_c(i, j) = real(28.5_dp - 58.0_dp * (sin(lat_d * DEG2RAD)**2), sp)
+          sim%vort(i, j) = 0.0_sp
+        end do
+      end do
+    end if
+
+    ! Superpose exact Holland (1980) gradient-wind profile on the sphere.
+    do j = 1, sim%nlat
+      lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
+      if (abs(lat_d - lat_c) > 22.0_dp) then
+        do i = 1, sim%nlon
+          sim%speed_ms(i, j) = real(sqrt(real(sim%u_ms(i, j), dp)**2 + real(sim%v_ms(i, j), dp)**2), sp)
+        end do
+        cycle
+      end if
+      do i = 1, sim%nlon
+        lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(sim%nlon, dp)
+        dist_km = haversine_km(lat_c, lon_c, lat_d, lon_d)
+        if (dist_km < max(1400.0_dp, 3.8_dp * r34_km)) then
+          call holland_profile(dist_km, rmw_km, pm, b_par, lat_c, vg, pr)
+          dlon = wrap_lon(lon_d - lon_c) * max(0.25_dp, cos(lat_c * DEG2RAD))
+          dlat = lat_d - lat_c
+          if (abs(dlon) + abs(dlat) > 1.0e-12_dp) then
+            ang = atan2(dlat, dlon)
+          else
+            ang = 0.0_dp
+          end if
+          ! Tangential flow (CCW in NH, CW in SH) + 18-deg boundary-layer spiral inflow.
+          infl = ang + sig * (0.5_dp * PI_DP + 0.30_dp)
+          u_tot = real(sim%u_ms(i, j), dp) * 0.35_dp + vg * cos(infl)
+          v_tot = real(sim%v_ms(i, j), dp) * 0.35_dp + vg * sin(infl)
+          sim%u_ms(i, j) = real(u_tot, sp)
+          sim%v_ms(i, j) = real(v_tot, sp)
+          sim%vort(i, j) = real(sig * vg / max(18000.0_dp, dist_km * 1000.0_dp), sp)
+          spiral = 0.62_dp + 0.38_dp * cos(2.0_dp * ang - sig * log(max(1.0_dp, dist_km / max(15.0_dp, rmw_km))) * 3.2_dp)
+          if (vg > 1.0e-6_dp) then
+            cl_h = min(1.0_dp, (vg / max(24.0_dp, vm_ms * 0.65_dp))**0.72_dp * spiral * &
+                       smoothstep_dp(0.35_dp * rmw_km, 0.95_dp * rmw_km, dist_km))
+          else
+            cl_h = 0.0_dp
+          end if
+          sim%clouds(i, j) = real(max(real(sim%clouds(i, j), dp), cl_h), sp)
+        end if
+        sim%speed_ms(i, j) = real(sqrt(real(sim%u_ms(i, j), dp)**2 + real(sim%v_ms(i, j), dp)**2), sp)
+      end do
+    end do
+  end subroutine earth_set_hurdat_pos
+
+  !> Build an accurate, self-documenting HUD subtitle for an attached NOAA HURDAT2 storm.
+  pure subroutine earth_hurdat_subtitle(sim, sub_out)
+    type(earth_sim_t), intent(in) :: sim
+    character(len=*), intent(out) :: sub_out
+    integer :: v_kt, v_ms, p_hpa
+
+    v_kt  = nint(sim%hd_cur_vmax_kt)
+    v_ms  = nint(sim%hd_cur_vmax_kt * 0.5144444444444445_dp)
+    p_hpa = nint(sim%hd_cur_pmin)
+    write(sub_out, '(a,a,a,i0,a,i0,a,i0,a,a)') &
+         'NOAA NHC HURDAT2 ~ ', trim(sim%hd_cur_cat), ' ~ ', v_kt, ' kt (', v_ms, &
+         ' m/s) ~ ', p_hpa, ' hPa ~ ', trim(sim%hd_cur_utc)
+  end subroutine earth_hurdat_subtitle
 
   pure real(dp) function sample_clean_dp(arr, nx, ny, fx, fy, has_nd, nd_val, fallback) result(val)
     integer, intent(in) :: nx, ny
@@ -1361,12 +1627,21 @@ contains
     end do
 
     ! Slowly advance solar longitude and optional camera spin.
-    sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.6_dp)
-    if (sim%auto_spin .and. sim%proj == EARTH_PROJ_GLOBE) then
-      sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 1.15_dp)
+    if (sim%has_hurdat) then
+      sim%hd_pos = sim%hd_pos + sim%hd_step_rate
+      if (sim%hd_pos > real(sim%hd_npts, dp) + 1.5_dp) sim%hd_pos = 1.0_dp
+      call earth_set_hurdat_pos(sim, min(real(sim%hd_npts, dp), sim%hd_pos))
+      ! Smoothly follow the real storm track while keeping the sunlit hemisphere framed.
+      sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 0.14_dp * wrap_lon(sim%hd_cur_lon - sim%cam_lon_deg))
+      sim%cam_lat_deg = sim%cam_lat_deg + 0.14_dp * (sim%hd_cur_lat - sim%cam_lat_deg)
+    else
+      sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.6_dp)
+      if (sim%auto_spin .and. sim%proj == EARTH_PROJ_GLOBE) then
+        sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 1.15_dp)
+      end if
     end if
 
-    if (.not. sim%has_real_atmo) then
+    if ((.not. sim%has_real_atmo) .and. (.not. sim%has_hurdat)) then
       call earth_recompute_atmosphere(sim, init_clouds=.false.)
 
       ! Semi-Lagrangian spherical cloud advection + ITCZ/cyclone condensation relaxation.
@@ -1388,30 +1663,37 @@ contains
     end if
 
     ! Advance spherical wind-stream drifters with RK2 on the sphere.
-    do k = 1, N_DRIFTERS
-      sim%d_plon(k) = sim%d_lon(k)
-      sim%d_plat(k) = sim%d_lat(k)
-      call sample_wind_deg(sim, sim%d_lon(k), sim%d_lat(k), u_m, v_m)
-      cphi = max(0.18_dp, cos(sim%d_lat(k) * DEG2RAD))
-      dlon_deg = (u_m * dt_sec * 3.2_dp) / (EARTH_RADIUS_M * cphi) * RAD2DEG
-      dlat_deg = (v_m * dt_sec * 3.2_dp) / EARTH_RADIUS_M * RAD2DEG
-      call sample_wind_deg(sim, wrap_lon(sim%d_lon(k) + 0.5_dp * dlon_deg), &
-                           max(-84.0_dp, min(84.0_dp, sim%d_lat(k) + 0.5_dp * dlat_deg)), u_b, v_b)
-      cphi = max(0.18_dp, cos(max(-84.0_dp, min(84.0_dp, sim%d_lat(k) + 0.5_dp * dlat_deg)) * DEG2RAD))
-      sim%d_lon(k) = wrap_lon(sim%d_lon(k) + (u_b * dt_sec * 3.2_dp) / (EARTH_RADIUS_M * cphi) * RAD2DEG)
-      sim%d_lat(k) = max(-84.0_dp, min(84.0_dp, &
-                     sim%d_lat(k) + (v_b * dt_sec * 3.2_dp) / EARTH_RADIUS_M * RAD2DEG))
-      sim%d_age(k) = sim%d_age(k) + 1
-      if (sim%d_age(k) >= sim%d_max(k) .or. abs(sim%d_lat(k)) > 82.0_dp) then
-        call rng_uniform64(sim%rng, u1)
-        call rng_uniform64(sim%rng, u2)
-        sim%d_lon(k) = -180.0_dp + 360.0_dp * u1
-        sim%d_lat(k) = asin(max(-0.95_dp, min(0.95_dp, 2.0_dp * u2 - 1.0_dp))) * RAD2DEG
+    block
+      real(dp) :: v_boost
+      v_boost = 3.2_dp
+      if (sim%has_real_atmo) then
+        v_boost = max(3.2_dp, min(9.5_dp, 160.0_dp / max(18.0_dp, real(sim%atmo_vmax_ms, dp))))
+      end if
+      do k = 1, N_DRIFTERS
         sim%d_plon(k) = sim%d_lon(k)
         sim%d_plat(k) = sim%d_lat(k)
-        sim%d_age(k) = 0
-      end if
-    end do
+        call sample_wind_deg(sim, sim%d_lon(k), sim%d_lat(k), u_m, v_m)
+        cphi = max(0.18_dp, cos(sim%d_lat(k) * DEG2RAD))
+        dlon_deg = (u_m * dt_sec * v_boost) / (EARTH_RADIUS_M * cphi) * RAD2DEG
+        dlat_deg = (v_m * dt_sec * v_boost) / EARTH_RADIUS_M * RAD2DEG
+        call sample_wind_deg(sim, wrap_lon(sim%d_lon(k) + 0.5_dp * dlon_deg), &
+                             max(-84.0_dp, min(84.0_dp, sim%d_lat(k) + 0.5_dp * dlat_deg)), u_b, v_b)
+        cphi = max(0.18_dp, cos(max(-84.0_dp, min(84.0_dp, sim%d_lat(k) + 0.5_dp * dlat_deg)) * DEG2RAD))
+        sim%d_lon(k) = wrap_lon(sim%d_lon(k) + (u_b * dt_sec * v_boost) / (EARTH_RADIUS_M * cphi) * RAD2DEG)
+        sim%d_lat(k) = max(-84.0_dp, min(84.0_dp, &
+                       sim%d_lat(k) + (v_b * dt_sec * v_boost) / EARTH_RADIUS_M * RAD2DEG))
+        sim%d_age(k) = sim%d_age(k) + 1
+        if (sim%d_age(k) >= sim%d_max(k) .or. abs(sim%d_lat(k)) > 82.0_dp) then
+          call rng_uniform64(sim%rng, u1)
+          call rng_uniform64(sim%rng, u2)
+          sim%d_lon(k) = -180.0_dp + 360.0_dp * u1
+          sim%d_lat(k) = asin(max(-0.95_dp, min(0.95_dp, 2.0_dp * u2 - 1.0_dp))) * RAD2DEG
+          sim%d_plon(k) = sim%d_lon(k)
+          sim%d_plat(k) = sim%d_lat(k)
+          sim%d_age(k) = 0
+        end if
+      end do
+    end block
   end subroutine earth_step
 
   !> Render the 3D Spinning Earth Globe or 2D Equirectangular World Map into an
@@ -1610,10 +1892,15 @@ contains
             ! so blue oceans, green forests, brown deserts, and snowy mountains stay rich and clear.
             cl_v  = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi, fj), dp)
             cl_sh = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi - 0.8_dp, fj + 0.6_dp), dp)
+            if (sim%has_real_atmo .and. cl_v > 0.08_dp) then
+              ! Fine-scale cloud-top wisp detail strictly modulated by real Open-Meteo cloud cover.
+              cl_v = max(0.0_dp, min(1.0_dp, cl_v * (0.72_dp + 0.56_dp * &
+                     fbm3_dp(ex * 16.0_dp + 2.3_dp, ey * 16.0_dp - 1.1_dp, ez * 16.0_dp + 0.9_dp, 3))))
+            end if
             if (cl_sh > 0.22_dp) then
               out_c = nint(real(out_c, dp) * (1.0_dp - 0.18_dp * (cl_sh - 0.22_dp) * sun_day))
             end if
-            cl_a = min(0.68_dp, 0.66_dp * smoothstep_dp(0.18_dp, 0.88_dp, cl_v))
+            cl_a = min(0.72_dp, 0.70_dp * smoothstep_dp(0.16_dp, 0.86_dp, cl_v))
             if (cl_a > 0.01_dp) then
               gl_val = (0.30_dp + 0.72_dp * sun_day) * (0.85_dp + 0.15_dp * sqrt(max(0.0_dp, z)))
               out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + (242.0_dp * gl_val + 26.0_dp * twi) * cl_a))
@@ -1673,6 +1960,8 @@ contains
 
           if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
             call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
+          else if (sim%has_hurdat) then
+            call apply_hurdat_visuals(sim, lon_d, lat_d, ex, ey, ez, sun_day, z, out_c)
           else if (sim%n_disasters > 0) then
             call apply_disaster_visuals(sim, lon_d, lat_d, ex, ey, ez, dis_ux, dis_uy, dis_uz, &
                  on_land, on_coast, sun_day, out_c)
@@ -1711,6 +2000,11 @@ contains
       end do
       if (allocated(h_land)) deallocate(h_land)
       if (allocated(h_elev)) deallocate(h_elev)
+
+      ! Project Saffir-Simpson color-coded NOAA HURDAT2 Best Track curve onto globe.
+      if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
+        call render_hurdat_track_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
+      end if
 
       ! Project luminous resolution-scaled wind-stream drifters onto front hemisphere.
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
@@ -1869,6 +2163,8 @@ contains
           if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
           if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
             call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
+          else if (sim%has_hurdat) then
+            call apply_hurdat_visuals(sim, lon_d, lat_d, ex, ey, ez, sun_day, 1.0_dp, out_c)
           else if (sim%n_disasters > 0) then
             call apply_disaster_visuals(sim, lon_d, lat_d, ex, ey, ez, dis_ux, dis_uy, dis_uz, &
                  on_land, on_coast, sun_day, out_c)
@@ -1904,6 +2200,10 @@ contains
       end do
       if (allocated(h_land)) deallocate(h_land)
       if (allocated(h_elev)) deallocate(h_elev)
+
+      if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
+        call render_hurdat_track_map(sim, rgb, out_w, out_h)
+      end if
 
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         do k = 1, N_DRIFTERS
@@ -2147,7 +2447,11 @@ contains
       end if
     case default
       raw = sample_global_sp(sim%speed_ms, sim%nlon, sim%nlat, fi, fj)
-      val = max(0.0_dp, min(1.0_dp, real(raw, dp) / 56.0_dp))
+      if (sim%has_real_atmo) then
+        val = max(0.0_dp, min(1.0_dp, real(raw, dp) / max(22.0_dp, real(sim%atmo_vmax_ms, dp))))
+      else
+        val = max(0.0_dp, min(1.0_dp, real(raw, dp) / 56.0_dp))
+      end if
     end select
   end function sample_active_layer
 
@@ -2310,6 +2614,218 @@ contains
       end select
     end do
   end subroutine apply_disaster_visuals
+
+  !> Official Saffir-Simpson category color palette (RGB 0..255) for real NOAA tracks.
+  pure subroutine saffir_simpson_rgb(vmax_kt, rgb)
+    real(dp), intent(in) :: vmax_kt
+    integer, intent(out) :: rgb(3)
+
+    if (vmax_kt >= 137.0_dp) then
+      rgb = [255,  64, 162]  ! Cat 5: luminous magenta-crimson
+    else if (vmax_kt >= 113.0_dp) then
+      rgb = [248,  78,  66]  ! Cat 4: coral red
+    else if (vmax_kt >= 96.0_dp) then
+      rgb = [252, 134,  54]  ! Cat 3: bright orange
+    else if (vmax_kt >= 83.0_dp) then
+      rgb = [250, 190,  74]  ! Cat 2: warm amber
+    else if (vmax_kt >= 64.0_dp) then
+      rgb = [244, 234, 136]  ! Cat 1: pale gold
+    else if (vmax_kt >= 34.0_dp) then
+      rgb = [ 88, 214, 246]  ! TS: sky cyan
+    else
+      rgb = [130, 178, 214]  ! TD/EX: cool slate-blue
+    end if
+  end subroutine saffir_simpson_rgb
+
+  !> Full-resolution satellite-style rendering of a single real NOAA HURDAT2 cyclone
+  !> (clear eye, bright convective eyewall, logarithmic spiral rainbands sized to real
+  !> RMW & R34 radii, plus subtle Saffir-Simpson eyewall wind-core tint).
+  pure subroutine apply_hurdat_visuals(sim, lon_d, lat_d, ex, ey, ez, sun_day, z_view, out_c)
+    type(earth_sim_t), intent(in) :: sim
+    real(dp), intent(in) :: lon_d, lat_d, ex, ey, ez, sun_day, z_view
+    integer, intent(inout) :: out_c(3)
+    real(dp) :: dlon, dlat, r_km, rmw, r34, ang, sig, r_norm, spiral1, spiral2
+    real(dp) :: tex, eye_clear, eyewall, cdo, bands, cl_tot, cl_a, lit, wind_ring, intensity
+    integer :: cat_c(3)
+
+    dlon = wrap_lon(lon_d - sim%hd_cur_lon) * max(0.25_dp, cos(sim%hd_cur_lat * DEG2RAD))
+    dlat = lat_d - sim%hd_cur_lat
+    if (abs(dlon) > 12.0_dp .or. abs(dlat) > 12.0_dp) return
+
+    r_km = haversine_km(sim%hd_cur_lat, sim%hd_cur_lon, lat_d, lon_d)
+    rmw  = max(24.0_dp, sim%hd_cur_rmw_km)
+    r34  = max(140.0_dp, sim%hd_cur_r34_km)
+    if (r_km > max(950.0_dp, 3.0_dp * r34)) return
+
+    intensity = max(0.25_dp, min(1.0_dp, (sim%hd_cur_vmax_kt - 20.0_dp) / 135.0_dp))
+    sig = merge(1.0_dp, -1.0_dp, sim%hd_cur_lat >= 0.0_dp)
+    if (abs(dlon) + abs(dlat) > 1.0e-12_dp) then
+      ang = atan2(dlat, dlon)
+    else
+      ang = 0.0_dp
+    end if
+    r_norm = r_km / rmw
+
+    ! Fine spherical cumulus texture + rotating logarithmic spiral rainbands.
+    tex = fbm3_dp(ex * 42.0_dp + 1.3_dp, ey * 42.0_dp - 0.7_dp, ez * 42.0_dp + 2.1_dp, 3)
+    spiral1 = 0.50_dp + 0.50_dp * cos(2.0_dp * ang - sig * log(max(0.8_dp, r_norm)) * 3.1_dp - sim%sim_hours * 0.45_dp)
+    spiral2 = 0.50_dp + 0.50_dp * cos(3.0_dp * ang - sig * log(max(0.8_dp, r_norm)) * 4.4_dp - sim%sim_hours * 0.62_dp)
+
+    ! Clear calm dark pinhole eye only when hurricane reaches Cat 1+ (>= 64 kt).
+    if (sim%hd_cur_vmax_kt >= 64.0_dp) then
+      eye_clear = smoothstep_dp(0.45_dp * rmw, 1.05_dp * rmw, r_km)
+    else
+      eye_clear = 0.55_dp + 0.45_dp * smoothstep_dp(0.30_dp * rmw, 1.20_dp * rmw, r_km)
+    end if
+
+    ! Dense central dense overcast (CDO) + bright eyewall + outer feeder bands scaled to real R34
+    ! (matches GOES satellite extent where Katrina's cloud canopy filled the Gulf of Mexico).
+    eyewall = exp(-((r_km - 1.35_dp * rmw) / max(42.0_dp, 1.15_dp * rmw))**2) * (0.82_dp + 0.28_dp * tex)
+    cdo     = exp(-(r_km / (1.15_dp * r34))**2) * (0.64_dp + 0.36_dp * spiral1) * (0.76_dp + 0.34_dp * tex)
+    bands   = exp(-(max(1.0e-6_dp, r_km / (2.35_dp * r34)))**1.5_dp) * (0.52_dp * spiral1 + 0.48_dp * spiral2) * &
+              (0.42_dp + 0.72_dp * tex) * smoothstep_dp(1.0_dp * rmw, 2.5_dp * rmw, r_km)
+
+    cl_tot = max(eyewall * (0.82_dp + 0.30_dp * intensity), max(cdo * (0.75_dp + 0.30_dp * intensity), 0.84_dp * bands))
+    cl_tot = max(0.0_dp, min(1.0_dp, cl_tot * eye_clear))
+
+    ! Darken ocean slightly under dense cloud shield before compositing bright sunlit cloud tops.
+    if (cl_tot > 0.12_dp) then
+      out_c = nint(real(out_c, dp) * (1.0_dp - 0.24_dp * cl_tot * sun_day))
+    end if
+
+    cl_a = min(0.96_dp, 0.96_dp * smoothstep_dp(0.08_dp, 0.80_dp, cl_tot))
+    if (cl_a > 0.01_dp) then
+      lit = (0.36_dp + 0.66_dp * sun_day) * (0.88_dp + 0.12_dp * sqrt(max(0.0_dp, z_view)))
+      out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + 246.0_dp * lit * cl_a))
+      out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + 250.0_dp * lit * cl_a))
+      out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + 255.0_dp * lit * cl_a))
+    end if
+
+    ! Subtle Saffir-Simpson wind-core accent ring right on the eyewall in Wind layer.
+    if (sim%layer == EARTH_LAYER_WIND) then
+      wind_ring = exp(-((r_km - 1.25_dp * rmw) / max(32.0_dp, 0.70_dp * rmw))**2) * intensity * 0.46_dp
+      if (wind_ring > 0.02_dp) then
+        call saffir_simpson_rgb(sim%hd_cur_vmax_kt, cat_c)
+        out_c(1) = min(255, nint(out_c(1) * (1.0_dp - wind_ring) + real(cat_c(1), dp) * wind_ring))
+        out_c(2) = min(255, nint(out_c(2) * (1.0_dp - wind_ring) + real(cat_c(2), dp) * wind_ring))
+        out_c(3) = min(255, nint(out_c(3) * (1.0_dp - wind_ring) + real(cat_c(3), dp) * wind_ring))
+      end if
+    end if
+  end subroutine apply_hurdat_visuals
+
+  !> Draw the real NOAA HURDAT2 Best Track curve and 6-hourly fixes on the 3D globe.
+  subroutine render_hurdat_track_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
+    type(earth_sim_t), intent(in) :: sim
+    integer, intent(in) :: out_w, out_h
+    integer, intent(inout) :: rgb(3, out_w, out_h)
+    real(dp), intent(in) :: cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0
+    integer :: k, last_k, x0, y0, x1, y1, s, nsteps, px, py, ox, oy, tr_r, col(3)
+    real(dp) :: lat0, lon0, lat1, lon1, dvis0, dvis1, xp0, yp0, xp1, yp1, dr2, a_blend
+
+    last_k = max(1, min(sim%hd_npts, int(floor(sim%hd_pos))))
+    tr_r = merge(2, 1, out_h >= 600)
+
+    ! Draw solid track segments from point 1 up to current interpolated storm position.
+    do k = 1, last_k
+      lat0 = sim%hd_lat(k) * DEG2RAD
+      lon0 = sim%hd_lon(k) * DEG2RAD - lam0
+      if (k < last_k) then
+        lat1 = sim%hd_lat(k + 1) * DEG2RAD
+        lon1 = sim%hd_lon(k + 1) * DEG2RAD - lam0
+      else
+        lat1 = sim%hd_cur_lat * DEG2RAD
+        lon1 = sim%hd_cur_lon * DEG2RAD - lam0
+      end if
+      dvis0 = sp0 * sin(lat0) + cp0 * cos(lat0) * cos(lon0)
+      dvis1 = sp0 * sin(lat1) + cp0 * cos(lat1) * cos(lon1)
+      if (dvis0 <= 0.04_dp .or. dvis1 <= 0.04_dp) cycle
+
+      xp0 = cos(lat0) * sin(lon0)
+      yp0 = cp0 * sin(lat0) - sp0 * cos(lat0) * cos(lon0)
+      xp1 = cos(lat1) * sin(lon1)
+      yp1 = cp0 * sin(lat1) - sp0 * cos(lat1) * cos(lon1)
+      x0 = nint(cx + xp0 * rad / pasp); y0 = nint(cy - yp0 * rad)
+      x1 = nint(cx + xp1 * rad / pasp); y1 = nint(cy - yp1 * rad)
+
+      call saffir_simpson_rgb(sim%hd_vmax_kt(k), col)
+      nsteps = max(1, max(abs(x1 - x0), abs(y1 - y0)))
+      do s = 0, nsteps
+        px = x0 + ((x1 - x0) * s) / nsteps
+        py = y0 + ((y1 - y0) * s) / nsteps
+        dr2 = ((real(px, dp) - cx) * pasp * inv_rad)**2 + ((cy - real(py, dp)) * inv_rad)**2
+        if (dr2 > 0.992_dp) cycle
+        do oy = -tr_r, tr_r
+          do ox = -tr_r, tr_r
+            if (ox * ox + oy * oy > tr_r * tr_r + 1) cycle
+            if (px + ox >= 1 .and. px + ox <= out_w .and. py + oy >= 1 .and. py + oy <= out_h) then
+              a_blend = merge(0.92_dp, 0.42_dp, ox == 0 .and. oy == 0)
+              rgb(:, px + ox, py + oy) = min(255, nint((1.0_dp - a_blend) * rgb(:, px + ox, py + oy) + &
+                   a_blend * real(col, dp)))
+            end if
+          end do
+        end do
+      end do
+    end do
+
+    ! Draw crisp 6-hourly NOAA fix dots along the observed track (leave the current eye unobstructed).
+    do k = 1, last_k - 1
+      lat0 = sim%hd_lat(k) * DEG2RAD
+      lon0 = sim%hd_lon(k) * DEG2RAD - lam0
+      dvis0 = sp0 * sin(lat0) + cp0 * cos(lat0) * cos(lon0)
+      if (dvis0 <= 0.05_dp) cycle
+      xp0 = cos(lat0) * sin(lon0)
+      yp0 = cp0 * sin(lat0) - sp0 * cos(lat0) * cos(lon0)
+      px = nint(cx + xp0 * rad / pasp); py = nint(cy - yp0 * rad)
+      call saffir_simpson_rgb(sim%hd_vmax_kt(k), col)
+      do oy = -tr_r, tr_r
+        do ox = -tr_r, tr_r
+          if (ox * ox + oy * oy > tr_r * tr_r) cycle
+          if (px + ox >= 1 .and. px + ox <= out_w .and. py + oy >= 1 .and. py + oy <= out_h) then
+            if (ox == 0 .and. oy == 0) then
+              rgb(:, px + ox, py + oy) = min(255, nint(0.35_dp * real(col, dp) + 0.65_dp * 255.0_dp))
+            else
+              rgb(:, px + ox, py + oy) = min(255, nint(0.30_dp * rgb(:, px + ox, py + oy) + 0.70_dp * real(col, dp)))
+            end if
+          end if
+        end do
+      end do
+    end do
+  end subroutine render_hurdat_track_globe
+
+  !> Draw the real NOAA HURDAT2 Best Track curve on the 2D equirectangular world map.
+  subroutine render_hurdat_track_map(sim, rgb, out_w, out_h)
+    type(earth_sim_t), intent(in) :: sim
+    integer, intent(in) :: out_w, out_h
+    integer, intent(inout) :: rgb(3, out_w, out_h)
+    integer :: k, last_k, x0, y0, x1, y1, s, nsteps, px, py, ox, oy, col(3)
+
+    last_k = max(1, min(sim%hd_npts, int(floor(sim%hd_pos))))
+    do k = 1, last_k
+      x0 = max(1, min(out_w, nint((sim%hd_lon(k) + 180.0_dp) / 360.0_dp * real(out_w, dp))))
+      y0 = max(1, min(out_h, nint((90.0_dp - sim%hd_lat(k)) / 180.0_dp * real(out_h, dp))))
+      if (k < last_k) then
+        x1 = max(1, min(out_w, nint((sim%hd_lon(k + 1) + 180.0_dp) / 360.0_dp * real(out_w, dp))))
+        y1 = max(1, min(out_h, nint((90.0_dp - sim%hd_lat(k + 1)) / 180.0_dp * real(out_h, dp))))
+      else
+        x1 = max(1, min(out_w, nint((sim%hd_cur_lon + 180.0_dp) / 360.0_dp * real(out_w, dp))))
+        y1 = max(1, min(out_h, nint((90.0_dp - sim%hd_cur_lat) / 180.0_dp * real(out_h, dp))))
+      end if
+      if (abs(x1 - x0) > out_w / 4) cycle
+      call saffir_simpson_rgb(sim%hd_vmax_kt(k), col)
+      nsteps = max(1, max(abs(x1 - x0), abs(y1 - y0)))
+      do s = 0, nsteps
+        px = x0 + ((x1 - x0) * s) / nsteps
+        py = y0 + ((y1 - y0) * s) / nsteps
+        do oy = -1, 1
+          do ox = -1, 1
+            if (px + ox >= 1 .and. px + ox <= out_w .and. py + oy >= 1 .and. py + oy <= out_h) then
+              rgb(:, px + ox, py + oy) = min(255, nint(0.20_dp * rgb(:, px + ox, py + oy) + 0.80_dp * real(col, dp)))
+            end if
+          end do
+        end do
+      end do
+    end do
+  end subroutine render_hurdat_track_map
 
   pure real(dp) function smoothstep_dp(e0, e1, x) result(s)
     real(dp), intent(in) :: e0, e1, x

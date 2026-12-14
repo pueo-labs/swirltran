@@ -4,9 +4,9 @@
 
 Open a preview for the full-size GIF. The synthetic globes use 48 consecutive simulation steps rendered at 1152 x 720, with a shared palette for each loop. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
 
-| Global weather · `swirltran earth` | Planetary disasters · `swirltran earth --disaster all` |
+| Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
 |---|---|
-| [![Synthetic wind jets moving across a rotating globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Five illustrative disasters with expanding atmospheric and ocean waves](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
 
 | Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
 |---|---|---|

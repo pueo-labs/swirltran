@@ -1,0 +1,35 @@
+! swirltran scene pack manifest (format v1)
+&scene_meta
+  format_version = 1
+  scene_kind     = 'model'
+  scene_id       = 'open_meteo_earth'
+  title          = 'Live Global Atmosphere'
+  generator_rev  = 'swirltran_fetch-1.1'
+  seed           = 0
+/
+&grid_spec
+  nx             = 36
+  ny             = 18
+  nt             = 1
+  nfields        = 4
+  dx_m           = 1.111949300000e+06
+  dy_m           = 1.111949300000e+06
+  dt_s           = 9.000000000000e+02
+  nodata_value   = -9.99900000e+03
+  crs_desc       = 'EPSG:4326:-90.00N-90.00N,-180.00E-180.00E'
+  wind_convention = 'none'
+/
+&fields_spec
+  field_names(1) = 'u_ms'
+  field_units(1) = 'm/s'
+  field_names(2) = 'v_ms'
+  field_units(2) = 'm/s'
+  field_names(3) = 'clouds'
+  field_units(3) = '1'
+  field_names(4) = 'temp_c'
+  field_units(4) = 'C'
+/
+&provenance
+  source_desc      = 'Open-Meteo global wind, cloud, and temperature retrieved 2026-12-14T20:42:43Z'
+  payload_checksum = 'C606A7BE'
+/

@@ -853,7 +853,7 @@ contains
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
       write(unit_no, '(a)') '  play / studio           12-scene interactive gallery (auto-hiding HUD, Tab menu)'
-      write(unit_no, '(a)') '  earth / weather / globe 3D spinning Earth & 2D World Map + SimCity Disasters (1-6)'
+      write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
       write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
       write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
       write(unit_no, '(a)') '  gyre                    Gulf Stream Stommel double-gyre + drifters'
@@ -865,7 +865,8 @@ contains
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Examples:')
       write(unit_no, '(a)') '  swirltran quad'
-      write(unit_no, '(a)') '  swirltran earth --disaster all  Unleash Meteor, Hypercane, Volcano, Solar & Tsunami'
+      write(unit_no, '(a)') '  swirltran earth --storm KATRINA Real NOAA HURDAT2 Hurricane Katrina (2005) on globe'
+      write(unit_no, '(a)') '  swirltran earth scenarios/global_weather_sample  Real Open-Meteo global atmosphere'
       write(unit_no, '(a)') '  swirltran jupiter --4k jupiter_4k.png'
       write(unit_no, '(a)') '  swirltran tsunami --terrain scenarios/cascadia_trench.asc'
       return

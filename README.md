@@ -9,11 +9,11 @@
 
 [What the numerical tests prove](docs/math/verification.md) · [Synthetic Earth and modeled weather](docs/earth.md) · [Roadmap](ROADMAP.md)
 
-**Click any animation for the full-size loop.** The two synthetic Earth views open at 1152 x 720. The six field animations open at 1024 x 640.
+**Click any animation for the full-size loop.** The two Earth views open at 1152 x 720 (real Open-Meteo global atmosphere and real NOAA NHC HURDAT2 Hurricane Katrina 2005). The six field animations open at 1024 x 640.
 
-| Global weather · `swirltran earth` | Planetary disasters · `swirltran earth --disaster all` |
+| Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
 |---|---|
-| [![Synthetic wind jets moving across a rotating globe](docs/media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Five illustrative disasters with expanding atmospheric and ocean waves](docs/media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](docs/media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](docs/media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
 
 | Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
 |---|---|---|
@@ -54,8 +54,8 @@ swirltran swirlmark --max-tier 1
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
 swirltran play                         # 12-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
-swirltran earth                        # 3D Blue Marble Earth (1-6 = Disasters, p = Map, l = Layer)
-swirltran earth --disaster all         # unleash Asteroid Lamb wave, Hypercane, Supervolcano, Aurora & Tsunami
+swirltran earth scenarios/global_weather_sample # 3D Blue Marble Earth with real Open-Meteo global weather
+swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
 swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (b = heat pulse, drag = stir)
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
@@ -80,7 +80,7 @@ Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or 
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Blue Marble Earth & Live Weather** | `earth`, `earth --disaster all`, `open-meteo-earth` | Natural biomes, 3D hillshaded mountains, bathymetry, Rossby-Haurwitz wind with absolute-vorticity check, 23.4 deg solar tilt, ocean glint, nightside lights, live Open-Meteo multi-field atmosphere ingest ([docs/earth.md](docs/earth.md)) |
+| **3D Blue Marble Earth & Real Data** | `earth scenarios/global_weather_sample`, `earth --storm KATRINA` | Natural biomes, 3D hillshaded mountains, bathymetry, real Open-Meteo global atmosphere (wind, clouds, 2m temp), real NOAA HURDAT2 historical storm tracks (Katrina, Patricia, Andrew) with Holland 1980 vortex ([docs/earth.md](docs/earth.md)) |
 | **Studio, Inline Gfx & Optics** | `play`, `quad`, `lava`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
 | **13 Physics Solvers (up to 4K)** | `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 5-smooth O(N log N) FFT solvers (`4096x4096`), coupled Cahn-Hilliard thermal two-phase lava lamp, zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
 | **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
