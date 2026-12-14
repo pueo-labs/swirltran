@@ -356,12 +356,17 @@ jobs:
             echo "libcaf_shmem: AVAILABLE in CI container"
             GFORTRAN_NUM_IMAGES=2 /tmp/halo_shmem
             GFORTRAN_NUM_IMAGES=4 /tmp/halo_shmem
-            echo "=== Wave 7: Coarray 2D MAC solver parity & scaling ==="
+            echo "=== Wave 7 & 32: Coarray 2D MAC and 2D-tile LBM parity & scaling ==="
             gfortran -std=f2018 -O3 -fcoarray=lib experiments/coarray/mac_coarray_solver.f90 -lcaf_shmem -o /tmp/mac_caf
             GFORTRAN_NUM_IMAGES=1 /tmp/mac_caf
             GFORTRAN_NUM_IMAGES=2 /tmp/mac_caf
             GFORTRAN_NUM_IMAGES=4 /tmp/mac_caf
             rm -f /tmp/mac_caf
+            gfortran -std=f2018 -O3 -fcoarray=lib experiments/coarray/lbm_coarray_solver.f90 -lcaf_shmem -o /tmp/lbm_caf
+            GFORTRAN_NUM_IMAGES=1 /tmp/lbm_caf
+            GFORTRAN_NUM_IMAGES=2 /tmp/lbm_caf
+            GFORTRAN_NUM_IMAGES=4 /tmp/lbm_caf
+            rm -f /tmp/lbm_caf
           else
             echo "libcaf_shmem: NOT AVAILABLE in CI container"
             cat /tmp/caf_err.txt
@@ -672,6 +677,37 @@ jobs:
             run "$scene" --size 64x32 --frames 1 --plain
           done
           for file in scenarios/*.nml; do run --scenario "$file" --headless --size 64x32 --frames 2; done
+          # Waves 29-31: eco/dither/GIF, inline graphics/contours/relief, NetCDF-3/VTK/raw & scientific CLI.
+          mkdir -p nc_imp vtk_imp
+          run smoke --scale tiny --eco --quant-step 4 --dither --seed 77 --headless --frames 3 --stats --json --record-gif smoke_tiny.gif
+          test "$(head -c 6 smoke_tiny.gif)" = GIF89a
+          for gp in half sextant braille sixel kitty; do
+            run kh --size 32x18 --frames 2 --color truecolor --no-alt --gfx "$gp" --contours --shade
+          done
+          run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx sextant
+          run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx kitty
+          run info scene
+          run info scene --json
+          run stats scene --all-frames
+          run stats scene --json
+          run export scene --format nc --out scene.nc
+          run export scene --format vtk --out scene.vtk
+          run export scene --format npy --out scene.npy
+          run export scene --format csv --out scene.csv
+          run export scene --format asc --out scene.asc
+          run info scene.nc --json
+          run diff scene scene.nc --tol 1e-6 --screenshot diff3.png --json
+          run --verify-png diff3.png
+          run slice scene.nc --slice-x 8 --csv
+          run slice scene.nc --slice-y 6 --json
+          run slice scene.nc --probe 8,6
+          run spectrum scene.nc --csv
+          run spectrum scene.nc --json
+          run open scene.nc --headless --vmin -1.0 --vmax 1.0 --log --frames 1
+          run open scene.vtk --headless --watch --frames 2
+          run earth scene.nc --headless --frames 1
+          run import scene.nc --out nc_imp
+          run import scene.vtk --out vtk_imp
           run --capture-readme
           for image in docs/media/*.png; do run --verify-png "$image"; done
           if "$exe" kh --record-apng same.png --screenshot same.png --frames 1 2>error.log; then exit 1; fi
@@ -687,8 +723,9 @@ jobs:
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
             disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
-            screenshot record-apng preset ri atwood re beta ra pr demo mode theme fps seconds frames hysteresis \
-            decay afterglow size; do
+            screenshot record-apng record-gif gfx quant-step var tol slice-x slice-y probe format shape dtype \
+            order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
+            frames hysteresis decay afterglow size; do
             rc=0
             "$exe" "--$flag" >last.log 2>error.log || rc=$?
             test "$rc" -eq 2 || { echo "unexpected exit $rc for --$flag"; exit 1; }
