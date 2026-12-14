@@ -2,21 +2,21 @@
 
 `swirltran earth` (aliases: `swirltran weather`, `swirltran globe`) is a 100% pure standard Fortran 2018 planetary weather viewer running directly in your terminal or exporting up to **4K UHD (`3840x2160`)** PNGs with zero external map files, fonts, shaders, or libraries.
 
-| Global weather · `swirltran earth` | Planetary disasters · `swirltran earth --disaster all` |
+| Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
 |---|---|
-| [![Synthetic wind jets moving across a rotating globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Five illustrative disasters with expanding atmospheric and ocean waves](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
 
-Click either animation for the 1152 x 720 loop. For a static view, see [global weather](media/swirltran-earth-globe.png) or [planetary disasters](media/swirltran-earth-disasters.png).
+Click either animation for the 1152 x 720 loop. For a static view, see [real global weather](media/swirltran-earth-globe.png) or [Hurricane Katrina (2005)](media/swirltran-earth-disasters.png).
 
 ## Quickstart
 
 ```sh
-swirltran earth                              # 3D spinning Earth (Williamson Rossby-Haurwitz jets + cyclones)
-swirltran earth --proj map --layer clouds    # 2D equirectangular World Map, simulated cloud deck
-swirltran earth --disaster meteor            # launch directly into an Asteroid Impact Lamb shockwave
-swirltran earth --disaster all               # unleash 5 simultaneous planetary disasters
-swirltran earth --4k earth_4k.png            # export silky 3840x2160 pure-Fortran 3D Earth wallpaper
-swirltran earth my_era5_grid.npy             # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
+swirltran earth scenarios/global_weather_sample   # 3D Blue Marble Earth with bundled Open-Meteo global weather
+swirltran earth --storm KATRINA                   # real NOAA NHC HURDAT2 Hurricane Katrina (2005) on 3D globe
+swirltran earth --storm PATRICIA                  # real NOAA NHC HURDAT2 Hurricane Patricia (2015) on 3D globe
+swirltran earth --proj map --layer clouds         # 2D equirectangular World Map, cloud deck
+swirltran earth --4k earth_4k.png                 # export 3840x2160 3D Earth wallpaper PNG
+swirltran earth my_era5_grid.npy                  # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
 ```
 
 ## What the spherical tests establish

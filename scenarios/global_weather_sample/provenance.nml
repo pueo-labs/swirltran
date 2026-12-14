@@ -1,0 +1,24 @@
+! swirltran scene pack provenance sidecar (version 1)
+&archive_provenance
+  provenance_version = 1
+  product_id         = 'Open-Meteo Global'
+  archive_object     = '9 global latitude batches (36x18) retrieved 2026-12-14T20:42:43Z'
+  archive_sha256     = 'a12e6ab8041651f01cc07ee718b8d7acea2ae6de9fc9997e897be561b0dc7a3e'
+  source_url         = 'https://api.open-meteo.com/v1/forecast'
+  redistribution     = 'Open-Meteo CC BY 4.0, see provider terms'
+  source_geometry    = '36x18 WGS84 cell centers at 10 degrees, south to north'
+  missingness_policy = 'NODATA for absent cells'
+  has_explicit_scale = .true.
+  scale_min          = -1.45623865e+01
+  scale_max          = 1.78950634e+01
+  scale_units        = 'm/s'
+  has_bbox           = .true.
+  lon_min            = -1.800000000000e+02
+  lon_max            = 1.800000000000e+02
+  lat_min            = -9.000000000000e+01
+  lat_max            = 9.000000000000e+01
+/
+&frame_times
+  n_times = 1
+  valid_utc(1) = '2026-12-14T20:30:00Z'
+/

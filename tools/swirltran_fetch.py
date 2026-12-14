@@ -864,21 +864,31 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
     def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
         if out_dir.exists() or out_dir.is_symlink():
             raise ValueError("Choose a new snapshot directory")
-        nx, ny = 24, 12
-        lons = [-172.5 + 15.0 * i for i in range(nx)]
-        lats = [82.5 - 15.0 * j for j in range(ny)]
+        grid_spec = (getattr(args, "grid", "") or "24x12").lower().strip()
+        if grid_spec == "24x12":
+            nx, ny, rows_per_batch = 24, 12, 3
+        elif grid_spec == "36x18":
+            nx, ny, rows_per_batch = 36, 18, 2
+        elif grid_spec == "48x24":
+            nx, ny, rows_per_batch = 48, 24, 2
+        else:
+            raise ValueError("open-meteo-earth --grid supports 24x12, 36x18, or 48x24")
+        dlon = 360.0 / nx
+        dlat = 180.0 / ny
+        lons = [-180.0 + 0.5 * dlon + dlon * i for i in range(nx)]
+        lats = [90.0 - 0.5 * dlat - dlat * j for j in range(ny)]
         u_slab = [NODATA] * (nx * ny)
         v_slab = [NODATA] * (nx * ny)
         c_slab = [NODATA] * (nx * ny)
         t_slab = [NODATA] * (nx * ny)
         valid = None
         digest = hashlib.sha256()
-        # Batch 3 latitude bands (72 points) per HTTP call so Open-Meteo's free tier
-        # serves the entire planet in just 4 polite requests without hitting HTTP 429.
-        rows_per_batch = 3
+        nbatches = (ny + rows_per_batch - 1) // rows_per_batch
+        # Batch <= 96 points per HTTP call with polite spacing so Open-Meteo's free tier
+        # serves the entire planet without rate-limiting.
         for b0 in range(0, ny, rows_per_batch):
             if b0 > 0:
-                time.sleep(0.35)
+                time.sleep(0.50)
             batch_rows = range(b0, min(ny, b0 + rows_per_batch))
             q_lats: List[str] = []
             q_lons: List[str] = []
@@ -949,15 +959,15 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                 source_desc=f"Open-Meteo global wind, cloud, and temperature retrieved {retrieved}",
                 product_id="Open-Meteo Global", source_url=self.endpoint,
                 archive_sha256=digest.hexdigest(),
-                archive_object=f"4 global latitude batches (24x12) retrieved {retrieved}",
-                source_geometry="24x12 WGS84 cell centers at 15 degrees, south to north",
+                archive_object=f"{nbatches} global latitude batches ({nx}x{ny}) retrieved {retrieved}",
+                source_geometry=f"{nx}x{ny} WGS84 cell centers at {dlon:g} degrees, south to north",
                 missingness_policy="NODATA for absent cells",
                 redistribution="Open-Meteo CC BY 4.0, see provider terms",
                 valid_times=[valid],
-                bbox=(-180, 180, -90, 90), dx_m=1667923.9, dy_m=1667923.9, dt_s=900,
+                bbox=(-180, 180, -90, 90), dx_m=111194.93 * dlon, dy_m=111194.93 * dlat, dt_s=900,
             )
             stage.rename(out_dir)
-        return f"Live global atmosphere (24x12 u,v,clouds,T) valid {valid} -> {out_dir} (checksum=0x{ck})"
+        return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T) valid {valid} -> {out_dir} (checksum=0x{ck})"
 
 
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
@@ -1029,6 +1039,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--revision", default="main", help="Hugging Face git revision (default: main)")
     pf.add_argument("--station", default="46041", help="NOAA NDBC buoy station ID")
     pf.add_argument("--basin", default="atlantic", help="NOAA HURDAT2 basin (atlantic|pacific)")
+    pf.add_argument("--grid", default="24x12", help="Global grid resolution for open-meteo-earth (24x12|36x18|48x24)")
     pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")
     pf.add_argument("--units", default="1", help="Physical units label")
     pf.add_argument("--sample", type=int, default=0, help="Trajectory sample index")

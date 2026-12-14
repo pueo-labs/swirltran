@@ -102,9 +102,9 @@ jobs:
           fpm run --profile release -- quad --headless --frames 5 --screenshot /tmp/quad_wall.png
           fpm run --profile release -- --verify-png /tmp/quad_wall.png
           rm -f /tmp/quad_wall.png
-          fpm run --profile release -- earth --headless --frames 5 --screenshot /tmp/earth_globe.png
+          fpm run --profile release -- earth scenarios/global_weather_sample --headless --frames 2 --screenshot /tmp/earth_globe.png
           fpm run --profile release -- --verify-png /tmp/earth_globe.png
-          fpm run --profile release -- earth --disaster all --headless --frames 8 --screenshot /tmp/earth_dis.png
+          fpm run --profile release -- earth --storm KATRINA --headless --frames 2 --screenshot /tmp/earth_dis.png
           fpm run --profile release -- --verify-png /tmp/earth_dis.png
           rm -f /tmp/earth_globe.png /tmp/earth_dis.png
           fpm run --profile release -- open scenarios/ndbc_46041_sample.txt
@@ -663,6 +663,11 @@ jobs:
           run lava --size 64x48 --frames 2 --plain
           run quad --headless --frames 2 --screenshot quad.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
+          run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
+          run --verify-png real_weather.png
+          run earth --storm KATRINA --headless --frames 2 --screenshot katrina_globe.png
+          run --verify-png katrina_globe.png
+          run earth --storm KATRINA --proj map --frames 2 --color truecolor --no-alt
           run earth csv --color 256 --frames 2 --screenshot grid.png
           run earth --layer vort --headless --frames 1
           run earth --layer clouds --disaster meteor --frames 1 --headless

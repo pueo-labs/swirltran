@@ -7,7 +7,10 @@ module swirltran_gallery
   use swirltran_png, only: apng_writer_t, apng_begin, apng_add_field_frame, apng_finish
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, THEME_AMBER, DISPLAY_OLED
   use swirltran_earth, only: earth_sim_t, earth_init, earth_step, earth_destroy, earth_render_rgb, &
-       earth_trigger_disaster, EARTH_DIS_METEOR, EARTH_DIS_HURRICANE, EARTH_DIS_VOLCANO, EARTH_DIS_SOLAR, EARTH_DIS_TSUNAMI
+       earth_trigger_disaster, earth_attach_atmosphere, earth_attach_hurdat, &
+       EARTH_DIS_METEOR, EARTH_DIS_HURRICANE, EARTH_DIS_VOLCANO, EARTH_DIS_SOLAR, EARTH_DIS_TSUNAMI
+  use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
+  use swirltran_hurdat, only: hurdat_archive_t, hurdat_read_file, hurdat_find_storm, hurdat_destroy
   implicit none
   private
   public :: gallery_t, gallery_begin, gallery_add, gallery_finish, gallery_earth, trigger_all
@@ -109,9 +112,12 @@ contains
     type(status_t), intent(out) :: st
     type(earth_sim_t) :: sim
     type(palette_lut_t) :: lut
+    type(scene_pack_t) :: spk
+    type(hurdat_archive_t) :: harc
+    type(status_t) :: lst
     integer, parameter :: w=1152, h=720, count=48
     integer, allocatable :: rgb(:,:,:), cache(:)
-    integer :: palette(3,0:255), x, y, t, c(3)
+    integer :: palette(3,0:255), x, y, t, c(3), h_idx
     character, allocatable :: full(:,:,:), small(:,:,:)
     character(len=:), allocatable :: stem
 
@@ -122,7 +128,36 @@ contains
     if (.not.status_is_ok(st)) return
     if (disasters) then
       stem = 'docs/media/swirltran-earth-disasters'
-      call trigger_all(sim)
+      ! Showcase ONE accurate real-world disaster: NOAA NHC HURDAT2 Hurricane Katrina (2005).
+      call hurdat_read_file('scenarios/hurdat2_legends.txt', harc, lst)
+      if (status_is_ok(lst)) then
+        h_idx = hurdat_find_storm(harc, 'KATRINA')
+        if (h_idx > 0) then
+          call earth_attach_hurdat(sim, harc%storms(h_idx), lst, start_idx=4, step_rate=0.58_dp)
+        end if
+        call hurdat_destroy(harc)
+      end if
+      if (.not. sim%has_hurdat) then
+        call earth_trigger_disaster(sim, EARTH_DIS_HURRICANE, -86.0_dp, 26.0_dp)
+        sim%cam_lon_deg = -84.0_dp; sim%cam_lat_deg = 25.0_dp; sim%auto_spin = .false.
+      end if
+    else
+      ! Showcase real Open-Meteo global atmosphere (wind, clouds, 2m temperature).
+      call scene_read(spk, 'scenarios/global_weather_sample', lst)
+      if (status_is_ok(lst)) then
+        if (spk%nfields >= 4) then
+          call earth_attach_atmosphere(sim, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
+               spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), 'Open-Meteo Global', lst, &
+               nodata=spk%nodata_value, south_to_north=.true.)
+          if (status_is_ok(lst)) then
+            sim%cam_lon_deg = -45.0_dp
+            sim%cam_lat_deg = 22.0_dp
+            sim%sun_lon_deg = -65.0_dp
+            sim%auto_spin = .true.
+          end if
+        end if
+        call scene_destroy(spk)
+      end if
     end if
     call earth_palette(sim, lut, count, palette)
     allocate(full(w,h,count), small(w/3,h/3,count), rgb(3,w,h), cache(0:64**3-1))

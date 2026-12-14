@@ -78,7 +78,8 @@ program swirltran_main
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, &
        earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
        earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
-       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere, earth_render_rgb
+       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere, &
+       earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -620,7 +621,7 @@ program swirltran_main
     end if
   end if
 
-  if (len_trim(hurdat_path) > 0) then
+  if (len_trim(hurdat_path) > 0 .and. (.not. run_earth)) then
     call run_hurdat2_cli(trim(hurdat_path), trim(storm_arg), out_dir_set, &
          trim(out_dir), nx, ny, theme_id, trim(screenshot_path), trim(apng_path))
     stop
@@ -685,7 +686,7 @@ program swirltran_main
     call run_earth_mode(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, &
          fps, seconds, max_frames, use_sync, no_alt, headless, interactive_on, &
          trim(earth_proj_arg), trim(earth_layer_arg), trim(earth_disaster_arg), &
-         trim(earth_data_path), trim(screenshot_path))
+         trim(earth_data_path), trim(screenshot_path), trim(storm_arg), trim(hurdat_path))
     stop
   end if
 
@@ -7190,10 +7191,11 @@ contains
   !> streamlines, auto-hiding Cinema HUD, and optional external global dataset draping.
   subroutine run_earth_mode(color_mode, tid_in, req_w, req_h, target_fps, dur_sec, &
        nframes_opt, sync_on, skip_alt, is_headless, live_keys, proj_arg, &
-       layer_arg, disaster_arg, data_path, cap_path)
+       layer_arg, disaster_arg, data_path, cap_path, storm_name_arg, hd_path_arg)
     integer, intent(in) :: color_mode, tid_in, req_w, req_h, target_fps, dur_sec, nframes_opt
     logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
     character(len=*), intent(in) :: proj_arg, layer_arg, disaster_arg, data_path, cap_path
+    character(len=*), intent(in) :: storm_name_arg, hd_path_arg
 
     type(earth_sim_t) :: sim
     type(palette_lut_t) :: lut
@@ -7203,13 +7205,15 @@ contains
     type(scene_pack_t) :: spk
     type(scene_prov_t) :: eprov
     type(asc_grid_t) :: ag
+    type(hurdat_archive_t) :: harc
     type(status_t) :: rst
     integer, allocatable :: rgb(:, :, :), png_rgb(:, :, :)
     character(len=220) :: footer_s
     character(len=160) :: data_title, data_details
+    character(len=256) :: hd_file
     character(len=220) :: legend
     character(len=16) :: p_low, l_low, d_low
-    integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d
+    integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d, h_idx
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h
     integer :: prev_mc, prev_mr
     integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
@@ -7330,6 +7334,35 @@ contains
       write(legend, '(i0,a,i0,a,i0,a,i0,a)') sim%ext_nx, 'x', sim%ext_ny, '  missing ', &
            sim%ext_missing, '/', sim%ext_nx * sim%ext_ny, '  hatched'
       data_details = trim(data_details) // '  ' // trim(legend)
+    end if
+
+    ! Optional real NOAA NHC HURDAT2 historical storm on the 3D Blue Marble globe (`--storm KATRINA`).
+    if (len_trim(storm_name_arg) > 0) then
+      if (len_trim(hd_path_arg) > 0) then
+        hd_file = trim(hd_path_arg)
+      else
+        hd_file = 'scenarios/hurdat2_legends.txt'
+      end if
+      call hurdat_read_file(trim(hd_file), harc, rst, examples)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        call earth_destroy(sim); error stop 1
+      end if
+      h_idx = hurdat_find_storm(harc, trim(storm_name_arg))
+      if (h_idx <= 0) then
+        write(error_unit, '(a,a,a)') 'earth: storm not found in HURDAT2 archive: ', trim(storm_name_arg), ''
+        call hurdat_destroy(harc); call earth_destroy(sim); error stop 2
+      end if
+      if (nframes_opt > 0 .and. nframes_opt <= 4) then
+        call earth_attach_hurdat(sim, harc%storms(h_idx), rst, step_rate=0.0_dp)
+      else
+        call earth_attach_hurdat(sim, harc%storms(h_idx), rst, start_idx=1, step_rate=0.50_dp)
+      end if
+      call hurdat_destroy(harc)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        call earth_destroy(sim); error stop 1
+      end if
     end if
 
     cur_tid = tid_in
@@ -7479,6 +7512,9 @@ contains
           if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
             if (sim%layer == EARTH_LAYER_DATA) then
               footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
+            else if (sim%has_hurdat) then
+              call earth_hurdat_subtitle(sim, legend)
+              footer_s = ' Hurricane ' // trim(sim%hd_name) // ' (' // trim(sim%hd_id) // ')  ' // trim(legend)
             else if (sim%alert_frames > 0) then
               footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
             else
@@ -7528,6 +7564,10 @@ contains
       if (sim%layer == EARTH_LAYER_DATA) then
         write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
         write(output_unit, '(a,g0.6,a,g0.6)') 'source range ', sim%ext_min, ' to ', sim%ext_max
+      else if (sim%has_hurdat) then
+        call earth_hurdat_subtitle(sim, legend)
+        write(output_unit, '(a,a,a,a,a,a)') 'NOAA HURDAT2 earth storm: Hurricane ', &
+             trim(sim%hd_name), ' (', trim(sim%hd_id), ')  ', trim(legend)
       else if (sim%has_real_atmo) then
         write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
         write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
@@ -7561,10 +7601,15 @@ contains
       write(legend, '(a,g0.5,a,g0.5,a)') 'Scale  ', sim%ext_min, '  to  ', sim%ext_max, '   /   Preview only'
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(data_title), &
            trim(data_details), trim(legend), st, scale_lut=lut)
+    else if (sim%has_hurdat) then
+      title = 'EARTH ~ Hurricane ' // trim(sim%hd_name) // ' (' // trim(sim%hd_id) // ')'
+      call earth_hurdat_subtitle(sim, subtitle)
+      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+           trim(subtitle), 'Holland 1980 vortex ~ NOAA Best Track', st)
     else if (sim%has_real_atmo) then
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(data_details), 'swirltran ~ live global atmosphere', st)
+           trim(data_details), 'Open-Meteo Global ~ CC BY 4.0', st)
     else
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       subtitle = 'Global Atmosphere ~ Rossby-Haurwitz R=4 Jets & Coriolis Cyclones'

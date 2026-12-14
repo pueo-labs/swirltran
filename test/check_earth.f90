@@ -23,7 +23,9 @@ program check_earth
        earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity, &
        earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
        earth_init, earth_destroy, earth_step, &
-       earth_attach_grid, earth_attach_atmosphere, earth_render_rgb, earth_render_scalar
+       earth_attach_grid, earth_attach_atmosphere, earth_attach_hurdat, &
+       earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb, earth_render_scalar
+  use swirltran_hurdat, only: hurdat_archive_t, hurdat_read_file, hurdat_find_storm, hurdat_destroy
   implicit none
 
   real(dp), parameter :: PI_DP   = 3.14159265358979323846_dp
@@ -283,6 +285,40 @@ program check_earth
     bad_u = 1.0_sp
     call earth_attach_atmosphere(sim, bad_u, av, ac, at, 'Mismatched', st)
     call expect(.not. status_is_ok(st), 'earth_attach_atmosphere rejects mismatched array shapes')
+  end block
+
+  ! 8. Real NOAA NHC HURDAT2 historical storm (Hurricane Katrina AL122005) on Blue Marble Earth.
+  block
+    type(hurdat_archive_t) :: harc
+    integer :: h_idx
+    character(len=160) :: sub_s
+    call hurdat_read_file('scenarios/hurdat2_legends.txt', harc, st)
+    call expect(status_is_ok(st), 'hurdat_read_file loads bundled NOAA HURDAT2 archive')
+    if (status_is_ok(st)) then
+      h_idx = hurdat_find_storm(harc, 'KATRINA')
+      call expect(h_idx > 0, 'hurdat_find_storm locates Hurricane Katrina (AL122005)')
+      if (h_idx > 0) then
+        call earth_attach_hurdat(sim, harc%storms(h_idx), st, step_rate=0.5_dp)
+        call expect(status_is_ok(st) .and. sim%has_hurdat .and. &
+             nint(sim%hd_cur_vmax_kt) == 150 .and. nint(sim%hd_cur_pmin) == 902, &
+             'earth_attach_hurdat initializes Katrina at exact NOAA Cat 5 peak (150 kt, 902 hPa)')
+        call earth_hurdat_subtitle(sim, sub_s)
+        call expect(index(sub_s, '150 kt') > 0 .and. index(sub_s, '902 hPa') > 0, &
+             'earth_hurdat_subtitle formats accurate NOAA provenance')
+        sim%proj = EARTH_PROJ_GLOBE
+        sim%layer = EARTH_LAYER_WIND
+        call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+        call expect(maxval(rgb) > 150, 'NOAA Katrina renders cleanly on 3D Blue Marble globe')
+        call earth_step(sim)
+        sim%proj = EARTH_PROJ_MAP
+        call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+        call expect(maxval(rgb) > 150 .and. all(ieee_is_finite(sim%speed_ms)), &
+             'NOAA Katrina advances and renders cleanly on 2D Blue Marble world map')
+        call earth_set_hurdat_pos(sim, 1.0_dp)
+        call expect(abs(sim%hd_pos - 1.0_dp) < 1.0e-9_dp, 'earth_set_hurdat_pos seeks track cleanly')
+      end if
+      call hurdat_destroy(harc)
+    end if
   end block
 
   deallocate(rgb, sc, ext_g)
