@@ -16,6 +16,7 @@ src/
     swirltran_reduce.f90         ! Fixed-tree pairwise real64 sum, norms, bit checksum
     swirltran_rng.f90            ! xoshiro128** in int64 + stateless counter hash (K1)
     swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes, OLED/CRT/Vector/LCD optics (K2)
+    swirltran_gif.f90            ! Indexed GIF89a animation encoder with variable-width LZW
     swirltran_png.f90            ! PNG/APNG encoder and streaming structure and CRC-32 verifier
     swirltran_sha256.f90         ! Pure-Fortran FIPS 180-4 SHA-256 (--sha256)
     swirltran_grid.f90           ! MAC grid state, masks, boundary conditions, D and G (K4)
@@ -57,6 +58,7 @@ src/
   extras/                        ! Default stub, interop enabled only by --profile extras
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
+  swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers, bench
 example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example

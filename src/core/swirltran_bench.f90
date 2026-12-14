@@ -11,7 +11,7 @@
 !> relative L2 error; any mismatch invalidates timing), establishes a memory
 !> bandwidth ceiling with an own pure-Fortran triad kernel, and outputs both
 !> an 80-column table and strict JSON lines (JSONL).
-module swirltran_bench
+module swirltran_bench_impl
   use, intrinsic :: iso_fortran_env, only: output_unit, compiler_version, compiler_options
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
@@ -22,11 +22,11 @@ module swirltran_bench
   private
 
   public :: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS
-  public :: PREC_F32, PREC_F64, CRYSIS_NUM_TIERS
-  public :: bench_row_t, crysis_tier_t
+  public :: PREC_F32, PREC_F64, SWIRLMARK_NUM_TIERS
+  public :: bench_row_t, swirlmark_tier_t
   public :: variant_name, measure_triad_gbs
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
-  public :: crysis_tier_spec, run_crysis_tier, crysis_compute_score
+  public :: swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score
 
   integer, parameter :: VAR_LOOP       = 1
   integer, parameter :: VAR_ARRAY      = 2
@@ -35,7 +35,7 @@ module swirltran_bench
 
   integer, parameter :: PREC_F32 = 32
   integer, parameter :: PREC_F64 = 64
-  integer, parameter :: CRYSIS_NUM_TIERS = 6
+  integer, parameter :: SWIRLMARK_NUM_TIERS = 6
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
 
@@ -65,7 +65,7 @@ module swirltran_bench
     logical :: valid = .false.
   end type bench_row_t
 
-  type :: crysis_tier_t
+  type :: swirlmark_tier_t
     character(len=16) :: name = ''
     integer :: nx = 0
     integer :: ny = 0
@@ -74,7 +74,7 @@ module swirltran_bench
     type(bench_row_t) :: lbm_row
     real(dp) :: mac_fps = 0.0_dp
     real(dp) :: lbm_fps = 0.0_dp
-  end type crysis_tier_t
+  end type swirlmark_tier_t
 
 contains
 
@@ -1183,8 +1183,8 @@ contains
     end do
   end subroutine sort_dp
 
-  !> Standard "Can It Run Swirltran?" resolution ladder tiers (Retro CRT -> 4K UHD).
-  pure subroutine crysis_tier_spec(tier_idx, name, nx, ny, steps)
+  !> Standard SwirlMark resolution ladder tiers (Retro CRT -> 4K UHD).
+  pure subroutine swirlmark_tier_spec(tier_idx, name, nx, ny, steps)
     integer, intent(in) :: tier_idx
     character(len=16), intent(out) :: name
     integer, intent(out) :: nx, ny, steps
@@ -1203,7 +1203,7 @@ contains
     case default
       name = '4K UHD';     nx = 3840; ny = 2160; steps = 2
     end select
-  end subroutine crysis_tier_spec
+  end subroutine swirlmark_tier_spec
 
   !> Low-memory real32 LBM initializer (avoids 1.8 GB f64 staging at 4K UHD).
   pure subroutine init_lbm_bench_sp(f, g, nx, ny)
@@ -1230,11 +1230,11 @@ contains
     end do
   end subroutine init_lbm_bench_sp
 
-  !> Run one "Can It Run Swirltran?" tier (MAC RB-SOR20 + LBM D2Q9+D2Q5 in do_concurrent f32).
-  subroutine run_crysis_tier(tier_idx, reps, triad_gbs, tier, st)
+  !> Run one SwirlMark tier (MAC RB-SOR20 + LBM D2Q9+D2Q5 in do_concurrent f32).
+  subroutine run_swirlmark_tier(tier_idx, reps, triad_gbs, tier, st)
     integer, intent(in) :: tier_idx, reps
     real(dp), intent(in) :: triad_gbs
-    type(crysis_tier_t), intent(out) :: tier
+    type(swirlmark_tier_t), intent(out) :: tier
     type(status_t), intent(out) :: st
     integer :: nx, ny, steps, nrep, r, s, n_sor
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
@@ -1246,12 +1246,12 @@ contains
     type(bench_row_t) :: chk_rows(6)
 
     st = status_ok()
-    if (tier_idx < 1 .or. tier_idx > CRYSIS_NUM_TIERS) then
-      st = status_fail(STAT_INVALID_ARG, 'run_crysis_tier: invalid tier index')
+    if (tier_idx < 1 .or. tier_idx > SWIRLMARK_NUM_TIERS) then
+      st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier: invalid tier index')
       return
     end if
 
-    call crysis_tier_spec(tier_idx, tier%name, nx, ny, steps)
+    call swirlmark_tier_spec(tier_idx, tier%name, nx, ny, steps)
     tier%nx = nx
     tier%ny = ny
     tier%steps = steps
@@ -1263,7 +1263,7 @@ contains
       call run_bench_case(nx, ny, 8, n_sor, 5, triad_gbs, chk_rows, st)
       if (.not. status_is_ok(st)) return
       if (.not. chk_rows(VAR_CONCURRENT)%valid) then
-        st = status_fail(STAT_INVALID_ARG, 'run_crysis_tier: MAC variant verification failed')
+        st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier: MAC variant verification failed')
         return
       end if
     end if
@@ -1348,12 +1348,12 @@ contains
     tier%lbm_fps = real(steps, dp) / max(tier%lbm_row%median_s, 1.0e-9_dp)
 
     deallocate(f, fn, g, gn, times)
-  end subroutine run_crysis_tier
+  end subroutine run_swirlmark_tier
 
-  !> Compute composite SwirlMark score and "Can It Run Swirltran?" tier verdict.
-  pure subroutine crysis_compute_score(tiers, ntiers, score, verdict)
+  !> Compute composite SwirlMark score and SwirlMark tier verdict.
+  pure subroutine swirlmark_compute_score(tiers, ntiers, score, verdict)
     integer, intent(in) :: ntiers
-    type(crysis_tier_t), intent(in) :: tiers(ntiers)
+    type(swirlmark_tier_t), intent(in) :: tiers(ntiers)
     integer, intent(out) :: score
     character(len=28), intent(out) :: verdict
     integer :: k, best_rank
@@ -1390,6 +1390,18 @@ contains
     case (1); verdict = 'RETRO CRT READY'
     case default; verdict = 'VINTAGE TERMINAL'
     end select
-  end subroutine crysis_compute_score
+  end subroutine swirlmark_compute_score
 
+end module swirltran_bench_impl
+
+! Keep existing Fortran callers source-compatible while exposing the new names.
+module swirltran_bench
+  use swirltran_bench_impl, only: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS, PREC_F32, PREC_F64, &
+       bench_row_t, variant_name, measure_triad_gbs, run_bench_case, run_lbm_bench_case, print_bench_header, &
+       print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
+       run_swirlmark_tier, swirlmark_compute_score
+  use swirltran_bench_impl, only: crysis_num_tiers => swirlmark_num_tiers, &
+       crysis_tier_t => swirlmark_tier_t, crysis_tier_spec => swirlmark_tier_spec, &
+       run_crysis_tier => run_swirlmark_tier, crysis_compute_score => swirlmark_compute_score
+  implicit none
 end module swirltran_bench

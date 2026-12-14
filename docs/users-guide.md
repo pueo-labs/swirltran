@@ -4,6 +4,8 @@
 terminal renderer, and multi-variant Fortran benchmark with zero external
 dependencies, zero network access, and zero telemetry.
 
+Use the [one-command installers](../README.md#quickstart) or [build from source](packaging.md). Try `swirltran earth --frames 120` for a finite introduction or `swirltran swirlmark --max-tier 1` for a short benchmark. The installed CLI resolves bundled examples when a matching local file is absent. Your current directory remains the destination for relative output paths.
+
 ## 1. What swirltran Computes
 
 | Command / Preset | Equations | Numerical Method |

@@ -5,6 +5,12 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.4.0] - 2026-12-14
+
+- Install or update the latest verified binary and examples with one shell or PowerShell command. Bundled examples work outside the checkout, with local files taking precedence.
+- Run `swirltran swirlmark` for the six-tier benchmark. The help, scorecard, display wall and Fortran API use the same name. Existing command aliases and Fortran imports remain compatible.
+- Click any of eight README animations to see a full-size loop. Both global views animate. The offline Fortran capture now writes GIF89a previews and full-size images alongside the original PNGs and APNGs.
+
 ## [1.3.1] - 2026-12-14
 
 - Replay starts at the requested one-based frame and respects the frame limit. Queries and analysis report out-of-range selections instead of silently substituting a frame or field.
@@ -56,15 +62,15 @@ and zero telemetry.
 - **Breathable 1-Screen Quickstart (`swirltran --help` / `swirltran help`):** scannable overview grouped by intent with focused topic guides (`swirltran help scenes|studio|optics|bench|data|all` and `--help-all`) and zero-ESC screen-reader prose under `NO_COLOR=1` or `--plain`.
 - **Pure-Fortran "Did You Mean?" Hints (`tui_suggest_command`):** Levenshtein distance (`<= 2`) suggestion on mistyped commands and scenes, verified in `test/check_tui.f90`.
 
-## [1.1.0] - 2026-12-08 (Can It Run Swirltran? 4K Benchmarks, SDF Typography & Universal Data Hub)
+## [1.1.0] - 2026-12-08 (SwirlMark 4K Benchmarks, SDF Typography & Universal Data Hub)
 
 ### Pure-Fortran Anti-Aliased SDF Typography & Frosted-Glass Showcase (`src/core/swirltran_png.f90`)
 - **HiDPI Studio UI Showcase (`docs/media/swirltran-studio-tui.png`):** upgraded `write_studio_tui_png` to a `960x612` bilinearly upsampled fluid canvas with a 3-pass separable frosted-glass backdrop blur, soft elevated SDF drop shadows, luminous phosphor accents, keycap pills, and a pure-Fortran anti-aliased Signed Distance Field (SDF) geometric monospace typeface (`A-Z`, `a-z`, `0-9`, punctuation, and vector arrows) with zero external fonts or libraries.
 - **4K UHD Cinema Export (`--4k out.png`, `--cinema`):** added `write_cinema_png` supporting smooth bilinear upsampling up to `3840x2160` (`4K UHD`) with subtle cinema vignette and translucent SDF corner placard across all 12 solvers and dataset replays.
-- **Pure-Fortran Benchmark Scorecard PNG (`write_bench_card_png`):** `swirltran crysis --screenshot card.png` exports a `960x560` dark-obsidian + phosphor scorecard PNG (`docs/media/swirltran-bench-card.png`).
+- **Pure-Fortran Benchmark Scorecard PNG (`write_bench_card_png`):** `swirltran swirlmark --screenshot card.png` exports a `960x560` dark-obsidian + phosphor scorecard PNG (`docs/media/swirltran-bench-card.png`).
 
-### "Can It Run Swirltran?" Multi-Resolution Benchmark Mode (`src/core/swirltran_bench.f90`)
-- **6-Tier Resolution Stress Ladder (`swirltran crysis` / `--can-it-run` / `--ladder`):** benchmarks both MAC RB-SOR20 Navier-Stokes and D2Q9+D2Q5 Thermal Lattice Boltzmann (`do concurrent` real32, validated against `explicit_loop`) across `Retro CRT (160x96)`, `Ref 512 (512x512)`, `720p HD (1280x720)`, `1080p FHD (1920x1080)`, `1440p QHD (2560x1440)`, and `4K UHD (3840x2160)`, reporting SwirlMark score, real-time equivalent FPS, STREAM triad memory bandwidth ceiling, JSONL export, and Verdict tier (`RETRO CRT READY` through `4K EXASCALE READY`).
+### SwirlMark Multi-Resolution Benchmark Mode (`src/core/swirltran_bench.f90`)
+- **6-Tier Resolution Stress Ladder (`swirltran swirlmark` / `--can-it-run` / `--ladder`):** benchmarks both MAC RB-SOR20 Navier-Stokes and D2Q9+D2Q5 Thermal Lattice Boltzmann (`do concurrent` real32, validated against `explicit_loop`) across `Retro CRT (160x96)`, `Ref 512 (512x512)`, `720p HD (1280x720)`, `1080p FHD (1920x1080)`, `1440p QHD (2560x1440)`, and `4K UHD (3840x2160)`, reporting SwirlMark score, real-time equivalent FPS, STREAM triad memory bandwidth ceiling, JSONL export, and Verdict tier (`RETRO CRT READY` through `4K EXASCALE READY`).
 - **Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`, `docs/media/swirltran-quad-showcase.png`):** evolves 4 completely different verified PDEs simultaneously (Jupiter zonal jets in Amber, Gulf Stream double-gyre in full-spectrum Thermal, Rayleigh-Taylor plumes in Emerald P31, and Kelvin-Helmholtz billows in Glacial Ice) in a single live multi-palette 2x2 terminal frame or HiDPI `1120x688` pure-Fortran showcase PNG (`write_quad_showcase_png`).
 - **Pure-Fortran 2018 SIMD & Cache-Wavefront Speedup:** added branch-free boundary-peeled SIMD `do concurrent` LBM (`lbm_dc_opt_sp`/`dp`, **5.2x faster** on AVX2: `103.6 MLUPS` / `49.1 fps` at 1080p on 1 single core!) and bit-exact L2-cache temporal wavefront RB-SOR (`rbsor_wavefront_f32`, **+42% faster** at 4K UHD), lifting single-core Ryzen 9 5950X SwirlMark from `444` to **`924` (+108%)**.
 - **Native Multi-Resolution up to 4K Everywhere:** lifted all solver, scenario, renderer, and scene-pack dimension caps cleanly to `4096x4096` (`retro`, `720p`, `1080p`, `1440p`, `4k`).

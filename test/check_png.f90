@@ -3,6 +3,7 @@ program check_png
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_AMBER
+  use swirltran_gif, only: write_gif
   use swirltran_rng, only: swirl_demo_field
   use swirltran_png, only: crc32_bytes, adler32_bytes, write_rgb_png, &
        write_field_png, write_palette_sheet_png, write_cinema_png, &
@@ -29,6 +30,7 @@ program check_png
   real(sp) :: b_mac(2), b_mfps(2), b_lbm(2), b_lfps(2)
 
   failures = 0
+  call check_gif()
 
   ! 1. Canonical IEEE 802.3 CRC-32 and RFC 1950 Adler-32 reference vectors.
   do i = 1, 9
@@ -240,6 +242,35 @@ contains
     call verify_png_file(TMP_PNG, w, h, frames, result)
     call expect((status_is_ok(result) .eqv. (expected_frames > 0)) .and. frames == expected_frames, label)
   end subroutine check_stream
+
+  subroutine check_gif()
+    character(len=*), parameter :: path='swirltran_test_loop.gif'
+    character :: frame(3,1,2), bytes(854)
+    integer :: palette(3,0:255), unit, err
+    type(status_t) :: result
+    palette = 0
+    palette(:,1) = [255,128,0]
+    palette(:,2) = [0,255,128]
+    frame(:,1,1) = [char(0),char(1),char(2)]
+    frame(:,1,2) = char(2)
+    call write_gif('../bad.gif', frame, palette, 10, result)
+    call expect(.not.status_is_ok(result), 'reject GIF traversal')
+    call write_gif(path, frame, palette, 0, result)
+    call expect(.not.status_is_ok(result), 'reject zero GIF delay')
+    call write_gif(path, frame, palette, 10, result)
+    call expect(status_is_ok(result), 'write two-frame GIF')
+    if (.not.status_is_ok(result)) return
+    open(newunit=unit, file=path, access='stream', form='unformatted', status='old')
+    read(unit,iostat=err) bytes
+    close(unit,status='delete')
+    call expect(err==0, 'two complete GIF frames')
+    if (err/=0) return
+    call expect(all(ichar(bytes(1:10))==[71,73,70,56,57,97,3,0,1,0]), 'GIF89a header and dimensions')
+    call expect(all(ichar(bytes(796:800))==[3,1,0,0,0]), 'GIF repeats indefinitely')
+    ! Packed 9-bit codes [clear,0,1,2,end] and [clear,2,258,end].
+    call expect(all(ichar(bytes(820:827))==[6,0,1,4,16,16,16,0]), 'GIF literal codes and terminator')
+    call expect(all(ichar(bytes(847:854))==[5,0,5,8,12,8,0,59]), 'GIF dictionary reference and trailer')
+  end subroutine check_gif
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

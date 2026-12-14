@@ -18,7 +18,7 @@ module swirltran_space
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scenario, only: is_safe_file_path
+  use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_scene_display, only: scene_sanitize_ascii
   implicit none
   private
@@ -260,8 +260,10 @@ contains
   end subroutine split_ws_space
 
   !> Analyze an official NOAA SWPC Daily Geomagnetic Data (DGD.txt) file.
-  subroutine space_analyze_file(path, ss, st)
+  subroutine space_analyze_file(path, ss, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
+    character(len=:), allocatable :: resolved
     type(space_stats_t), intent(out) :: ss
     type(status_t), intent(out) :: st
 
@@ -286,7 +288,8 @@ contains
       return
     end if
 
-    open(newunit=u, file=trim(path), status='old', action='read', form='formatted', iostat=ios)
+    resolved = example_path(path, examples)
+    open(newunit=u, file=resolved, status='old', action='read', form='formatted', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'space_analyze_file: cannot open SWPC geomagnetic file')
       return

@@ -2,9 +2,11 @@
 
 `swirltran earth` (aliases: `swirltran weather`, `swirltran globe`) is a 100% pure standard Fortran 2018 planetary weather viewer running directly in your terminal or exporting up to **4K UHD (`3840x2160`)** PNGs with zero external map files, fonts, shaders, or libraries.
 
-| Global Weather Viewer (`swirltran earth`) | Planetary Disasters (`swirltran earth --disaster all`) |
+| Global weather · `swirltran earth` | Planetary disasters · `swirltran earth --disaster all` |
 |---|---|
-| ![swirltran 3D Spinning Earth Global Weather Viewer](media/swirltran-earth-globe.png) | ![swirltran 3D Earth Planetary Disasters](media/swirltran-earth-disasters.png) |
+| [![Synthetic wind jets moving across a rotating globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Five illustrative disasters with expanding atmospheric and ocean waves](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+
+Click either animation for the 1152 x 720 loop. For a static view, see [global weather](media/swirltran-earth-globe.png) or [planetary disasters](media/swirltran-earth-disasters.png).
 
 ## Quickstart
 

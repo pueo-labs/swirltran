@@ -15,7 +15,7 @@ module swirltran_buoy
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scenario, only: is_safe_file_path
+  use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_scene_display, only: scene_sanitize_ascii
   implicit none
   private
@@ -238,8 +238,10 @@ contains
   end subroutine parse_ndbc_val
 
   !> Analyze an official NOAA NDBC Standard Meteorological Data file.
-  subroutine buoy_analyze_file(path, bs, st)
+  subroutine buoy_analyze_file(path, bs, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
+    character(len=:), allocatable :: resolved
     type(buoy_stats_t), intent(out) :: bs
     type(status_t), intent(out) :: st
 
@@ -265,7 +267,8 @@ contains
       return
     end if
 
-    open(newunit=u, file=trim(path), status='old', action='read', form='formatted', iostat=ios)
+    resolved = example_path(path, examples)
+    open(newunit=u, file=resolved, status='old', action='read', form='formatted', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'buoy_analyze_file: cannot open NDBC buoy file')
       return

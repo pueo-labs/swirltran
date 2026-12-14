@@ -1,10 +1,22 @@
 # Visual Gallery and Phosphor Themes
 
-Every image and animation below is computed directly by `swirltran`'s pure Fortran 2018
-solvers and public-data engines, colored through its perceptual OKLab phosphor pipeline
-(`max_jnd = 0.0049`, starting from exact `[0, 0, 0]` pixel-off OLED black), and written
-directly by its zero-dependency Fortran PNG/APNG encoder
-(`fpm run --profile release -- --capture-readme`, verified with `--verify-png`).
+## Animated gallery
+
+Open a preview for the full-size GIF. The synthetic globes use 48 consecutive simulation steps rendered at 1152 x 720, with a shared palette for each loop. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
+
+| Global weather · `swirltran earth` | Planetary disasters · `swirltran earth --disaster all` |
+|---|---|
+| [![Synthetic wind jets moving across a rotating globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Five illustrative disasters with expanding atmospheric and ocean waves](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+
+| Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
+|---|---|---|
+| [![A plume of amber smoke rising and curling](media/swirltran-smoke-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-smoke.gif) | [![Two shear layers rolling into billows](media/swirltran-kh-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-kh.gif) | [![Green plumes rising through a heavier fluid](media/swirltran-rt-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-rt.gif) |
+
+| Gulf Stream · `gyre` | Jupiter · `jupiter` | Hurricane Patricia · `hurdat2` |
+|---|---|---|
+| [![Drifters following a double gyre](media/swirltran-gyre-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-gyre.gif) | [![Banded jets around the Great Red Spot](media/swirltran-jupiter-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-jupiter.gif) | [![Wind reconstruction along the NOAA best track for Hurricane Patricia](media/swirltran-patricia-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-patricia.gif) |
+
+Run `fpm run --profile release -- --capture-readme` from the checkout to recreate the eight GIF pairs, six compact APNGs, solver stills and palette sheet. This overwrites generated files under `docs/media/`. [Gallery capture](../app/swirltran_gallery.f90) samples the same fields for both sizes. The [GIF89a encoder](../src/core/swirltran_gif.f90) uses a global 256-color table and LZW compression. The [PNG encoder](../src/core/swirltran_png.f90) writes the truecolor stills and APNGs. Use `--verify-png` for PNG and APNG files only.
 
 ## 2026+ Pure-Fortran TUI Studio (`swirltran play`)
 

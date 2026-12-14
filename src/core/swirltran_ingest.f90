@@ -17,7 +17,7 @@ module swirltran_ingest
   use swirltran_sha256, only: sha256_file
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scenario, only: is_safe_file_path
+  use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_scene, only: scene_pack_t, SCENE_MAX_DIM, SCENE_MAX_FIELDS, scene_init, &
        scene_destroy, scene_write, is_safe_scene_dir, SCENE_MAX_FRAMES, scene_compute_checksum
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
@@ -193,8 +193,10 @@ contains
 
   !> Read a standard ESRI ASCII Grid (.asc) file into asc_grid_t (south-to-north).
   !> Uses strict token parsing to reject Fortran list-directed '/' or '*' exploits.
-  subroutine asc_read_grid(path, grid, st)
+  subroutine asc_read_grid(path, grid, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: path
+    character(len=:), allocatable :: resolved
     type(asc_grid_t), intent(out) :: grid
     type(status_t), intent(out) :: st
     integer, parameter :: MAX_HDR_SCAN = 64
@@ -212,7 +214,8 @@ contains
       return
     end if
 
-    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    resolved = example_path(path, examples)
+    open(newunit=u, file=resolved, status='old', action='read', iostat=ios)
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'asc_read_grid: cannot open ' // trim(path))
       return
@@ -402,7 +405,8 @@ contains
   !> Compile a local ESRI ASCII Grid (.asc) directly into a SWRLPK01 scene pack
   !> plus provenance.nml sidecar (100% pure Fortran, zero external tools).
   subroutine asc_import_to_scene_pack(asc_path, out_dir, field_name, field_units, &
-       pack_checksum, st)
+       pack_checksum, st, examples)
+    character(len=*), intent(in), optional :: examples
     character(len=*), intent(in) :: asc_path, out_dir, field_name, field_units
     character(len=8), intent(out) :: pack_checksum
     type(status_t), intent(out) :: st
@@ -419,7 +423,7 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'asc_import_to_scene_pack: unsafe output directory')
       return
     end if
-    call asc_read_grid(asc_path, ag, st)
+    call asc_read_grid(asc_path, ag, st, examples)
     if (.not. status_is_ok(st)) return
 
     call scene_init(sc, ag%ncols, ag%nrows, 1, 1, st)
@@ -457,7 +461,7 @@ contains
     end if
 
     call scene_prov_init_default(prov)
-    call sha256_file(asc_path, prov%archive_sha256, st)
+    call sha256_file(asc_path, prov%archive_sha256, st, examples)
     if (status_is_ok(st)) call scene_write(sc, trim(out_dir), st)
     if (.not. status_is_ok(st)) then
       call scene_destroy(sc); call asc_destroy(ag); return

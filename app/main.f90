@@ -25,9 +25,9 @@ program swirltran_main
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
-  use swirltran_bench, only: CRYSIS_NUM_TIERS, bench_row_t, crysis_tier_t, &
+  use swirltran_bench, only: SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
        measure_triad_gbs, run_bench_case, run_lbm_bench_case, &
-       run_crysis_tier, crysis_compute_score, &
+       run_swirlmark_tier, swirlmark_compute_score, &
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_lbm, only: LBM_BC_CAVITY_THERMAL, lbm_sim_t, lbm_init, &
        lbm_destroy, lbm_init_thermal_plumes, lbm_step, lbm_display_field, &
@@ -66,12 +66,11 @@ program swirltran_main
        jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
+  use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, gallery_earth, trigger_all
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
-       EARTH_DIS_NONE, EARTH_DIS_HURRICANE, EARTH_DIS_METEOR, &
-       EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, &
-       EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, &
+       EARTH_DIS_NONE, EARTH_NUM_DISASTERS, &
        earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
        earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
        earth_init, earth_destroy, earth_step, earth_attach_grid, earth_render_rgb
@@ -148,16 +147,17 @@ program swirltran_main
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, run_crysis, run_quad, run_earth, cinema_mode
+  logical :: run_bench, bench_sweep, run_swirlmark, run_quad, run_earth, cinema_mode
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg
   character(len=256) :: earth_data_path
+  character(len=:), allocatable :: examples
   logical :: size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method, nx_art, ny_art
-  integer :: bench_steps, bench_reps, crysis_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
+  integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
@@ -218,7 +218,7 @@ program swirltran_main
   headless = .false.
   run_bench = .false.
   bench_sweep = .false.
-  run_crysis = .false.
+  run_swirlmark = .false.
   run_quad = .false.
   run_earth = .false.
   earth_proj_arg = 'globe'
@@ -228,7 +228,7 @@ program swirltran_main
   cinema_mode = .false.
   cinema_w = 1920
   cinema_h = 1080
-  crysis_max_tier = CRYSIS_NUM_TIERS
+  swirlmark_max_tier = SWIRLMARK_NUM_TIERS
   size_set = .false.
   seconds_set = .false.
   interactive_on = .false.
@@ -270,6 +270,7 @@ program swirltran_main
   query_lat = 0.0_dp
   query_lon = 0.0_dp
 
+  examples = bundled_examples()
   call parse_cli(ok)
   if (.not. ok) error stop 2
 
@@ -300,7 +301,7 @@ program swirltran_main
   end if
 
   if (len_trim(scenario_path) > 0) then
-    call scenario_read_nml(trim(scenario_path), scfg, st)
+    call scenario_read_nml(trim(scenario_path), scfg, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
       error stop 2
@@ -393,7 +394,7 @@ program swirltran_main
   call validate_outputs()
 
   if (len_trim(sha256_path) > 0) then
-    call sha256_file(trim(sha256_path), sha_digest, st)
+    call sha256_file(trim(sha256_path), sha_digest, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
       error stop 1
@@ -409,7 +410,7 @@ program swirltran_main
 
   if (len_trim(import_asc_path) > 0) then
     call asc_import_to_scene_pack(trim(import_asc_path), trim(out_dir), &
-         'grid_value', '1', gen_ck, st)
+         'grid_value', '1', gen_ck, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
       error stop 1
@@ -511,8 +512,8 @@ program swirltran_main
     stop
   end if
 
-  if (run_crysis) then
-    call run_crysis_cli(crysis_max_tier, bench_reps, mode, trim(jsonl_path), trim(screenshot_path))
+  if (run_swirlmark) then
+    call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), trim(screenshot_path))
     stop
   end if
 
@@ -716,6 +717,42 @@ program swirltran_main
 
 contains
 
+  ! Bundles have sibling bin/ and scenarios/ directories. A shell may pass
+  ! only the command name, so the CLI also knows the user install locations.
+  function bundled_examples() result(root)
+    character(len=:), allocatable :: root
+    character(len=1024) :: exe, base
+    integer :: pos, ios
+    logical :: exists
+
+    root = ''
+    call get_command_argument(0, exe, status=ios)
+    if (ios == 0) then
+      pos = scan(trim(exe), '/' // achar(92), back=.true.)
+      if (pos > 4) then
+        if (exe(pos-3:pos-1) == 'bin' .and. scan(exe(pos-4:pos-4), '/' // achar(92)) > 0) then
+          root = exe(:pos-5)
+          inquire(file=root // '/scenarios/jupiter.nml', exist=exists)
+          if (exists) return
+        end if
+      end if
+    end if
+    call get_environment_variable('LOCALAPPDATA', base, status=ios)
+    if (ios == 0 .and. len_trim(base) > 0) then
+      root = trim(base) // '/Programs/Swirltran/v' // APP_VERSION
+    else
+      call get_environment_variable('HOME', base, status=ios)
+      if (ios /= 0 .or. len_trim(base) == 0) then
+        root = ''
+        return
+      end if
+      root = trim(base) // '/.local/share/swirltran'
+    end if
+    inquire(file=root // '/scenarios/jupiter.nml', exist=exists)
+    if (.not.exists) root = ''
+  end function bundled_examples
+
+
   !> Compare paths conservatively across case-sensitive and case-insensitive hosts.
   !> This is lexical only. Standard Fortran cannot resolve symbolic or hard links.
   pure function path_key(path) result(key)
@@ -783,13 +820,13 @@ contains
          solar_path /= '' .or. run_bench .or. bench_sweep .or. capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
-         run_crysis .or. replay_dir /= '' .or. show_palette)) then
+         run_swirlmark .or. replay_dir /= '' .or. show_palette)) then
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
       error stop 2
     end if
     if (screenshot_path /= '' .and. (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
-         run_crysis .or. replay_dir /= '' .or. show_palette))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, palette, earth, quad or crysis'
+         run_swirlmark .or. replay_dir /= '' .or. show_palette))) then
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, palette, earth, quad or swirlmark'
       error stop 2
     end if
   end subroutine validate_outputs
@@ -1024,8 +1061,8 @@ contains
         run_bench = .true.
         bench_sweep = .true.
         solver_arg = 'both'
-      case ('--crysis', '--can-it-run', '--ladder')
-        run_crysis = .true.
+      case ('--swirlmark', '--crysis', '--can-it-run', '--ladder')
+        run_swirlmark = .true.
       case ('--quad', '--showcase')
         run_quad = .true.
       case ('--earth', '--weather', '--globe')
@@ -1085,8 +1122,8 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, val)
-        call parse_cli_int(val, crysis_max_tier, ok_num)
-        if (.not. ok_num .or. crysis_max_tier < 1 .or. crysis_max_tier > CRYSIS_NUM_TIERS) then
+        call parse_cli_int(val, swirlmark_max_tier, ok_num)
+        if (.not. ok_num .or. swirlmark_max_tier < 1 .or. swirlmark_max_tier > SWIRLMARK_NUM_TIERS) then
           write(error_unit, '(a)') '--max-tier must be in 1..6'
           parsed_ok = .false.; return
         end if
@@ -1572,8 +1609,8 @@ contains
       run_bench = .true.
       bench_sweep = .true.
       solver_arg = 'both'
-    case ('crysis', 'can-it-run', 'ladder')
-      run_crysis = .true.
+    case ('swirlmark', 'crysis', 'can-it-run', 'ladder')
+      run_swirlmark = .true.
     case ('quad', 'showcase', 'wall')
       run_quad = .true.
     case ('earth', 'weather', 'globe', 'world')
@@ -1873,6 +1910,13 @@ contains
       error stop 1
     end if
 
+    call gallery_earth(.false., cst)
+    if (status_is_ok(cst)) call gallery_earth(.true., cst)
+    if (.not. status_is_ok(cst)) then
+      write(error_unit, '(a)') trim(cst%message)
+      error stop 1
+    end if
+    write(output_unit, '(a)') 'captured 8 full-size GIFs and matching previews in docs/media'
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
@@ -1883,7 +1927,7 @@ contains
     type(status_t), intent(out) :: cst
     type(jupiter_sim_t) :: jsim
     type(particle_cloud_t) :: pc
-    type(apng_writer_t) :: aw
+    type(gallery_t) :: aw
     type(status_t) :: fst
     real(sp), allocatable :: jdisp(:, :)
     real(dp) :: h_j, dt_j, nu4_j
@@ -1936,7 +1980,7 @@ contains
     if (.not. status_is_ok(cst)) return
     call jupiter_init_great_red_spot(jsim, 42_i64)
     call particles_init(pc, 120, 128, 80, 99_i64, max_age=200)
-    call apng_begin(aw, 'docs/media/swirltran-jupiter-anim.png', 128, 80, 1, 10, cst)
+    call gallery_begin(aw, 'jupiter', 128, 80, 10, 18, cst)
     if (.not. status_is_ok(cst)) then
       call particles_destroy(pc); call jupiter_destroy(jsim); return
     end if
@@ -1956,10 +2000,10 @@ contains
         cst = status_fail(STAT_HYGIENE_FAIL, 'capture_jupiter_readme: non-finite APNG frame')
         exit
       end if
-      call apng_add_field_frame(aw, jdisp, THEME_AMBER, cst)
+      call gallery_add(aw, jdisp, THEME_AMBER, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(jdisp)
     call particles_destroy(pc)
@@ -1972,7 +2016,7 @@ contains
     type(rt_sim_t) :: rsim
     type(hurdat_archive_t) :: arch
     type(hurdat_stats_t) :: hs
-    type(apng_writer_t) :: aw
+    type(gallery_t) :: aw
     type(status_t) :: fst
     real(sp), allocatable :: rdisp(:, :), wkt(:, :), mslp(:, :)
     real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s
@@ -1983,7 +2027,7 @@ contains
          ADV_MACCORMACK, PRES_EXACT_DCT, cst, seed=42_i64)
     if (.not. status_is_ok(cst)) return
     call smoke_init_plume(ssim, 42_i64)
-    call apng_begin(aw, 'docs/media/swirltran-smoke-anim.png', 128, 80, 1, 10, cst)
+    call gallery_begin(aw, 'smoke', 128, 80, 10, 18, cst)
     if (.not. status_is_ok(cst)) then
       call smoke_destroy(ssim); return
     end if
@@ -1996,10 +2040,10 @@ contains
         call smoke_step(ssim)
       end do
       rdisp = tonemap_optical(ssim%grid%dye, 2.4_sp)
-      call apng_add_field_frame(aw, rdisp, THEME_AMBER, cst)
+      call gallery_add(aw, rdisp, THEME_AMBER, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(rdisp)
     call smoke_destroy(ssim)
@@ -2023,7 +2067,7 @@ contains
     call rt_init(rsim, 128, 80, 0.30_dp, 9.81_dp, 1.5e-4_dp, 0.004_dp, cst)
     if (.not. status_is_ok(cst)) return
     call rt_init_multimode(rsim)
-    call apng_begin(aw, 'docs/media/swirltran-rt-anim.png', 128, 80, 1, 10, cst)
+    call gallery_begin(aw, 'rt', 128, 80, 10, 18, cst)
     if (.not. status_is_ok(cst)) then
       call rt_destroy(rsim); return
     end if
@@ -2036,17 +2080,17 @@ contains
         call rt_step(rsim)
       end do
       call rt_display_field(rsim, rdisp, signed_mode=.false.)
-      call apng_add_field_frame(aw, rdisp, THEME_P31, cst)
+      call gallery_add(aw, rdisp, THEME_P31, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(rdisp)
     call rt_destroy(rsim)
     if (.not. status_is_ok(cst)) return
 
     ! 3. 19-frame 160x96 looping APNG of real NOAA HURDAT2 Hurricane Patricia (EP202015, 185 kt/872 hPa).
-    call hurdat_read_file('scenarios/hurdat2_legends.txt', arch, cst)
+    call hurdat_read_file('scenarios/hurdat2_legends.txt', arch, cst, examples)
     if (.not. status_is_ok(cst)) return
     idx = hurdat_find_storm(arch, 'PATRICIA')
     if (idx <= 0) then
@@ -2061,7 +2105,7 @@ contains
     lat_max = min(  89.0_dp, hs%lat_max + 3.0_dp)
     vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
     allocate(wkt(160, 96), mslp(160, 96), rdisp(160, 96))
-    call apng_begin(aw, 'docs/media/swirltran-patricia-anim.png', 160, 96, 1, 5, cst)
+    call gallery_begin(aw, 'patricia', 160, 96, 5, max(1, arch%storms(idx)%npts - 6), cst)
     if (.not. status_is_ok(cst)) then
       deallocate(wkt, mslp, rdisp); call hurdat_destroy(arch); return
     end if
@@ -2073,10 +2117,10 @@ contains
       end do
       call hurdat_overlay_track(arch%storms(idx), f, 160, 96, &
            lon_min, lon_max, lat_min, lat_max, rdisp)
-      call apng_add_field_frame(aw, rdisp, THEME_THERMAL, cst)
+      call gallery_add(aw, rdisp, THEME_THERMAL, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(wkt, mslp, rdisp)
     call hurdat_destroy(arch)
@@ -2087,7 +2131,7 @@ contains
     type(gyre_sim_t) :: gsim
     type(gyre_diag_t) :: dg
     type(particle_cloud_t) :: pc
-    type(apng_writer_t) :: aw
+    type(gallery_t) :: aw
     type(status_t) :: fst
     real(sp), allocatable :: gdisp(:, :)
     integer :: step, f
@@ -2133,7 +2177,7 @@ contains
     if (.not. status_is_ok(cst)) return
     call gyre_init_double_gyre(gsim)
     call particles_init(pc, 120, 128, 80, 101_i64, max_age=180)
-    call apng_begin(aw, 'docs/media/swirltran-gyre-anim.png', 128, 80, 1, 10, cst)
+    call gallery_begin(aw, 'gyre', 128, 80, 10, 18, cst)
     if (.not. status_is_ok(cst)) then
       call particles_destroy(pc); call gyre_destroy(gsim); return
     end if
@@ -2162,10 +2206,10 @@ contains
       end if
       call gyre_display_field(gsim, gdisp, GYRE_VIEW_JET, signed_mode=.false.)
       call particles_splat(pc, gdisp, 128, 80, flip_y=.true., gain=0.28_sp)
-      call apng_add_field_frame(aw, gdisp, THEME_THERMAL, cst)
+      call gallery_add(aw, gdisp, THEME_THERMAL, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(gdisp)
     call particles_destroy(pc)
@@ -2175,7 +2219,7 @@ contains
   subroutine capture_kh_apng_readme(cst)
     type(status_t), intent(out) :: cst
     type(kh_sim_t) :: ksim
-    type(apng_writer_t) :: aw
+    type(gallery_t) :: aw
     type(status_t) :: fst
     real(sp), allocatable :: kdisp(:, :)
     integer :: step, f
@@ -2183,7 +2227,7 @@ contains
     call kh_init(ksim, 128, 80, 0.04_dp, 0.008_sp, cst, nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
     if (.not. status_is_ok(cst)) return
     call kh_init_shear(ksim, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
-    call apng_begin(aw, 'docs/media/swirltran-kh-anim.png', 128, 80, 1, 10, cst)
+    call gallery_begin(aw, 'kh', 128, 80, 10, 18, cst)
     if (.not. status_is_ok(cst)) then
       call kh_destroy(ksim); return
     end if
@@ -2197,10 +2241,10 @@ contains
         call kh_step(ksim)
       end do
       call kh_display_field(ksim, kdisp)
-      call apng_add_field_frame(aw, kdisp, THEME_THERMAL, cst)
+      call gallery_add(aw, kdisp, THEME_THERMAL, cst)
       if (.not. status_is_ok(cst)) exit
     end do
-    call apng_finish(aw, fst)
+    call gallery_finish(aw, fst)
     if (status_is_ok(cst)) cst = fst
     deallocate(kdisp)
     call kh_destroy(ksim)
@@ -2720,7 +2764,7 @@ contains
     end if
     call smoke_init_plume(sim, 42_i64)
     if (len_trim(terr_path) > 0) then
-      call asc_read_grid(trim(terr_path), ag, rst)
+      call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
         call smoke_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -4173,7 +4217,7 @@ contains
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     if (len_trim(terr_path) > 0) then
-      call asc_read_grid(trim(terr_path), ag, rst)
+      call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
         call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -4352,7 +4396,7 @@ contains
     type(buoy_stats_t) :: bs
     type(status_t) :: bst
 
-    call buoy_analyze_file(trim(path), bs, bst)
+    call buoy_analyze_file(trim(path), bs, bst, examples)
     if (.not. status_is_ok(bst)) then
       write(error_unit, '(a)') trim(bst%message); error stop 1
     end if
@@ -4364,7 +4408,7 @@ contains
     type(space_stats_t) :: ss
     type(status_t) :: sst
 
-    call space_analyze_file(trim(path), ss, sst)
+    call space_analyze_file(trim(path), ss, sst, examples)
     if (.not. status_is_ok(sst)) then
       write(error_unit, '(a)') trim(sst%message); error stop 1
     end if
@@ -4383,7 +4427,7 @@ contains
     real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s, lat0, lon0
     integer :: idx, f, j, nt
 
-    call hurdat_read_file(trim(path), arch, hst)
+    call hurdat_read_file(trim(path), arch, hst, examples)
     if (.not. status_is_ok(hst)) then
       write(error_unit, '(a)') trim(hst%message); error stop 1
     end if
@@ -4405,7 +4449,7 @@ contains
     call hurdat_analyze_storm(arch%storms(idx), hs)
 
     if (export_pack) then
-      call hurdat_export_scene_pack(arch%storms(idx), trim(odir), w, h, trim(path), hst)
+      call hurdat_export_scene_pack(arch%storms(idx), trim(odir), w, h, trim(path), hst, examples)
       if (.not. status_is_ok(hst)) then
         call hurdat_destroy(arch)
         write(error_unit, '(a)') trim(hst%message); error stop 1
@@ -5625,7 +5669,7 @@ contains
     logical :: first_v
 
     call scene_prov_init_default(prov)
-    call asc_read_grid(asc_path, ag, rst)
+    call asc_read_grid(asc_path, ag, rst, examples)
     if (.not. status_is_ok(rst)) return
     call scene_init(sc, ag%ncols, ag%nrows, 1, 1, rst)
     if (.not. status_is_ok(rst)) then
@@ -5640,7 +5684,7 @@ contains
     sc%field_units(1) = 'm'
     sc%data(:, :, 1, 1) = ag%vals
     sc%payload_checksum = scene_compute_checksum(sc)
-    call sha256_file(asc_path, prov%archive_sha256, rst)
+    call sha256_file(asc_path, prov%archive_sha256, rst, examples)
     if (.not. status_is_ok(rst)) then
       call asc_destroy(ag); call scene_destroy(sc); return
     end if
@@ -5737,28 +5781,28 @@ contains
     end if
   end subroutine save_scene_png
 
-  !> Run "Can It Run Swirltran?" multi-resolution hardware benchmark ladder (Retro -> 4K).
-  subroutine run_crysis_cli(max_tier, nreps, color_mode, jpath, card_path)
+  !> Run SwirlMark multi-resolution hardware benchmark ladder (Retro -> 4K).
+  subroutine run_swirlmark_cli(max_tier, nreps, color_mode, jpath, card_path)
     integer, intent(in) :: max_tier, nreps, color_mode
     character(len=*), intent(in) :: jpath, card_path
-    type(crysis_tier_t) :: tiers(CRYSIS_NUM_TIERS)
+    type(swirlmark_tier_t) :: tiers(SWIRLMARK_NUM_TIERS)
     type(bench_row_t), allocatable :: jrows(:)
     type(status_t) :: bst
     real(dp) :: triad_med, triad_min, triad_max
     integer :: nt, k, score
     character(len=28) :: verdict
-    character(len=16) :: tnames(CRYSIS_NUM_TIERS)
-    integer :: tnx(CRYSIS_NUM_TIERS), tny(CRYSIS_NUM_TIERS)
-    real(sp) :: tmac(CRYSIS_NUM_TIERS), tm_fps(CRYSIS_NUM_TIERS)
-    real(sp) :: tlbm(CRYSIS_NUM_TIERS), tl_fps(CRYSIS_NUM_TIERS)
+    character(len=16) :: tnames(SWIRLMARK_NUM_TIERS)
+    integer :: tnx(SWIRLMARK_NUM_TIERS), tny(SWIRLMARK_NUM_TIERS)
+    real(sp) :: tmac(SWIRLMARK_NUM_TIERS), tm_fps(SWIRLMARK_NUM_TIERS)
+    real(sp) :: tlbm(SWIRLMARK_NUM_TIERS), tl_fps(SWIRLMARK_NUM_TIERS)
     character(len=96) :: hw_lbl
     character(len=12) :: gstr
 
-    nt = max(1, min(CRYSIS_NUM_TIERS, max_tier))
+    nt = max(1, min(SWIRLMARK_NUM_TIERS, max_tier))
     call measure_triad_gbs(2000000, max(5, nreps), triad_med, triad_min, triad_max)
 
     write(output_unit, '(a)') '================================================================================'
-    write(output_unit, '(a)') 'CAN IT RUN SWIRLTRAN?  Multi-Resolution Fortran 2018 Fluid Benchmark'
+    write(output_unit, '(a)') 'SWIRLMARK  Multi-Resolution Fortran 2018 Fluid Benchmark'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
     write(output_unit, '(a,f7.2,a)') 'STREAM triad: ', triad_med, ' GB/s (real64, 24 B/elem)'
@@ -5767,7 +5811,7 @@ contains
 
     allocate(jrows(2 * nt))
     do k = 1, nt
-      call run_crysis_tier(k, max(3, nreps), triad_med, tiers(k), bst)
+      call run_swirlmark_tier(k, max(3, nreps), triad_med, tiers(k), bst)
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
@@ -5784,14 +5828,14 @@ contains
       tl_fps(k) = real(tiers(k)%lbm_fps, sp)
 
       write(gstr, '(i0,a,i0)') tiers(k)%nx, 'x', tiers(k)%ny
-      write(output_unit, '(a12,1x,a10,1x,f9.2,1x,f8.1,2x,f9.2,1x,f8.1,2x,f4.0,a,2x,a)') &
+      write(output_unit, '(a12,1x,a10,1x,f9.2,1x,f8.1,2x,f9.2,1x,f8.1,2x,i4,a,2x,a)') &
            tiers(k)%name(1:12), gstr(1:10), &
            tiers(k)%mac_row%median_mcups, tiers(k)%mac_fps, &
            tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_fps, &
-           100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac), '%', 'PASS'
+           nint(100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac)), '%', 'PASS'
     end do
 
-    call crysis_compute_score(tiers, nt, score, verdict)
+    call swirlmark_compute_score(tiers, nt, score, verdict)
     write(output_unit, '(a)') '--------------------------------------------------------------------------------'
     write(output_unit, '(a,i0,a,a)') 'SWIRLMARK SCORE: ', score, '   |   VERDICT: ', trim(verdict)
     write(output_unit, '(a)') '================================================================================'
@@ -5821,7 +5865,7 @@ contains
     end if
 
     deallocate(jrows)
-  end subroutine run_crysis_cli
+  end subroutine run_swirlmark_cli
 
   !> Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`):
   !> Evolves Jupiter Zonal Jets (Amber), Gulf Stream Double-Gyre (Thermal),
@@ -6209,11 +6253,7 @@ contains
     d_low = to_lower_str(trim(disaster_arg))
     if (len_trim(d_low) > 0) then
       if (trim(d_low) == 'all' .or. trim(d_low) == 'chaos') then
-        call earth_trigger_disaster(sim, EARTH_DIS_METEOR, -44.0_dp, 26.0_dp)
-        call earth_trigger_disaster(sim, EARTH_DIS_HURRICANE, -66.0_dp, 22.0_dp)
-        call earth_trigger_disaster(sim, EARTH_DIS_VOLCANO, -18.0_dp, 64.0_dp)
-        call earth_trigger_disaster(sim, EARTH_DIS_SOLAR, -40.0_dp, 62.0_dp)
-        call earth_trigger_disaster(sim, EARTH_DIS_TSUNAMI, -30.0_dp, -12.0_dp)
+        call trigger_all(sim)
       else
         dk = earth_disaster_from_name(trim(d_low))
         if (dk /= EARTH_DIS_NONE) then
@@ -6241,7 +6281,7 @@ contains
           call scene_destroy(spk)
         end if
       else if (ends_with_ci(trim(data_path), '.asc')) then
-        call asc_read_grid(trim(data_path), ag, rst)
+        call asc_read_grid(trim(data_path), ag, rst, examples)
         if (status_is_ok(rst)) then
           call earth_attach_grid(sim, ag%vals, trim(data_path), rst, &
                nodata=real(ag%nodata, sp), south_to_north=.true.)

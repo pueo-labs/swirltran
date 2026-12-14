@@ -699,7 +699,7 @@ contains
       write(unit_no, '(a)') '    swirltran play                  12-scene OLED/CRT studio (auto-hide HUD, Tab)'
       write(unit_no, '(a)') '    swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
       write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
-      write(unit_no, '(a)') '    swirltran crysis                "Can It Run Swirltran?" Retro -> 4K bench'
+      write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K bench'
       write(unit_no, '(a)') '    swirltran open <file|dir>       Open .npy, .csv, .asc, NOAA, or scene pack'
       write(unit_no, '(a)') '    swirltran help [topic]          Focused guides: scenes, studio, optics, data'
       write(unit_no, '(a)') ''
@@ -745,7 +745,7 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran quad', '4-PDE live multi-palette Command Wall')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran crysis', '"Can It Run Swirltran?" Retro -> 4K bench')
+         'swirltran swirlmark', 'Retro -> 4K bench')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran open <path>', 'Auto-open .npy, .csv, .asc, NOAA, packs')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
@@ -803,7 +803,7 @@ contains
     write(unit_no, '(a)') '  Data Lab: swirltran open <file|dir>  (auto-detects .npy, .csv, .asc, SWRLPK01, NOAA)'
     write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Hugging Face The Well, PDEBench, ERA5)'
     write(unit_no, '(a)') '  Terrains: scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc (--terrain)'
-    write(unit_no, '(a)') '  Bench:    swirltran crysis (Retro -> 4K ladder) | swirltran bench | --bench-all'
+    write(unit_no, '(a)') '  Bench:    swirltran swirlmark (Retro -> 4K ladder) | swirltran bench | --bench-all'
     write(unit_no, '(a)') '  Export:   --4k out.png | --cinema --screenshot hd.png | --record-apng anim.png'
     write(unit_no, '(a)') ''
   end subroutine tui_write_catalog
@@ -899,12 +899,12 @@ contains
       write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain (zero-ESC accessible)'
       return
 
-    case ('bench', 'crysis')
-      call write_section_hdr(unit_no, color_mode, acc, '"Can It Run Swirltran?" & Multi-Resolution Benchmarks:')
-      write(unit_no, '(a)') '  swirltran crysis                  6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
-      write(unit_no, '(a)') '  swirltran crysis --max-tier 4     Run up to 1080p FHD (1=Retro..6=4K)'
-      write(unit_no, '(a)') '  swirltran crysis --screenshot F   Export pure-Fortran Benchmark Scorecard PNG'
-      write(unit_no, '(a)') '  swirltran crysis --jsonl out.jsonl  Export strict machine-readable JSONL rows'
+    case ('bench', 'swirlmark', 'ladder')
+      call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and kernel benchmarks:')
+      write(unit_no, '(a)') '  swirltran swirlmark               6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
+      write(unit_no, '(a)') '  swirltran swirlmark --max-tier 4  Run up to 1080p FHD (1=Retro..6=4K)'
+      write(unit_no, '(a)') '  swirltran swirlmark --screenshot F Export pure-Fortran Benchmark Scorecard PNG'
+      write(unit_no, '(a)') '  swirltran swirlmark --jsonl F      Export machine-readable JSONL rows'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
       write(unit_no, '(a)') '  Options: --solver mac|lbm|both  --steps N  --reps N (>= 5)  --size WxH'
@@ -934,7 +934,7 @@ contains
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
       write(unit_no, '(a)') '  <scene>                 jupiter, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
-      write(unit_no, '(a)') '  crysis | bench          "Can It Run Swirltran?" Retro -> 4K ladder or bench'
+      write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01, HURDAT2/buoy/solar'
       write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc into verified SWRLPK01 pack'
       write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space weather'
@@ -960,7 +960,7 @@ contains
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
       write(unit_no, '(a)') '  --frame N --field F     One-based replay start or query/analysis selection'
       write(unit_no, '(a)') '  --gen-scene CASE --out DIR  --bench / --bench-sweep / --bench-all --jsonl F'
-      write(unit_no, '(a)') '  --crysis [--max-tier 1..6] --steps N --reps N --headless --stats --version'
+      write(unit_no, '(a)') '  --swirlmark [--max-tier 1..6] --steps N --reps N --headless --stats --version'
       return
 
     case default
@@ -972,7 +972,7 @@ contains
       write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, gyre, rt, kh, lbm...'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
-      write(unit_no, '(a)') '  swirltran crysis                "Can It Run Swirltran?" Retro -> 4K UHD ladder'
+      write(unit_no, '(a)') '  swirltran swirlmark             Retro -> 4K UHD ladder'
       write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export silky 3840x2160 pure-Fortran PNG'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
@@ -988,7 +988,7 @@ contains
       write(unit_no, '(a)') '  swirltran help scenes           All 12 verified physics scenes'
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
-      write(unit_no, '(a)') '  swirltran help bench            "Can It Run Swirltran?" ladder and JSONL'
+      write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'
       write(unit_no, '(a)') '  swirltran help data             .npy/.csv ingest and Hugging Face adapters'
       write(unit_no, '(a)') '  swirltran help all              Complete CLI flag reference (or --help-all)'
     end select
@@ -1005,7 +1005,7 @@ contains
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
-         'crysis          ', 'bench           ', 'open            ', 'import          ', &
+         'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
          'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
          'themes          ', 'help            ' ]
     character(len=32) :: low

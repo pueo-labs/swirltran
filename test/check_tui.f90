@@ -190,7 +190,7 @@ program check_tui
 
   ! 7. Pure-Fortran Levenshtein command/scene typo suggestions.
   call expect(trim(tui_suggest_command('jupter')) == 'jupiter', 'typo jupter -> jupiter')
-  call expect(trim(tui_suggest_command('cysis')) == 'crysis', 'typo cysis -> crysis')
+  call expect(trim(tui_suggest_command('swirlmrk')) == 'swirlmark', 'typo swirlmrk -> swirlmark')
   call expect(trim(tui_suggest_command('qaud')) == 'quad', 'typo qaud -> quad')
   call expect(trim(tui_suggest_command('GYR')) == 'gyre', 'case-insensitive typo GYR -> gyre')
   call expect(len_trim(tui_suggest_command('zzzzzz')) == 0, 'unrelated token gives empty suggestion')
