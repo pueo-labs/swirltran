@@ -190,6 +190,9 @@ program check_earth
     stripes = -9999.0_sp
     call earth_attach_grid(sim, stripes, 'empty', st, nodata=-9999.0_sp)
     call expect(.not. status_is_ok(st) .and. sim%ext_missing == 1, 'reject empty grid and preserve prior attachment')
+    stripes(1, 1) = nearest(-9999.0_sp, 1.0_sp)
+    call earth_attach_grid(sim, stripes, 'adjacent value', st, nodata=-9999.0_sp)
+    call expect(status_is_ok(st) .and. sim%ext_missing == 7, 'nearest real32 to a missing code is valid')
     stripes = -5.0_sp
     call earth_attach_grid(sim, stripes, 'constant', st)
     call expect(abs(sim%ext_min + 5.0_sp) < 1e-6_sp .and. all(abs(sim%ext_field - 0.5_sp) < 1e-6_sp), &

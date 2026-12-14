@@ -1,6 +1,6 @@
 # Moisture and clouds (wave 5); lattice Boltzmann (wave 6)
 
-Notation: [math.md](../math.md#notation-defined-once). The moisture kernels extend the Boussinesq solver of [convection](convection.md); both here are optional waves and remain inside the roadmap's scope (wave 5: potential temperature, vapour and cloud water, saturation adjustment, surface evaporation, optional warm rain; no ensembles, assimilation or data products, which the research notes cut).
+Notation follows [math.md](../math.md#notation-defined-once). [Moist convection](../../src/core/swirltran_moist.f90) extends the Boussinesq model in [convection](convection.md). The [lattice Boltzmann solver](../../src/core/swirltran_lbm.f90) uses D2Q9 for flow and D2Q5 for temperature.
 
 ## 1. Moist thermodynamics
 
@@ -26,7 +26,7 @@ b=g\,\frac{\theta_\rho-\theta_{\rho0}}{\theta_{\rho0}},\qquad\theta_\rho=\theta\
 e_s(T)=611.2\,\exp\!\Big(\frac{17.67\,(T-273.15)}{T-29.65}\Big)\ \text{Pa},\qquad q_s=\frac{\varepsilon\,e_s}{p-(1-\varepsilon)\,e_s}\ \text{(specific humidity)},\quad r_s=\frac{\varepsilon e_s}{p-e_s}\ \text{(mixing ratio)}.
 ```
 
-Using the mixing-ratio form $`r_s`$ for a field called $`q`$ is an $`O(q)`$, about $`1`$ percent inconsistency at $`q\sim10^{-2}`$; the kernel is written for one declared variable and the oracle uses the same one. $`de_s/dT=e_s\cdot17.67\cdot243.5/(T-273.15+243.5)^2`$ (the derivative of the exponent; $`243.5=273.15-29.65`$).
+The code uses dry-air mixing ratios. In the adjustment equations below, $`q_s`$ denotes $`r_s`$. $`de_s/dT=e_s\cdot17.67\cdot243.5/(T-273.15+243.5)^2`$ (the derivative of the exponent; $`243.5=273.15-29.65`$).
 
 ## 2. Saturation adjustment
 
@@ -52,7 +52,7 @@ and update $`q_v=q_v^*-\delta`$, $`q_c=q_c^*+\delta`$, $`\theta=\theta^*+L\delta
 \frac{dT}{dp}=\frac{R_dT+L\,r_s}{p\,\big(c_p+L^2r_s/(R_vT^2)\big)}\qquad(\textbf{derived}).
 ```
 
-*Checked*: a saturated parcel started at $`900`$ hPa, $`290`$ K, lifted dry-then-adjusted in $`4000`$ steps of $`10`$ Pa to $`500`$ hPa gives $`T=265.877`$ K against $`265.819`$ K from RK4 integration of the ODE with the same $`e_s`$; maximum difference along the path $`0.058`$ K; liquid water at the top $`9.1\times10^{-3}`$ $`\mathrm{kg\,kg^{-1}}`$. The remaining difference is the splitting error of "lift, then adjust" and the simplified derivative used in Newton, not the kernel's conservation. **Oracle:** $`\max\lvert\Delta T\rvert\le0.2`$ K (**T**, from $`0.058`$ K) with $`10`$ Pa steps; the check tests the numerics against the same $`e_s`$ and does not validate the Bolton fit.
+*Checked*: a saturated parcel started at $`900`$ hPa, $`290`$ K, lifted dry-then-adjusted in $`4000`$ steps of $`10`$ Pa to $`500`$ hPa gives $`T=265.877`$ K against $`265.819`$ K from RK4 integration of the ODE with the same $`e_s`$; maximum difference along the path $`0.058`$ K; liquid water at the top $`9.1\times10^{-3}`$ $`\mathrm{kg\,kg^{-1}}`$. The parcel calculation splits lifting and adjustment. The comparison ODE uses approximate Clausius-Clapeyron derivatives. The four Newton updates use the analytic derivative of the Bolton mixing ratio in the unclamped range. The implementation limits Celsius temperature to $`[-80,80]`$ and floors the pressure denominator at 100 Pa. **Oracle:** $`\max\lvert\Delta T\rvert\le0.2`$ K (**T**, from $`0.058`$ K) with $`10`$ Pa steps; the check tests the numerics against the same $`e_s`$ and does not validate the Bolton fit.
 
 ## 3. Water budget
 
@@ -60,15 +60,31 @@ and update $`q_v=q_v^*-\delta`$, $`q_c=q_c^*+\delta`$, $`\theta=\theta^*+L\delta
 \frac{d}{dt}\int(q_v+q_c+q_r)\,dV=\int E\,dA-\int P\,dA,
 ```
 
-with surface evaporation $`E`$ (bulk formula, optional) and surface precipitation $`P`$. The adjustment conserves $`q_t`$ locally; the budget drift therefore comes from the transport step and from clamping. Semi-Lagrangian transport changes $`\sum q`$ (no order claimed) for non-uniform flow ([advection §5](advection.md#5-conservation)), measured at $`10^{-3}`$ to $`10^{-2}`$ per solid-body turn on a coarse grid; the flux-form switch makes it round-off. Negative values from the limiter or interpolation are clamped to zero and the mass thereby created is accumulated and reported. **Oracle:** closed box, no $`E`$, no $`P`$: relative drift of $`\int q_t`$ per hour of simulated time reported (the roadmap's exit criterion) and bounded by **T** from the measured rate; with the flux-form switch on, $`\le10^{3}\epsilon_{\rm m}\cdot n`$ over the run (**R**).
+Here $`E`$ is the surface moisture input and $`P`$ is the bottom rain flux. This is the continuum budget. The code in `moist_diagnostics` sums the three mixing ratios with the cell area. It reports the instantaneous water inventory. Semi-Lagrangian transport and nonnegative clipping can change the total. The diurnal demo also applies explicit source and drying terms.
+
+The [closed-box test](../../test/check_moist.f90) disables rain and the diurnal cycle. On a 48 by 32 grid over 120 simulated seconds, the measured relative change was $`-4.37\times10^{-6}`$. Scaling that rate by 30 gives $`-1.31\times10^{-4}`$ per simulated hour. The test bounds absolute relative change over 120 seconds by 0.01. It does not integrate an hour or assert conservation to roundoff.
 
 ## 4. Optional warm rain
 
-Kessler-type autoconversion $`A=k_1\max(q_c-q_{c0},0)`$ with the commonly used constants $`k_1=10^{-3}\ \mathrm{s^{-1}}`$ and $`q_{c0}=10^{-3}`$ $`\mathrm{kg\,kg^{-1}}`$ (Kessler, 1969; as used in the cloud-model literature; constants **to verify** against the primary text if rain ships). Rain $`q_r`$ is removed at the lower boundary within one step (instant fallout) and counted in $`P`$; accretion, rain evaporation and sedimentation are out of scope for the roadmap's "optional warm rain" and are not planned. The oracle is the exact decay of $`q_c`$ above the threshold: $`q_c-q_{c0}`$ decays as $`e^{-k_1t}`$ at fixed other terms, integrated exactly by $`q_c\leftarrow q_{c0}+(q_c-q_{c0})e^{-k_1\Delta t}`$ (unconditionally stable; **R**).
+The `clouds` preset enables warm rain. After saturation adjustment the solver transfers cloud water above a threshold to rain using exponential relaxation. The defaults are $`q_{c0}=1.2\times10^{-3}`$ kg per kg of dry air and $`\tau_r=45`$ s.
+
+```math
+\Delta q_r = \max(q_c-q_{c0},0)(1-e^{-\Delta t/\tau_r}),\qquad
+q_c \leftarrow q_c-\Delta q_r,\qquad q_r \leftarrow q_r+\Delta q_r.
+```
+
+The transfer conserves cloud plus rain water in exact arithmetic. For a cell height $`h`$ and default fall speed $`v_f=4`$ m/s, the sedimentation step uses
+
+```math
+a=\min(0.8,v_f\Delta t/h),\qquad
+q_{r,j}^{n+1}=(1-a)q_{r,j}^{*}+a q_{r,j+1}^{*}.
+```
+
+The star denotes the post-conversion value. The top receives no inflow. Summing the column cancels the interior fluxes and leaves the loss $`a q_{r,1}^{*}`$ from the bottom row. The cap limits transport at large time steps. The diurnal test checks cloud formation and clearing. It does not validate precipitation rates against observations.
 
 ## 5. Fortran form, precision, GPU
 
-Per-cell, pure, branch-free: `pure elemental` functions for $`e_s`$, $`q_s`$, $`q_s'`$ and a fixed four-iteration Newton loop, called from `do concurrent`. `real32` is adequate for $`\theta`$ at the $`0.01`$ K level over $`300`$ K ($`\epsilon_{\rm m}\cdot300=3.6\times10^{-5}`$ K); the budget sums accumulate in `real64`. Pure pointwise kernels with transcendental functions (`exp`, `log`): compute-bound, the best GPU fit in the plan, but `exp` implementations differ between compilers at the last bits, so cross-compiler drift in $`\theta`$ is reported, not asserted to vanish ([benchmark](benchmark.md)).
+A `do concurrent` loop calls the cell adjustment, which evaluates four Newton updates internally in `real64`. `real32` is adequate for $`\theta`$ at the $`0.01`$ K level over $`300`$ K ($`\epsilon_{\rm m}\cdot300=3.6\times10^{-5}`$ K); the budget sums accumulate in `real64`. Pure pointwise kernels with transcendental functions (`exp`, `log`): compute-bound, the best GPU fit in the plan, but `exp` implementations differ between compilers at the last bits, so cross-compiler drift in $`\theta`$ is reported, not asserted to vanish ([benchmark](benchmark.md)).
 
 ## 6. D2Q9 lattice Boltzmann (wave 6)
 
@@ -86,13 +102,15 @@ $`\rho=\sum f_i`$, $`\rho\mathbf u=\sum\mathbf c_if_i`$. The Chapman-Enskog expa
 
 *Checked*: the equilibrium reproduces $`\rho`$ and $`\rho\mathbf u`$ to $`2\times10^{-16}`$. Taylor-Green decay on a periodic $`64^2`$ grid, $`u_0=0.04`$, one e-fold: measured $`\nu/[(\tau-\tfrac12)/3]=1.0092`$ ($`\tau=0.55`$), $`1.0057`$ ($`0.8`$), $`1.0046`$ ($`1.2`$); mass drift $`\le4\times10^{-10}`$ over $`4096`$ cells and the net momentum $`\le1.3\times10^{-13}`$ (**R** conserved quantities).
 
-**Stability and accuracy limits** (heuristics: **source** standard, unverified here): $`\tau\gt \tfrac12`$ always; BGK becomes inaccurate and unstable as $`\tau\to\tfrac12`$ (practical floor about $`0.505`$ to $`0.51`$); the lattice Mach number $`\mathrm{Ma}=u/c_s`$ must be small because the model is only weakly compressible with $`O(\mathrm{Ma}^2)`$ error, usually $`u\le0.1`$ ($`\mathrm{Ma}\approx0.17`$).
+The [production checks](../../test/check_lbm.f90) use the shipped collision and streaming kernels. Representative viscosity ratios at the same three relaxation times are 0.9991, 0.9993 and 1.0006. The production test allows 1.5% relative error and separately checks low-Mach grid refinement.
+
+**Stability and accuracy limits.** The initializer requires both active relaxation times in $`(0.502,20]`$. The following are numerical guidelines. $`\tau\gt \tfrac12`$ always; BGK becomes inaccurate and unstable as $`\tau\to\tfrac12`$ (practical floor about $`0.505`$ to $`0.51`$); the lattice Mach number $`\mathrm{Ma}=u/c_s`$ must be small because the model is only weakly compressible with $`O(\mathrm{Ma}^2)`$ error, usually $`u\le0.1`$ ($`\mathrm{Ma}\approx0.17`$).
 
 **Mapping the convection knobs** (**derived**). In lattice units take $`N_z`$ cells of depth and fix the free-fall velocity $`U=\sqrt{g\alpha_T\Delta T\,N_z}`$ at the Mach cap $`0.1`$. Then $`\nu=UN_z\sqrt{\Pr/\mathrm{Ra}}`$ and $`\kappa=UN_z/\sqrt{\mathrm{Ra}\Pr}`$, so $`\tau=3\nu+\tfrac12`$. For $`\Pr=0.7`$, $`\mathrm{Ra}=10^6`$: $`N_z=48`$ gives $`\nu=4.0\times10^{-3}`$ and $`\tau=0.512`$; $`N_z=96`$ gives $`\tau=0.524`$. At $`\tau=0.512`$ BGK is at its limit, so high $`\mathrm{Ra}`$ with few cells forces a different collision operator: a documented limit of the plan, not hidden.
 
-**Temperature.** A D2Q5 distribution ($`w_0=\tfrac13`$, $`w_{1..4}=\tfrac16`$, $`c_s^2=\tfrac13`$) with $`\kappa=(\tau_T-\tfrac12)/3`$ (**to verify**), advected by the local $`\mathbf u`$; buoyancy enters as a body force by the Guo scheme (Guo, Zheng and Shi, 2002; **to verify** the exact form before implementation), $`F_i=(1-\tfrac1{2\tau})w_i[3(\mathbf c_i-\mathbf u)+9(\mathbf c_i\!\cdot\!\mathbf u)\mathbf c_i]\!\cdot\!\mathbf F`$ with $`\rho\mathbf u=\sum\mathbf c_if_i+\tfrac12\mathbf F`$.
+**Temperature.** A D2Q5 distribution ($`w_0=\tfrac13`$, $`w_{1..4}=\tfrac16`$, $`c_s^2=\tfrac13`$) with $`\kappa=(\tau_T-\tfrac12)/3`$ as implemented in `lbm_init`, advected by the local $`\mathbf u`$; buoyancy enters as a body force by the Guo scheme (Guo, Zheng and Shi, 2002), $`F_i=(1-\tfrac1{2\tau})w_i[3(\mathbf c_i-\mathbf u)+9(\mathbf c_i\!\cdot\!\mathbf u)\mathbf c_i]\!\cdot\!\mathbf F`$ with $`\rho\mathbf u=\sum\mathbf c_if_i+\tfrac12\mathbf F`$.
 
-**Boundaries.** Halfway bounce-back: wall midway between a fluid node and a solid node, $`f_{\bar i}(\mathbf x_f,t+1)=f_i^{*}(\mathbf x_f,t)`$ with $`\bar i`$ the opposite direction (second order for grid-aligned walls; **source** standard). Periodic by modular indices. Heat walls: anti-bounce-back (**to verify**).
+**Boundaries.** Halfway bounce-back: wall midway between a fluid node and a solid node, $`f_{\bar i}(\mathbf x_f,t+1)=f_i^{*}(\mathbf x_f,t)`$ with $`\bar i`$ the opposite direction (second order for grid-aligned walls; **source** standard). Periodic by modular indices. At the hot and cold plates, the incoming thermal population is $`T_{\rm wall}/3-g_{\rm opposite}`$. The side walls reflect the temperature populations.
 
 **Layout and cost.** $`f`$ stored as `f(nx,ny,0:8)` so each direction is a contiguous plane; fused pull-streaming with collision reads nine values from shifted positions and writes nine: $`72`$ bytes per cell update in `real32` ($`144`$ in `real64`), about $`112`$ with the D2Q5 temperature. Memory-bound; the throughput ceiling is bandwidth over bytes ([benchmark](benchmark.md)). Pull form writes each output once, race-free in `do concurrent`.
 

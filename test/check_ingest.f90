@@ -2,11 +2,12 @@
 !> and quantitative Marshall-Palmer radar + orography scene-pack analytics.
 program check_ingest
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: sp, dp
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_sha256, only: sha256_file
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, scene_read
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, scene_read, scene_compute_checksum
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default, &
-       scene_read_provenance
+       scene_read_provenance, scene_is_nodata
   use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
        asc_destroy, asc_import_to_scene_pack, npy_read_to_scene_pack, &
        npy_import_to_scene_pack, csv_read_to_scene_pack, csv_import_to_scene_pack, &
@@ -22,6 +23,7 @@ program check_ingest
   call test_marshall_palmer_oracle()
   call test_esri_asc_import_and_roundtrip()
   call test_npy_and_csv_ingest()
+  call test_tensor_layout_and_extent()
   call test_radar_and_orography_analytics()
   call test_terrain_bathymetry_and_obstacles()
 
@@ -98,6 +100,7 @@ contains
          abs(prov%lon_min - (-123.0_dp)) < 1.0e-6_dp .and. &
          abs(prov%lat_max - 47.75_dp) < 1.0e-6_dp, &
          'imported provenance.nml preserves exact geographic bounding box')
+    call check_digest(ASC_FILE, prov)
 
     call scene_destroy(sc)
     call remove_tmp_dir(OUT_DIR)
@@ -158,6 +161,8 @@ contains
                   abs(sc%data(3, 1, 1, 1) - 60.0_sp) < 1.0e-4_sp .and. &
                   abs(sc%data(3, 1, 1, 2) - 120.0_sp) < 1.0e-4_sp, &
            'npy_read_to_scene_pack preserves C-order frame/row/col indexing')
+      call check_digest(NPY_FILE, prov)
+      call expect(sc%payload_checksum == scene_compute_checksum(sc), 'raw NPY reports the scene checksum')
       call scene_destroy(sc)
     end if
 
@@ -185,6 +190,8 @@ contains
                   abs(sc%data(3, 2, 1, 1) - sc%nodata_value) < 1.0_sp .and. &
                   abs(sc%data(3, 1, 1, 1) - 21.0_sp) < 1.0e-4_sp, &
            'csv_read_to_scene_pack maps NA to NODATA and preserves values')
+      call check_digest(CSV_FILE, prov)
+      call expect(sc%payload_checksum == scene_compute_checksum(sc), 'raw CSV reports the scene checksum')
       call scene_destroy(sc)
     end if
 
@@ -193,9 +200,103 @@ contains
     call expect(status_is_ok(st) .and. ck /= '00000000', &
          'csv_import_to_scene_pack writes verified SWRLPK01 pack')
     call remove_tmp_dir(OUT_CSV)
+    open(newunit=u, file=CSV_FILE, status='replace', action='write')
+    write(u, '(a)') '1,bad', '2,3', '4,5'
+    close(u)
+    call csv_read_to_scene_pack(CSV_FILE, 'x', '1', sc, prov, st)
+    call expect(.not. status_is_ok(st), 'mixed first data row cannot silently become a header')
+    open(newunit=u, file=CSV_FILE, status='replace', action='write')
+    write(u, '(a)') '-9999,-9998,', '2,3,4'
+    close(u)
+    call csv_read_to_scene_pack(CSV_FILE, 'x', '1', sc, prov, st)
+    call expect(status_is_ok(st), 'trailing empty cell is preserved')
+    if (status_is_ok(st)) then
+      call expect(abs(prov%scale_min + 9998.0_sp) < 1e-5_sp .and. &
+           scene_is_nodata(sc%data(3, 2, 1, 1), sc%nodata_value) .and. &
+           .not. scene_is_nodata(sc%data(2, 2, 1, 1), sc%nodata_value), 'exact missing code excluded from scale')
+      call scene_destroy(sc)
+    end if
     open(newunit=u, file=CSV_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete', iostat=ios)
   end subroutine test_npy_and_csv_ingest
+
+  subroutine check_digest(path, prov)
+    character(len=*), intent(in) :: path
+    type(scene_prov_t), intent(in) :: prov
+    character(len=64) :: digest
+    type(status_t) :: st
+    call sha256_file(path, digest, st)
+    call expect(status_is_ok(st) .and. digest == prov%archive_sha256 .and. digest /= repeat('0', 64), &
+         'provenance records the source bytes of ' // path)
+  end subroutine check_digest
+
+  subroutine test_tensor_layout_and_extent()
+    character(len=*), parameter :: file = 'build_test_layout.npy', pack = 'build_test_layout_pack'
+    character(len=*), parameter :: prefix = achar(147)//'NUMPY'//achar(3)//achar(0)
+    character(len=115) :: hdr
+    character(len=8) :: ck
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    integer :: u, k
+    real(dp) :: data(513, 2, 2, 2)
+
+    ! More than 256 frame labels and more than one 4096-element input block.
+    data = reshape([(real(k, dp), k=1,size(data))], shape(data))
+    hdr = "{'shape':(513,2,2,2), 'descr':'<f8', 'fortran_order': True, }"
+    open(newunit=u, file=file, access='stream', form='unformatted', status='replace')
+    write(u) prefix, achar(116), repeat(achar(0), 3), hdr, achar(10), data
+    close(u)
+    call make_tmp_dir(pack)
+    call npy_import_to_scene_pack(file, pack, 'speed', 'm/s', ck, st)
+    call expect(status_is_ok(st), 'Fortran-order v3 float64 tensor imports')
+    if (status_is_ok(st)) call scene_read(sc, pack, st)
+    if (status_is_ok(st)) call scene_read_provenance(sc, pack, prov, st)
+    call expect(status_is_ok(st), 'long tensor round trips through pack and provenance')
+    if (status_is_ok(st)) then
+      call expect(prov%n_times == 513 .and. prov%valid_utc(513) == 'NPY-FRAME-0513', 'last frame retains its label')
+      call expect(abs(sc%data(2,1,2,513) - data(513,2,2,2)) < 1e-6_dp .and. &
+           abs(sc%data(1,2,2,3) - data(3,2,1,1)) < 1e-6_dp, 'channel, north row and final block indexing')
+      call check_digest(file, prov)
+    end if
+    call scene_destroy(sc)
+    call remove_tmp_dir(pack)
+    do k = 1, 7
+      select case (k)
+      case (1)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'shape':(2,2)}"
+      case (2)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'shape':(2,3)}"
+      case (3)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'shape':(2,2)}"
+      case (4)
+        hdr = "{'descr':'<f8', 'shape':(2,2)}"
+      case (5)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'fortran_order':True, 'shape':(2,2)}"
+      case (6)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'shape':(2,,2)}"
+      case (7)
+        hdr = "{'descr':'<f8', 'fortran_order':False, 'shape':(2,2,3,4,1)}"
+      end select
+      open(newunit=u, file=file, access='stream', form='unformatted', status='replace')
+      write(u) prefix, achar(116), repeat(achar(0), 3), hdr, achar(10)
+      write(u) int(z'7FF0000000000001', i64), int(z'7FF0000000000000', i64), huge(0.0_dp), -9998.0_dp
+      if (k == 3) write(u) 'X'
+      close(u)
+      call npy_read_to_scene_pack(file, 'x', '1', sc, prov, st)
+      if (k == 1) then
+        call expect(status_is_ok(st), 'NaN, infinity and float32 overflow are mapped to missing data')
+        if (status_is_ok(st)) then
+          call expect(count(abs(sc%data - sc%nodata_value) < 1e-6_sp) == 3, 'exact missing count')
+        end if
+      else
+        call expect(.not. status_is_ok(st) .and. .not. allocated(sc%data), 'reject malformed NPY before allocation')
+      end if
+      call scene_destroy(sc)
+    end do
+    open(newunit=u, file=file, status='old')
+    close(u, status='delete')
+  end subroutine test_tensor_layout_and_extent
 
   subroutine test_radar_and_orography_analytics()
     type(scene_pack_t) :: sc

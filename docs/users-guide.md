@@ -32,38 +32,38 @@ dependencies, zero network access, and zero telemetry.
 | `--bench-all` | One-flag MAC + LBM benchmark sweep | Runs `explicit_loop`, `whole_array`, and `do_concurrent` across `160x96`, `256x256`, `512x512` in `f32`/`f64` for both solvers |
 | `--replay DIR` | Offline playback & raw cell query (`--query`, `--query-latlon`) | Validates `SWRLPK01` header + `provenance.nml`, fixed physical scales, distinct no-coverage `/` hatch, data-gap clearing, zero network |
 
-## 2. How Each Kernel Was Verified (Measured CI Errors)
+## 2. How the kernels are verified
 
-All 32 test suites run in CI across Linux x86_64, macOS arm64, and Windows x86_64 under default flags, strict Fortran 2018
-(`-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface`), and runtime debug
-traps (`-fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan`):
+All 34 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
 
-| Suite | Physical / Numerical Oracle | Measured CI Result |
+| Suite | Physical or numerical check | Representative result |
 |---|---|---|
-| `check_palette` | OKLab perceptual uniformity + true `[0,0,0]` black + xterm-256 + 4 display optics profiles (`oled`/`crt`/`vector`/`lcd`) | `max_jnd = 0.0049 <= 0.02`, 7 themes exact, CRT halation/scanlines & Vector/LCD verified |
+| `check_earth` | Absolute vorticity transport, longitude seam, polar rows, gap mask | Residual falls from `5.320e-13` to `3.325e-14 s^-2` over two refinements |
+| `check_tui` | Studio keyboard, hit testing, help and accessible output | Command palette and terminal controls checked headlessly |
+| `check_palette` | OKLab perceptual uniformity + true `[0,0,0]` black + xterm-256 + 4 display optics profiles (`oled`/`crt`/`vector`/`lcd`) | `max_jnd = 0.0074 <= 0.02`, 7 themes exact, CRT halation/scanlines & Vector/LCD verified |
 | `check_rng` | xoshiro128** 16 reference vectors + 64-bit seed fold + chi2 | `chi2 = 249.91`, 16/16 reference vectors |
-| `check_renderer` | Virtual canvas diff + zero-ESC plain mode + steady byte budget | 160x96 steady mean `49,772 B/frame` (`K=4, s=3`) |
-| `check_operators` | Exact MAC `D`/`G` adjointness + DCT/FFT/MG/SOR projection | 160x96 `div_sf = 8.24e-7 <= 1e-5` |
+| `check_renderer` | Virtual canvas diff + zero-ESC plain mode + steady byte budget | 160x96 steady mean `48,819 B/frame` (`K=4, s=3`) |
+| `check_operators` | Exact MAC `D`/`G` adjointness + DCT/FFT/MG/SOR projection | 160x96 `div_sf = 1.41e-6 <= 1e-5` |
 | `check_smoke` | 64x64 rotation + Taylor-Green numerical viscosity + determinism | MacCormack `relL2 = 0.0998`, `nu_num = 8.35e-4`, bit-exact |
 | `check_bench` | 3-variant parity + triad BW + JSONL parsing | `dc_vs_loop(f64) = 0.00`, `f32_vs_f64 = 3.5e-5`, 36/36 JSONL valid |
 | `check_convection` | Conduction `Nu=1`, exact discrete MAC `Ra_c^h`, Shraiman-Siggia triad | Bisected onset within `0.24%` of `Ra_c^h`; triad within `3.1%` |
-| `check_moist` | Saturated parcel 900 to 500 hPa vs RK4 ODE + closed water budget + diurnal cycle | `max|dT| = 0.058 K`, `q_t` drift `7.8e-17`, `-0.013%/sim-hr`, diurnal clouds form & clear |
+| `check_moist` | Saturated parcel 900 to 500 hPa vs RK4 ODE + closed water budget + diurnal cycle | `max abs(dT) = 0.058 K`, `q_t` drift `2.26e-17`, `-0.013%/sim-hr`, diurnal clouds form & clear |
 | `check_lbm` | D2Q9/D2Q5 moments, Taylor-Green `nu`, Poiseuille, RB onset vs MAC | `nu` within `0.09%`, Poiseuille `0.37%`, LBM vs MAC onset within `0.25%` |
 | `check_karman` | Exact solid-face no-slip, `Re=20` symmetry, `Re=100` vortex shedding | `sym_err = 4.32e-7`, `St = 0.1737`, `div_sf = 9.90e-6` |
-| `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.11, +0.48)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
+| `check_vorticity` | Arakawa conservation & 2nd order, Rossby dispersion, beta-drift, Fujiwhara critical merger | Conservation `<= 7.6e-18`, `p = 1.94`, Rossby `5.14e-10`, NW drift `(-0.70, +0.51)`, `d=2.4R0` merges vs `d=5.0R0` orbits |
 | `check_gyre` | Stommel (1948) exact western boundary current, `beta < 0` coast flip, nonlinear double-gyre stability | Stommel `rel_L2 = 2.98e-3`, `11.01x` westward intensification, `beta < 0` flips cleanly east (`0.108`), bit-exact |
-| `check_jupiter` | Exact biharmonic damping, odd-`n` DFT orthonormality, Rossby phase speed, Rhines (1975) spontaneous jet emergence & Marcus (1988) GRS | Biharmonic `1.55e-13`, DFT `1.91e-15`, Rossby phase `1.43e-7`, Rhines jet fraction `0.719` (`beta=45`) vs `0.421` (`beta=0`), bit-exact |
+| `check_jupiter` | Exact biharmonic damping, odd-`n` DFT orthonormality, Rossby phase speed, Rhines (1975) spontaneous jet emergence & Marcus (1988) GRS | Biharmonic `1.58e-13`, DFT `1.89e-15`, Rossby phase `1.43e-7`, Rhines jet fraction `0.719` (`beta=45`) vs `0.421` (`beta=0`), bit-exact |
 | `check_particles` | RK2 solid-body `2*pi` rotation convergence (`dt -> dt/2`), zero-drift bounds & splat | Exact 2nd-order convergence `order_p = 2.00` (`err_240 = 7.58e-3`), bit-exact |
 | `check_kh` | Miles-Howard (1961) stratified shear threshold (`Ri = 0.04` vs `Ri = 0.60`) | Subcritical `E_v = 72.3x` billow rollup vs supercritical `1.00x`, `div_sf = 1.23e-7`, bit-exact |
-| `check_rt` | Chandrasekhar (1961) viscous Rayleigh-Taylor linear growth, mass conservation & mushroom plumes | `sig_meas = 5.24` vs `5.50` (`4.84%`), `dmass = 2.9e-9`, `div_sf <= 1e-5`, bit-exact |
+| `check_rt` | Chandrasekhar (1961) viscous Rayleigh-Taylor linear growth, mass conservation & mushroom plumes | `sig_meas = 5.24` vs `5.50` (`4.84%`), `dmass = 2.95e-9`, `div_sf <= 1e-5`, bit-exact |
 | `check_viz` | High-level `swirltran_viz` / `swirltran_live` embedding API (`sp`/`dp`, PNG, APNG, zero-ESC plain) | Fixed-range + `flip_y` exact, PNG/4-frame APNG CRC-32 verified, 0 ESC bytes in plain mode |
-| `check_swe` | Poincare dispersion, Sadourny mass/energy conservation, Rossby adjustment, lake-at-rest & Green's Law shoaling | Discrete dispersion `5.94e-10`, mass `1.28e-16`, energy `1.19e-11`, lake-at-rest `0.00`, shelf shoaling `1.434x` (`4^(1/4)=1.414`) |
+| `check_swe` | Poincare dispersion, Sadourny mass/energy conservation, Rossby adjustment, lake-at-rest & Green's Law shoaling | Discrete dispersion `5.94e-10`, mass `1.79e-16`, energy `1.19e-11`, lake-at-rest `0.00`, shelf shoaling `1.434x` (`4^(1/4)=1.414`) |
 | `check_ghia` | Ghia, Ghia & Shin (1982) lid-driven cavity (`Re = 100` & `Re = 400`, 17-pt profiles) | `Re=100`: `u_L2 = 1.51e-3`, `v_L2 = 4.02e-3`; `Re=400`: `u_L2 = 7.11e-3`, `v_L2 = 9.55e-3`, `div_sf = 6.61e-8` |
-| `check_ingest` | Pure-Fortran ESRI `.asc` round-trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
+| `check_ingest` | CSV and ESRI grids, 513-frame NumPy round trip, Marshall-Palmer `Z = 200 R^1.6`, orographic split | Exact Z-R (`1.000 mm/hr` at `Z=200`), exact north-south flip & `NODATA`, KATX peak `42.11 mm/hr` & mountain `+4.60 dBZ` |
 | `check_hurdat` | Holland (1980) cyclostrophic exact peak, Haversine arc, verbatim NOAA Andrew/Katrina/Patricia + `SWRLPK01` export | Exact Holland peak `< 1e-11`, Patricia `185 kt / 872 hPa / +105 kt` RI, Katrina `150 kt / 902 hPa / +50 kt` RI, SHA-256 pack verified |
 | `check_buoy` | Exact deep-water wave power `(rho*g^2/64pi)*Hs^2*Te`, `L0`, verbatim NOAA NDBC `46041` telemetry | Exact wave-power formula `< 1e-12`, 48 real NDBC observations with `MM` gaps parsed cleanly |
 | `check_space` | NOAA SWPC `DGD.txt` parser (incl. `(8i2)` partial day), G1-G5 storm scale, Starkov (1994) auroral oval & injection rejection | 30 real days parsed (`peak_Kp = 5.00`, `G1 Minor`, `55.5 deg` oval); overlong, ESC, and `/` inputs rejected |
-| `check_png` | RFC CRC-32/Adler-32, static PNG & 4-frame APNG stream round-trip | All CRC-32 vectors, `acTL`/`fcTL`/`fdAT` sequence & dimensions verified in pure Fortran |
+| `check_png` | RFC CRC-32/Adler-32, static PNG & 4-frame APNG stream round-trip | Both default-image layouts pass. Missing frames, bad bounds and invalid formats fail even with valid CRCs |
 | `check_sha256` | FIPS 180-4 SHA-256 pure Fortran 2018 (`--sha256 FILE`) | Exact NIST vectors (`""`, `"abc"`, 448-bit, 896-bit, 1,000,000 `'a'`) |
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
@@ -124,7 +124,17 @@ swirltran --replay data/seattle_katx_20250421 --query-latlon 47.6062,-122.3321
 - **Barotropic vorticity (`--preset cyclone`):** evolves 2D non-divergent flow on a periodic beta-plane (`f = f_0 + beta*y`), reproducing Rossby waves and cyclonic northwestward beta-drift; it does not model surface friction convergence, eyewall thermodynamics, or 3D tropical cyclones.
 - **Interactive terminal limits:** live single-key polling (`--interactive`) relies on POSIX `stty -g` and `/dev/tty` (Linux, macOS, WSL2). On native Windows consoles, use finite demos, `--headless`, `--scenario`, `--replay-input`, and `--bench`.
 
-## Record a standalone scene
+## 5. Select an offline frame
+
+```sh
+swirltran open data/puget_sound_pscz --frame 3 --frames 2 --headless
+swirltran open data/puget_sound_pscz --frame 3 --frames 1 --field 2 --headless --screenshot u3.png
+swirltran open data/puget_sound_pscz --query 12,8 --frame 3
+```
+
+`--frame` sets the first frame and `--frames` sets the maximum count. The first command reads frames 3 and 4. The second captures the horizontal wind at frame 3. Query coordinates are one-based, with the first row at the south edge of a geographic grid. Choose a cell or latitude and longitude. A query prints all fields and exits. A replay screenshot uses the last displayed frame. See the [scene-pack format](scene-pack.md) and [local input guide](datasets.md).
+
+## 6. Record a standalone scene
 
 ```sh
 swirltran kh --ri 0.04 --size 160x96 --headless --frames 120 --record-apng shear.png --screenshot final.png
@@ -138,3 +148,7 @@ standalone solver scenes including tsunami, plus `play`, `noise` and
 the still and the animation distinct paths. Existing output files are
 replaced. Use a short test capture to check dimensions and disk usage
 before recording a long uncompressed sequence.
+
+Use forward slashes in PNG paths on every platform. Keep them within 240 bytes and avoid `..`, backslashes, drive prefixes and doubled separators. The CLI compares paths after removing `./` components and folding ASCII case. Use separate destinations for each output and avoid aliases through links. The comparison cannot resolve filesystem links.
+
+`--verify-png` checks PNG signature, header, chunk order, frame rectangles, animation sequence, data presence and CRC-32. It reads with a 32 KiB buffer, accepts files up to 256 MiB and checks dimensions up to 16,384 pixels per axis. It does not decompress or visually inspect pixels. The writer limits each output axis to 4,096 pixels including any border and scale. See the [PNG specification](https://www.w3.org/TR/png-3/) for the two legal placements of the default image.

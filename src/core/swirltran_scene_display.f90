@@ -10,7 +10,7 @@ module swirltran_scene_display
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scene, only: scene_pack_t, SCENE_MAX_FIELDS, is_safe_scene_dir
+  use swirltran_scene, only: scene_pack_t, SCENE_MAX_FIELDS, SCENE_MAX_FRAMES, is_safe_scene_dir
   implicit none
   private
 
@@ -25,7 +25,7 @@ module swirltran_scene_display
   public :: scene_sanitize_ascii, is_valid_sha256_hex
 
   integer, parameter :: PROV_FORMAT_VERSION = 1
-  integer, parameter :: PROV_MAX_FRAMES     = 256
+  integer, parameter :: PROV_MAX_FRAMES     = SCENE_MAX_FRAMES
 
   integer, parameter :: CELL_VALID_ECHO    = 1
   integer, parameter :: CELL_VALID_NO_ECHO = 2
@@ -515,7 +515,6 @@ contains
 
   pure logical function scene_is_nodata(val, nodata_sentinel)
     real(sp), intent(in) :: val, nodata_sentinel
-    real(dp) :: tol, dv
 
     if (.not. ieee_is_finite(val)) then
       scene_is_nodata = .true.
@@ -525,9 +524,9 @@ contains
       scene_is_nodata = .false.
       return
     end if
-    tol = 1.0e-3_dp * max(1.0_dp, abs(real(nodata_sentinel, dp)))
-    dv = abs(real(val, dp) - real(nodata_sentinel, dp))
-    scene_is_nodata = (dv <= tol)
+    ! A stored real32 sentinel is a code, not a measurement with uncertainty.
+    ! Convert before subtraction to avoid overflow at the ends of the range.
+    scene_is_nodata = abs(real(val, dp) - real(nodata_sentinel, dp)) <= 0.0_dp
   end function scene_is_nodata
 
   pure logical function scene_frame_is_unavailable(prov, frame_idx)

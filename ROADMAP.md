@@ -1,6 +1,6 @@
 # Roadmap
 
-**v1.3.0** adds numerical budget checks, reliable standalone recording and traceable global data previews. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
+**v1.3.1** corrects frame selection and source provenance, checks imported array sizes before allocation and verifies PNG and animation structure in bounded memory. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
@@ -35,6 +35,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 24 | Unified 2026+ TUI across all 12 standalone/specialized solvers, live `r` reset & `[`/`]` FPS speed, pure-Fortran Studio TUI showcase PNG (`swirltran-studio-tui.png`), and `v1.0.0` release (done) | #41 (`v1.0.0`) | Linux (GCC + Flang) / macOS / Windows |
 | 25 | Rectangular MAC reflection and signed curl, shallow-water repair volume and geostrophic residual | #64, #65, #66 | Linux / macOS / Windows |
 | 26 | Modeled snapshot provenance, geographic rendering, independent wave transport, import safety, APNG and executable coverage | #63, #68, #69, #70, #71, #72 | Linux / macOS / Windows |
+| 27 | Replay accuracy, import validation, capture conflicts, streaming PNG verification and documentation checks | #74 | Linux / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -258,6 +259,10 @@ The [MAC and shallow-water checks](docs/math/verification.md) cover grid reflect
 ### Wave 26. Data, art, security and QA
 
 The offline Open-Meteo fixture must preserve all 288 cell positions, discriminate a gap from calm wind and carry one valid time through the Fortran viewer into the exported PNG. A malformed snapshot must leave no partial output. The planetary wave must satisfy the absolute-vorticity equation under refinement. Every standalone solver must emit a verifiable two-frame animation. CI measures the combined executable and library line coverage with an 80% minimum.
+
+### Wave 27. File integrity and replay
+
+A 513-frame Fortran-order tensor must keep its last frame and label through import and replay. Local sources must have matching SHA-256 digests. Frame ranges must use one-based indices and stop at the end of the pack. Conflicting output paths must fail before writing. The PNG verifier must reject a missing animation frame even when all remaining chunk CRCs match. CI compares the documented manifest with the Fortran generator.
 
 ### Distribution and future numerical work
 

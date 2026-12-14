@@ -39,6 +39,8 @@ Press **`1`..`6`** live to unleash illustrative disaster effects right at the co
 | `x` | `all` | **Mystery Random Disaster** (or `all` from CLI for 5 simultaneous disasters) |
 | `c` | - | **Clear Disasters:** restore calm Rossby-Haurwitz baseline climate |
 
+The CLI checks projection, layer and disaster names before rendering. A typo produces an error. For example, `--proj map --layer vort` selects the flat vorticity map. On an imported grid, only cells equal to the stored missing code or nonfinite values are missing. The neighboring representable values retain their coverage.
+
 ## Live Controls
 
 - **`p`**: Toggle **3D Spinning Globe** <-> **2D Equirectangular World Map**

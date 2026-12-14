@@ -5,6 +5,14 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.3.1] - 2026-12-14
+
+- Replay starts at the requested one-based frame and respects the frame limit. Queries and analysis report out-of-range selections instead of silently substituting a frame or field.
+- Capture commands reject conflicting filenames and unsupported output requests before writing. Earth reports unknown projection, layer and disaster names.
+- NumPy imports validate metadata and payload length before allocating a scene, stream data in blocks and preserve all 1,000 supported frame labels. The native CSV reader rejects mixed numeric and text first rows. The optional Python converter also preserves long frame lists and checks array bounds.
+- Grid imports record source SHA-256 and scene checksums. The viewer, analysis and globe agree on the exact missing-data code. Newly generated packs report the running version.
+- PNG verification streams chunk checksums through a 32 KiB buffer and rejects incomplete animations, invalid frame bounds, invalid pixel formats and misplaced image data.
+
 ## [1.3.0] - 2026-12-14
 
 - Shallow-water diagnostics now measure geostrophic imbalance, raw depth minima, clipped cells and added volume. A repaired run cannot receive a passing conservation verdict.

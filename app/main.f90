@@ -18,7 +18,7 @@ program swirltran_main
        palette_theme_from_name, palette_theme_name, &
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
-  use swirltran_png, only: write_field_png, write_palette_sheet_png, &
+  use swirltran_png, only: is_safe_png_path, write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, write_cinema_png, write_bench_card_png, &
        write_quad_showcase_png, write_earth_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
@@ -87,10 +87,11 @@ program swirltran_main
        ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, scale_resolve_dims, &
        art_get_act, art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
        art_fade_envelope, art_act_seed, activity_reset, activity_update
-  use swirltran_scene, only: scene_pack_t, scene_init, scene_read, scene_destroy
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_read, scene_destroy, &
+       scene_compute_checksum, APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_prov_init_default, &
-       scene_read_provenance, scene_frame_is_unavailable, &
+       scene_read_provenance, scene_frame_is_unavailable, scene_is_nodata, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
        scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
        scene_sanitize_ascii
@@ -132,7 +133,6 @@ program swirltran_main
   use swirltran_extras, only: extras_enabled
   implicit none
 
-  character(len=*), parameter :: APP_VERSION = '1.3.0'
   type(tui_palette_state_t) :: solo_pstate
   character(len=64) :: solo_toast
   character(len=24) :: help_topic
@@ -273,18 +273,6 @@ program swirltran_main
   call parse_cli(ok)
   if (.not. ok) error stop 2
 
-  if (len_trim(apng_path) > 0) then
-    if (apng_path == screenshot_path) then
-      write(error_unit, '(a)') '--record-apng and --screenshot require distinct output paths'
-      error stop 2
-    end if
-    if (run_earth .or. run_quad .or. run_bench .or. run_crysis .or. bench_sweep .or. &
-         len_trim(replay_dir) > 0 .or. show_palette) then
-      write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
-      error stop 2
-    end if
-  end if
-
   mode = detect_color_mode()
   select case (trim(color_arg))
   case ('truecolor', '24bit', 'true')
@@ -400,6 +388,10 @@ program swirltran_main
     solo_hud_awake = max(60, 4 * fps)
   end if
 
+  if (len_trim(earth_data_path) > 0 .and. .not. run_earth) open_path = earth_data_path
+  if (len_trim(open_path) > 0) call dispatch_open_path(trim(open_path))
+  call validate_outputs()
+
   if (len_trim(sha256_path) > 0) then
     call sha256_file(trim(sha256_path), sha_digest, st)
     if (.not. status_is_ok(st)) then
@@ -413,10 +405,6 @@ program swirltran_main
   if (len_trim(verify_png_path) > 0) then
     call run_verify_png_cli(trim(verify_png_path))
     stop
-  end if
-
-  if (len_trim(open_path) > 0) then
-    call dispatch_open_path(trim(open_path))
   end if
 
   if (len_trim(import_asc_path) > 0) then
@@ -573,7 +561,7 @@ program swirltran_main
     call run_scene_replay(trim(replay_dir), mode, theme_id, fps, use_sync, &
          show_hud, no_alt, headless, interactive_on, hysteresis, decay_lambda, &
          trim(screenshot_path), replay_field, has_query_ij, query_ix, query_iy, &
-         has_query_ll, query_lat, query_lon, query_frame)
+         has_query_ll, query_lat, query_lon, query_frame, max_frames)
     stop
   end if
 
@@ -728,6 +716,84 @@ program swirltran_main
 
 contains
 
+  !> Compare paths conservatively across case-sensitive and case-insensitive hosts.
+  !> This is lexical only. Standard Fortran cannot resolve symbolic or hard links.
+  pure function path_key(path) result(key)
+    character(len=*), intent(in) :: path
+    character(len=len(path)) :: key
+    integer :: p
+
+    key = to_lower_str(path)
+    do while (index(key, './') == 1)
+      key = key(3:)
+    end do
+    do
+      p = index(key, '/./')
+      if (p == 0) exit
+      key = key(:p) // key(p + 3:)
+    end do
+  end function path_key
+
+  !> Resolve the command first so positional open and --replay obey the same rules.
+  subroutine validate_outputs()
+    character(len=280) :: outputs(4), inputs(12)
+    integer :: i, j
+    logical :: text_only, has_scene
+
+    if (has_query_ij .and. has_query_ll) then
+      write(error_unit, '(a)') 'Choose one of --query and --query-latlon'
+      error stop 2
+    end if
+    if ((has_query_ij .or. has_query_ll) .and. len_trim(replay_dir) == 0) then
+      write(error_unit, '(a)') '--query and --query-latlon require open or --replay'
+      error stop 2
+    end if
+    outputs = [character(len=280) :: screenshot_path, apng_path, record_input_path, jsonl_path]
+    if (all(outputs == '')) return
+    inputs = [character(len=280) :: scenario_path, terrain_path, hurdat_path, replay_dir, replay_input_path, &
+         earth_data_path, trim(replay_dir)//'/scene.nml', trim(replay_dir)//'/fields.bin', &
+         trim(replay_dir)//'/provenance.nml', trim(earth_data_path)//'/scene.nml', &
+         trim(earth_data_path)//'/fields.bin', trim(earth_data_path)//'/provenance.nml']
+    do i = 1, size(outputs)
+      if (outputs(i) == '') cycle
+      if (index(outputs(i), '--') == 1) then
+        write(error_unit, '(a)') 'Expected an output path, got an option. Prefix a literal filename with ./'
+        error stop 2
+      end if
+      if (i <= 2 .and. .not. is_safe_png_path(outputs(i))) then
+        write(error_unit, '(a)') 'Invalid PNG path. Use forward slashes, no .. and at most 240 bytes.'
+        error stop 2
+      end if
+      do j = 1, i - 1
+        if (path_key(outputs(i)) == path_key(outputs(j))) then
+          write(error_unit, '(a)') 'Captures and logs require distinct output paths'
+          error stop 2
+        end if
+      end do
+      do j = 1, size(inputs)
+        if (path_key(outputs(i)) == path_key(inputs(j))) then
+          write(error_unit, '(a)') 'Output path conflicts with an input file'
+          error stop 2
+        end if
+      end do
+    end do
+    has_scene = art_mode .or. preset_name /= '' .or. demo_name /= '' .or. hurdat_path /= ''
+    text_only = sha256_path /= '' .or. verify_png_path /= '' .or. import_asc_path /= '' .or. &
+         import_npy_path /= '' .or. import_csv_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
+         solar_path /= '' .or. run_bench .or. bench_sweep .or. capture_readme .or. gen_case /= '' .or. &
+         has_query_ij .or. has_query_ll
+    if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
+         run_crysis .or. replay_dir /= '' .or. show_palette)) then
+      write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
+      error stop 2
+    end if
+    if (screenshot_path /= '' .and. (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
+         run_crysis .or. replay_dir /= '' .or. show_palette))) then
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, palette, earth, quad or crysis'
+      error stop 2
+    end if
+  end subroutine validate_outputs
+
   !> Stream the exact field used for each standalone scene, including paused frames.
   subroutine record_scene_frame(movie, field, tid, target_fps, tty)
     type(apng_writer_t), intent(inout) :: movie
@@ -771,7 +837,7 @@ contains
     logical, intent(out) :: parsed_ok
     integer :: argc, i, x_pos, w_val, h_val, arg_len, arg_stat
     logical :: ok_num
-    character(len=128) :: arg, val
+    character(len=256) :: arg, val
 
     parsed_ok = .true.
     argc = command_argument_count()
@@ -783,6 +849,10 @@ contains
         call get_command_argument(i, token, length=arg_len, status=arg_stat)
         if (arg_stat /= 0 .or. arg_len > len(token)) then
           write(error_unit, '(a,i0,a)') 'Command argument ', i, ' exceeds 256 bytes or is unreadable'
+          parsed_ok = .false.; return
+        end if
+        if (len_trim(token) == 0) then
+          write(error_unit, '(a,i0,a)') 'Command argument ', i, ' is empty'
           parsed_ok = .false.; return
         end if
         do k = 1, arg_len
@@ -967,6 +1037,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_proj_arg)
+        run_earth = .true.
+        select case (to_lower_str(trim(earth_proj_arg)))
+        case ('globe', '3d', 'map', 'flat', '2d')
+        case default
+          write(error_unit, '(a)') '--proj requires globe or map'
+          parsed_ok = .false.; return
+        end select
       case ('--layer')
         i = i + 1
         if (i > argc) then
@@ -974,6 +1051,13 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_layer_arg)
+        run_earth = .true.
+        select case (to_lower_str(trim(earth_layer_arg)))
+        case ('wind', 'winds', 'clouds', 'ir', 'cloud', 'temp', 'temperature', 't2m', 'vort', 'vorticity', 'zeta')
+        case default
+          write(error_unit, '(a)') '--layer requires wind, clouds, temp or vorticity'
+          parsed_ok = .false.; return
+        end select
       case ('--disaster', '--disasters')
         i = i + 1
         if (i > argc) then
@@ -981,11 +1065,16 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_disaster_arg)
+        if (earth_disaster_from_name(earth_disaster_arg) == EARTH_DIS_NONE .and. &
+            to_lower_str(trim(earth_disaster_arg)) /= 'all' .and. to_lower_str(trim(earth_disaster_arg)) /= 'chaos') then
+          write(error_unit, '(a)') '--disaster requires hurricane, meteor, volcano, polar, solar, tsunami or all'
+          parsed_ok = .false.; return
+        end if
         run_earth = .true.
       case ('--open', '--data')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--open requires a local .npy, .csv, .asc, or scene-pack path'
+          write(error_unit, '(a)') '--open or --data requires a local .npy, .csv, .asc, or scene-pack path'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_data_path)
@@ -4239,10 +4328,24 @@ contains
     if (.not. status_is_ok(ast)) then
       call scene_destroy(sc); write(error_unit, '(a)') trim(ast%message); error stop 1
     end if
+    call check_scene_selection(sc, q_frame, field_idx)
     call analyze_scene_pack(sc, prov, q_frame, field_idx, rs)
     call write_radar_analysis(output_unit, sc, prov, rs)
     call scene_destroy(sc)
   end subroutine run_analyze_pack_cli
+
+  subroutine check_scene_selection(sc, frame, field)
+    type(scene_pack_t), intent(in) :: sc
+    integer, intent(in) :: frame, field
+    if (frame < 1 .or. frame > sc%nt) then
+      write(error_unit, '(a,i0,a,i0)') 'Invalid --frame ', frame, '. Available frames are 1..', sc%nt
+      error stop 2
+    end if
+    if (field < 1 .or. field > sc%nfields) then
+      write(error_unit, '(a,i0,a,i0)') 'Invalid --field ', field, '. Available fields are 1..', sc%nfields
+      error stop 2
+    end if
+  end subroutine check_scene_selection
 
   subroutine run_buoy_cli(path)
     character(len=*), intent(in) :: path
@@ -4374,10 +4477,10 @@ contains
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
   subroutine run_scene_replay(dir_path, color_mode, tid, target_fps, sync_on, &
        hud_on, skip_alt, is_headless, live_keys, hyst, decay, cap_path, &
-       field_idx, do_qij, q_ix, q_iy, do_qll, q_lat, q_lon, q_frame)
+       field_idx, do_qij, q_ix, q_iy, do_qll, q_lat, q_lon, q_frame, frame_limit)
     character(len=*), intent(in) :: dir_path, cap_path
     integer, intent(in) :: color_mode, tid, target_fps, hyst
-    integer, intent(in) :: field_idx, q_ix, q_iy, q_frame
+    integer, intent(in) :: field_idx, q_ix, q_iy, q_frame, frame_limit
     real(dp), intent(in) :: q_lat, q_lon
     logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, live_keys
     logical, intent(in) :: do_qij, do_qll
@@ -4394,7 +4497,7 @@ contains
     logical, allocatable :: nd_mask(:, :)
     character(len=240) :: hud
     character(len=320) :: pline
-    integer :: f, fld, w, h, cur_tid, qx, qy, qf, k
+    integer :: f, fld, w, h, cur_tid, qx, qy, k, last_frame
     integer(i64) :: c_rate, c_run0, c_now, c_target
     real(dp) :: target_dt_s
     logical :: paused, do_step, cur_hud, quit_now
@@ -4426,15 +4529,10 @@ contains
       end if
     end if
 
+    call check_scene_selection(sc, q_frame, field_idx)
     fld = field_idx
-    if (fld < 1 .or. fld > sc%nfields) then
-      call scene_destroy(sc)
-      write(error_unit, '(a,i0,a,i0)') 'Invalid --field ', fld, ' for pack with nfields=', sc%nfields
-      error stop 2
-    end if
 
     if (do_qij .or. do_qll) then
-      qf = max(1, min(sc%nt, q_frame))
       if (do_qll) then
         call scene_latlon_to_ij(sc, prov, q_lat, q_lon, qx, qy, rst)
         if (.not. status_is_ok(rst)) then
@@ -4444,14 +4542,14 @@ contains
       else
         qx = q_ix; qy = q_iy
       end if
-      call scene_query_cell(sc, prov, qf, qx, qy, cq, rst)
+      call scene_query_cell(sc, prov, q_frame, qx, qy, cq, rst)
       if (.not. status_is_ok(rst)) then
         call scene_destroy(sc)
         write(error_unit, '(a)') trim(rst%message); error stop 2
       end if
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,a)') &
            'query [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
-           ' frame=', qf, '/', sc%nt, ' valid_utc=', scene_sanitize_ascii(cq%valid_utc)
+           ' frame=', q_frame, '/', sc%nt, ' valid_utc=', scene_sanitize_ascii(cq%valid_utc)
       if (cq%has_latlon) then
         write(output_unit, '(a,i0,a,i0,a,f8.4,a,f9.4,a,a)') &
              '  cell=(', cq%ix, ',', cq%iy, ') center=(', cq%lat, 'N, ', cq%lon, &
@@ -4509,9 +4607,11 @@ contains
     target_dt_s = 1.0_dp / real(target_fps, dp)
     call system_clock(c_run0)
 
-    f = 1
+    f = q_frame
+    last_frame = sc%nt
+    if (frame_limit > 0) last_frame = min(sc%nt, f + frame_limit - 1)
     k = 0
-    do while (f <= sc%nt .and. (.not. quit_now))
+    do while (f <= last_frame .and. (.not. quit_now))
       k = k + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, allow_palette=.false.)
@@ -4540,7 +4640,7 @@ contains
         end do
       end if
       if (do_step) then
-        if (live_keys .and. (.not. is_headless) .and. sc%nt == 1 .and. tty%raw_active) then
+        if (live_keys .and. (.not. is_headless) .and. sc%nt == 1 .and. tty%raw_active .and. frame_limit < 1) then
           ! Hold single-frame observed replay on screen until user presses q / Ctrl-C.
           f = 1
         else
@@ -4564,7 +4664,8 @@ contains
     if (is_headless) then
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,i0,a,a)') &
            'replayed [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
-           ' ', w, 'x', h, ' frames=', sc%nt, ' checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
+           ' ', sc%nx, 'x', sc%ny, ' frames=', last_frame - q_frame + 1, &
+           ' checksum=0x', scene_sanitize_ascii(sc%payload_checksum)
       write(output_unit, '(a,a)') '  source: ', scene_sanitize_ascii(sc%source_desc)
       if (prov%loaded) then
         write(output_unit, '(a,a,a,a)') '  product: ', scene_sanitize_ascii(prov%product_id), &
@@ -5538,10 +5639,15 @@ contains
     sc%field_names(1) = 'elevation'
     sc%field_units(1) = 'm'
     sc%data(:, :, 1, 1) = ag%vals
+    sc%payload_checksum = scene_compute_checksum(sc)
+    call sha256_file(asc_path, prov%archive_sha256, rst)
+    if (.not. status_is_ok(rst)) then
+      call asc_destroy(ag); call scene_destroy(sc); return
+    end if
     vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.
     do j = 1, ag%nrows
       do i = 1, ag%ncols
-        if (abs(ag%vals(i, j) - ag%nodata) > 1.0e-3_sp) then
+        if (.not. scene_is_nodata(ag%vals(i, j), ag%nodata)) then
           if (first_v) then
             vmin = ag%vals(i, j); vmax = vmin; first_v = .false.
           else
@@ -6440,7 +6546,7 @@ contains
 
   pure function to_lower_str(s) result(out)
     character(len=*), intent(in) :: s
-    character(len=16) :: out
+    character(len=len(s)) :: out
     integer :: i, ic
     out = ''
     do i = 1, min(len_trim(s), len(out))

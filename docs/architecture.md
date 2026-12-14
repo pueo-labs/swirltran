@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 23, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 27, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -16,7 +16,7 @@ src/
     swirltran_reduce.f90         ! Fixed-tree pairwise real64 sum, norms, bit checksum
     swirltran_rng.f90            ! xoshiro128** in int64 + stateless counter hash (K1)
     swirltran_palette.f90        ! OKLab transforms, gamut bisection, 7 themes, OLED/CRT/Vector/LCD optics (K2)
-    swirltran_png.f90            ! Zero-dependency PNG/APNG encoder & CRC-32 verifier
+    swirltran_png.f90            ! PNG/APNG encoder and streaming structure and CRC-32 verifier
     swirltran_sha256.f90         ! Pure-Fortran FIPS 180-4 SHA-256 (--sha256)
     swirltran_grid.f90           ! MAC grid state, masks, boundary conditions, D and G (K4)
     swirltran_advect.f90         ! Bilinear and clamped MacCormack advection (K5)
@@ -41,10 +41,11 @@ src/
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
     swirltran_scene_display.f90  ! Fixed physical scales, provenance.nml, no-cov, cell query
     swirltran_scene_gen.f90      ! Offline pure-Fortran synthetic scene-pack generators (8 cases)
-    swirltran_ingest.f90         ! Pure-Fortran ESRI .asc ingest, terrain mapping, radar analytics
+    swirltran_ingest.f90         ! CSV/TSV, blocked NumPy and ESRI imports, terrain and radar analysis
     swirltran_hurdat.f90         ! Pure-Fortran NOAA HURDAT2 cyclone analytics & Holland 1980 vortex
     swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
+    swirltran_earth.f90          ! Spherical wind, synthetic overlays and local geographic grids
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
@@ -53,7 +54,7 @@ src/
     swirltran_tty.f90            ! Isolated stty -g/size, /dev/tty poll, CSI/SS3 keys, SGR 1006 mouse
     swirltran_tui.f90            ! 2026+ Studio status bar, floating Command Palette, rounded CLI cards
     swirltran_live.f90           ! 3-line external Fortran live SSH/terminal monitor facade
-  extras/                        ! Compiled ONLY when --profile extras is enabled
+  extras/                        ! Default stub, interop enabled only by --profile extras
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers, bench
@@ -61,11 +62,13 @@ example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 33 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 34 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 
 ### Dependency rule
+
+The CI coverage job measures executable lines in `src/` and `app/` together and requires 80% or more. Its command-line checks verify the packaged version, generated scene metadata, input selection, provenance and output errors. The CLI and scene writer use `SWIRLTRAN_VERSION` from `swirltran_scene`. Keep it synchronized with `fpm.toml`, `CITATION.cff`, the changelog, the [manifest example](scene-pack.md) and [packaging recipes](packaging.md).
 
 Dependencies flow strictly downward:
 
@@ -116,24 +119,24 @@ Code quality is enforced by compiler flags, automated hygiene tests, and review 
 | `--profile debug` | Bounds, overflow, and NaN traps | `-std=f2018 -g -O0 -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan` |
 | `--profile release` | Display and benchmark optimization | `-std=f2018 -O3` (never `-fexternal-blas` or `-fexternal-blas64`) |
 | `--profile determinism` | Bitwise-repeatable verification | `-std=f2018 -O2 -ffp-contract=off -fprotect-parens` |
-| `--features extras` | Opt-in C-interop module (off by default) | Compiles `src/extras/` only when explicitly enabled |
+| `--profile extras` | Opt-in C-interop module (off by default) | Enables the preprocessed interop branch in `src/extras/` |
 
-Exact compiler-specific profiles for LLVM Flang and Intel `ifx` are added as each compiler is verified on real hardware (issues #4, #6, #8).
+The [manifest](../fpm.toml) defines strict flags for GCC, Flang and `ifx`, plus release optimization for GCC and Flang. CI runs GCC and Flang.
 
 ### Pure-Fortran source hygiene checker
 
-Instead of requiring Python or a shell script, the source-hygiene gate (issue #6) can be written as a small standard Fortran 2018 test program (`test/check_hygiene.f90`) run automatically by `fpm test`. It reads the source tree and fails if any file outside `src/extras/` contains `iso_c_binding`, `bind(c)`, `!$omp` (including `!$omp simd`), `use omp_lib`, `omp_`, `-fopenmp`, `-fexternal-blas`, or `cutensorex`. Because it is pure Fortran, it runs identically on Linux, macOS, and native Windows. A self-test feeds a synthetic string containing `bind(c)` and verifies the checker rejects it.
+The source-hygiene gate [check_hygiene](../test/check_hygiene.f90) runs as part of `fpm test` and uses Git to enumerate tracked files. It reads the source tree and fails if any file outside `src/extras/` contains `iso_c_binding`, `bind(c)`, `!$omp` (including `!$omp simd`), `use omp_lib`, `omp_`, `-fopenmp`, `-fexternal-blas`, or `cutensorex`. Because it is pure Fortran, it runs identically on Linux, macOS, and native Windows. A self-test feeds a synthetic string containing `bind(c)` and verifies the checker rejects it.
 
 ## 4. Execution modes and terminal contract
 
 Four distinct modes keep terminal behavior separate from numerical verification:
 
-1. **Headless mode** (`--bench`, `--verify`, `--gen-scene`, `--replay --headless`): emits zero ANSI escape bytes, never mutates tty state, never reads `/dev/tty`, and prints a plain-text run summary (and optional JSON-lines metrics). Works identically on Linux, macOS, WSL2, and native Windows.
+1. **Headless mode** (`--bench`, `--verify-png`, `--gen-scene`, `--replay --headless`): emits zero ANSI escape bytes, never mutates tty state, never reads `/dev/tty`, and prints a plain-text run summary (and optional JSON-lines metrics). Works identically on Linux, macOS, WSL2, and native Windows.
 2. **Plain / screen-reader mode** (`--plain`, `NO_COLOR=1`, or `TERM=dumb`): append-only plain ASCII lines, zero escape codes, zero cursor addressing, no braille-dot pixel art, and short rule-based diagnostic sentences from a fixed template list.
 3. **Finite render mode** (`--demo noise --fps 30 --seconds 60 --stats`, or finite smoke/preset runs): draws to the terminal for a fixed duration or frame count without requiring raw keyboard input or `stty`, then restores cursor and alternate screen and prints frame-build, write, byte-count, and pacing statistics. Piping stdout is never treated as proof of real terminal frame rate.
 4. **Interactive mode** (Wave 7, POSIX terminals only): isolates all `stty` calls in `swirltran_tty`. Saves the exact prior terminal state via `stty -g` before entering raw mode, restores that exact saved state plus cursor, colours, and alternate screen on normal exit, Ctrl-C byte, and handled errors, and never claims restoration after a forced kill (`SIGKILL`).
 
-## 5. Development environment and latest toolchains (December 2026)
+## 5. Development environment and toolchain reference (December 2026)
 
 Toolchain versions checked on 7 December 2026:
 
@@ -143,7 +146,7 @@ Toolchain versions checked on 7 December 2026:
 | fpm | **0.14.0** (Nov 2026) | Build, test, and run workflow; parallel builds, `[features]` and `[profiles]` |
 | `fortran-lang/setup-fpm` | **v12** (defaults to fpm 0.14.0) | Pinned by commit SHA in `.github/workflows/ci.yml` |
 | `actions/checkout` | **v7.0.1** (Jun 2026+) | Pinned by commit SHA in `.github/workflows/ci.yml` |
-| LLVM Flang | **23.1.7** (Dec 2026) | Secondary CPU compiler; host and experimental device `do concurrent` rows |
+| LLVM Flang | **23.1.7** (Dec 2026) | Research reference. CI tries the available Flang 22, 21 and 20 packages in that order |
 | Intel oneAPI (`ifx`) | **2026** (`ifort` discontinued) | Secondary CPU compiler; Intel GPU `do concurrent` offload spike (#14) |
 | NVIDIA HPC SDK (`nvfortran`) | **26.11** (Nov 2026; plus `26.11ng-beta` LLVM Flang) | NVIDIA GPU `-stdpar=gpu` offload spike (#14) |
 | LFortran | **0.69** (late 2026, alpha) | Periodic conformance and build check |

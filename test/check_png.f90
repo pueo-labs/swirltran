@@ -103,6 +103,7 @@ program check_png
   call verify_png_file(TMP_PNG, vw, vh, vframes, st)
   call expect(status_is_ok(st) .and. vw == 48 .and. vh == 40 .and. vframes == 4, &
        'verify_png_file validates 4-frame APNG acTL/fcTL/fdAT sequence and CRCs')
+  call test_frame_structure()
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 
@@ -144,6 +145,101 @@ program check_png
   write(*, '(a)') 'check_png: all passed'
 
 contains
+
+  subroutine test_frame_structure()
+    character(len=1), allocatable :: original(:), copy(:)
+    integer :: unit, n, pos, last_data, second_ctl, seq
+
+    inquire(file=TMP_PNG, size=n)
+    allocate(original(n))
+    open(newunit=unit, file=TMP_PNG, access='stream', form='unformatted', status='old')
+    read(unit) original
+    close(unit)
+    ! The test writer emits IHDR, acTL, fcTL, IDAT and three fcTL/fdAT pairs.
+    second_ctl = next_chunk(original, 92)
+    pos = second_ctl
+    do while (pos < n - 11)
+      last_data = pos
+      pos = next_chunk(original, pos)
+    end do
+    ! Removing an entire chunk preserves every CRC and the declared frame count.
+    call check_stream([original(:last_data-1), original(n-11:)], 0, 'reject last frame without data')
+    copy = original
+    copy(69) = achar(49)
+    call repair_crc(copy, 54)
+    call check_stream(copy, 0, 'reject first frame wider than canvas with valid CRC')
+    copy = original
+    copy(second_ctl + 23) = achar(1)
+    call repair_crc(copy, second_ctl)
+    call check_stream(copy, 0, 'reject nonzero offset on full-size frame')
+    copy = original
+    copy(87) = achar(2)
+    call repair_crc(copy, 54)
+    call check_stream(copy, 0, 'reject undefined blend operation')
+    copy = original
+    copy(25) = achar(1)
+    call repair_crc(copy, 9)
+    call check_stream(copy, 0, 'reject illegal 1-bit RGB')
+    copy = original
+    copy(last_data + 11) = achar(19)
+    call repair_crc(copy, last_data)
+    call check_stream(copy, 0, 'reject skipped sequence number')
+    copy = original
+    copy(n-12) = achar(ieor(iachar(copy(n-12)), 1))
+    call check_stream(copy, 0, 'reject damaged frame CRC')
+    call check_stream(original(:n-1), 0, 'reject short IEND')
+    call check_stream([original, achar(0)], 0, 'reject data after IEND')
+    ! Also exercise the other legal layout. A static default image can
+    ! precede the animation and has no frame control or sequence number.
+    copy = original
+    copy(45) = achar(3)
+    call repair_crc(copy, 34)
+    pos = second_ctl
+    seq = 0
+    do while (pos < n - 11)
+      copy(pos+11) = achar(seq)
+      call repair_crc(copy, pos)
+      pos = next_chunk(copy, pos)
+      seq = seq + 1
+    end do
+    call check_stream([copy(:53), copy(92:)], 3, 'accept static default plus three animation frames')
+  end subroutine test_frame_structure
+
+  pure integer function next_chunk(buf, pos)
+    character(len=1), intent(in) :: buf(:)
+    integer, intent(in) :: pos
+    integer :: k, n
+    n = 0
+    do k = pos, pos+3
+      n = 256*n + iachar(buf(k))
+    end do
+    next_chunk = pos + 12 + n
+  end function next_chunk
+
+  subroutine repair_crc(buf, pos)
+    character(len=1), intent(inout) :: buf(:)
+    integer, intent(in) :: pos
+    integer :: k, first_crc
+    integer(i64) :: crc
+    first_crc = next_chunk(buf, pos) - 4
+    crc = crc32_bytes(buf(pos+4:first_crc-1), first_crc - pos - 4)
+    do k = 0, 3
+      buf(first_crc+k) = achar(int(ibits(crc, 24-8*k, 8)))
+    end do
+  end subroutine repair_crc
+
+  subroutine check_stream(buf, expected_frames, label)
+    character(len=1), intent(in) :: buf(:)
+    integer, intent(in) :: expected_frames
+    character(len=*), intent(in) :: label
+    integer :: unit, w, h, frames
+    type(status_t) :: result
+    open(newunit=unit, file=TMP_PNG, access='stream', form='unformatted', status='replace')
+    write(unit) buf
+    close(unit)
+    call verify_png_file(TMP_PNG, w, h, frames, result)
+    call expect((status_is_ok(result) .eqv. (expected_frames > 0)) .and. frames == expected_frames, label)
+  end subroutine check_stream
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

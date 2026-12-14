@@ -9,12 +9,12 @@ That makes `swirltran` directly useful as a drop-in extension for **other Fortra
 ### A. Live In-Situ SSH Monitoring of Your Own Fortran Solver
 When you are SSH'd into an HPC cluster (Perlmutter, Derecho, Frontier, or a university lab server) running a 2D slice of a climate, ocean, CFD, plasma, or seismic code, you often wait hours before opening a plotting tool just to discover a boundary instability or CFL blow-up.
 
-With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (`swirltran_live` and `swirltran_viz`) turn any `real32` or `real64` 2D array into a flicker-free, diff-compressed (`~5x` bandwidth reduction), perceptually uniform OKLab 24-bit half-block live monitor right inside your SSH session (and automatic zero-ESC plain-text logging when `NO_COLOR=1` or redirected to a Slurm log file). See the runnable CI-tested example in [example/embed_heat_demo.f90](../example/embed_heat_demo.f90) (`fpm run --profile release --example embed_heat_demo`):
+With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (`swirltran_live` and `swirltran_viz`) turn any `real32` or `real64` 2D array into a flicker-free, diff-compressed (`~5x` bandwidth reduction), perceptually uniform OKLab 24-bit half-block live monitor right inside your SSH session (and zero-ESC plain-text logging with `NO_COLOR=1` for Slurm output). See the runnable CI-tested example in [example/embed_heat_demo.f90](../example/embed_heat_demo.f90) (`fpm run --profile release --example embed_heat_demo`):
 
 ```toml
 # In your project's fpm.toml
 [dependencies]
-swirltran = { git = "https://github.com/pueo-labs/swirltran" }
+swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v1.3.1" }
 ```
 
 ```fortran
@@ -35,19 +35,25 @@ program monitor_my_solver
   integer :: step
 
   call swirl_live_open(view, NX, NY, st, theme='thermal', display='crt', vmin=-1.0_real64, vmax=1.0_real64)
+  if (.not. status_is_ok(st)) error stop 1
   call swirl_movie_open(mov, 'evolution.png', NX, NY, st, theme='thermal', display='crt', fps=12, &
        vmin=-1.0_real64, vmax=1.0_real64)
   if (.not. status_is_ok(st)) error stop 1
 
   do step = 1, 200
-    ! ... advance your own Fortran PDE solver into temp(NX, NY) ...
+    temp = sin(0.05_real64 * step)  ! Replace with your solver field.
     call swirl_live_draw(view, temp, st, hud='my_solver live')
+    if (.not. status_is_ok(st)) exit
     call swirl_movie_frame(mov, temp, st)
+    if (.not. status_is_ok(st)) exit
   end do
 
   call swirl_live_close(view)
+  if (.not. status_is_ok(st)) error stop 1
   call swirl_movie_close(mov, st)
+  if (.not. status_is_ok(st)) error stop 1
   call swirl_save_png('final_frame.png', temp, st, theme='thermal', scale=3)
+  if (.not. status_is_ok(st)) error stop 1
 end program monitor_my_solver
 ```
 
@@ -61,7 +67,7 @@ use swirltran_palette, only: THEME_ICE
 ```
 
 - **Zero external C libraries:** no `libpng`, no `zlib`, no `ffmpeg`, no `matplotlib`.
-- **Works identically across Linux, macOS, and Windows** on both GCC gfortran and LLVM Flang.
+- CI exercises the library on Linux, macOS and Windows with GCC and on Linux with LLVM Flang.
 
 ### C. Reusable Verified Numerical & Provenance Building Blocks (`src/core/`)
 Every module in `src/core/` is terminal-free and independently reusable in research codes and CI pipelines:
@@ -93,7 +99,7 @@ Modern Fortran excels at chewing through plain-text and binary scientific archiv
 4. **Earth Bathymetry & Mars MOLA Topography (Shipped, `--terrain`, `--import-asc`):**
    - Standard `.asc` cutouts (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`, plus external NOAA ETOPO 2022 and NASA PDS MOLA DEMs) feed straight into live tsunami refraction and Martian canyon dust wakes.
 5. **Hugging Face SciML PDE Suites (`polymathic-ai/the_well`, `pdebench`, `WeatherBench 2`):**
-   - `swirltran` serves as a fast, zero-dependency ground-truth Fortran reference generator (exporting deterministic `SWRLPK01` + SHA-256 receipts + APNG slices) to compare neural operators (FNOs, U-Nets, GraphCast-style surrogates) against exact conservative PDE discretizations (mass, energy, enstrophy, divergence-free velocity).
+   - Use the optional adapters to inspect exported arrays and compare them with the [verified cases](math/verification.md) when grids, units, initial conditions and boundary conditions match.
 
 ## 3. Longer-Term Cutting-Edge Fortran Vision
 
@@ -107,5 +113,5 @@ Keeping the default build 100% standard Fortran with zero C, zero OpenMP directi
    - Add small, composable, zero-dependency terminal instruments for embedding in other Fortran HPC codes: live residual/CFL sparklines, 2D contour/colorbar legends, and split-pane side-by-side field diffs (e.g., `MAC vs LBM` or `Fortran PDE vs Neural Surrogate` in one SSH window).
 4. **Pure-Fortran Binary Geophysical Readers:**
    - Implement minimal, fuzz-tested, zero-dependency pure-Fortran readers for NetCDF-3 classic format (`CDF\x01`, simple big-endian header + contiguous arrays) and binary Mars MOLA `.img` / NOAA `.asc` rasters, letting HPC Fortran codes visualize and analyze real archive grids directly with zero C library linkage headaches.
-5. **Ecosystem Publication (`v1.0.0`, Issue #41):**
+5. **[External distribution](packaging.md) ([issue #41](https://github.com/pueo-labs/swirltran/issues/41))**
    - Publish `swirltran` to `fortran-lang.org/packages`, `fpm-registry`, Homebrew tap, and `conda-forge` so any scientist can install the CLI or add `swirltran` to their `fpm.toml` in one line.

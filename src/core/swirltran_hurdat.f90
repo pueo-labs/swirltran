@@ -959,7 +959,6 @@ contains
     sc%scene_id = 'hurdat2_' // trim(storm%storm_id)
     sc%title = 'NOAA HURDAT2 ' // trim(storm%name) // ' (' // trim(storm%storm_id) // &
                ') Holland 1980 Gradient Wind'
-    sc%generator_rev = 'swirltran-0.9.0'
     sc%dx_m = (lon_max - lon_min) * 111195.0_dp * cos(lat_mid * DEG2RAD) / real(nx, dp)
     sc%dy_m = (lat_max - lat_min) * 111195.0_dp / real(ny, dp)
     sc%dt_s = 21600.0_dp

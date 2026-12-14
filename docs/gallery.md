@@ -8,7 +8,7 @@ directly by its zero-dependency Fortran PNG/APNG encoder
 
 ## 2026+ Pure-Fortran TUI Studio (`swirltran play`)
 
-![swirltran 1.0 pure-Fortran Studio Command Palette and status bar](media/swirltran-studio-tui.png)
+![swirltran pure-Fortran Studio Command Palette and status bar](media/swirltran-studio-tui.png)
 
 ## Live Motion in 100% Pure Fortran (24-bit Animated PNG)
 

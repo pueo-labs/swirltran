@@ -677,139 +677,175 @@ contains
     integer, intent(out) :: width, height, n_frames
     type(status_t), intent(out) :: st
     integer(i64), parameter :: MAX_VERIFY_BYTES = 268435456_i64
-    integer(i64), parameter :: MAX_PNG_DIM = 16384_i64
+    integer(i64) :: fsize
     integer :: u, ios
-    integer(i64) :: fsize, pos, clen, actl_frames, fctl_count, expected_seq
-    integer(i64) :: crc_got, crc_exp, seq_got, w64, h64
-    character(len=1), allocatable :: raw(:)
-    character(len=4) :: ctype
-    logical :: saw_ihdr, saw_idat, saw_iend
 
-    st = status_ok()
-    width = 0; height = 0; n_frames = 1
+    width = 0; height = 0; n_frames = 0
     if (.not. is_safe_png_path(path)) then
       st = status_fail(STAT_INVALID_ARG, 'verify_png_file: unsafe path')
       return
     end if
-    fsize = -1_i64
-    inquire(file=trim(path), size=fsize, iostat=ios)
-    if (ios /= 0) then
-      st = status_fail(STAT_IO_ERROR, 'verify_png_file: cannot inquire file')
-      return
-    end if
-    if (fsize < 33_i64 .or. fsize > MAX_VERIFY_BYTES) then
-      st = status_fail(STAT_IO_ERROR, 'verify_png_file: truncated or oversized PNG file')
-      return
-    end if
-    allocate(raw(fsize))
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
          action='read', status='old', iostat=ios)
     if (ios /= 0) then
-      deallocate(raw)
       st = status_fail(STAT_IO_ERROR, 'verify_png_file: cannot open file')
       return
     end if
-    read(u, iostat=ios) raw
-    close(u)
+    inquire(unit=u, size=fsize, iostat=ios)
     if (ios /= 0) then
-      deallocate(raw)
-      st = status_fail(STAT_IO_ERROR, 'verify_png_file: read failure')
-      return
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: cannot inquire file')
+    else if (fsize < 33_i64 .or. fsize > MAX_VERIFY_BYTES) then
+      st = status_fail(STAT_IO_ERROR, 'verify_png_file: truncated or oversized PNG file')
+    else
+      call verify_png_stream(u, fsize, width, height, n_frames, st)
     end if
+    close(u, iostat=ios)
+    if (ios /= 0) st = status_fail(STAT_IO_ERROR, 'verify_png_file: close failure')
+  end subroutine verify_png_file
 
-    if (iachar(raw(1)) /= 137 .or. raw(2) /= 'P' .or. raw(3) /= 'N' .or. raw(4) /= 'G' .or. &
-        iachar(raw(5)) /= 13  .or. iachar(raw(6)) /= 10 .or. iachar(raw(7)) /= 26 .or. &
-        iachar(raw(8)) /= 10) then
-      deallocate(raw)
+  !> Check PNG chunk structure without inflating image data. Keep only the
+  !> prefix needed for control fields and stream the rest through CRC-32.
+  subroutine verify_png_stream(u, fsize, width, height, n_frames, st)
+    integer, intent(in) :: u
+    integer(i64), intent(in) :: fsize
+    integer, intent(inout) :: width, height, n_frames
+    type(status_t), intent(out) :: st
+    integer :: ios, n, depth, color
+    integer(i64) :: left, clen, remaining, crc, count, declared, seq, fw, fh, x0, y0
+    character(len=1) :: head(8), data(26), block(32768), check(4)
+    character(len=4) :: tag
+    character(len=*), parameter :: LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+    logical :: palette, idat, idat_done, image_data, uses_fdat, frame_data
+
+    st = status_fail(STAT_IO_ERROR, 'verify_png_file: read failure')
+    read(u, iostat=ios) head
+    if (ios /= 0) return
+    if (any(head /= [achar(137), 'P', 'N', 'G', achar(13), achar(10), achar(26), achar(10)])) then
       st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid PNG signature')
       return
     end if
-
-    saw_ihdr = .false.; saw_idat = .false.; saw_iend = .false.
-    actl_frames = -1_i64; fctl_count = 0_i64; expected_seq = 0_i64
-    pos = 9_i64
-    do while (pos + 11_i64 <= fsize)
-      clen = get_be32(raw(pos:pos + 3_i64))
-      if (clen < 0_i64 .or. clen > fsize - pos - 11_i64) then
-        deallocate(raw)
-        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: truncated chunk')
+    left = fsize - 8_i64
+    declared = -1; count = 0; seq = 0
+    depth = 0; color = 0
+    palette = .false.; idat = .false.; idat_done = .false.; image_data = .false.
+    uses_fdat = .false.; frame_data = .false.
+    do while (left >= 12)
+      read(u, iostat=ios) head
+      if (ios /= 0) return
+      clen = get_be32(head(:4))
+      if (clen > left - 12) then
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: truncated chunk'); return
+      end if
+      tag = head(5) // head(6) // head(7) // head(8)
+      n = min(size(data), int(clen))
+      if (n > 0) read(u, iostat=ios) data(:n)
+      if (ios /= 0) return
+      crc = crc32_update(M32, head(5:8), 4)
+      if (n > 0) crc = crc32_update(crc, data(:n), n)
+      remaining = clen - n
+      do while (remaining > 0)
+        n = min(size(block), int(remaining))
+        read(u, iostat=ios) block(:n)
+        if (ios /= 0) return
+        crc = crc32_update(crc, block(:n), n)
+        remaining = remaining - n
+      end do
+      read(u, iostat=ios) check
+      if (ios /= 0) return
+      if (get_be32(check) /= ieor(crc, M32)) then
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // safe_chunk_tag(tag)); return
+      end if
+      left = left - 12 - clen
+      if (verify(tag, LETTERS) /= 0) then
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid chunk name'); return
+      end if
+      if (width == 0 .and. tag /= 'IHDR') then
+        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: IHDR must be first chunk'); return
+      end if
+      if (idat .and. tag /= 'IDAT') idat_done = .true.
+      select case (tag)
+      case ('IHDR')
+        if (width /= 0 .or. clen /= 13) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad or duplicate IHDR'); return
+        end if
+        fw = get_be32(data(1:4)); fh = get_be32(data(5:8))
+        if (fw < 1 .or. fh < 1 .or. fw > 16384 .or. fh > 16384) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid IHDR dims'); return
+        end if
+        depth = iachar(data(9)); color = iachar(data(10))
+        if (.not. any(depth == [1, 2, 4, 8, 16]) .or. .not. any(color == [0, 2, 3, 4, 6]) .or. &
+            (color == 3 .and. depth == 16) .or. (color /= 0 .and. color /= 3 .and. depth < 8) .or. &
+            iachar(data(11)) /= 0 .or. iachar(data(12)) /= 0 .or. iachar(data(13)) > 1) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid IHDR encoding'); return
+        end if
+        width = int(fw); height = int(fh)
+      case ('PLTE')
+        if (palette .or. idat .or. color == 0 .or. color == 4 .or. clen == 0 .or. clen > 768 .or. &
+            mod(clen, 3_i64) /= 0 .or. (color == 3 .and. clen > 3 * 2**depth)) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid palette'); return
+        end if
+        palette = .true.
+      case ('acTL')
+        if (clen /= 8 .or. declared >= 0 .or. idat) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL placement/len'); return
+        end if
+        declared = get_be32(data(:4))
+        if (declared < 1 .or. declared > 1000000) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid frame count'); return
+        end if
+      case ('fcTL')
+        if (clen /= 26 .or. declared < 0 .or. (count > 0 .and. .not. frame_data)) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL or incomplete frame'); return
+        end if
+        if (get_be32(data(:4)) /= seq) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL seq'); return
+        end if
+        fw = get_be32(data(5:8)); fh = get_be32(data(9:12))
+        x0 = get_be32(data(13:16)); y0 = get_be32(data(17:20))
+        if (fw == 0 .or. fh == 0 .or. x0 + fw > width .or. y0 + fh > height .or. &
+            (.not. idat .and. (fw /= width .or. fh /= height)) .or. &
+            iachar(data(25)) > 2 .or. iachar(data(26)) > 1) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid frame rectangle or operation'); return
+        end if
+        ! A control before IDAT includes the default image in the animation.
+        ! Controls after IDAT always require their own frame data.
+        uses_fdat = idat
+        frame_data = .false.
+        count = count + 1; seq = seq + 1
+      case ('fdAT')
+        if (clen < 4 .or. .not. uses_fdat) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT placement/len'); return
+        end if
+        if (get_be32(data(:4)) /= seq) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT seq'); return
+        end if
+        seq = seq + 1
+        if (clen > 4) frame_data = .true.
+      case ('IDAT')
+        if (idat_done .or. (color == 3 .and. .not. palette)) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: misplaced IDAT or missing palette'); return
+        end if
+        idat = .true.
+        if (clen > 0) image_data = .true.
+        if (count > 0) frame_data = image_data
+      case ('IEND')
+        if (clen /= 0 .or. left /= 0 .or. .not. image_data) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IEND, trailing bytes or missing image data'); return
+        end if
+        if (declared >= 0 .and. (count /= declared .or. .not. frame_data)) then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: frame count mismatch or missing frame data'); return
+        end if
+        n_frames = max(1, int(count))
+        st = status_ok()
         return
-      end if
-      ctype = raw(pos + 4_i64) // raw(pos + 5_i64) // raw(pos + 6_i64) // raw(pos + 7_i64)
-      crc_exp = crc32_bytes(raw(pos + 4_i64:pos + 7_i64 + clen), int(4_i64 + clen))
-      crc_got = get_be32(raw(pos + 8_i64 + clen:pos + 11_i64 + clen))
-      if (crc_got /= crc_exp) then
-        deallocate(raw)
-        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: CRC-32 mismatch on ' // safe_chunk_tag(ctype))
-        return
-      end if
-
-      if (.not. saw_ihdr .and. ctype /= 'IHDR') then
-        deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: IHDR must be first chunk'); return
-      end if
-      if (ctype == 'IHDR') then
-        if (saw_ihdr .or. clen /= 13_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad or duplicate IHDR'); return
+      case default
+        if (tag(1:1) <= 'Z') then
+          st = status_fail(STAT_INVALID_ARG, 'verify_png_file: unknown critical chunk ' // tag); return
         end if
-        w64 = get_be32(raw(pos + 8_i64:pos + 11_i64))
-        h64 = get_be32(raw(pos + 12_i64:pos + 15_i64))
-        if (w64 < 1_i64 .or. w64 > MAX_PNG_DIM .or. h64 < 1_i64 .or. h64 > MAX_PNG_DIM) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: invalid IHDR dims'); return
-        end if
-        width  = int(w64)
-        height = int(h64)
-        saw_ihdr = .true.
-      else if (ctype == 'acTL') then
-        if (clen /= 8_i64 .or. actl_frames >= 0_i64 .or. saw_idat) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad acTL placement/len'); return
-        end if
-        actl_frames = get_be32(raw(pos + 8_i64:pos + 11_i64))
-      else if (ctype == 'fcTL') then
-        if (clen /= 26_i64 .or. actl_frames < 0_i64) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL'); return
-        end if
-        seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
-        if (seq_got /= expected_seq) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fcTL seq'); return
-        end if
-        expected_seq = expected_seq + 1_i64
-        fctl_count = fctl_count + 1_i64
-      else if (ctype == 'fdAT') then
-        if (clen < 5_i64 .or. actl_frames < 0_i64 .or. .not. saw_idat) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT placement/len'); return
-        end if
-        seq_got = get_be32(raw(pos + 8_i64:pos + 11_i64))
-        if (seq_got /= expected_seq) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad fdAT seq'); return
-        end if
-        expected_seq = expected_seq + 1_i64
-      else if (ctype == 'IDAT') then
-        saw_idat = .true.
-      else if (ctype == 'IEND') then
-        if (clen /= 0_i64 .or. pos + 11_i64 /= fsize) then
-          deallocate(raw); st = status_fail(STAT_INVALID_ARG, 'verify_png_file: bad IEND len or trailing bytes'); return
-        end if
-        saw_iend = .true.
-        exit
-      end if
-      pos = pos + 12_i64 + clen
+      end select
     end do
-    deallocate(raw)
-
-    if (.not. (saw_ihdr .and. saw_idat .and. saw_iend)) then
-      st = status_fail(STAT_INVALID_ARG, 'verify_png_file: missing required IHDR/IDAT/IEND')
-      return
-    end if
-    if (actl_frames >= 0_i64) then
-      if (actl_frames /= fctl_count .or. actl_frames < 1_i64 .or. actl_frames > 1000000_i64) then
-        st = status_fail(STAT_INVALID_ARG, 'verify_png_file: acTL/fcTL frame count mismatch')
-        return
-      end if
-      n_frames = int(actl_frames)
-    else
-      n_frames = 1
-    end if
-  end subroutine verify_png_file
+    st = status_fail(STAT_INVALID_ARG, 'verify_png_file: missing IEND')
+  end subroutine verify_png_stream
 
   pure function safe_chunk_tag(tag) result(out)
     character(len=4), intent(in) :: tag
