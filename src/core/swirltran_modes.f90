@@ -179,7 +179,7 @@ contains
       act%slug = 'smoke'
       act%category = 'CFD'
       act%label = 'I. P3 Amber Plume'
-      act%equation = 'Du/Dt = -grad p + nu lap u  |  Fortran 2018'
+      act%equation = 'Du/Dt = -grad p + nu lap u  |  Exact DCT-II MAC'
     case (2)
       act%solver_kind = ART_ACT_KH
       act%theme_id = THEME_THERMAL

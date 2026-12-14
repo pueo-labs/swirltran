@@ -24,9 +24,9 @@ module swirltran_bench_impl
   public :: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS
   public :: PREC_F32, PREC_F64, SWIRLMARK_NUM_TIERS
   public :: bench_row_t, swirlmark_tier_t
-  public :: variant_name, measure_triad_gbs
+  public :: variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
-  public :: swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score
+  public :: swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score
   public :: rbsor_wavefront_f32, rbsor_wavefront_f64
 
   integer, parameter :: VAR_LOOP       = 1
@@ -141,6 +141,107 @@ contains
     gbs_max = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
     deallocate(a, b, c, times)
   end subroutine measure_triad_gbs
+
+  !> Parallel / offloadable STREAM-like triad kernel using Fortran 2018 do concurrent.
+  !> Measures true multi-core CPU or GPU device memory bandwidth when compiled with
+  !> do-concurrent parallelization or offload flags; matches measure_triad_gbs on 1T CPU.
+  subroutine measure_triad_dc_gbs(n_elems, reps, gbs_med, gbs_min, gbs_max)
+    integer, intent(in) :: n_elems, reps
+    real(dp), intent(out) :: gbs_med, gbs_min, gbs_max
+    real(dp), allocatable :: a(:), b(:), c(:)
+    real(dp), allocatable :: times(:)
+    real(dp) :: scalar, chk
+    real(dp), volatile :: sink
+    integer(i64) :: c0, c1, crate
+    integer :: i, r, nrep
+
+    nrep = max(5, reps)
+    allocate(a(n_elems), b(n_elems), c(n_elems), times(nrep))
+    scalar = 1.000001_dp
+    do concurrent (i = 1:n_elems)
+      b(i) = real(mod(i, 997), dp) * 1.0e-3_dp
+      c(i) = real(mod(i * 7, 991), dp) * 1.0e-3_dp
+      a(i) = 0.0_dp
+    end do
+
+    ! Warm-up pass (excluded from timing).
+    do concurrent (i = 1:n_elems)
+      a(i) = b(i) + scalar * c(i)
+    end do
+    sink = a(n_elems / 2)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    chk = 0.0_dp
+    do r = 1, nrep
+      scalar = 1.000001_dp + 1.0e-6_dp * real(r, dp)
+      call system_clock(c0)
+      do concurrent (i = 1:n_elems)
+        a(i) = b(i) + scalar * c(i)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      chk = chk + a(1) + a(n_elems / 2) + a(1 + mod(r * 131, n_elems)) + a(n_elems)
+      b(1 + mod(r * 257, n_elems)) = 0.5_dp * (b(1 + mod(r * 257, n_elems)) + 1.0e-6_dp * chk)
+    end do
+    sink = chk
+    if (sink < -1.0e30_dp) a(1) = sink
+
+    call sort_dp(times, nrep)
+    gbs_med = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times((nrep + 1) / 2)
+    gbs_min = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(nrep)
+    gbs_max = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
+    deallocate(a, b, c, times)
+  end subroutine measure_triad_dc_gbs
+
+  !> Classify the compiled execution target from compiler_options() (or an explicit
+  !> options string for deterministic unit testing).
+  pure subroutine swirlmark_detect_target(target_id, target_label, opts_override)
+    character(len=*), intent(out) :: target_id, target_label
+    character(len=*), intent(in), optional :: opts_override
+    character(len=:), allocatable :: raw, low
+    integer :: i, ic
+
+    if (present(opts_override)) then
+      raw = trim(opts_override)
+    else
+      raw = compiler_options()
+    end if
+    allocate(character(len=len(raw)) :: low)
+    do i = 1, len(raw)
+      ic = iachar(raw(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else
+        low(i:i) = raw(i:i)
+      end if
+    end do
+
+    if (index(low, 'offload-arch=gfx') > 0 .or. &
+        (index(low, 'fdo-concurrent=device') > 0 .and. index(low, 'amdgcn') > 0)) then
+      target_id    = 'gpu-amd'
+      target_label = 'AMD GPU Offload'
+    else if (index(low, 'stdpar=gpu') > 0 .or. index(low, '-gpu=') > 0 .or. &
+             index(low, 'offload-arch=sm_') > 0 .or. index(low, 'nvptx') > 0) then
+      target_id    = 'gpu-nvidia'
+      target_label = 'NVIDIA GPU Offload'
+    else if (index(low, 'fdo-concurrent=device') > 0 .or. &
+             index(low, 'fdo-concurrent-to-openmp=device') > 0 .or. &
+             index(low, 'fopenmp-targets') > 0 .or. &
+             index(low, 'offload-arch=') > 0) then
+      target_id    = 'gpu'
+      target_label = 'GPU Offload'
+    else if (index(low, 'fdo-concurrent=host') > 0 .or. &
+             index(low, 'fdo-concurrent-to-openmp=host') > 0 .or. &
+             index(low, 'stdpar=multicore') > 0 .or. &
+             index(low, 'ftree-parallelize-loops') > 0) then
+      target_id    = 'cpu-mp'
+      target_label = 'CPU Multi-Core'
+    else
+      target_id    = 'cpu-1t'
+      target_label = 'CPU Single-Core'
+    end if
+  end subroutine swirlmark_detect_target
 
   !> Run all 3 variants in both real32 and real64 on one (nx, ny, steps) case.
   !> Returns 6 rows: (loop/array/concurrent) x (f32, f64), plus validation receipts.
@@ -1062,7 +1163,7 @@ contains
     integer, intent(in) :: unit_no
     real(dp), intent(in) :: triad_gbs
     write(unit_no, '(a)') '================================================================================'
-    write(unit_no, '(a)') 'SWIRLTRAN BENCHMARK HARNESS (Wave 3, standard Fortran 2018)'
+    write(unit_no, '(a)') 'SWIRLTRAN BENCHMARK HARNESS'
     write(unit_no, '(a,a)') 'compiler: ', compiler_version()
     write(unit_no, '(a,a)') 'options:  ', compiler_options()
     write(unit_no, '(a,f7.2,a)') 'triad BW: ', triad_gbs, ' GB/s (own Fortran real64 triad, 24 B/elem)'
@@ -1226,6 +1327,16 @@ contains
     real(dp), intent(in) :: triad_gbs
     type(swirlmark_tier_t), intent(out) :: tier
     type(status_t), intent(out) :: st
+    call run_swirlmark_tier_variant(tier_idx, VAR_CONCURRENT, reps, triad_gbs, tier, st)
+  end subroutine run_swirlmark_tier
+
+  !> Run one SwirlMark tier with an explicit kernel variant (VAR_CONCURRENT for
+  !> target CPU-MP/GPU offload, or VAR_LOOP for single-core CPU baseline).
+  subroutine run_swirlmark_tier_variant(tier_idx, vid, reps, triad_gbs, tier, st)
+    integer, intent(in) :: tier_idx, vid, reps
+    real(dp), intent(in) :: triad_gbs
+    type(swirlmark_tier_t), intent(out) :: tier
+    type(status_t), intent(out) :: st
     integer :: nx, ny, steps, nrep, r, s, n_sor
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
@@ -1237,7 +1348,11 @@ contains
 
     st = status_ok()
     if (tier_idx < 1 .or. tier_idx > SWIRLMARK_NUM_TIERS) then
-      st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier: invalid tier index')
+      st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier_variant: invalid tier index')
+      return
+    end if
+    if (vid < 1 .or. vid > NUM_VARIANTS) then
+      st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier_variant: invalid variant id')
       return
     end if
 
@@ -1248,12 +1363,12 @@ contains
     nrep = max(3, reps)
     n_sor = 20
 
-    ! On tier 1, verify exact cross-variant correctness against explicit_loop.
-    if (tier_idx == 1) then
+    ! On tier 1 primary variant, verify cross-variant correctness against explicit_loop.
+    if (tier_idx == 1 .and. vid == VAR_CONCURRENT) then
       call run_bench_case(nx, ny, 8, n_sor, 5, triad_gbs, chk_rows, st)
       if (.not. status_is_ok(st)) return
       if (.not. chk_rows(VAR_CONCURRENT)%valid) then
-        st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier: MAC variant verification failed')
+        st = status_fail(STAT_INVALID_ARG, 'run_swirlmark_tier_variant: MAC variant verification failed')
         return
       end if
     end if
@@ -1262,7 +1377,7 @@ contains
     if (crate <= 0_i64) crate = 1000_i64
     allocate(times(nrep))
 
-    ! 1. MAC RB-SOR20 do_concurrent real32 timing.
+    ! 1. MAC RB-SOR20 real32 timing.
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
     h = 1.0_sp / real(ny, sp)
     dt = 0.01_sp
@@ -1270,42 +1385,42 @@ contains
     om = real(2.0_dp / (1.0_dp + sin(PI_DP / real(max(nx, ny), dp))), sp)
 
     call init_bench_fields_f32(u, v, p, q, nx, ny, h)
-    call step_f32(VAR_CONCURRENT, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+    call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
 
     do r = 1, nrep
       call init_bench_fields_f32(u, v, p, q, nx, ny, h)
       call system_clock(c0)
       do s = 1, steps
-        call step_f32(VAR_CONCURRENT, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
+        call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
     end do
 
     ck = bit_checksum_sp(p, bit_checksum_sp(q))
-    call fill_row_metrics(tier%mac_row, VAR_CONCURRENT, PREC_F32, nx, ny, steps, n_sor, &
+    call fill_row_metrics(tier%mac_row, vid, PREC_F32, nx, ny, steps, n_sor, &
          nrep, triad_gbs, times, ck)
     tier%mac_row%valid = .true.
     tier%mac_fps = real(steps, dp) / max(tier%mac_row%median_s, 1.0e-9_dp)
     deallocate(u, v, p, div, q, q_tmp)
 
-    ! 2. LBM D2Q9 + D2Q5 do_concurrent real32 timing.
+    ! 2. LBM D2Q9 + D2Q5 real32 timing.
     allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
     itf = 1.0_sp / 0.75_sp
     itt = 1.0_sp / 0.80_sp
     ga  = 1.0e-4_sp
 
     call init_lbm_bench_sp(f, g, nx, ny)
-    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
 
     do r = 1, nrep
       call init_lbm_bench_sp(f, g, nx, ny)
       call system_clock(c0)
       do s = 1, steps
         if (mod(s, 2) == 1) then
-          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
         else
-          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, VAR_CONCURRENT)
+          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
         end if
       end do
       call system_clock(c1)
@@ -1314,7 +1429,7 @@ contains
 
     call sort_dp(times, nrep)
     cells_total = real(nx, dp) * real(ny, dp) * real(steps, dp)
-    tier%lbm_row%variant = variant_name(VAR_CONCURRENT)
+    tier%lbm_row%variant = variant_name(vid)
     tier%lbm_row%solver = 'lbm_d2q9_d2q5'
     tier%lbm_row%prec_bits = PREC_F32
     tier%lbm_row%nx = nx; tier%lbm_row%ny = ny
@@ -1338,7 +1453,7 @@ contains
     tier%lbm_fps = real(steps, dp) / max(tier%lbm_row%median_s, 1.0e-9_dp)
 
     deallocate(f, fn, g, gn, times)
-  end subroutine run_swirlmark_tier
+  end subroutine run_swirlmark_tier_variant
 
   !> Compute composite SwirlMark score and SwirlMark tier verdict.
   pure subroutine swirlmark_compute_score(tiers, ntiers, score, verdict)
@@ -1387,9 +1502,10 @@ end module swirltran_bench_impl
 ! Keep existing Fortran callers source-compatible while exposing the new names.
 module swirltran_bench
   use swirltran_bench_impl, only: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS, PREC_F32, PREC_F64, &
-       bench_row_t, variant_name, measure_triad_gbs, run_bench_case, run_lbm_bench_case, print_bench_header, &
+       bench_row_t, variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
+       run_bench_case, run_lbm_bench_case, print_bench_header, &
        print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
-       run_swirlmark_tier, swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64
+       run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64
   use swirltran_bench_impl, only: crysis_num_tiers => swirlmark_num_tiers, &
        crysis_tier_t => swirlmark_tier_t, crysis_tier_spec => swirlmark_tier_spec, &
        run_crysis_tier => run_swirlmark_tier, crysis_compute_score => swirlmark_compute_score

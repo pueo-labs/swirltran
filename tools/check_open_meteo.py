@@ -176,6 +176,59 @@ class Snapshot(unittest.TestCase):
                 hub.read_npy_stdlib(src)
         self.network.assert_not_called()
 
+    def test_open_meteo_earth_pack(self):
+        earth_pack = self.pack.parent / "earth_live"
+        calls = []
+
+        def earth_response(url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            self.assertEqual(
+                params["current"],
+                ["wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"],
+            )
+            self.assertEqual(params["wind_speed_unit"], ["ms"])
+            self.assertEqual(params["timezone"], ["GMT"])
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            self.assertEqual(len(qlats), 72)
+            self.assertEqual(len(qlons), 72)
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "current": {
+                        "time": "2026-12-14T12:00",
+                        "wind_speed_10m": 12.0 + 0.05 * abs(lon),
+                        "wind_direction_10m": 270.0,
+                        "cloud_cover": 45.0 if idx % 2 == 0 else 15.0,
+                        "temperature_2m": 26.0 - 0.55 * abs(lat),
+                    },
+                }
+                for idx, (lat, lon) in enumerate(zip(qlats, qlons))
+            ]
+            raw = json.dumps(items).encode()
+            calls.append(raw)
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", earth_response), patch.object(hub.time, "sleep"):
+            rc = hub.main(["fetch", "open-meteo-earth", "--out", earth_pack.as_posix()])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 4)
+        self.network.assert_not_called()
+        data = (earth_pack / "fields.bin").read_bytes()
+        self.assertEqual(struct.unpack("<8s8i", data[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 4, 4, 0))
+        prov = (earth_pack / "provenance.nml").read_text()
+        self.assertIn(hashlib.sha256(b"".join(calls)).hexdigest(), prov)
+        image = self.pack.parent / "earth_live.png"
+        res = subprocess.run(
+            [EXE, "earth", earth_pack.as_posix(), "--headless", "--frames", "2", "--screenshot", image.as_posix()],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        v = subprocess.run([EXE, "--verify-png", image.as_posix()], text=True, capture_output=True)
+        self.assertEqual(v.returncode, 0, v.stderr)
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

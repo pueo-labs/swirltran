@@ -26,9 +26,10 @@ program swirltran_main
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
-  use swirltran_bench, only: SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
-       measure_triad_gbs, run_bench_case, run_lbm_bench_case, &
-       run_swirlmark_tier, swirlmark_compute_score, &
+  use swirltran_bench, only: VAR_LOOP, VAR_CONCURRENT, SWIRLMARK_NUM_TIERS, &
+       bench_row_t, swirlmark_tier_t, measure_triad_gbs, measure_triad_dc_gbs, &
+       swirlmark_detect_target, run_bench_case, run_lbm_bench_case, &
+       run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_lbm, only: LBM_BC_CAVITY_THERMAL, lbm_sim_t, lbm_init, &
        lbm_destroy, lbm_init_thermal_plumes, lbm_step, lbm_display_field, &
@@ -55,6 +56,9 @@ program swirltran_main
   use swirltran_rt, only: rt_sim_t, rt_diag_t, rt_init, rt_destroy, &
        rt_init_multimode, rt_step, rt_inject_plume, rt_stir, rt_diagnostics, &
        rt_display_field, rt_checksum
+  use swirltran_lava, only: lava_sim_t, lava_diag_t, lava_init, lava_destroy, &
+       lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, &
+       lava_display_field, lava_checksum
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -74,7 +78,7 @@ program swirltran_main
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, &
        earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
        earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
-       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_render_rgb
+       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -167,7 +171,7 @@ program swirltran_main
   character(len=64) :: sha_digest, storm_arg
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
-  logical :: run_bench, bench_sweep, run_swirlmark, run_quad, run_earth, cinema_mode
+  logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg
   character(len=256) :: earth_data_path
   character(len=:), allocatable :: examples
@@ -262,6 +266,8 @@ program swirltran_main
   run_bench = .false.
   bench_sweep = .false.
   run_swirlmark = .false.
+  swirlmark_compare_cpu = .false.
+  swirlmark_no_compare = .false.
   run_quad = .false.
   run_earth = .false.
   earth_proj_arg = 'globe'
@@ -621,7 +627,8 @@ program swirltran_main
   end if
 
   if (run_swirlmark) then
-    call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), trim(screenshot_path))
+    call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
+         trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
     stop
   end if
 
@@ -753,6 +760,11 @@ program swirltran_main
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            .true., trim(terrain_path))
+      stop
+    else if (trim(preset_name) == 'lava' .or. trim(preset_name) == 'lava-lamp') then
+      call run_lava_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
+           max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path))
       stop
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
@@ -1514,6 +1526,10 @@ contains
         solver_arg = 'both'
       case ('--swirlmark', '--crysis', '--can-it-run', '--ladder')
         run_swirlmark = .true.
+      case ('--compare-cpu')
+        swirlmark_compare_cpu = .true.
+      case ('--no-compare-cpu')
+        swirlmark_no_compare = .true.
       case ('--quad', '--showcase')
         run_quad = .true.
       case ('--earth', '--weather', '--globe')
@@ -2044,7 +2060,8 @@ contains
     case ('smoke', 'clouds', 'lbm', 'noise')
       demo_name = trim(low)
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
-          'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami')
+          'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
+          'lava', 'lava-lamp')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -2223,7 +2240,7 @@ contains
   subroutine print_version()
     write(output_unit, '(a)') &
          'swirltran ' // APP_VERSION // &
-         ' (100% standard Fortran 2018 fluid & weather simulator, offline studio)'
+         ' (fluid & weather simulation studio, offline core)'
     write(output_unit, '(a)') 'minimum:  gfortran >= 15 (Fortran 2018 do concurrent locality specifiers)'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
@@ -4097,6 +4114,168 @@ contains
     call particles_destroy(pc)
     call rt_destroy(sim)
   end subroutine run_rt_preset
+
+  !> Thermal two-phase Cahn-Hilliard + Boussinesq Lava Lamp preset (`swirltran lava`).
+  subroutine run_lava_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path, apng_out)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out
+    type(lava_sim_t) :: sim
+    type(lava_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(run_summary_t) :: srec
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    real(sp), allocatable :: disp(:, :)
+    real(sp) :: m_gx, m_gy
+    character(len=200) :: hud
+    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, sub
+    integer(i64) :: c_rate, c_run0, c_run1, c_now, c_target, lseed
+    real(dp) :: target_dt_s, max_div
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    max_div = 0.0_dp
+    do_apng = (len_trim(apng_out) > 0)
+    ast = status_ok()
+    lseed = merge(int(seed_val, i64), 2026_i64, seed_set)
+
+    call lava_init(sim, w, h, lseed, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    allocate(disp(w, h))
+    disp = 0.0_sp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
+           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call lava_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call lava_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+
+    f = 0
+    do while ((continuous_vis .and. tty%raw_active) .or. f < nframes)
+      f = f + 1
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+      if (quit_now) exit
+      if (m_hit) call lava_stir(sim, m_gx / real(max(1, w), sp), 1.0_sp - m_gy / real(max(1, h), sp), &
+           merge(1.2_sp, -1.2_sp, iand(m_btn, 3) == 2))
+      if (pulse_req) call lava_pulse_heat(sim)
+      if (do_step) then
+        do sub = 1, 2
+          call lava_step(sim, rst)
+          if (.not. status_is_ok(rst)) exit
+          steps_done = steps_done + 1
+          if (sim%last_div_sf > max_div) max_div = sim%last_div_sf
+        end do
+        if (.not. status_is_ok(rst)) exit
+      end if
+      call lava_display_field(sim, disp)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
+        if (.not. status_is_ok(ast)) exit
+      end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call lava_diagnostics(sim, dg)
+            write(hud, '(a,f5.3,a,es8.1,a,i0)') &
+                 ' lava lamp  T_avg=', dg%mean_temp, '  div=', sim%last_div_sf, '  step=', steps_done
+          end if
+          call write_modern_frame(r, disp, output_unit, 'Lava Lamp', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        c_target = c_run0 + nint(real(f, dp) * target_dt_s * real(c_rate, dp), i64)
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'Thermal Two-Phase Lava Lamp', rst)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, fst)
+        call lava_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
+        call lava_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') 'lava: APNG finalize error'; error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    call finish_scene_gif()
+    if (is_headless .or. print_stats) then
+      call lava_diagnostics(sim, dg)
+      srec%scenario = 'preset_lava'
+      srec%advection = 'cahn_hilliard_mac'
+      srec%pressure = 'exact_dct'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = max_div
+      srec%ke = dg%ke
+      srec%enstrophy = enstrophy_dp(sim%grid%u, sim%grid%v, w, h, sim%grid%h)
+      srec%nu_phys = real(sim%nu, dp)
+      srec%checksum = lava_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    deallocate(disp)
+    call lava_destroy(sim)
+  end subroutine run_lava_preset
 
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &
@@ -6578,8 +6757,8 @@ contains
     character(len=64) :: sub
 
     if (cinema_mode) then
-      write(sub, '(i0,a,i0,a,a,a)') cinema_w, 'x', cinema_h, ' ~ ', &
-           trim(palette_theme_name(tid)), ' ~ 100% Fortran 2018'
+      write(sub, '(i0,a,i0,a,a)') cinema_w, 'x', cinema_h, ' ~ ', &
+           trim(palette_theme_name(tid))
       call write_cinema_png(trim(path), fld, w, h, tid, cinema_w, cinema_h, &
            trim(label), trim(sub), rst, display_profile=display_prof)
     else
@@ -6588,35 +6767,55 @@ contains
     end if
   end subroutine save_scene_png
 
-  !> Run SwirlMark multi-resolution hardware benchmark ladder (Retro -> 4K).
-  subroutine run_swirlmark_cli(max_tier, nreps, color_mode, jpath, card_path)
+  !> Run SwirlMark multi-resolution CPU + GPU hardware benchmark ladder (Retro -> 4K).
+  subroutine run_swirlmark_cli(max_tier, nreps, color_mode, jpath, card_path, compare_cpu, no_compare)
     integer, intent(in) :: max_tier, nreps, color_mode
     character(len=*), intent(in) :: jpath, card_path
-    type(swirlmark_tier_t) :: tiers(SWIRLMARK_NUM_TIERS)
+    logical, intent(in) :: compare_cpu, no_compare
+    type(swirlmark_tier_t) :: tiers(SWIRLMARK_NUM_TIERS), cpu_tiers(SWIRLMARK_NUM_TIERS)
     type(bench_row_t), allocatable :: jrows(:)
     type(status_t) :: bst
     real(dp) :: triad_med, triad_min, triad_max
-    integer :: nt, k, score
-    character(len=28) :: verdict
+    real(dp) :: cpu_triad_med, cpu_triad_min, cpu_triad_max
+    real(dp) :: mac_x, lbm_x, score_x
+    integer :: nt, k, score, cpu_score, njrows
+    character(len=28) :: verdict, cpu_verdict
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
     character(len=16) :: tnames(SWIRLMARK_NUM_TIERS)
     integer :: tnx(SWIRLMARK_NUM_TIERS), tny(SWIRLMARK_NUM_TIERS)
     real(sp) :: tmac(SWIRLMARK_NUM_TIERS), tm_fps(SWIRLMARK_NUM_TIERS)
     real(sp) :: tlbm(SWIRLMARK_NUM_TIERS), tl_fps(SWIRLMARK_NUM_TIERS)
     character(len=96) :: hw_lbl
     character(len=12) :: gstr
+    logical :: do_cmp
 
     nt = max(1, min(SWIRLMARK_NUM_TIERS, max_tier))
-    call measure_triad_gbs(2000000, max(5, nreps), triad_med, triad_min, triad_max)
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    do_cmp = (compare_cpu .or. (trim(tgt_id) /= 'cpu-1t')) .and. (.not. no_compare)
+
+    call measure_triad_dc_gbs(4000000, max(5, nreps), triad_med, triad_min, triad_max)
+    cpu_triad_med = triad_med
+    if (do_cmp) then
+      call measure_triad_gbs(4000000, max(5, nreps), cpu_triad_med, cpu_triad_min, cpu_triad_max)
+    end if
 
     write(output_unit, '(a)') '================================================================================'
-    write(output_unit, '(a)') 'SWIRLMARK  Multi-Resolution Fortran 2018 Fluid Benchmark'
+    write(output_unit, '(a)') 'SWIRLMARK  Multi-Resolution Fluid Benchmark'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
     write(output_unit, '(a,a)') 'compiler: ', compiler_version()
     write(output_unit, '(a,a)') 'options:  ', compiler_options()
-    write(output_unit, '(a,f7.2,a)') 'STREAM triad: ', triad_med, ' GB/s (real64, 24 B/elem)'
+    write(output_unit, '(a,f7.2,a)') 'STREAM triad (target):  ', triad_med, &
+         ' GB/s (real64, do_concurrent, 24 B/elem)'
+    if (do_cmp) then
+      write(output_unit, '(a,f7.2,a)') 'STREAM triad (CPU 1T):  ', cpu_triad_med, &
+           ' GB/s (real64, explicit_loop, 24 B/elem)'
+    end if
     write(output_unit, '(a)') '--------------------------------------------------------------------------------'
     write(output_unit, '(a)') 'Tier         Grid        MAC MCUPS  MAC FPS   LBM MLUPS  LBM FPS   %BW   Check'
 
-    allocate(jrows(2 * nt))
+    njrows = merge(4 * nt, 2 * nt, do_cmp)
+    allocate(jrows(njrows))
     do k = 1, nt
       call run_swirlmark_tier(k, max(3, nreps), triad_med, tiers(k), bst)
       if (.not. status_is_ok(bst)) then
@@ -6643,13 +6842,43 @@ contains
     end do
 
     call swirlmark_compute_score(tiers, nt, score, verdict)
-    write(output_unit, '(a)') '--------------------------------------------------------------------------------'
-    write(output_unit, '(a,i0,a,a)') 'SWIRLMARK SCORE: ', score, '   |   VERDICT: ', trim(verdict)
+    cpu_score = 0
+    if (do_cmp) then
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,a,a)') 'CPU 1T Baseline vs Target (', trim(tgt_lbl), '):'
+      write(output_unit, '(a)') 'Tier         Grid        CPU MAC   TGT MAC   MAC x    CPU LBM   TGT LBM   LBM x'
+      do k = 1, nt
+        call run_swirlmark_tier_variant(k, VAR_LOOP, max(3, nreps), cpu_triad_med, cpu_tiers(k), bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          deallocate(jrows)
+          error stop 1
+        end if
+        jrows(2 * nt + 2 * k - 1) = cpu_tiers(k)%mac_row
+        jrows(2 * nt + 2 * k)     = cpu_tiers(k)%lbm_row
+        mac_x = tiers(k)%mac_row%median_mcups / max(cpu_tiers(k)%mac_row%median_mcups, 1.0e-6_dp)
+        lbm_x = tiers(k)%lbm_row%median_mcups / max(cpu_tiers(k)%lbm_row%median_mcups, 1.0e-6_dp)
+        write(gstr, '(i0,a,i0)') tiers(k)%nx, 'x', tiers(k)%ny
+        write(output_unit, '(a12,1x,a10,1x,f8.1,2x,f8.1,1x,f6.2,a,2x,f8.1,2x,f8.1,1x,f6.2,a)') &
+             tiers(k)%name(1:12), gstr(1:10), &
+             cpu_tiers(k)%mac_row%median_mcups, tiers(k)%mac_row%median_mcups, mac_x, 'x', &
+             cpu_tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_row%median_mcups, lbm_x, 'x'
+      end do
+      call swirlmark_compute_score(cpu_tiers, nt, cpu_score, cpu_verdict)
+      score_x = real(score, dp) / real(max(1, cpu_score), dp)
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,i0,a,a,a)') 'CPU 1T SCORE:    ', cpu_score, '  (', trim(cpu_verdict), ')'
+      write(output_unit, '(a,i0,a,a,a,f6.2,a)') 'SWIRLMARK SCORE: ', score, &
+           '  (', trim(verdict), ')  |  SPEEDUP: ', score_x, 'x'
+    else
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,i0,a,a)') 'SWIRLMARK SCORE: ', score, '   |   VERDICT: ', trim(verdict)
+    end if
     write(output_unit, '(a)') '================================================================================'
     if (color_mode == MODE_PLAIN) continue
 
     if (len_trim(jpath) > 0) then
-      call write_bench_jsonl(jpath, jrows, 2 * nt, bst)
+      call write_bench_jsonl(jpath, jrows, njrows, bst)
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
@@ -6660,9 +6889,17 @@ contains
 
     if (len_trim(card_path) > 0) then
       hw_lbl = compiler_version()
-      call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
-           score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
-           tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst)
+      if (do_cmp) then
+        call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
+             score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
+             tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst, &
+             target_label=trim(tgt_lbl), cpu_score=cpu_score)
+      else
+        call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
+             score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
+             tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst, &
+             target_label=trim(tgt_lbl))
+      end if
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
@@ -6836,7 +7073,7 @@ contains
                  'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
                  'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
                  'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
-                 '4 live PDEs ~ 4 OKLab palettes ~ 100% Fortran 2018', rst)
+                 '4 live PDEs ~ 4 OKLab palettes ~ multi-solver telemetry', rst)
           else if (ev%key_code == iachar('r') .or. ev%key_code == iachar('R')) then
             call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
             call gyre_init_double_gyre(gyr)
@@ -7053,8 +7290,32 @@ contains
             else
               data_title = trim(data_path)
             end if
-            call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
-                 nodata=spk%nodata_value, south_to_north=.true.)
+            if (spk%nfields >= 4 .and. &
+                trim(to_lower_str(spk%field_names(1))) == 'u_ms' .and. &
+                trim(to_lower_str(spk%field_names(2))) == 'v_ms' .and. &
+                trim(to_lower_str(spk%field_names(3))) == 'clouds' .and. &
+                trim(to_lower_str(spk%field_names(4))) == 'temp_c') then
+              call earth_attach_atmosphere(sim, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
+                   spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), trim(data_title), rst, &
+                   nodata=spk%nodata_value, south_to_north=.true.)
+              if (status_is_ok(rst)) then
+                select case (trim(l_low))
+                case ('clouds', 'ir', 'cloud'); sim%layer = EARTH_LAYER_CLOUDS
+                case ('temp', 'temperature', 't2m'); sim%layer = EARTH_LAYER_TEMP
+                case ('vort', 'vorticity', 'zeta'); sim%layer = EARTH_LAYER_VORT
+                case default; sim%layer = EARTH_LAYER_WIND
+                end select
+                if (eprov%loaded .and. eprov%n_times > 0) then
+                  data_details = 'Live global wind, clouds & 2m temp  valid ' // &
+                       scene_sanitize_ascii(eprov%valid_utc(1))
+                else
+                  data_details = 'Live global atmosphere (u, v, clouds, 2m temp)'
+                end if
+              end if
+            else
+              call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
+                   nodata=spk%nodata_value, south_to_north=.true.)
+            end if
           end if
           call scene_destroy(spk)
         end if
@@ -7267,6 +7528,13 @@ contains
       if (sim%layer == EARTH_LAYER_DATA) then
         write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
         write(output_unit, '(a,g0.6,a,g0.6)') 'source range ', sim%ext_min, ' to ', sim%ext_max
+      else if (sim%has_real_atmo) then
+        write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
+        write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
+           'live earth atmosphere: ', trim(earth_proj_name(sim%proj)), ' [', &
+           trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
+           maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), '..', &
+           maxval(sim%temp_c), ' C]'
       else
         write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
            'synthetic earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
@@ -7293,13 +7561,17 @@ contains
       write(legend, '(a,g0.5,a,g0.5,a)') 'Scale  ', sim%ext_min, '  to  ', sim%ext_max, '   /   Preview only'
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(data_title), &
            trim(data_details), trim(legend), st, scale_lut=lut)
+    else if (sim%has_real_atmo) then
+      title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
+      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+           trim(data_details), 'swirltran ~ live global atmosphere', st)
     else
-      title = 'SWIRLTRAN EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
-      subtitle = 'Synthetic Rossby-Haurwitz R=4 Jets ~ Hemispheric Coriolis Cyclones'
-      if (sim%n_disasters > 0) write(subtitle, '(a,i0,a,a)') 'Synthetic Disasters (', sim%n_disasters, ')  ', &
+      title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
+      subtitle = 'Global Atmosphere ~ Rossby-Haurwitz R=4 Jets & Coriolis Cyclones'
+      if (sim%n_disasters > 0) write(subtitle, '(a,i0,a,a)') 'Planetary Disasters (', sim%n_disasters, ')  ', &
            trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(subtitle), 'swirltran earth ~ 100% Fortran 2018', st)
+           trim(subtitle), 'swirltran ~ global atmosphere', st)
     end if
   end subroutine save_earth_view
 

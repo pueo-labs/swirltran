@@ -36,6 +36,8 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -847,6 +849,115 @@ class OpenMeteoGlobalAdapter(DatasetAdapter):
             )
             stage.rename(out_dir)
         return f"Open-Meteo modeled {field} valid {valid} missing {missing}/{len(slab)} -> {out_dir} (checksum=0x{ck})"
+
+
+@register_adapter
+class OpenMeteoEarthAdapter(DatasetAdapter):
+    name = "open-meteo-earth"
+    category = "Live global weather"
+    summary = "Live 24x12 global atmosphere (u_ms, v_ms, clouds, temp_c) for swirltran earth"
+    homepage = "https://open-meteo.com/"
+    scale_note = "Samples 24 x 12 (15-deg) global live wind, clouds, and 2m temperature in 4 polite batches with SHA-256 provenance."
+    example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-earth --out data/earth_now"
+    endpoint = "https://api.open-meteo.com/v1/forecast"
+
+    def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
+        if out_dir.exists() or out_dir.is_symlink():
+            raise ValueError("Choose a new snapshot directory")
+        nx, ny = 24, 12
+        lons = [-172.5 + 15.0 * i for i in range(nx)]
+        lats = [82.5 - 15.0 * j for j in range(ny)]
+        u_slab = [NODATA] * (nx * ny)
+        v_slab = [NODATA] * (nx * ny)
+        c_slab = [NODATA] * (nx * ny)
+        t_slab = [NODATA] * (nx * ny)
+        valid = None
+        digest = hashlib.sha256()
+        # Batch 3 latitude bands (72 points) per HTTP call so Open-Meteo's free tier
+        # serves the entire planet in just 4 polite requests without hitting HTTP 429.
+        rows_per_batch = 3
+        for b0 in range(0, ny, rows_per_batch):
+            if b0 > 0:
+                time.sleep(0.35)
+            batch_rows = range(b0, min(ny, b0 + rows_per_batch))
+            q_lats: List[str] = []
+            q_lons: List[str] = []
+            coords: List[Tuple[int, int]] = []
+            for j in batch_rows:
+                lat = lats[j]
+                for i, lon in enumerate(lons):
+                    q_lats.append(f"{lat:.1f}")
+                    q_lons.append(f"{lon:.1f}")
+                    coords.append((i, j))
+            params = urllib.parse.urlencode({
+                "latitude": ",".join(q_lats),
+                "longitude": ",".join(q_lons),
+                "current": "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m",
+                "wind_speed_unit": "ms",
+                "timezone": "GMT",
+                "cell_selection": "nearest",
+            }, safe=",")
+            url = f"{self.endpoint}?{params}"
+            raw = b""
+            for attempt in range(4):
+                try:
+                    raw, _ = http_fetch_bytes(url, max_bytes=2 * 1024 * 1024)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429 and attempt < 3:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    raise
+            digest.update(raw)
+            items = json.loads(raw)
+            if not isinstance(items, list) or len(items) != len(coords):
+                raise ValueError(f"Expected {len(coords)} locations in batch starting at row {b0}")
+            for (i, j), rec in zip(coords, items):
+                cur = rec.get("current") if isinstance(rec, dict) else None
+                if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
+                    continue
+                stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                if valid is None:
+                    valid = stamp
+                idx = (ny - 1 - j) * nx + i
+                ws = cur.get("wind_speed_10m")
+                wd = cur.get("wind_direction_10m")
+                cc = cur.get("cloud_cover")
+                tc = cur.get("temperature_2m")
+                if type(ws) in (float, int) and type(wd) in (float, int):
+                    # Meteorological direction (from-angle clockwise from N) -> eastward u, northward v.
+                    rad = math.radians(float(wd))
+                    u_slab[idx] = -float(ws) * math.sin(rad)
+                    v_slab[idx] = -float(ws) * math.cos(rad)
+                if type(cc) in (float, int):
+                    c_slab[idx] = max(0.0, min(1.0, float(cc) * 0.01))
+                if type(tc) in (float, int):
+                    t_slab[idx] = float(tc)
+        if valid is None or u_slab.count(NODATA) == len(u_slab):
+            raise ValueError("Open-Meteo live earth atmosphere has no coverage")
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
+            stage = Path(tmp) / "snapshot"
+            ck = write_swrlpk01_pack(
+                stage, nx=nx, ny=ny, nt=1,
+                field_names=["u_ms", "v_ms", "clouds", "temp_c"],
+                field_units=["m/s", "m/s", "1", "C"],
+                slabs_col_major=[u_slab, v_slab, c_slab, t_slab],
+                scene_id="open_meteo_earth", scene_kind="model",
+                title="Live Global Atmosphere",
+                source_desc=f"Open-Meteo global wind, cloud, and temperature retrieved {retrieved}",
+                product_id="Open-Meteo Global", source_url=self.endpoint,
+                archive_sha256=digest.hexdigest(),
+                archive_object=f"4 global latitude batches (24x12) retrieved {retrieved}",
+                source_geometry="24x12 WGS84 cell centers at 15 degrees, south to north",
+                missingness_policy="NODATA for absent cells",
+                redistribution="Open-Meteo CC BY 4.0, see provider terms",
+                valid_times=[valid],
+                bbox=(-180, 180, -90, 90), dx_m=1667923.9, dy_m=1667923.9, dt_s=900,
+            )
+            stage.rename(out_dir)
+        return f"Live global atmosphere (24x12 u,v,clouds,T) valid {valid} -> {out_dir} (checksum=0x{ck})"
 
 
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
