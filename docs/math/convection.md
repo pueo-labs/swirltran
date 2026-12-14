@@ -87,4 +87,4 @@ The kernels are those of [advection](advection.md), [diffusion](diffusion-and-fo
 | stratified layer: oscillation at $`N`$ ([diffusion and forcing §3](diffusion-and-forcing.md#3-buoyancy-and-the-boussinesq-equations)) | **R** for the two-variable update; **D** on the grid |
 | three $`\mathrm{Nu}`$ estimates and the dissipation budgets | **T** 10 percent, spread must shrink on refinement |
 | near-onset $`\mathrm{Nu}-1\approx2\epsilon`$ | **T** 20 percent at $`r\in[1.05,1.2]`$ (**to verify** slope) |
-| heat budget: with insulating walls and a uniform source $`Q`$, $`d\langle T\rangle/dt=Q`$ | the stencil telescopes, but semi-Lagrangian advection does not conserve $`\sum T`$: tolerance from the measured drift of [advection §5](advection.md#5-conservation); **R** if the flux-form switch is on |
+| heat budget: with insulating walls and a uniform source $`Q`$, $`d\langle T\rangle/dt=Q`$ | the stencil telescopes, but semi-Lagrangian advection does not conserve $`\sum T`$: tolerance from the measured drift of [advection §5](advection.md#5-conservation); **R** would require a conservative transport scheme |
