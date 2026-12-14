@@ -1005,11 +1005,11 @@ contains
           kidx = max(0, min(LUT_SIZE - 1, nint(wf * real(LUT_SIZE - 1, dp))))
           w_rgb = lut%rgb(:, kidx)
 
-          ! Day/night terminator + warm twilight scattering + Lambertian relief.
-          sun_dot = clat * cos(lon_r - sun_lon_r)
+          ! Day/night terminator with 23.4 deg seasonal tilt + twilight + ocean sun glint + city lights.
+          sun_dot = clat * cos(lon_r - sun_lon_r) * 0.9178_dp + slat * 0.3971_dp
           sun_day = smoothstep_dp(-0.22_dp, 0.30_dp, sun_dot)
           twi     = exp(-((sun_dot + 0.02_dp) / 0.16_dp)**2)
-          shade   = (0.60_dp + 0.40_dp * sun_day) * (0.72_dp + 0.28_dp * sqrt(max(0.0_dp, z)))
+          shade   = (0.58_dp + 0.42_dp * sun_day) * (0.72_dp + 0.28_dp * sqrt(max(0.0_dp, z)))
 
           if (on_land) then
             ice_f = smoothstep_dp(68.0_dp, 78.0_dp, abs(lat_d))
@@ -1027,6 +1027,24 @@ contains
           out_c(1) = nint((base_rgb(1) * (1.0_dp - gl_val) + w_rgb(1) * gl_val) * shade)
           out_c(2) = nint((base_rgb(2) * (1.0_dp - gl_val) + w_rgb(2) * gl_val) * shade)
           out_c(3) = nint((base_rgb(3) * (1.0_dp - gl_val) + w_rgb(3) * gl_val) * shade)
+
+          ! Subtle semi-transparent cloud wisps + ocean sun glint + warm nightside city glow
+          ! on synthetic layers only (excluded when displaying imported EARTH_LAYER_DATA).
+          if (sim%layer /= EARTH_LAYER_DATA) then
+            if ((.not. on_land) .and. sun_dot > 0.35_dp .and. z > 0.25_dp) then
+              ! Specular solar reflection over sunlit open ocean.
+              out_c(1) = min(255, out_c(1) + nint(36.0_dp * (sun_dot * z)**6))
+              out_c(2) = min(255, out_c(2) + nint(44.0_dp * (sun_dot * z)**6))
+              out_c(3) = min(255, out_c(3) + nint(54.0_dp * (sun_dot * z)**6))
+            else if (on_land .and. sun_day < 0.28_dp .and. abs(lat_d) < 58.0_dp) then
+              ! Warm amber nightside urban-corridor glow along temperate land.
+              if (mod(abs(nint(lon_d * 3.0_dp) * 37 + nint(lat_d * 3.0_dp) * 73), 19) == 0) then
+                out_c(1) = min(255, out_c(1) + nint(62.0_dp * (1.0_dp - sun_day)))
+                out_c(2) = min(255, out_c(2) + nint(44.0_dp * (1.0_dp - sun_day)))
+                out_c(3) = min(255, out_c(3) + nint(16.0_dp * (1.0_dp - sun_day)))
+              end if
+            end if
+          end if
 
           if (on_grid .and. .not. on_coast) out_c = min(255, out_c + [11, 15, 21])
           if (on_coast) then

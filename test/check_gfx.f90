@@ -1,0 +1,123 @@
+!> Wave 30 verification tests for pure-Fortran inline terminal graphics backends
+!> (RFC 4648 Base64, Kitty Graphics PNG, DEC Sixel RLE, Unicode 13 Sextants, Braille).
+program check_gfx
+  use swirltran_kinds, only: sp
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_palette, only: THEME_P31, palette_lut_t, palette_init
+  use swirltran_ansi, only: MODE_TRUE, MODE_256, MODE_PLAIN
+  use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
+       gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, &
+       gfx_base64_encode, gfx_build_kitty_png, gfx_build_sixel, &
+       gfx_build_sextant_frame, gfx_build_braille_frame
+  implicit none
+
+  integer :: failures, proto, i, j, b64_len, out_len
+  character(len=1) :: src3(3), src4(4), src6(6)
+  character(len=:), allocatable :: b64, buf
+  integer :: rgb(3, 16, 12)
+  real(sp) :: field(16, 12)
+  type(palette_lut_t) :: lut
+  type(status_t) :: st
+  character(len=1), parameter :: ESC = achar(27)
+
+  failures = 0
+
+  ! 1. RFC 4648 Base64 reference vectors ("Man"->"TWFu", "Ma"->"TWE=", "M"->"TQ==", "foobar"->"Zm9vYmFy").
+  src3 = ['M', 'a', 'n']
+  call gfx_base64_encode(src3, 3, b64, b64_len)
+  call expect(b64_len == 4 .and. b64 == 'TWFu', 'Base64("Man") == "TWFu"')
+  call gfx_base64_encode(src3, 2, b64, b64_len)
+  call expect(b64_len == 4 .and. b64 == 'TWE=', 'Base64("Ma") == "TWE="')
+  call gfx_base64_encode(src3, 1, b64, b64_len)
+  call expect(b64_len == 4 .and. b64 == 'TQ==', 'Base64("M") == "TQ=="')
+  src6 = ['f', 'o', 'o', 'b', 'a', 'r']
+  call gfx_base64_encode(src6, 6, b64, b64_len)
+  call expect(b64_len == 8 .and. b64 == 'Zm9vYmFy', 'Base64("foobar") == "Zm9vYmFy"')
+  src4 = ['T', 'e', 's', 't']
+  call gfx_base64_encode(src4, 4, b64, b64_len)
+  call expect(b64_len == 8 .and. b64 == 'VGVzdA==', 'Base64("Test") == "VGVzdA=="')
+
+  ! 2. Protocol name parsing and detection.
+  call gfx_protocol_from_name('kitty', proto, st)
+  call expect(status_is_ok(st) .and. proto == GFX_KITTY .and. trim(gfx_protocol_name(proto)) == 'kitty', &
+       'parse kitty protocol')
+  call gfx_protocol_from_name('sixel', proto, st)
+  call expect(status_is_ok(st) .and. proto == GFX_SIXEL .and. trim(gfx_protocol_name(proto)) == 'sixel', &
+       'parse sixel protocol')
+  call gfx_protocol_from_name('sextant', proto, st)
+  call expect(status_is_ok(st) .and. proto == GFX_SEXTANT, 'parse sextant protocol')
+  call gfx_protocol_from_name('braille', proto, st)
+  call expect(status_is_ok(st) .and. proto == GFX_BRAILLE, 'parse braille protocol')
+  call gfx_protocol_from_name('half', proto, st)
+  call expect(status_is_ok(st) .and. proto == GFX_HALF, 'parse half protocol')
+  call gfx_protocol_from_name('bogus', proto, st)
+  call expect(.not. status_is_ok(st), 'reject unknown gfx protocol')
+  proto = gfx_detect_protocol()
+  call expect(proto >= GFX_HALF .and. proto <= GFX_KITTY, 'gfx_detect_protocol returns valid enum')
+
+  ! Build a smooth test RGB + scalar canvas.
+  do j = 1, 12
+    do i = 1, 16
+      field(i, j) = real(i + j - 2, sp) / 26.0_sp
+      rgb(1, i, j) = i * 15
+      rgb(2, i, j) = j * 20
+      rgb(3, i, j) = mod(i * 19 + j * 11, 255)
+    end do
+  end do
+
+  ! 3. Kitty Graphics Protocol PNG sequence (compressed PNG f=100, i=1, q=2).
+  call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true.)
+  call expect(status_is_ok(st) .and. out_len > 80, 'Kitty PNG payload non-empty')
+  call expect(index(buf(1:out_len), ESC // '_Ga=T,f=100,i=1,p=1,q=2,m=') > 0, &
+       'Kitty payload has valid APC graphics header')
+  call expect(index(buf(1:out_len), ESC // '\') > 0, 'Kitty payload terminated with ST')
+
+  ! 4. DEC Sixel graphics sequence (DCS header, palette definitions, RLE bands, ST).
+  call gfx_build_sixel(rgb, 16, 12, buf, out_len, st, use_sync=.true.)
+  call expect(status_is_ok(st) .and. out_len > 40, 'Sixel payload non-empty')
+  call expect(index(buf(1:out_len), ESC // 'P0;1;0q"1;1;16;12') > 0, &
+       'Sixel payload has valid DCS header and raster attributes')
+  call expect(index(buf(1:out_len), '#') > 0 .and. index(buf(1:out_len), '-') > 0 .and. &
+       index(buf(1:out_len), ESC // '\') > 0, 'Sixel payload has palette, band newline, and ST')
+
+  ! 5. Unicode 13 Sextants (2x3 subpixels/cell) in truecolor, 256, and zero-ESC plain.
+  call gfx_build_sextant_frame(rgb, 16, 12, MODE_TRUE, buf, out_len, st)
+  call expect(status_is_ok(st) .and. out_len > 40 .and. index(buf(1:out_len), ESC // '[38;2;') > 0, &
+       'Sextant truecolor frame emits 24-bit SGR and 2x3 glyphs')
+  call gfx_build_sextant_frame(rgb, 16, 12, MODE_256, buf, out_len, st)
+  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC // '[38;5;') > 0, &
+       'Sextant 256-color frame emits xterm-256 SGR')
+  call gfx_build_sextant_frame(rgb, 16, 12, MODE_PLAIN, buf, out_len, st)
+  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC) == 0, &
+       'Sextant MODE_PLAIN emits zero ESC bytes')
+
+  ! 6. Unicode Braille (2x4 dots/cell) oscilloscope vector frame.
+  call palette_init(lut, THEME_P31, st)
+  call gfx_build_braille_frame(field, 16, 12, lut, MODE_TRUE, buf, out_len, st)
+  call expect(status_is_ok(st) .and. out_len > 40 .and. index(buf(1:out_len), achar(226)) > 0, &
+       'Braille truecolor frame emits UTF-8 U+2800..U+28FF glyphs')
+  call gfx_build_braille_frame(field, 16, 12, lut, MODE_256, buf, out_len, st)
+  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC // '[38;5;') > 0, &
+       'Braille 256-color frame emits xterm-256 SGR')
+  call gfx_build_braille_frame(field, 16, 12, lut, MODE_PLAIN, buf, out_len, st)
+  call expect(status_is_ok(st) .and. index(buf(1:out_len), ESC) == 0, &
+       'Braille MODE_PLAIN emits zero ESC bytes')
+
+  if (failures > 0) then
+    write(*, '(a,i0,a)') 'check_gfx: ', failures, ' failed'
+    error stop 1
+  end if
+  write(*, '(a)') 'check_gfx: all passed'
+
+contains
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(*, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_gfx

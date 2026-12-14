@@ -3,8 +3,8 @@
 program check_particles
   use, intrinsic :: iso_fortran_env, only: output_unit
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_particles, only: particle_cloud_t, particles_init, &
-       particles_destroy, particles_step_psi, particles_splat
+  use swirltran_particles, only: TRAIL_LEN, particle_cloud_t, particles_init, &
+       particles_destroy, particles_step_psi, particles_splat, particles_splat_rgb
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -88,6 +88,8 @@ contains
   subroutine test_splat_bounds_and_visibility()
     type(particle_cloud_t) :: pc
     real(sp) :: disp(32, 24)
+    real(dp) :: psi(32, 24)
+    integer :: rgb(3, 32, 24), i, j, s
 
     call particles_init(pc, 64, 32, 24, 42_i64)
     disp = 0.1_sp
@@ -96,6 +98,22 @@ contains
          'particles_splat keeps display field strictly in [0, 1]')
     call expect(maxval(disp) > 0.45_sp .and. count(disp > 0.2_sp) >= 32, &
          'particles_splat illuminates visible drifter sparks on canvas')
+
+    ! Wave 30: multi-vertex trail ring buffer + anti-aliased RGB ribbon splat.
+    do j = 1, 24
+      do i = 1, 32
+        psi(i, j) = 0.2_dp * real(j, dp)
+      end do
+    end do
+    do s = 1, 5
+      call particles_step_psi(pc, psi, 32, 24, 1.0_dp / 24.0_dp, 0.02_dp, periodic=.true.)
+    end do
+    call expect(all(pc%h_len >= 2) .and. all(pc%h_len <= TRAIL_LEN), &
+         'particle trail ring buffer tracks multi-step history')
+    rgb = 10
+    call particles_splat_rgb(pc, rgb, 32, 24, [255, 220, 120], flip_y=.true., gain=0.80_sp)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. maxval(rgb(1, :, :)) > 60, &
+         'particles_splat_rgb paints bounded luminous anti-aliased RGB ribbons')
     call particles_destroy(pc)
   end subroutine test_splat_bounds_and_visibility
 

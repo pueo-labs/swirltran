@@ -132,6 +132,11 @@ program swirltran_main
        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
        tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
        tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
+  use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
+       gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
+       gfx_build_sixel, gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_overlay_contours, &
+       flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   implicit none
 
@@ -141,7 +146,7 @@ program swirltran_main
   integer :: solo_toast_frames, solo_hud_awake
   logical :: solo_hud_auto
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
+  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg, gfx_arg
   character(len=256) :: screenshot_path, apng_path, gif_path, out_dir, jsonl_path
   type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
@@ -159,9 +164,9 @@ program swirltran_main
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
-  logical :: eco_mode, dither_on, dither_set
+  logical :: eco_mode, dither_on, dither_set, contours_on, shade_on
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
-  integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, adv_scheme, pres_method, nx_art, ny_art
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
@@ -188,6 +193,8 @@ program swirltran_main
   scale_arg = ''
   display_arg = 'oled'
   color_arg = 'auto'
+  gfx_arg = 'half'
+  gfx_proto = GFX_HALF
   display_prof = DISPLAY_OLED
   screenshot_path = ''
   apng_path = ''
@@ -250,6 +257,7 @@ program swirltran_main
   theme_set = .false.; display_set = .false.; fps_set = .false.
   adv_set = .false.; pres_set = .false.; hyst_set = .false.
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
+  contours_on = .false.; shade_on = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
   studio_start_act = 0
@@ -293,6 +301,15 @@ program swirltran_main
     mode = MODE_PLAIN
   end select
   if (force_plain) mode = MODE_PLAIN
+  if (trim(gfx_arg) == 'auto') then
+    gfx_proto = gfx_detect_protocol()
+  else
+    call gfx_protocol_from_name(trim(gfx_arg), gfx_proto, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message); error stop 2
+    end if
+  end if
+  if (mode == MODE_PLAIN) gfx_proto = GFX_HALF
 
   if (show_help) then
     call print_help(mode)
@@ -1020,6 +1037,17 @@ contains
       case ('--no-dither')
         dither_on = .false.
         dither_set = .true.
+      case ('--contours', '--isobars')
+        contours_on = .true.
+      case ('--shade', '--relief')
+        shade_on = .true.
+      case ('--gfx')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--gfx requires auto|half|sextant|braille|sixel|kitty'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, gfx_arg)
       case ('--quant-step')
         i = i + 1
         if (i > argc) then
@@ -6557,7 +6585,11 @@ contains
           end if
           call renderer_build_rgb_frame(erend, rgb, trim(footer_s), rst)
           call system_clock(c_w0)
-          if (status_is_ok(rst)) call renderer_write_frame(erend, output_unit, rst)
+          if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+            call write_rgb_gfx_frame(rgb, vw, vh, color_mode, sync_on, rst)
+          else if (status_is_ok(rst)) then
+            call renderer_write_frame(erend, output_unit, rst)
+          end if
           call system_clock(c_w1)
           write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
           call renderer_adapt_bandwidth(erend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
@@ -7142,9 +7174,35 @@ contains
     character(len=*), intent(in) :: title, hud_detail
     logical, intent(in) :: hud_on, paused, drifters_on
     type(status_t), intent(out) :: rst
-    character(len=:), allocatable :: status_ansi, modal_ansi
+    character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
+    integer, allocatable :: frgb(:, :, :)
     character(len=64) :: toast_now
-    integer :: cmode_cap
+    integer :: cmode_cap, glen
+
+    if (gfx_proto /= GFX_HALF .or. contours_on .or. shade_on) then
+      if (gfx_proto == GFX_BRAILLE) then
+        call gfx_build_braille_frame(field, r%nx, r%ny, r%plut, r%mode, gbuf, glen, rst, &
+             use_sync=r%use_sync)
+        if (status_is_ok(rst)) call gfx_write_bytes(gbuf, glen, unit_no, rst)
+        if (allocated(gbuf)) deallocate(gbuf)
+        return
+      end if
+      allocate(frgb(3, r%nx, r%ny))
+      call flowviz_scalar_to_rgb(field, r%nx, r%ny, r%plut, frgb, dither=.true.)
+      if (shade_on) call flowviz_shade_heightfield(frgb, field, r%nx, r%ny, &
+           10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
+      if (contours_on) call flowviz_overlay_contours(frgb, field, r%nx, r%ny, &
+           10, r%plut%rgb(:, 248), 0.65_sp)
+      if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+        call write_rgb_gfx_frame(frgb, r%nx, r%ny, r%mode, r%use_sync, rst, unit_no)
+        deallocate(frgb)
+        return
+      end if
+      call renderer_build_rgb_frame(r, frgb, trim(hud_detail), rst)
+      if (status_is_ok(rst)) call renderer_write_frame(r, unit_no, rst)
+      deallocate(frgb)
+      return
+    end if
 
     toast_now = ''
     if (solo_toast_frames > 0) then
@@ -7175,6 +7233,29 @@ contains
       call tui_write_frame_with_chrome(r, unit_no, status_ansi, modal_ansi, rst)
     end if
   end subroutine write_modern_frame
+
+  !> Emit a 24-bit RGB canvas through Kitty, Sixel, or Unicode 13 Sextant graphics.
+  subroutine write_rgb_gfx_frame(rgb, w, h, color_mode, sync_on, rst, out_u)
+    integer, intent(in) :: w, h, color_mode
+    integer, intent(in) :: rgb(3, w, h)
+    logical, intent(in) :: sync_on
+    type(status_t), intent(out) :: rst
+    integer, intent(in), optional :: out_u
+    character(len=:), allocatable :: gbuf
+    integer :: glen, u_dst
+
+    u_dst = output_unit
+    if (present(out_u)) u_dst = out_u
+    if (gfx_proto == GFX_KITTY) then
+      call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on)
+    else if (gfx_proto == GFX_SIXEL) then
+      call gfx_build_sixel(rgb, w, h, gbuf, glen, rst, use_sync=sync_on)
+    else
+      call gfx_build_sextant_frame(rgb, w, h, color_mode, gbuf, glen, rst, use_sync=sync_on)
+    end if
+    if (status_is_ok(rst)) call gfx_write_bytes(gbuf, glen, u_dst, rst)
+    if (allocated(gbuf)) deallocate(gbuf)
+  end subroutine write_rgb_gfx_frame
 
   !> Uniform live POSIX keyboard + SGR 1006 mouse handler shared across interactive presets,
   !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).

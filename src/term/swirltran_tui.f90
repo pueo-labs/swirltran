@@ -35,6 +35,7 @@ module swirltran_tui
   public :: tui_build_status_bar, tui_build_palette_overlay
   public :: tui_write_frame_with_chrome
   public :: tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
+  public :: tui_build_colorbar, tui_build_sparkline
 
   integer, parameter :: TUI_TAB_SCENES = 1
   integer, parameter :: TUI_TAB_LOOK   = 2
@@ -1281,5 +1282,89 @@ contains
          fg_seq(color_mode, dim_c) // desc_s(1:dn) // repeat(' ', max(1, box_w - 34 - dn)) // &
          fg_seq(color_mode, mid) // BOX_V // reset_seq(color_mode)
   end subroutine write_cmd_row
+
+  !> Build a compact inline OKLab colorbar legend widget (zero-ESC safe in MODE_PLAIN).
+  pure function tui_build_colorbar(color_mode, lut, width, vmin, vmax, units) result(bar)
+    integer, intent(in) :: color_mode, width
+    type(palette_lut_t), intent(in) :: lut
+    real(sp), intent(in) :: vmin, vmax
+    character(len=*), intent(in) :: units
+    character(len=:), allocatable :: bar
+    character(len=24) :: s_lo, s_hi
+    integer :: cells, i, k
+    real(sp) :: lvl
+
+    write(s_lo, '(g10.3)') vmin
+    write(s_hi, '(g10.3)') vmax
+    cells = max(8, min(48, width))
+    if (color_mode == MODE_PLAIN) then
+      bar = trim(adjustl(s_lo)) // ' ['
+      do i = 1, cells
+        lvl = real(i - 1, sp) / real(max(1, cells - 1), sp)
+        bar = bar // density_char(lvl)
+      end do
+      bar = bar // '] ' // trim(adjustl(s_hi))
+      if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+      return
+    end if
+
+    bar = fg_seq(color_mode, lut%rgb(:, 210)) // trim(adjustl(s_lo)) // ' '
+    do i = 1, cells
+      lvl = real(i - 1, sp) / real(max(1, cells - 1), sp)
+      k = max(0, min(LUT_SIZE - 1, nint(lvl * real(LUT_SIZE - 1, sp))))
+      bar = bar // bg_seq(color_mode, lut%rgb(:, k)) // ' '
+    end do
+    bar = bar // reset_seq(color_mode) // ' ' // fg_seq(color_mode, lut%rgb(:, 230)) // &
+         trim(adjustl(s_hi))
+    if (len_trim(units) > 0) bar = bar // ' ' // trim(units)
+    bar = bar // reset_seq(color_mode)
+  end function tui_build_colorbar
+
+  !> Build a single-row 8-level vertical block sparkline (zero-ESC ASCII in MODE_PLAIN).
+  pure function tui_build_sparkline(vals, n, color_mode, rgb_col) result(spark)
+    integer, intent(in) :: n, color_mode, rgb_col(3)
+    real(sp), intent(in) :: vals(n)
+    character(len=:), allocatable :: spark
+    real(sp) :: lo, hi, span, t
+    integer :: i, lvl, cp
+    character(len=3) :: u8
+    character(len=8), parameter :: ASCII_SPARK = ' .:-=+*#'
+
+    if (n <= 0) then
+      spark = ''
+      return
+    end if
+    lo = minval(vals); hi = maxval(vals)
+    span = hi - lo
+    if (color_mode == MODE_PLAIN) then
+      spark = ''
+      do i = 1, n
+        if (span > 1.0e-12_sp) then
+          t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
+        else
+          t = 0.5_sp
+        end if
+        lvl = max(1, min(8, 1 + nint(t * 7.0_sp)))
+        spark = spark // ASCII_SPARK(lvl:lvl)
+      end do
+      return
+    end if
+
+    spark = fg_seq(color_mode, rgb_col)
+    do i = 1, n
+      if (span > 1.0e-12_sp) then
+        t = max(0.0_sp, min(1.0_sp, (vals(i) - lo) / span))
+      else
+        t = 0.5_sp
+      end if
+      lvl = max(0, min(7, nint(t * 7.0_sp)))
+      cp = 9601 + lvl  ! U+2581..U+2588 lower one-eighth..full block
+      u8(1:1) = achar(224 + shiftr(cp, 12))
+      u8(2:2) = achar(128 + iand(shiftr(cp, 6), 63))
+      u8(3:3) = achar(128 + iand(cp, 63))
+      spark = spark // u8
+    end do
+    spark = spark // reset_seq(color_mode)
+  end function tui_build_sparkline
 
 end module swirltran_tui
