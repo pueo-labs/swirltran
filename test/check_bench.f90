@@ -1,10 +1,11 @@
 !> Unit and correctness-receipt tests for Wave 3 benchmark harness (issue #8).
 program check_bench
-  use swirltran_kinds, only: dp
+  use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_bench, only: SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
        measure_triad_gbs, run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
-       swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score
+       swirlmark_tier_spec, run_swirlmark_tier, swirlmark_compute_score, &
+       rbsor_wavefront_f32, rbsor_wavefront_f64
   implicit none
 
   integer :: failures, k, u, ios
@@ -82,6 +83,18 @@ program check_bench
        'run_swirlmark_tier(1) completes MAC + LBM with positive FPS and valid receipts')
   call swirlmark_compute_score(ctier, 1, cscore, verdict)
   call expect(cscore > 0 .and. len_trim(verdict) > 0, 'swirlmark_compute_score produces positive SwirlMark + verdict')
+
+  ! 6. Preallocated L2 wavefront RB-SOR f32/f64 smoke & finiteness check.
+  block
+    real(sp) :: p32(32, 24), d32(32, 24), pr32(16, 24), pb32(16, 24), dr32(16, 24), db32(16, 24)
+    real(dp) :: p64(32, 24), d64(32, 24), pr64(16, 24), pb64(16, 24), dr64(16, 24), db64(16, 24)
+    p32 = 0.0_sp; d32 = 1.0_sp; d32(1:16, :) = -1.0_sp
+    p64 = 0.0_dp; d64 = 1.0_dp; d64(1:16, :) = -1.0_dp
+    call rbsor_wavefront_f32(p32, d32, 32, 24, 0.01_sp, 1.5_sp, 10, pr32, pb32, dr32, db32)
+    call rbsor_wavefront_f64(p64, d64, 32, 24, 0.01_dp, 1.5_dp, 10, pr64, pb64, dr64, db64)
+    call expect(maxval(abs(real(p32, dp) - p64)) < 1.0e-5_dp .and. maxval(abs(p64)) > 1.0e-4_dp, &
+         'preallocated rbsor_wavefront f32 and f64 agree closely')
+  end block
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_bench: ', failures, ' failed'

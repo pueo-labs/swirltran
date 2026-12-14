@@ -891,11 +891,16 @@ contains
       write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly'
       write(unit_no, '(a)') '  --display PROFILE       oled (true [0,0,0] black), crt (halation+scanlines),'
       write(unit_no, '(a)') '                          vector (Tektronix storage scope), lcd (daylight toe)'
-      write(unit_no, '(a)') '  --scale S               retro | small | medium | large | ultra |'
+      write(unit_no, '(a)') '  --scale S               tiny | retro | small | medium | large | ultra |'
       write(unit_no, '(a)') '                          720p | 1080p | 1440p | 4k | auto (fits terminal)'
-      write(unit_no, '(a)') '  --4k PATH.png           Export smooth bilinear 3840x2160 4K UHD wallpaper PNG'
-      write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bilinear 1080p cinema PNG'
-      write(unit_no, '(a)') '  --record-apng PATH.png  Record a standalone scene, play, noise or hurdat2'
+      write(unit_no, '(a)') '  --gfx PROTO             auto | half | sextant | braille | sixel | kitty'
+      write(unit_no, '(a)') '  --contours / --shade    Anti-aliased iso-contours / 2.5D shaded relief'
+      write(unit_no, '(a)') '  --eco / --quant-step N  Low-CPU eco pacing / SSH bandwidth quantization (1..32)'
+      write(unit_no, '(a)') '  --dither / --no-dither  Ordered Bayer dithering for 256-color/Sixel output'
+      write(unit_no, '(a)') '  --4k PATH.png           Export smooth bicubic 3840x2160 4K UHD wallpaper PNG'
+      write(unit_no, '(a)') '  --cinema --screenshot F Export smooth bicubic 1080p cinema PNG'
+      write(unit_no, '(a)') '  --record-apng PATH.png  Record compressed APNG (scenes, play, noise, hurdat2)'
+      write(unit_no, '(a)') '  --record-gif PATH.gif   Record delta-cropped GIF89a (scenes, play, noise, hurdat2)'
       write(unit_no, '(a)') '  --verify-png PATH.png   Check structure and chunk CRCs without decoding pixels'
       write(unit_no, '(a)') '  --color MODE            auto | truecolor | 256 | plain (zero-ESC accessible)'
       return
@@ -913,14 +918,21 @@ contains
 
     case ('data', 'open', 'datasets')
       call write_section_hdr(unit_no, color_mode, acc, 'Universal Offline Data Lab (Zero Network in Fortran):')
-      write(unit_no, '(a)') '  swirltran open <file|dir>         Auto-detect and open .npy, .csv, .tsv, .asc,'
-      write(unit_no, '(a)') '                                    SWRLPK01 packs, NOAA HURDAT2, buoy, or solar'
-      write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .npy, .csv, or .asc to SWRLPK01 pack'
+      write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
+      write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'
+      write(unit_no, '(a)') '  swirltran info <path> [--json]    Inspect grid shape, fields, units, and SHA-256'
+      write(unit_no, '(a)') '  swirltran stats <path> [--json]   Min, quantiles, mean, std, RMS, skew, histogram'
+      write(unit_no, '(a)') '  swirltran diff <A> <B> [--tol R]  L1/L2/rel-L2/Linf/r diff (+ --screenshot diff.png)'
+      write(unit_no, '(a)') '  swirltran slice <path>            1D transect (--slice-x I|--slice-y J|--probe I,J)'
+      write(unit_no, '(a)') '  swirltran spectrum <path>         2D isotropic radial power spectrum E(k) (5-smooth FFT)'
+      write(unit_no, '(a)') '  swirltran export <path> --format npy|csv|asc|vtk|nc --out FILE'
+      write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .nc, .vtk, .npy, .csv, or .asc to SWRLPK01'
       write(unit_no, '(a)') '  swirltran hurdat2 [--storm NAME]  NOAA hurricane ACE, RI, Holland 1980 tracks'
       write(unit_no, '(a)') '  swirltran buoy  /  solar          NOAA NDBC wave power / SWPC aurora indices'
+      write(unit_no, '(a)') '  --vmin V --vmax V --log --watch   Lock scale, log10 transform, or live file watch'
+      write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 [--order c|f] [--endian le|be] [--skip-bytes N]'
       write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
       write(unit_no, '(a)') '  --frame N --frames K --field F    Start at frame N, play up to K, show field F'
-      write(unit_no, '(a)') '  swirltran open pack --frame 5 --frames 1 --headless --screenshot frame5.png'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Hugging Face & Big-Dataset Adapter Hub (outside Fortran):')
@@ -936,18 +948,23 @@ contains
       write(unit_no, '(a)') '  <scene>                 jupiter, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
-      write(unit_no, '(a)') '  open <file|dir>         Auto-open .npy, .csv, .asc, SWRLPK01, HURDAT2/buoy/solar'
-      write(unit_no, '(a)') '  import <file> --out D   Compile .npy, .csv, or .asc into verified SWRLPK01 pack'
+      write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
+      write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
+      write(unit_no, '(a)') '  slice | spectrum        1D spatial/temporal slices and 2D radial FFT spectrum E(k)'
+      write(unit_no, '(a)') '  export | import         Bidirectional .nc, .vtk, .npy, .csv, .asc, and SWRLPK01 I/O'
       write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space weather'
       write(unit_no, '(a)') '  list | themes | help    Browse catalog, inspect OKLab ramps, or topic help'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Studio, Display & Accessibility Options:')
       write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (key: t)'
       write(unit_no, '(a)') '  --display PROFILE       oled, crt, vector, lcd (key: d)'
-      write(unit_no, '(a)') '  --scale S               retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
+      write(unit_no, '(a)') '  --gfx PROTO             auto, half, sextant, braille, sixel, kitty'
+      write(unit_no, '(a)') '  --contours / --shade    Overlay anti-aliased contours or 2.5D Lambertian relief'
+      write(unit_no, '(a)') '  --eco / --quant-step N / --dither / --no-dither'
+      write(unit_no, '(a)') '  --scale S               tiny|retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
       write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) & FPS'
-      write(unit_no, '(a)') '  --4k PATH / --cinema    Smooth bilinear 4K UHD (3840x2160) or 1080p PNG export'
-      write(unit_no, '(a)') '  --particles / --menu / --lock / --act-sec S'
+      write(unit_no, '(a)') '  --4k PATH / --cinema    Smooth bicubic 4K UHD (3840x2160) or 1080p PNG export'
+      write(unit_no, '(a)') '  --particles / --menu / --lock / --act-sec S / --seed N'
       write(unit_no, '(a)') '  --hud / --no-hud        Pin HUD always-on or hide completely (default: auto-hide)'
       write(unit_no, '(a)') '  --color MODE / --plain  auto|truecolor|256|plain (NO_COLOR=1 = zero-ESC safe)'
       write(unit_no, '(a)') '  --afterglow MS / --hysteresis K / --decay L / --no-sync / --no-alt'
@@ -956,7 +973,10 @@ contains
       write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
-      write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --verify-png F --sha256 F'
+      write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
+      write(unit_no, '(a)') '  --json / --csv / --all-frames / --var NAME / --tol R / --format FMT'
+      write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --vmin V / --vmax V / --log / --watch'
+      write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 --order c|f --endian le|be --skip-bytes N'
       write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
       write(unit_no, '(a)') '  --frame N --field F     One-based replay start or query/analysis selection'
@@ -999,7 +1019,7 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 29
+    integer, parameter :: N_CMDS = 35
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          'quad            ', 'studio          ', 'jupiter         ', &
@@ -1007,6 +1027,8 @@ contains
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
          'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
+         'info            ', 'stats           ', 'diff            ', 'slice           ', &
+         'spectrum        ', 'export          ', &
          'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
          'themes          ', 'help            ' ]
     character(len=32) :: low

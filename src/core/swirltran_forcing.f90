@@ -172,20 +172,45 @@ contains
 
   !> Vorticity confinement force added to face velocities (smoke showcase extra).
   !> Zero force for uniform flow, solid-body rotation, or constant shear.
-  pure subroutine apply_vorticity_confinement(u, v, mask, nx, ny, h, dt, eps_conf, bc)
+  !> Pass optional preallocated scratch arrays for zero per-step heap allocation.
+  pure subroutine apply_vorticity_confinement(u, v, mask, nx, ny, h, dt, eps_conf, bc, &
+       om_corner_ws, om_abs_ws, om_c_ws, fx_ws, fy_ws)
     integer, intent(in) :: nx, ny, bc
     real(sp), intent(inout) :: u(0:nx, 1:ny), v(1:nx, 0:ny)
     integer, intent(in) :: mask(1:nx, 1:ny)
     real(sp), intent(in) :: h, dt, eps_conf
+    real(sp), intent(inout), optional :: om_corner_ws(0:nx, 0:ny)
+    real(sp), intent(inout), optional :: om_abs_ws(1:nx, 1:ny), om_c_ws(1:nx, 1:ny)
+    real(sp), intent(inout), optional :: fx_ws(1:nx, 1:ny), fy_ws(1:nx, 1:ny)
     real(sp), allocatable :: om_corner(:, :), om_abs(:, :), om_c(:, :)
     real(sp), allocatable :: fx(:, :), fy(:, :)
+
+    if (eps_conf <= 0.0_sp .or. dt <= 0.0_sp) return
+    if (present(om_corner_ws) .and. present(om_abs_ws) .and. present(om_c_ws) .and. &
+        present(fx_ws) .and. present(fy_ws)) then
+      call apply_vorticity_confinement_ws(u, v, mask, nx, ny, h, dt, eps_conf, bc, &
+           om_corner_ws, om_abs_ws, om_c_ws, fx_ws, fy_ws)
+    else
+      allocate(om_corner(0:nx, 0:ny), om_abs(1:nx, 1:ny), om_c(1:nx, 1:ny))
+      allocate(fx(1:nx, 1:ny), fy(1:nx, 1:ny))
+      call apply_vorticity_confinement_ws(u, v, mask, nx, ny, h, dt, eps_conf, bc, &
+           om_corner, om_abs, om_c, fx, fy)
+      deallocate(om_corner, om_abs, om_c, fx, fy)
+    end if
+  end subroutine apply_vorticity_confinement
+
+  pure subroutine apply_vorticity_confinement_ws(u, v, mask, nx, ny, h, dt, eps_conf, bc, &
+       om_corner, om_abs, om_c, fx, fy)
+    integer, intent(in) :: nx, ny, bc
+    real(sp), intent(inout) :: u(0:nx, 1:ny), v(1:nx, 0:ny)
+    integer, intent(in) :: mask(1:nx, 1:ny)
+    real(sp), intent(in) :: h, dt, eps_conf
+    real(sp), intent(out) :: om_corner(0:nx, 0:ny), om_abs(1:nx, 1:ny), om_c(1:nx, 1:ny)
+    real(sp), intent(out) :: fx(1:nx, 1:ny), fy(1:nx, 1:ny)
     real(sp) :: inv_h, gx, gy, gmag, nx_v, ny_v
     real(sp), parameter :: EPS_G = 1.0e-10_sp
     integer :: i, j, im, ip, jm, jp
 
-    if (eps_conf <= 0.0_sp .or. dt <= 0.0_sp) return
-    allocate(om_corner(0:nx, 0:ny), om_abs(1:nx, 1:ny), om_c(1:nx, 1:ny))
-    allocate(fx(1:nx, 1:ny), fy(1:nx, 1:ny))
     inv_h = 1.0_sp / h
 
     call corner_vorticity(u, v, nx, ny, h, bc, om_corner)
@@ -238,7 +263,6 @@ contains
       end do
     end if
     call apply_velocity_bc(u, v, mask, nx, ny, bc)
-    deallocate(om_corner, om_abs, om_c, fx, fy)
-  end subroutine apply_vorticity_confinement
+  end subroutine apply_vorticity_confinement_ws
 
 end module swirltran_forcing

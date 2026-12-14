@@ -14,9 +14,11 @@
 module swirltran_pressure
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_sp
   use swirltran_grid, only: BC_WALL, BC_PERIODIC, MAX_GRID_DIM
+  use swirltran_fft, only: fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, &
+       fft_exec_1d, fft_dct2_1d
   implicit none
   private
 
@@ -30,14 +32,28 @@ module swirltran_pressure
   integer, parameter :: PRES_RB_SOR     = 3
   integer, parameter :: PRES_FFT_DCT    = 4
   integer, parameter :: PRES_MG_V22     = 5
+  integer, parameter :: MAX_MG_LEVELS   = 14
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
+
+  type :: mg_level_t
+    integer :: nx = 0
+    integer :: ny = 0
+    real(sp) :: h = 1.0_sp
+    real(sp), allocatable :: p(:, :)
+    real(sp), allocatable :: rhs(:, :)
+    real(sp), allocatable :: res(:, :)
+    real(sp), allocatable :: err(:, :)
+    integer,  allocatable :: mask(:, :)
+  end type mg_level_t
 
   type :: pressure_solver_t
     integer :: nx = 0
     integer :: ny = 0
     integer :: bc = BC_WALL
     integer :: method = PRES_EXACT_DCT
+    logical :: use_fft_backend = .false.
+    logical :: use_mg_backend = .false.
     real(sp) :: h = 1.0_sp
     real(sp) :: sor_omega = 1.8_sp
     integer :: max_iter = 2000
@@ -49,15 +65,20 @@ module swirltran_pressure
     real(sp), allocatable :: ty(:, :)     ! (ny, ny)
     real(sp), allocatable :: ty_t(:, :)   ! (ny, ny) transpose(ty)
     real(dp), allocatable :: inv_lam(:, :) ! (nx, ny) 1/lambda_kl in dp
-    ! Preallocated workspaces (zero per-solve heap allocation for DCT/SOR/FFT).
+    ! Preallocated workspaces (zero per-solve heap allocation for DCT/SOR/FFT/MG).
     real(sp), allocatable :: rhs(:, :)    ! (nx, ny)
     real(sp), allocatable :: work1(:, :)  ! (nx, ny)
     real(sp), allocatable :: work2(:, :)  ! (nx, ny)
-    ! Preallocated 1D FFT-DCT workspaces (real64 twiddles & vectors).
-    real(dp), allocatable :: fft_x(:)
-    real(dp), allocatable :: fft_y(:)
-    complex(dp), allocatable :: cx_buf(:)
-    complex(dp), allocatable :: cy_buf(:)
+    ! Preallocated 5-smooth O(N log N) FFT-DCT / periodic FFT plans & buffers.
+    type(fft_plan_t) :: plan_x
+    type(fft_plan_t) :: plan_y
+    real(dp), allocatable :: fft_xy(:, :)       ! (nx, ny)
+    real(dp), allocatable :: fft_yx(:, :)       ! (ny, nx)
+    complex(dp), allocatable :: c_x1(:, :), c_x2(:, :)  ! (nx, ny)
+    complex(dp), allocatable :: c_y1(:, :), c_y2(:, :)  ! (ny, nx)
+    ! Preallocated geometric multigrid hierarchy (zero per-step heap allocations).
+    integer :: mg_nlevels = 0
+    type(mg_level_t) :: mg_lvls(MAX_MG_LEVELS)
   end type pressure_solver_t
 
 contains
@@ -94,7 +115,9 @@ contains
     integer, intent(in), optional :: max_iter
     real(dp), allocatable :: evx(:), evy(:)
     real(dp) :: lam, h_dp
-    integer :: i, j
+    real(sp) :: h_lvl
+    integer :: i, j, lvl, cx, cy
+    logical :: can_fft
 
     st = status_ok()
     if (nx < 4 .or. ny < 4 .or. nx > MAX_GRID_DIM .or. ny > MAX_GRID_DIM) then
@@ -115,13 +138,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'pressure_init: unknown solver method')
       return
     end if
+    can_fft = fft_is_5smooth(nx) .and. fft_is_5smooth(ny) .and. &
+         ((bc == BC_PERIODIC) .or. (mod(nx, 2) == 0 .and. mod(ny, 2) == 0))
     if (method == PRES_FFT_DCT) then
-      if (bc /= BC_WALL) then
-        st = status_fail(STAT_INVALID_ARG, 'pressure_init: FFT-DCT supports BC_WALL only')
-        return
-      end if
-      if (.not. is_power_of_two(nx) .or. .not. is_power_of_two(ny)) then
-        st = status_fail(STAT_INVALID_ARG, 'pressure_init: FFT-DCT requires power-of-two nx and ny')
+      if (.not. can_fft) then
+        st = status_fail(STAT_INVALID_ARG, &
+             'pressure_init: FFT-DCT requires 5-smooth nx, ny (even for BC_WALL)')
         return
       end if
     end if
@@ -138,16 +160,22 @@ contains
     ps%h = h
     ps%bc = bc
     ps%method = method
+    ps%use_fft_backend = (method == PRES_FFT_DCT) .or. &
+         (method == PRES_EXACT_DCT .and. nx * ny > 65536 .and. can_fft)
+    ps%use_mg_backend = (method == PRES_MG_V22) .or. &
+         (method == PRES_EXACT_DCT .and. nx * ny > 65536 .and. (.not. can_fft))
     ps%sor_omega = real(sor_optimal_omega(nx, ny, bc), sp)
     ps%max_iter = 2000
     if (present(max_iter)) ps%max_iter = max(1, max_iter)
     ps%last_iters = 0
     ps%last_rel_res = 0.0_dp
+    ps%mg_nlevels = 0
 
     allocate(ps%rhs(nx, ny), ps%work1(nx, ny), ps%work2(nx, ny))
     ps%rhs = 0.0_sp; ps%work1 = 0.0_sp; ps%work2 = 0.0_sp
 
-    if (method == PRES_EXACT_DCT .or. method == PRES_EXACT_LOOP) then
+    if ((method == PRES_EXACT_DCT .or. method == PRES_EXACT_LOOP) .and. &
+        (.not. ps%use_fft_backend) .and. (.not. ps%use_mg_backend)) then
       allocate(ps%tx(nx, nx), ps%tx_t(nx, nx))
       allocate(ps%ty(ny, ny), ps%ty_t(ny, ny))
       allocate(ps%inv_lam(nx, ny), evx(nx), evy(ny))
@@ -182,27 +210,55 @@ contains
         end do
       end do
       deallocate(evx, evy)
-    else if (method == PRES_FFT_DCT) then
-      allocate(ps%inv_lam(nx, ny), ps%fft_x(0:nx - 1), ps%fft_y(0:ny - 1))
-      allocate(ps%cx_buf(0:nx - 1), ps%cy_buf(0:ny - 1))
+    else if (ps%use_fft_backend) then
+      call fft_plan_init(ps%plan_x, nx, st)
+      if (status_is_ok(st)) call fft_plan_init(ps%plan_y, ny, st)
+      if (.not. status_is_ok(st)) return
+      allocate(ps%inv_lam(nx, ny))
+      allocate(ps%c_x1(nx, ny), ps%c_x2(nx, ny), ps%c_y1(ny, nx), ps%c_y2(ny, nx))
+      if (bc == BC_WALL) allocate(ps%fft_xy(nx, ny), ps%fft_yx(ny, nx))
       h_dp = real(h, dp)
       do j = 1, ny
         do i = 1, nx
           if (i == 1 .and. j == 1) then
             ps%inv_lam(i, j) = 0.0_dp
-          else
+          else if (bc == BC_WALL) then
             lam = -4.0_dp / (h_dp * h_dp) * ( &
                  sin(real(i - 1, dp) * PI_DP / (2.0_dp * real(nx, dp)))**2 + &
                  sin(real(j - 1, dp) * PI_DP / (2.0_dp * real(ny, dp)))**2)
             ps%inv_lam(i, j) = 1.0_dp / lam
+          else
+            lam = -4.0_dp / (h_dp * h_dp) * ( &
+                 sin(real(i - 1, dp) * PI_DP / real(nx, dp))**2 + &
+                 sin(real(j - 1, dp) * PI_DP / real(ny, dp))**2)
+            ps%inv_lam(i, j) = 1.0_dp / lam
           end if
         end do
       end do
+    else if (ps%use_mg_backend) then
+      cx = nx; cy = ny; h_lvl = h; lvl = 0
+      do while (lvl < MAX_MG_LEVELS)
+        lvl = lvl + 1
+        ps%mg_lvls(lvl)%nx = cx
+        ps%mg_lvls(lvl)%ny = cy
+        ps%mg_lvls(lvl)%h  = h_lvl
+        allocate(ps%mg_lvls(lvl)%res(cx, cy), ps%mg_lvls(lvl)%err(cx, cy))
+        ps%mg_lvls(lvl)%res = 0.0_sp; ps%mg_lvls(lvl)%err = 0.0_sp
+        if (lvl > 1) then
+          allocate(ps%mg_lvls(lvl)%p(cx, cy), ps%mg_lvls(lvl)%rhs(cx, cy), &
+               ps%mg_lvls(lvl)%mask(cx, cy))
+          ps%mg_lvls(lvl)%p = 0.0_sp; ps%mg_lvls(lvl)%rhs = 0.0_sp; ps%mg_lvls(lvl)%mask = 1
+        end if
+        if (mod(cx, 2) /= 0 .or. mod(cy, 2) /= 0 .or. cx <= 4 .or. cy <= 4) exit
+        cx = cx / 2; cy = cy / 2; h_lvl = h_lvl * 2.0_sp
+      end do
+      ps%mg_nlevels = lvl
     end if
   end subroutine pressure_init
 
   subroutine pressure_destroy(ps)
     type(pressure_solver_t), intent(inout) :: ps
+    integer :: lvl
     if (allocated(ps%tx)) deallocate(ps%tx)
     if (allocated(ps%tx_t)) deallocate(ps%tx_t)
     if (allocated(ps%ty)) deallocate(ps%ty)
@@ -211,10 +267,24 @@ contains
     if (allocated(ps%rhs)) deallocate(ps%rhs)
     if (allocated(ps%work1)) deallocate(ps%work1)
     if (allocated(ps%work2)) deallocate(ps%work2)
-    if (allocated(ps%fft_x)) deallocate(ps%fft_x)
-    if (allocated(ps%fft_y)) deallocate(ps%fft_y)
-    if (allocated(ps%cx_buf)) deallocate(ps%cx_buf)
-    if (allocated(ps%cy_buf)) deallocate(ps%cy_buf)
+    if (allocated(ps%fft_xy)) deallocate(ps%fft_xy)
+    if (allocated(ps%fft_yx)) deallocate(ps%fft_yx)
+    if (allocated(ps%c_x1)) deallocate(ps%c_x1)
+    if (allocated(ps%c_x2)) deallocate(ps%c_x2)
+    if (allocated(ps%c_y1)) deallocate(ps%c_y1)
+    if (allocated(ps%c_y2)) deallocate(ps%c_y2)
+    call fft_plan_destroy(ps%plan_x)
+    call fft_plan_destroy(ps%plan_y)
+    do lvl = 1, ps%mg_nlevels
+      if (allocated(ps%mg_lvls(lvl)%p)) deallocate(ps%mg_lvls(lvl)%p)
+      if (allocated(ps%mg_lvls(lvl)%rhs)) deallocate(ps%mg_lvls(lvl)%rhs)
+      if (allocated(ps%mg_lvls(lvl)%res)) deallocate(ps%mg_lvls(lvl)%res)
+      if (allocated(ps%mg_lvls(lvl)%err)) deallocate(ps%mg_lvls(lvl)%err)
+      if (allocated(ps%mg_lvls(lvl)%mask)) deallocate(ps%mg_lvls(lvl)%mask)
+    end do
+    ps%mg_nlevels = 0
+    ps%use_fft_backend = .false.
+    ps%use_mg_backend = .false.
     ps%nx = 0; ps%ny = 0
   end subroutine pressure_destroy
 
@@ -304,6 +374,13 @@ contains
         tol_res = 1.0e-5_dp
         if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
         call solve_rb_sor(ps, mask, p, tol_res)
+      else if (ps%use_fft_backend) then
+        call solve_fft_5smooth(ps, p)
+        ps%last_iters = 1
+      else if (ps%use_mg_backend) then
+        tol_res = 1.0e-5_dp
+        if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
+        call solve_mg_v22(ps, mask, p, tol_res)
       else
         call solve_exact_matmul(ps, p)
         ps%last_iters = 1
@@ -327,7 +404,7 @@ contains
         if (present(abs_res_tol)) tol_res = max(1.0e-12_dp, abs_res_tol)
         call solve_rb_sor(ps, mask, p, tol_res)
       else
-        call solve_fft_dct(ps, p)
+        call solve_fft_5smooth(ps, p)
         ps%last_iters = 1
       end if
     case (PRES_MG_V22)
@@ -589,133 +666,75 @@ contains
     end do
   end subroutine build_periodic_basis
 
-  !> In-place radix-2 Cooley-Tukey FFT in real64 (sgn = -1 forward, +1 inverse).
-  pure subroutine fft_radix2_dp(x, n, sgn)
-    integer, intent(in) :: n, sgn
-    complex(dp), intent(inout) :: x(0:n - 1)
-    integer :: i, j, m, k, l
-    complex(dp) :: w, wm, t, u
-    real(dp) :: ang
-
-    j = 0
-    do i = 0, n - 2
-      if (i < j) then
-        t = x(i); x(i) = x(j); x(j) = t
-      end if
-      m = n / 2
-      do while (m >= 1 .and. j >= m)
-        j = j - m
-        m = m / 2
-      end do
-      j = j + m
-    end do
-
-    l = 2
-    do while (l <= n)
-      ang = 2.0_dp * PI_DP / real(l, dp)
-      wm = cmplx(cos(ang), real(sgn, dp) * sin(ang), dp)
-      do k = 0, n - 1, l
-        w = (1.0_dp, 0.0_dp)
-        do j = 0, l / 2 - 1
-          t = w * x(k + j + l / 2)
-          u = x(k + j)
-          x(k + j) = u + t
-          x(k + j + l / 2) = u - t
-          w = w * wm
-        end do
-      end do
-      l = l * 2
-    end do
-  end subroutine fft_radix2_dp
-
-  !> 1D DCT-II via Makhoul even/odd reordering + own radix-2 FFT (real64).
-  pure subroutine dct2_1d_dp(x, v, n)
-    integer, intent(in) :: n
-    real(dp), intent(inout) :: x(0:n - 1)
-    complex(dp), intent(inout) :: v(0:n - 1)
-    integer :: i, k
-    real(dp) :: th
-
-    do i = 0, n / 2 - 1
-      v(i) = cmplx(x(2 * i), 0.0_dp, dp)
-      v(n - 1 - i) = cmplx(x(2 * i + 1), 0.0_dp, dp)
-    end do
-    call fft_radix2_dp(v, n, -1)
-    do k = 0, n - 1
-      th = -PI_DP * real(k, dp) / (2.0_dp * real(n, dp))
-      x(k) = real(cmplx(cos(th), sin(th), dp) * v(k), dp)
-    end do
-  end subroutine dct2_1d_dp
-
-  !> 1D inverse DCT-II (scaled DCT-III) via own radix-2 FFT (real64).
-  pure subroutine idct2_1d_dp(x, v, n)
-    integer, intent(in) :: n
-    real(dp), intent(inout) :: x(0:n - 1)
-    complex(dp), intent(inout) :: v(0:n - 1)
-    integer :: i, k
-    real(dp) :: th, inv_n
-
-    v(0) = cmplx(x(0), 0.0_dp, dp)
-    do k = 1, n - 1
-      th = PI_DP * real(k, dp) / (2.0_dp * real(n, dp))
-      v(k) = cmplx(cos(th), sin(th), dp) * cmplx(x(k), -x(n - k), dp)
-    end do
-    call fft_radix2_dp(v, n, +1)
-    inv_n = 1.0_dp / real(n, dp)
-    do i = 0, n / 2 - 1
-      x(2 * i) = real(v(i), dp) * inv_n
-      x(2 * i + 1) = real(v(n - 1 - i), dp) * inv_n
-    end do
-  end subroutine idct2_1d_dp
-
-  !> Exact O(N log N) Neumann Poisson solve via own radix-2 FFT-DCT (Kernel K6b).
-  pure subroutine solve_fft_dct(ps, p)
+  !> Wave 32 exact O(N log N) 5-smooth mixed-radix spectral Poisson solver (zero heap alloc).
+  !> Supports both BC_WALL (Makhoul DCT-II) and BC_PERIODIC (2D FFT) with unit-stride
+  !> transposed y-passes and do concurrent batching across all rows/columns.
+  pure subroutine solve_fft_5smooth(ps, p)
     type(pressure_solver_t), intent(inout) :: ps
     real(sp), intent(out) :: p(ps%nx, ps%ny)
-    real(dp), allocatable :: buf(:, :)
-    integer :: i, j
+    integer :: nx, ny, i, j
 
-    allocate(buf(ps%nx, ps%ny))
-    do j = 1, ps%ny
-      do i = 1, ps%nx
-        ps%fft_x(i - 1) = real(ps%rhs(i, j), dp)
+    nx = ps%nx; ny = ps%ny
+    if (ps%bc == BC_WALL) then
+      do concurrent (j = 1:ny, i = 1:nx)
+        ps%fft_xy(i, j) = real(ps%rhs(i, j), dp)
       end do
-      call dct2_1d_dp(ps%fft_x, ps%cx_buf, ps%nx)
-      do i = 1, ps%nx
-        buf(i, j) = ps%fft_x(i - 1)
+      do concurrent (j = 1:ny)
+        call fft_dct2_1d(ps%plan_x, ps%fft_xy(:, j), ps%c_x1(:, j), ps%c_x2(:, j), inverse=.false.)
       end do
-    end do
-    do i = 1, ps%nx
-      do j = 1, ps%ny
-        ps%fft_y(j - 1) = buf(i, j)
+      do concurrent (i = 1:nx, j = 1:ny)
+        ps%fft_yx(j, i) = ps%fft_xy(i, j)
       end do
-      call dct2_1d_dp(ps%fft_y, ps%cy_buf, ps%ny)
-      do j = 1, ps%ny
-        buf(i, j) = ps%fft_y(j - 1) * ps%inv_lam(i, j)
+      do concurrent (i = 1:nx)
+        call fft_dct2_1d(ps%plan_y, ps%fft_yx(:, i), ps%c_y1(:, i), ps%c_y2(:, i), inverse=.false.)
       end do
-    end do
-    do i = 1, ps%nx
-      do j = 1, ps%ny
-        ps%fft_y(j - 1) = buf(i, j)
+      do concurrent (i = 1:nx, j = 1:ny)
+        ps%fft_yx(j, i) = ps%fft_yx(j, i) * ps%inv_lam(i, j)
       end do
-      call idct2_1d_dp(ps%fft_y, ps%cy_buf, ps%ny)
-      do j = 1, ps%ny
-        buf(i, j) = ps%fft_y(j - 1)
+      do concurrent (i = 1:nx)
+        call fft_dct2_1d(ps%plan_y, ps%fft_yx(:, i), ps%c_y1(:, i), ps%c_y2(:, i), inverse=.true.)
       end do
-    end do
-    do j = 1, ps%ny
-      do i = 1, ps%nx
-        ps%fft_x(i - 1) = buf(i, j)
+      do concurrent (j = 1:ny, i = 1:nx)
+        ps%fft_xy(i, j) = ps%fft_yx(j, i)
       end do
-      call idct2_1d_dp(ps%fft_x, ps%cx_buf, ps%nx)
-      do i = 1, ps%nx
-        p(i, j) = real(ps%fft_x(i - 1), sp)
+      do concurrent (j = 1:ny)
+        call fft_dct2_1d(ps%plan_x, ps%fft_xy(:, j), ps%c_x1(:, j), ps%c_x2(:, j), inverse=.true.)
       end do
-    end do
-    deallocate(buf)
-  end subroutine solve_fft_dct
+      do concurrent (j = 1:ny, i = 1:nx)
+        p(i, j) = real(ps%fft_xy(i, j), sp)
+      end do
+    else
+      do concurrent (j = 1:ny, i = 1:nx)
+        ps%c_x1(i, j) = cmplx(real(ps%rhs(i, j), dp), 0.0_dp, kind=dp)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(ps%plan_x, ps%c_x1(:, j), ps%c_x2(:, j), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        ps%c_y1(j, i) = ps%c_x1(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(ps%plan_y, ps%c_y1(:, i), ps%c_y2(:, i), inverse=.false.)
+      end do
+      do concurrent (i = 1:nx, j = 1:ny)
+        ps%c_y1(j, i) = ps%c_y1(j, i) * ps%inv_lam(i, j)
+      end do
+      do concurrent (i = 1:nx)
+        call fft_exec_1d(ps%plan_y, ps%c_y1(:, i), ps%c_y2(:, i), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        ps%c_x1(i, j) = ps%c_y1(j, i)
+      end do
+      do concurrent (j = 1:ny)
+        call fft_exec_1d(ps%plan_x, ps%c_x1(:, j), ps%c_x2(:, j), inverse=.true.)
+      end do
+      do concurrent (j = 1:ny, i = 1:nx)
+        p(i, j) = real(real(ps%c_x1(i, j), dp), sp)
+      end do
+    end if
+  end subroutine solve_fft_5smooth
 
-  !> Geometric multigrid V(2,2) solver with red-black GS smoother (Kernel K6b).
+  !> Preallocated zero-heap geometric multigrid V(2,2) solver (Wave 32).
   pure subroutine solve_mg_v22(ps, mask, p, abs_res_tol)
     type(pressure_solver_t), intent(inout) :: ps
     integer, intent(in) :: mask(ps%nx, ps%ny)
@@ -726,7 +745,7 @@ contains
 
     max_cyc = min(40, max(1, ps%max_iter))
     do cyc = 1, max_cyc
-      call mg_vcycle(p, ps%rhs, mask, ps%nx, ps%ny, ps%h, ps%bc, 2, 2)
+      call mg_vcycle_prealloc(ps, p, ps%rhs, mask, 2, 2)
       call compute_laplacian(p, mask, ps%work2, ps%nx, ps%ny, ps%h, ps%bc)
       rmax = 0.0_dp
       do j = 1, ps%ny
@@ -741,159 +760,185 @@ contains
     end do
   end subroutine solve_mg_v22
 
-  !> Recursive cell-centred V(n1, n2) cycle supporting masks and wall/periodic BCs.
-  pure recursive subroutine mg_vcycle(p, d, mask, nx, ny, h, bc, n1, n2)
-    integer, intent(in) :: nx, ny, bc, n1, n2
-    real(sp), intent(inout) :: p(nx, ny)
-    real(sp), intent(in) :: d(nx, ny), h
-    integer, intent(in) :: mask(nx, ny)
-    real(sp), allocatable :: r(:, :), rc(:, :), ec(:, :), e(:, :)
-    integer, allocatable :: mask_c(:, :)
-    integer :: k, ic, jc, i, j, nxc, nyc, ia, ja, nfluid, cnt_f
-    real(sp) :: s
+  !> Iterative zero-allocation cell-centred V(n1, n2) cycle over ps%mg_lvls(1..mg_nlevels).
+  pure subroutine mg_vcycle_prealloc(ps, p_fine, d_fine, mask_fine, n1, n2)
+    type(pressure_solver_t), intent(inout) :: ps
+    real(sp), intent(inout) :: p_fine(ps%nx, ps%ny)
+    real(sp), intent(in) :: d_fine(ps%nx, ps%ny)
+    integer, intent(in) :: mask_fine(ps%nx, ps%ny), n1, n2
+    integer :: nl, lvl, k, nfluid
 
-    if (mod(nx, 2) /= 0 .or. mod(ny, 2) /= 0 .or. nx <= 4 .or. ny <= 4) then
+    nl = ps%mg_nlevels
+    if (nl <= 1) then
       do k = 1, 60
-        call rb_gs_sweep(p, d, mask, nx, ny, h, bc)
+        call rb_gs_sweep(p_fine, d_fine, mask_fine, ps%nx, ps%ny, ps%h, ps%bc)
       end do
-      nfluid = count(mask == 1)
-      if (nfluid > 0) call remove_mean_fluid(p, mask, nx, ny, nfluid)
+      nfluid = count(mask_fine == 1)
+      if (nfluid > 0) call remove_mean_fluid(p_fine, mask_fine, ps%nx, ps%ny, nfluid)
       return
     end if
 
+    ! Downward leg: pre-smooth + compute residual + full-weighting restrict.
     do k = 1, n1
-      call rb_gs_sweep(p, d, mask, nx, ny, h, bc)
+      call rb_gs_sweep(p_fine, d_fine, mask_fine, ps%nx, ps%ny, ps%h, ps%bc)
+    end do
+    call mg_residual_and_restrict(p_fine, d_fine, mask_fine, ps%mg_lvls(1)%res, &
+         ps%nx, ps%ny, ps%h, ps%bc, ps%mg_lvls(2)%rhs, ps%mg_lvls(2)%mask, &
+         ps%mg_lvls(2)%nx, ps%mg_lvls(2)%ny)
+    ps%mg_lvls(2)%p = 0.0_sp
+
+    do lvl = 2, nl - 1
+      do k = 1, n1
+        call rb_gs_sweep(ps%mg_lvls(lvl)%p, ps%mg_lvls(lvl)%rhs, ps%mg_lvls(lvl)%mask, &
+             ps%mg_lvls(lvl)%nx, ps%mg_lvls(lvl)%ny, ps%mg_lvls(lvl)%h, ps%bc)
+      end do
+      call mg_residual_and_restrict(ps%mg_lvls(lvl)%p, ps%mg_lvls(lvl)%rhs, &
+           ps%mg_lvls(lvl)%mask, ps%mg_lvls(lvl)%res, &
+           ps%mg_lvls(lvl)%nx, ps%mg_lvls(lvl)%ny, ps%mg_lvls(lvl)%h, ps%bc, &
+           ps%mg_lvls(lvl + 1)%rhs, ps%mg_lvls(lvl + 1)%mask, &
+           ps%mg_lvls(lvl + 1)%nx, ps%mg_lvls(lvl + 1)%ny)
+      ps%mg_lvls(lvl + 1)%p = 0.0_sp
     end do
 
-    nxc = nx / 2
-    nyc = ny / 2
-    allocate(r(nx, ny), rc(nxc, nyc), ec(nxc, nyc), e(nx, ny), mask_c(nxc, nyc))
+    ! Coarsest grid solve.
+    do k = 1, 60
+      call rb_gs_sweep(ps%mg_lvls(nl)%p, ps%mg_lvls(nl)%rhs, ps%mg_lvls(nl)%mask, &
+           ps%mg_lvls(nl)%nx, ps%mg_lvls(nl)%ny, ps%mg_lvls(nl)%h, ps%bc)
+    end do
+    nfluid = count(ps%mg_lvls(nl)%mask == 1)
+    if (nfluid > 0) call remove_mean_fluid(ps%mg_lvls(nl)%p, ps%mg_lvls(nl)%mask, &
+         ps%mg_lvls(nl)%nx, ps%mg_lvls(nl)%ny, nfluid)
 
-    call compute_laplacian(p, mask, r, nx, ny, h, bc)
-    do j = 1, ny
-      do i = 1, nx
-        if (mask(i, j) == 1) then
-          r(i, j) = d(i, j) - r(i, j)
-        else
-          r(i, j) = 0.0_sp
-        end if
+    ! Upward leg: bilinear prolongation + post-smooth.
+    do lvl = nl - 1, 2, -1
+      call mg_prolong_add(ps%mg_lvls(lvl + 1)%p, ps%mg_lvls(lvl + 1)%nx, ps%mg_lvls(lvl + 1)%ny, &
+           ps%mg_lvls(lvl)%p, ps%mg_lvls(lvl)%mask, ps%mg_lvls(lvl)%nx, ps%mg_lvls(lvl)%ny, ps%bc)
+      do k = 1, n2
+        call rb_gs_sweep(ps%mg_lvls(lvl)%p, ps%mg_lvls(lvl)%rhs, ps%mg_lvls(lvl)%mask, &
+             ps%mg_lvls(lvl)%nx, ps%mg_lvls(lvl)%ny, ps%mg_lvls(lvl)%h, ps%bc)
       end do
     end do
 
-    ! Full-weighting restriction onto coarse cells.
-    do jc = 1, nyc
-      do ic = 1, nxc
-        cnt_f = mask(2 * ic - 1, 2 * jc - 1) + mask(2 * ic, 2 * jc - 1) + &
-                mask(2 * ic - 1, 2 * jc)     + mask(2 * ic, 2 * jc)
-        if (cnt_f > 0) then
-          mask_c(ic, jc) = 1
-          s = r(2 * ic - 1, 2 * jc - 1) + r(2 * ic, 2 * jc - 1) + &
-              r(2 * ic - 1, 2 * jc)     + r(2 * ic, 2 * jc)
-          rc(ic, jc) = 0.25_sp * s
-        else
-          mask_c(ic, jc) = 0
-          rc(ic, jc) = 0.0_sp
-        end if
-      end do
+    call mg_prolong_add(ps%mg_lvls(2)%p, ps%mg_lvls(2)%nx, ps%mg_lvls(2)%ny, &
+         p_fine, mask_fine, ps%nx, ps%ny, ps%bc)
+    do k = 1, n2
+      call rb_gs_sweep(p_fine, d_fine, mask_fine, ps%nx, ps%ny, ps%h, ps%bc)
     end do
+  end subroutine mg_vcycle_prealloc
 
-    ec = 0.0_sp
-    call mg_vcycle(ec, rc, mask_c, nxc, nyc, 2.0_sp * h, bc, n1, n2)
+  pure subroutine mg_residual_and_restrict(p, d, mask, res, nx, ny, h, bc, rc, mask_c, nxc, nyc)
+    integer, intent(in) :: nx, ny, bc, nxc, nyc
+    real(sp), intent(in) :: p(nx, ny), d(nx, ny), h
+    integer, intent(in) :: mask(nx, ny)
+    real(sp), intent(out) :: res(nx, ny), rc(nxc, nyc)
+    integer, intent(out) :: mask_c(nxc, nyc)
+    integer :: i, j, ic, jc, cnt_f
 
-    ! Cell-centred bilinear prolongation with edge replication (or wrap if periodic).
-    do j = 1, ny
-      jc = (j + 1) / 2
-      if (bc == BC_PERIODIC) then
-        ja = merge(jc - 1, jc + 1, mod(j, 2) == 1)
-        if (ja < 1) ja = nyc
-        if (ja > nyc) ja = 1
+    call compute_laplacian(p, mask, res, nx, ny, h, bc)
+    do concurrent (j = 1:ny, i = 1:nx)
+      res(i, j) = merge(d(i, j) - res(i, j), 0.0_sp, mask(i, j) == 1)
+    end do
+    do concurrent (jc = 1:nyc, ic = 1:nxc) local(cnt_f)
+      cnt_f = mask(2 * ic - 1, 2 * jc - 1) + mask(2 * ic, 2 * jc - 1) + &
+              mask(2 * ic - 1, 2 * jc)     + mask(2 * ic, 2 * jc)
+      if (cnt_f > 0) then
+        mask_c(ic, jc) = 1
+        rc(ic, jc) = 0.25_sp * (res(2 * ic - 1, 2 * jc - 1) + res(2 * ic, 2 * jc - 1) + &
+                                res(2 * ic - 1, 2 * jc)     + res(2 * ic, 2 * jc))
       else
-        ja = min(max(merge(jc - 1, jc + 1, mod(j, 2) == 1), 1), nyc)
+        mask_c(ic, jc) = 0
+        rc(ic, jc) = 0.0_sp
       end if
-      do i = 1, nx
-        if (mask(i, j) == 0) then
-          e(i, j) = 0.0_sp
-          cycle
-        end if
+    end do
+  end subroutine mg_residual_and_restrict
+
+  pure subroutine mg_prolong_add(ec, nxc, nyc, p, mask, nx, ny, bc)
+    integer, intent(in) :: nxc, nyc, nx, ny, bc
+    real(sp), intent(in) :: ec(nxc, nyc)
+    real(sp), intent(inout) :: p(nx, ny)
+    integer, intent(in) :: mask(nx, ny)
+    integer :: i, j, ic, jc, ia, ja
+
+    do concurrent (j = 1:ny, i = 1:nx) local(ic, jc, ia, ja)
+      if (mask(i, j) == 1) then
+        jc = (j + 1) / 2
         ic = (i + 1) / 2
         if (bc == BC_PERIODIC) then
+          ja = merge(jc - 1, jc + 1, mod(j, 2) == 1)
+          if (ja < 1) ja = nyc
+          if (ja > nyc) ja = 1
           ia = merge(ic - 1, ic + 1, mod(i, 2) == 1)
           if (ia < 1) ia = nxc
           if (ia > nxc) ia = 1
         else
+          ja = min(max(merge(jc - 1, jc + 1, mod(j, 2) == 1), 1), nyc)
           ia = min(max(merge(ic - 1, ic + 1, mod(i, 2) == 1), 1), nxc)
         end if
-        e(i, j) = 0.5625_sp * ec(ic, jc) + &
+        p(i, j) = p(i, j) + 0.5625_sp * ec(ic, jc) + &
                   0.1875_sp * (ec(ia, jc) + ec(ic, ja)) + &
                   0.0625_sp * ec(ia, ja)
-      end do
+      end if
     end do
+  end subroutine mg_prolong_add
 
-    do j = 1, ny
-      do i = 1, nx
-        if (mask(i, j) == 1) p(i, j) = p(i, j) + e(i, j)
-      end do
-    end do
-
-    do k = 1, n2
-      call rb_gs_sweep(p, d, mask, nx, ny, h, bc)
-    end do
-
-    deallocate(r, rc, ec, e, mask_c)
-  end subroutine mg_vcycle
-
-  !> One red-black Gauss-Seidel sweep (omega = 1.0) with stride-2 inner loops.
+  !> One red-black Gauss-Seidel sweep (omega = 1.0) with 2D do concurrent parallelism.
   pure subroutine rb_gs_sweep(p, d, mask, nx, ny, h, bc)
     integer, intent(in) :: nx, ny, bc
     real(sp), intent(inout) :: p(nx, ny)
     real(sp), intent(in) :: d(nx, ny), h
     integer, intent(in) :: mask(nx, ny)
     real(sp) :: h2, s
-    integer :: color, i, j, istart, nn, im, ip, jm, jp
+    integer :: color, i, j, ic, half_x, nn, im, ip, jm, jp
 
     h2 = h * h
+    half_x = (nx + 1) / 2
     do color = 0, 1
       if (bc == BC_WALL) then
-        do j = 1, ny
-          istart = 1 + mod(j + color, 2)
-          do i = istart, nx, 2
-            if (mask(i, j) == 0) cycle
-            s = 0.0_sp
-            nn = 0
-            if (i > 1) then
-              if (mask(i - 1, j) == 1) then
-                s = s + p(i - 1, j); nn = nn + 1
+        do concurrent (j = 1:ny, ic = 1:half_x) local(i, s, nn)
+          i = 2 * ic - 1 + mod(j + color, 2)
+          if (i <= nx) then
+            if (mask(i, j) == 1) then
+              if (i > 1 .and. i < nx .and. j > 1 .and. j < ny) then
+                if (mask(i - 1, j) + mask(i + 1, j) + mask(i, j - 1) + mask(i, j + 1) == 4) then
+                  p(i, j) = 0.25_sp * (p(i - 1, j) + p(i + 1, j) + p(i, j - 1) + p(i, j + 1) - h2 * d(i, j))
+                else
+                  s = 0.0_sp; nn = 0
+                  if (mask(i - 1, j) == 1) then; s = s + p(i - 1, j); nn = nn + 1; end if
+                  if (mask(i + 1, j) == 1) then; s = s + p(i + 1, j); nn = nn + 1; end if
+                  if (mask(i, j - 1) == 1) then; s = s + p(i, j - 1); nn = nn + 1; end if
+                  if (mask(i, j + 1) == 1) then; s = s + p(i, j + 1); nn = nn + 1; end if
+                  if (nn > 0) p(i, j) = (s - h2 * d(i, j)) / real(nn, sp)
+                end if
+              else
+                s = 0.0_sp; nn = 0
+                if (i > 1) then
+                  if (mask(i - 1, j) == 1) then; s = s + p(i - 1, j); nn = nn + 1; end if
+                end if
+                if (i < nx) then
+                  if (mask(i + 1, j) == 1) then; s = s + p(i + 1, j); nn = nn + 1; end if
+                end if
+                if (j > 1) then
+                  if (mask(i, j - 1) == 1) then; s = s + p(i, j - 1); nn = nn + 1; end if
+                end if
+                if (j < ny) then
+                  if (mask(i, j + 1) == 1) then; s = s + p(i, j + 1); nn = nn + 1; end if
+                end if
+                if (nn > 0) p(i, j) = (s - h2 * d(i, j)) / real(nn, sp)
               end if
             end if
-            if (i < nx) then
-              if (mask(i + 1, j) == 1) then
-                s = s + p(i + 1, j); nn = nn + 1
-              end if
-            end if
-            if (j > 1) then
-              if (mask(i, j - 1) == 1) then
-                s = s + p(i, j - 1); nn = nn + 1
-              end if
-            end if
-            if (j < ny) then
-              if (mask(i, j + 1) == 1) then
-                s = s + p(i, j + 1); nn = nn + 1
-              end if
-            end if
-            if (nn > 0) p(i, j) = (s - h2 * d(i, j)) / real(nn, sp)
-          end do
+          end if
         end do
       else
-        do j = 1, ny
-          jm = merge(ny, j - 1, j == 1)
-          jp = merge(1, j + 1, j == ny)
-          istart = 1 + mod(j + color, 2)
-          do i = istart, nx, 2
+        do concurrent (j = 1:ny, ic = 1:half_x) local(i, im, ip, jm, jp, s)
+          i = 2 * ic - 1 + mod(j + color, 2)
+          if (i <= nx) then
+            jm = merge(ny, j - 1, j == 1)
+            jp = merge(1, j + 1, j == ny)
             im = merge(nx, i - 1, i == 1)
             ip = merge(1, i + 1, i == nx)
             s = p(im, j) + p(ip, j) + p(i, jm) + p(i, jp)
             p(i, j) = 0.25_sp * (s - h2 * d(i, j))
-          end do
+          end if
         end do
       end if
     end do

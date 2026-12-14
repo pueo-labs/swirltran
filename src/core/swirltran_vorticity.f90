@@ -16,8 +16,9 @@
 module swirltran_vorticity
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  use swirltran_fft, only: fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, fft_exec_1d
   implicit none
   private
 
@@ -34,6 +35,7 @@ module swirltran_vorticity
     integer :: nx = 0
     integer :: ny = 0
     integer :: step_count = 0
+    logical :: use_fft = .false.
     real(dp) :: h = 1.0_dp
     real(dp) :: lx = 1.0_dp
     real(dp) :: ly = 1.0_dp
@@ -44,7 +46,9 @@ module swirltran_vorticity
     real(dp) :: sim_time = 0.0_dp
     real(dp), allocatable :: zeta(:, :)
     real(dp), allocatable :: psi(:, :)
-    ! Preallocated orthonormal real-DFT bases and inverse 5-point eigenvalues.
+    ! Preallocated O(N log N) 5-smooth FFT plans & buffers (or dense real-DFT fallback).
+    type(fft_plan_t) :: plan_x, plan_y
+    complex(dp), allocatable :: c_x1(:, :), c_x2(:, :), c_y1(:, :), c_y2(:, :)
     real(dp), allocatable :: tx(:, :)
     real(dp), allocatable :: tx_t(:, :)
     real(dp), allocatable :: ty(:, :)
@@ -191,40 +195,59 @@ contains
     sim%step_count = 0
     sim%sim_time = 0.0_dp
 
+    sim%use_fft = fft_is_5smooth(nx) .and. fft_is_5smooth(ny)
     allocate(sim%zeta(nx, ny), sim%psi(nx, ny))
-    allocate(sim%tx(nx, nx), sim%tx_t(nx, nx), sim%ty(ny, ny), sim%ty_t(ny, ny))
     allocate(sim%inv_lam(nx, ny))
     allocate(sim%k1(nx, ny), sim%k2(nx, ny), sim%k3(nx, ny), sim%k4(nx, ny))
     allocate(sim%ztmp(nx, ny), sim%w1(nx, ny), sim%w2(nx, ny))
-    allocate(evx(nx), evy(ny))
 
-    call build_periodic_basis_dp(nx, sim%h, sim%tx, evx)
-    call build_periodic_basis_dp(ny, sim%h, sim%ty, evy)
-    do j = 1, nx
-      do i = 1, nx
-        sim%tx_t(i, j) = sim%tx(j, i)
+    if (sim%use_fft) then
+      call fft_plan_init(sim%plan_x, nx, st)
+      if (status_is_ok(st)) call fft_plan_init(sim%plan_y, ny, st)
+      if (.not. status_is_ok(st)) return
+      allocate(sim%c_x1(nx, ny), sim%c_x2(nx, ny), sim%c_y1(ny, nx), sim%c_y2(ny, nx))
+      do j = 1, ny
+        do i = 1, nx
+          if (i == 1 .and. j == 1) then
+            sim%inv_lam(i, j) = 0.0_dp
+          else
+            lam = -(4.0_dp / (sim%h * sim%h)) * ( &
+                 sin(PI_DP * real(i - 1, dp) / real(nx, dp))**2 + &
+                 sin(PI_DP * real(j - 1, dp) / real(ny, dp))**2)
+            sim%inv_lam(i, j) = 1.0_dp / lam
+          end if
+        end do
       end do
-    end do
-    do j = 1, ny
-      do i = 1, ny
-        sim%ty_t(i, j) = sim%ty(j, i)
+    else
+      allocate(sim%tx(nx, nx), sim%tx_t(nx, nx), sim%ty(ny, ny), sim%ty_t(ny, ny))
+      allocate(evx(nx), evy(ny))
+      call build_periodic_basis_dp(nx, sim%h, sim%tx, evx)
+      call build_periodic_basis_dp(ny, sim%h, sim%ty, evy)
+      do j = 1, nx
+        do i = 1, nx
+          sim%tx_t(i, j) = sim%tx(j, i)
+        end do
       end do
-    end do
-
-    do j = 1, ny
-      do i = 1, nx
-        lam = evx(i) + evy(j)
-        if (i == 1 .and. j == 1) then
-          sim%inv_lam(i, j) = 0.0_dp
-        else
-          sim%inv_lam(i, j) = 1.0_dp / lam
-        end if
+      do j = 1, ny
+        do i = 1, ny
+          sim%ty_t(i, j) = sim%ty(j, i)
+        end do
       end do
-    end do
+      do j = 1, ny
+        do i = 1, nx
+          lam = evx(i) + evy(j)
+          if (i == 1 .and. j == 1) then
+            sim%inv_lam(i, j) = 0.0_dp
+          else
+            sim%inv_lam(i, j) = 1.0_dp / lam
+          end if
+        end do
+      end do
+      deallocate(evx, evy)
+    end if
 
     sim%zeta = 0.0_dp
     sim%psi = 0.0_dp
-    deallocate(evx, evy)
   end subroutine vort_init
 
   subroutine vort_destroy(sim)
@@ -235,6 +258,12 @@ contains
     if (allocated(sim%tx_t)) deallocate(sim%tx_t)
     if (allocated(sim%ty)) deallocate(sim%ty)
     if (allocated(sim%ty_t)) deallocate(sim%ty_t)
+    if (allocated(sim%c_x1)) deallocate(sim%c_x1)
+    if (allocated(sim%c_x2)) deallocate(sim%c_x2)
+    if (allocated(sim%c_y1)) deallocate(sim%c_y1)
+    if (allocated(sim%c_y2)) deallocate(sim%c_y2)
+    call fft_plan_destroy(sim%plan_x)
+    call fft_plan_destroy(sim%plan_y)
     if (allocated(sim%inv_lam)) deallocate(sim%inv_lam)
     if (allocated(sim%k1)) deallocate(sim%k1)
     if (allocated(sim%k2)) deallocate(sim%k2)
@@ -243,7 +272,46 @@ contains
     if (allocated(sim%ztmp)) deallocate(sim%ztmp)
     if (allocated(sim%w1)) deallocate(sim%w1)
     if (allocated(sim%w2)) deallocate(sim%w2)
+    sim%use_fft = .false.
   end subroutine vort_destroy
+
+  !> Exact O(N log N) 5-smooth FFT periodic Poisson solve lap(psi_out) = zeta_in.
+  pure subroutine solve_psi_fft(plan_x, plan_y, inv_lam, nx, ny, zeta_in, psi_out, c_x1, c_x2, c_y1, c_y2)
+    type(fft_plan_t), intent(in) :: plan_x, plan_y
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: inv_lam(nx, ny), zeta_in(nx, ny)
+    real(dp), intent(out) :: psi_out(nx, ny)
+    complex(dp), intent(inout) :: c_x1(nx, ny), c_x2(nx, ny), c_y1(ny, nx), c_y2(ny, nx)
+    integer :: i, j
+
+    do concurrent (j = 1:ny, i = 1:nx)
+      c_x1(i, j) = cmplx(zeta_in(i, j), 0.0_dp, kind=dp)
+    end do
+    do concurrent (j = 1:ny)
+      call fft_exec_1d(plan_x, c_x1(:, j), c_x2(:, j), inverse=.false.)
+    end do
+    do concurrent (i = 1:nx, j = 1:ny)
+      c_y1(j, i) = c_x1(i, j)
+    end do
+    do concurrent (i = 1:nx)
+      call fft_exec_1d(plan_y, c_y1(:, i), c_y2(:, i), inverse=.false.)
+    end do
+    do concurrent (i = 1:nx, j = 1:ny)
+      c_y1(j, i) = c_y1(j, i) * inv_lam(i, j)
+    end do
+    do concurrent (i = 1:nx)
+      call fft_exec_1d(plan_y, c_y1(:, i), c_y2(:, i), inverse=.true.)
+    end do
+    do concurrent (j = 1:ny, i = 1:nx)
+      c_x1(i, j) = c_y1(j, i)
+    end do
+    do concurrent (j = 1:ny)
+      call fft_exec_1d(plan_x, c_x1(:, j), c_x2(:, j), inverse=.true.)
+    end do
+    do concurrent (j = 1:ny, i = 1:nx)
+      psi_out(i, j) = real(c_x1(i, j), dp)
+    end do
+  end subroutine solve_psi_fft
 
   !> Alias-free spectral Poisson solve lap(psi_out) = zeta_in (zero mean).
   pure subroutine solve_psi_arrays(tx, tx_t, ty, ty_t, inv_lam, nx, ny, zeta_in, psi_out, w1, w2)
@@ -262,44 +330,53 @@ contains
   !> Exact doubly-periodic spectral Poisson solve lap(psi) = zeta (zero mean).
   pure subroutine vort_solve_psi(sim)
     type(vort_sim_t), intent(inout) :: sim
-    call solve_psi_arrays(sim%tx, sim%tx_t, sim%ty, sim%ty_t, sim%inv_lam, &
-         sim%nx, sim%ny, sim%zeta, sim%psi, sim%w1, sim%w2)
+    if (sim%use_fft) then
+      call solve_psi_fft(sim%plan_x, sim%plan_y, sim%inv_lam, sim%nx, sim%ny, &
+           sim%zeta, sim%psi, sim%c_x1, sim%c_x2, sim%c_y1, sim%c_y2)
+    else
+      call solve_psi_arrays(sim%tx, sim%tx_t, sim%ty, sim%ty_t, sim%inv_lam, &
+           sim%nx, sim%ny, sim%zeta, sim%psi, sim%w1, sim%w2)
+    end if
   end subroutine vort_solve_psi
 
-  !> Alias-free RHS: d(zeta)/dt = -J_A(psi, zeta) - beta * d(psi)/dx + nu * lap(zeta) - mu * zeta.
-  pure subroutine vort_rhs_arrays(z_in, psi_tmp, rhs_out, tx, tx_t, ty, ty_t, &
-       inv_lam, w1, w2, nx, ny, h, beta, nu, mu)
-    integer, intent(in) :: nx, ny
-    real(dp), intent(in) :: z_in(nx, ny), tx(nx, nx), tx_t(nx, nx)
-    real(dp), intent(in) :: ty(ny, ny), ty_t(ny, ny), inv_lam(nx, ny)
-    real(dp), intent(in) :: h, beta, nu, mu
-    real(dp), intent(out) :: psi_tmp(nx, ny), rhs_out(nx, ny), w1(nx, ny), w2(nx, ny)
-    integer :: i, j, im, ip
+  !> Compute RHS d(zeta)/dt = -J_A(psi, zeta) - beta * d(psi)/dx + nu * lap(zeta) - mu * zeta.
+  pure subroutine vort_rhs_sim(sim, z_in, rhs_out)
+    type(vort_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: z_in(sim%nx, sim%ny)
+    real(dp), intent(out) :: rhs_out(sim%nx, sim%ny)
+    integer :: i, j, im, ip, nx, ny
     real(dp) :: inv_2h, dpsidx
 
-    call solve_psi_arrays(tx, tx_t, ty, ty_t, inv_lam, nx, ny, z_in, psi_tmp, w1, w2)
-    call arakawa_jacobian_dp(psi_tmp, z_in, nx, ny, h, rhs_out)
+    nx = sim%nx; ny = sim%ny
+    if (sim%use_fft) then
+      call solve_psi_fft(sim%plan_x, sim%plan_y, sim%inv_lam, nx, ny, &
+           z_in, sim%psi, sim%c_x1, sim%c_x2, sim%c_y1, sim%c_y2)
+    else
+      call solve_psi_arrays(sim%tx, sim%tx_t, sim%ty, sim%ty_t, sim%inv_lam, &
+           nx, ny, z_in, sim%psi, sim%w1, sim%w2)
+    end if
+    call arakawa_jacobian_dp(sim%psi, z_in, nx, ny, sim%h, rhs_out)
     rhs_out = -rhs_out
 
-    if (beta /= 0.0_dp) then
-      inv_2h = 0.5_dp / h
+    if (sim%beta /= 0.0_dp) then
+      inv_2h = 0.5_dp / sim%h
       do concurrent (j = 1:ny, i = 1:nx) local(im, ip, dpsidx)
         im = i - 1; if (im < 1) im = nx
         ip = i + 1; if (ip > nx) ip = 1
-        dpsidx = (psi_tmp(ip, j) - psi_tmp(im, j)) * inv_2h
-        rhs_out(i, j) = rhs_out(i, j) - beta * dpsidx
+        dpsidx = (sim%psi(ip, j) - sim%psi(im, j)) * inv_2h
+        rhs_out(i, j) = rhs_out(i, j) - sim%beta * dpsidx
       end do
     end if
 
-    if (nu > 0.0_dp) then
-      call periodic_laplacian_dp(z_in, nx, ny, h, w1)
-      rhs_out = rhs_out + nu * w1
+    if (sim%nu > 0.0_dp) then
+      call periodic_laplacian_dp(z_in, nx, ny, sim%h, sim%w1)
+      rhs_out = rhs_out + sim%nu * sim%w1
     end if
 
-    if (mu > 0.0_dp) then
-      rhs_out = rhs_out - mu * z_in
+    if (sim%mu > 0.0_dp) then
+      rhs_out = rhs_out - sim%mu * z_in
     end if
-  end subroutine vort_rhs_arrays
+  end subroutine vort_rhs_sim
 
   !> Advance one classical RK4 step of the barotropic vorticity equation.
   pure subroutine vort_step(sim)
@@ -307,17 +384,13 @@ contains
     real(dp) :: dt
 
     dt = sim%dt
-    call vort_rhs_arrays(sim%zeta, sim%psi, sim%k1, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
-         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
+    call vort_rhs_sim(sim, sim%zeta, sim%k1)
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k1
-    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k2, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
-         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
+    call vort_rhs_sim(sim, sim%ztmp, sim%k2)
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k2
-    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k3, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
-         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
+    call vort_rhs_sim(sim, sim%ztmp, sim%k3)
     sim%ztmp = sim%zeta + dt * sim%k3
-    call vort_rhs_arrays(sim%ztmp, sim%psi, sim%k4, sim%tx, sim%tx_t, sim%ty, sim%ty_t, &
-         sim%inv_lam, sim%w1, sim%w2, sim%nx, sim%ny, sim%h, sim%beta, sim%nu, sim%mu)
+    call vort_rhs_sim(sim, sim%ztmp, sim%k4)
 
     sim%zeta = sim%zeta + (dt / 6.0_dp) * (sim%k1 + 2.0_dp * sim%k2 + 2.0_dp * sim%k3 + sim%k4)
     call vort_solve_psi(sim)
