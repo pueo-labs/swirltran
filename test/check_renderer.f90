@@ -9,13 +9,14 @@ program check_renderer
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_rng, only: counter_noise_f32, swirl_demo_field
   use swirltran_palette, only: THEME_AMBER, THEME_GREEN, THEME_P31, THEME_ANOMALY, &
-       LUT_SIZE, palette_lut_t, palette_init
+       DISPLAY_CRT, LUT_SIZE, palette_lut_t, palette_init
   use swirltran_ansi, only: MODE_PLAIN, MODE_TRUE, MODE_256, HALF_BLOCK, ansi_lut_t, &
        ansi_lut_init, fg_seq, bg_seq, sync_start, sync_end, reset_seq
   use swirltran_render, only: renderer_t, canvas_t, renderer_init, &
-       renderer_destroy, renderer_set_theme, renderer_invalidate, &
-       renderer_build_frame, renderer_frame_bytes, renderer_frame_slice, &
-       canvas_init, canvas_destroy, canvas_apply_frame
+       renderer_destroy, renderer_set_theme, renderer_set_display, &
+       renderer_set_dither, renderer_adapt_bandwidth, renderer_invalidate, &
+       renderer_build_frame, renderer_build_rgb_frame, renderer_frame_bytes, &
+       renderer_frame_slice, canvas_init, canvas_destroy, canvas_apply_frame
   use swirltran_plain, only: plain_field_sentence
   implicit none
 
@@ -28,6 +29,8 @@ program check_renderer
   character(len=:), allocatable :: frame_s
   character(len=160) :: sentence
   real(sp) :: f_tiny(4, 4), f_motion(24, 16), f_const(16, 12), f_swirl(160, 96)
+  integer :: rgb_a(3, 8, 6), rgb_b(3, 8, 6)
+  logical :: skip_next
   integer :: expected_top(3), expected_bot(3), n_bytes, max_cell_bytes
   integer(i64) :: sum_bytes
   integer :: mean_steady_bytes
@@ -213,6 +216,55 @@ program check_renderer
   call renderer_set_theme(r_tiny, 999, st)
   call expect((.not. status_is_ok(st)) .and. r_tiny%plut%theme_id == THEME_AMBER, &
        'invalid theme_id fails without corrupting renderer palette')
+  call renderer_destroy(r_tiny)
+
+  ! 11. Wave 29: diffed RGB renderer, 256/plain RGB paths, adaptive bandwidth, lazy optics & dither.
+  do j = 1, 6
+    do i = 1, 8
+      rgb_a(:, i, j) = [i * 28, j * 36, (i + j) * 16]
+      rgb_b(:, i, j) = rgb_a(:, i, j)
+    end do
+  end do
+  rgb_b(:, 4, 3) = [240, 120, 40]
+  call renderer_init(r_diff, 8, 6, MODE_TRUE, THEME_AMBER, st, use_sync=.true., hysteresis=0, quant_step=1)
+  call renderer_init(r_full, 8, 6, MODE_TRUE, THEME_AMBER, st, use_sync=.true., hysteresis=0, quant_step=1)
+  call canvas_init(c_diff, 8, 3); call canvas_init(c_full, 8, 3)
+  call renderer_build_rgb_frame(r_diff, rgb_a, 'RGB HUD', st)
+  call expect(status_is_ok(st), 'RGB diff frame 1 ok')
+  call canvas_apply_frame(c_diff, renderer_frame_slice(r_diff))
+  call renderer_build_rgb_frame(r_diff, rgb_b, '', st)
+  call expect(status_is_ok(st) .and. r_diff%last_changed_cells == 1, 'RGB diff updates only 1 changed cell')
+  call canvas_apply_frame(c_diff, renderer_frame_slice(r_diff))
+  call renderer_build_rgb_frame(r_full, rgb_b, '', st)
+  call canvas_apply_frame(c_full, renderer_frame_slice(r_full))
+  call expect(all(c_diff%fg == c_full%fg) .and. all(c_diff%bg == c_full%bg), &
+       'RGB diffed canvas matches full RGB repaint cell for cell')
+  call canvas_destroy(c_diff); call canvas_destroy(c_full)
+  call renderer_destroy(r_diff); call renderer_destroy(r_full)
+
+  call renderer_init(r_tiny, 8, 6, MODE_256, THEME_AMBER, st, use_sync=.false.)
+  call renderer_set_dither(r_tiny, .true.)
+  call renderer_set_display(r_tiny, DISPLAY_CRT)
+  call expect(allocated(r_tiny%opt_in), 'lazy optics buffers allocated on switch to CRT')
+  call renderer_build_rgb_frame(r_tiny, rgb_a, '256 HUD', st)
+  call expect(status_is_ok(st) .and. renderer_frame_bytes(r_tiny) > 0, 'MODE_256 RGB frame ok')
+  do step = 1, 6
+    call renderer_adapt_bandwidth(r_tiny, 60.0_sp, 33.3_sp, skip_next)
+  end do
+  call expect(r_tiny%bw_level == 3 .and. skip_next .and. r_tiny%quant_step >= 12, &
+       'bandwidth governor throttles quant_step and skips frames on slow link')
+  do step = 1, 12
+    call renderer_adapt_bandwidth(r_tiny, 1.0_sp, 33.3_sp, skip_next)
+  end do
+  call expect(r_tiny%bw_level == 0 .and. (.not. skip_next), &
+       'bandwidth governor recovers full fidelity on fast link')
+  call renderer_destroy(r_tiny)
+
+  call renderer_init(r_tiny, 8, 6, MODE_PLAIN, THEME_AMBER, st, use_sync=.true.)
+  call renderer_build_rgb_frame(r_tiny, rgb_a, 'PLAIN RGB', st)
+  frame_s = renderer_frame_slice(r_tiny)
+  call expect(status_is_ok(st) .and. index(frame_s, achar(27)) == 0, &
+       'MODE_PLAIN RGB emits zero ESC bytes')
   call renderer_destroy(r_tiny)
 
   if (failures > 0) then

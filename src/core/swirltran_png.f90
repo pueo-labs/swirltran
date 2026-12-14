@@ -1,21 +1,24 @@
 !> Zero-dependency PNG screenshot writer in 100% standard Fortran 2018.
 !>
 !> Encodes spec-compliant 8-bit RGB truecolor PNG files using hand-written
-!> IEEE 802.3 CRC-32, RFC 1950 Adler-32, and RFC 1951 uncompressed deflate
-!> stored blocks written via Fortran 2008 unformatted stream I/O. No zlib,
-!> no libpng, no C interop.
+!> IEEE 802.3 CRC-32, RFC 1950 Adler-32, adaptive PNG Sub/Up/Paeth scanline
+!> filtering, and RFC 1951 fixed-Huffman LZ77 deflate compression (with
+!> stored-block fallback) written via Fortran 2008 unformatted stream I/O.
+!> No zlib, no libpng, no C interop.
 module swirltran_png
+  use, intrinsic :: iso_fortran_env, only: int8
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_palette, only: palette_lut_t, palette_init, quantize_level, &
        NUM_THEMES, LUT_SIZE, DISPLAY_OLED, DISPLAY_CRT, NUM_DISPLAY_PROFILES, &
-       display_apply_optics
+       display_apply_optics, ign_dither, palette_sample_linear
   implicit none
   private
 
   public :: MAX_PNG_DIM, apng_writer_t
   public :: crc32_bytes, adler32_bytes
+  public :: encode_rgb_png_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
   public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png, &
             write_earth_showcase_png
@@ -174,6 +177,69 @@ contains
       end if
     end do
   end function is_safe_png_path
+
+  !> Encode a complete 8-bit RGB truecolor PNG into an in-memory byte array.
+  subroutine encode_rgb_png_bytes(rgb, width, height, png_bytes, png_len, st)
+    integer, intent(in) :: width, height
+    integer, intent(in) :: rgb(3, width, height)
+    character(len=1), allocatable, intent(out) :: png_bytes(:)
+    integer, intent(out) :: png_len
+    type(status_t), intent(out) :: st
+    integer :: z_len, pos
+    character(len=1), allocatable :: zbuf(:)
+    character(len=1) :: ihdr(13), empty_buf(1)
+
+    st = status_ok()
+    png_len = 0
+    if (width < 1 .or. height < 1 .or. width > MAX_PNG_DIM .or. height > MAX_PNG_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'encode_rgb_png_bytes: dimensions out of 1..4096')
+      return
+    end if
+    call encode_rgb_zlib(rgb, width, height, zbuf, z_len)
+    ! 8 (sig) + 25 (IHDR) + (12 + z_len) (IDAT) + 12 (IEND)
+    png_len = 8 + 25 + 12 + z_len + 12
+    allocate(png_bytes(png_len))
+    png_bytes(1:8) = [achar(137), achar(80), achar(78), achar(71), &
+                      achar(13), achar(10), achar(26), achar(10)]
+    pos = 8
+    call put_be32(ihdr(1:4), int(width, i64))
+    call put_be32(ihdr(5:8), int(height, i64))
+    ihdr(9)  = achar(8)
+    ihdr(10) = achar(2)
+    ihdr(11) = achar(0)
+    ihdr(12) = achar(0)
+    ihdr(13) = achar(0)
+    call append_chunk_mem(png_bytes, pos, 'IHDR', ihdr, 13)
+    call append_chunk_mem(png_bytes, pos, 'IDAT', zbuf, z_len)
+    empty_buf(1) = achar(0)
+    call append_chunk_mem(png_bytes, pos, 'IEND', empty_buf, 0)
+    deallocate(zbuf)
+  end subroutine encode_rgb_png_bytes
+
+  subroutine append_chunk_mem(dst, pos, tag, payload, n)
+    character(len=1), intent(inout) :: dst(:)
+    integer, intent(inout) :: pos
+    character(len=4), intent(in) :: tag
+    integer, intent(in) :: n
+    character(len=1), intent(in) :: payload(:)
+    character(len=1) :: hdr(4)
+    integer(i64) :: crc
+
+    call put_be32(dst(pos + 1:pos + 4), int(n, i64))
+    pos = pos + 4
+    hdr(1) = tag(1:1); hdr(2) = tag(2:2); hdr(3) = tag(3:3); hdr(4) = tag(4:4)
+    dst(pos + 1:pos + 4) = hdr
+    pos = pos + 4
+    if (n > 0) then
+      dst(pos + 1:pos + n) = payload(1:n)
+      pos = pos + n
+    end if
+    crc = crc32_update(M32, hdr, 4)
+    if (n > 0) crc = crc32_update(crc, payload, n)
+    crc = ieor(crc, M32)
+    call put_be32(dst(pos + 1:pos + 4), crc)
+    pos = pos + 4
+  end subroutine append_chunk_mem
 
   !> Write an 8-bit RGB truecolor PNG from rgb(3, width, height) in 0..255.
   !> Row y=1 is the top row of the image.
@@ -397,86 +463,381 @@ contains
     if (allocated(opt_t)) deallocate(opt_t)
   end subroutine render_field_rgb
 
-  !> Encode an RGB image directly into RFC 1950 zlib + RFC 1951 stored deflate blocks
-  !> in a single streaming pass with zero intermediate full-image raw buffer.
+  !> Paeth predictor for PNG filter type 4 (RFC 2083).
+  pure integer function paeth_pred(a, b, c) result(pr)
+    integer, intent(in) :: a, b, c
+    integer :: p, pa, pb, pc
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if (pa <= pb .and. pa <= pc) then
+      pr = a
+    else if (pb <= pc) then
+      pr = b
+    else
+      pr = c
+    end if
+  end function paeth_pred
+
+  !> Reverse the lowest nbits bits of code (for MSB-first RFC 1951 Huffman codes).
+  pure integer function rev_bits(code, nbits) result(rev)
+    integer, intent(in) :: code, nbits
+    integer :: i, v
+    rev = 0
+    v = code
+    do i = 1, nbits
+      rev = ior(shiftl(rev, 1), iand(v, 1))
+      v = shiftr(v, 1)
+    end do
+  end function rev_bits
+
+  !> Encode an RGB image into RFC 1950 zlib + RFC 1951 fixed-Huffman LZ77 deflate
+  !> using adaptive PNG None/Sub/Up/Paeth scanline filtering, with automatic
+  !> stored-block fallback if incompressible. Zero external libraries.
   subroutine encode_rgb_zlib(rgb, width, height, zbuf, z_len)
     integer, intent(in) :: width, height
     integer, intent(in) :: rgb(3, width, height)
     character(len=1), allocatable, intent(out) :: zbuf(:)
     integer, intent(out) :: z_len
-    integer :: y, x, nblocks, raw_len, row_len, pos, b_rem, b_len, raw_rem, r_pos, chunk, k
-    integer :: nlen_val, bfinal, b_idx
-    integer(i64) :: raw_len64, z_len64, s1, s2, adler
-    character(len=1), allocatable :: row_b(:)
 
-    row_len = 1 + 3 * width
+    integer, parameter :: HASH_BITS = 15
+    integer, parameter :: HASH_SIZE = 32768
+    integer, parameter :: HASH_MASK = HASH_SIZE - 1
+    integer, parameter :: LEN_BASE(29) = [ &
+         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, &
+         35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    integer, parameter :: LEN_EXTRA(29) = [ &
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, &
+         3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    integer, parameter :: DIST_BASE(30) = [ &
+         1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, &
+         257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, &
+         8193, 12289, 16385, 24577]
+    integer, parameter :: DIST_EXTRA(30) = [ &
+         0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, &
+         7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+
+    integer :: lit_code(0:285), lit_bits(0:285), dist_code(0:29)
+    integer :: len_sym(3:258), len_eb(3:258), len_ev(3:258)
+    integer :: head(0:HASH_MASK)
+    integer, allocatable :: cur_row(:), prev_row(:)
+    integer, allocatable :: f0(:), f1(:), f2(:), f4(:)
+    integer(int8), allocatable :: raw_u8(:)
+    character(len=1), allocatable :: cbuf(:)
+    integer :: y, x, k, j, row_bytes, row_len, raw_len, nblocks, stored_len
+    integer :: a, b, c, best_f, s0, s1_sc, s2_sc, s4_sc, off
+    integer :: pos, p, limit, best_len, best_dist, cand_dist, cand_pos, mlen, mlim
+    integer :: b0, b1, b2, h, sym, eb, ev, d_idx, lo, hi, mid
+    integer :: nbits, b_idx, b_len, bfinal, nlen_val, r_pos, chunk, b_rem, raw_rem
+    integer(i64) :: raw_len64, stored_len64, bitbuf, s1, s2, adler
+    logical :: overflowed
+
+    row_bytes = 3 * width
+    row_len = 1 + row_bytes
     raw_len64 = int(height, i64) * int(row_len, i64)
     raw_len = int(raw_len64)
     nblocks = (raw_len + MAX_STORED_BLOCK - 1) / MAX_STORED_BLOCK
-    z_len64 = 2_i64 + int(nblocks, i64) * 5_i64 + raw_len64 + 4_i64
-    z_len = int(z_len64)
-    allocate(zbuf(z_len), row_b(row_len))
+    stored_len64 = 2_i64 + int(nblocks, i64) * 5_i64 + raw_len64 + 4_i64
+    stored_len = int(stored_len64)
 
-    zbuf(1) = achar(120)  ! CMF: deflate, 32K window (0x78)
-    zbuf(2) = achar(1)    ! FLG: check bits for 0x7801 (divisible by 31)
-    pos = 2
-    raw_rem = raw_len
-    b_rem = 0
-    b_idx = 0
+    allocate(raw_u8(raw_len), cur_row(row_bytes), prev_row(row_bytes), &
+         f0(row_bytes), f1(row_bytes), f2(row_bytes), f4(row_bytes))
+    prev_row = 0
+
+    ! Step 1: Adaptive PNG scanline filtering (None / Sub / Up / Paeth) + Adler-32.
     s1 = 1_i64
     s2 = 0_i64
-
+    off = 0
     do y = 1, height
-      row_b(1) = achar(0)
-      k = 1
+      k = 0
       do x = 1, width
-        row_b(k + 1) = achar(max(0, min(255, rgb(1, x, y))))
-        row_b(k + 2) = achar(max(0, min(255, rgb(2, x, y))))
-        row_b(k + 3) = achar(max(0, min(255, rgb(3, x, y))))
+        cur_row(k + 1) = max(0, min(255, rgb(1, x, y)))
+        cur_row(k + 2) = max(0, min(255, rgb(2, x, y)))
+        cur_row(k + 3) = max(0, min(255, rgb(3, x, y)))
         k = k + 3
       end do
+      s0 = 0; s1_sc = 0; s2_sc = 0; s4_sc = 0
+      do k = 1, row_bytes
+        if (k > 3) then
+          a = cur_row(k - 3)
+          c = prev_row(k - 3)
+        else
+          a = 0
+          c = 0
+        end if
+        b = prev_row(k)
+        f0(k) = cur_row(k)
+        f1(k) = iand(cur_row(k) - a, 255)
+        f2(k) = iand(cur_row(k) - b, 255)
+        f4(k) = iand(cur_row(k) - paeth_pred(a, b, c), 255)
+        s0    = s0    + min(f0(k), 256 - f0(k))
+        s1_sc = s1_sc + min(f1(k), 256 - f1(k))
+        s2_sc = s2_sc + min(f2(k), 256 - f2(k))
+        s4_sc = s4_sc + min(f4(k), 256 - f4(k))
+      end do
+      best_f = 0; k = s0
+      if (s1_sc < k) then; best_f = 1; k = s1_sc; end if
+      if (s2_sc < k) then; best_f = 2; k = s2_sc; end if
+      if (s4_sc < k) then; best_f = 4; end if
 
-      ! Chunked deferred-modulo Adler-32 over this scanline.
+      raw_u8(off + 1) = int(best_f, kind=int8)
+      select case (best_f)
+      case (0)
+        do k = 1, row_bytes
+          raw_u8(off + 1 + k) = int(merge(f0(k), f0(k) - 256, f0(k) < 128), kind=int8)
+        end do
+      case (1)
+        do k = 1, row_bytes
+          raw_u8(off + 1 + k) = int(merge(f1(k), f1(k) - 256, f1(k) < 128), kind=int8)
+        end do
+      case (2)
+        do k = 1, row_bytes
+          raw_u8(off + 1 + k) = int(merge(f2(k), f2(k) - 256, f2(k) < 128), kind=int8)
+        end do
+      case default
+        do k = 1, row_bytes
+          raw_u8(off + 1 + k) = int(merge(f4(k), f4(k) - 256, f4(k) < 128), kind=int8)
+        end do
+      end select
+
+      ! Deferred-modulo Adler-32 over this filtered scanline.
       k = 1
       do while (k <= row_len)
         chunk = min(row_len, k + 5551)
         do while (k <= chunk)
-          s1 = s1 + int(iachar(row_b(k)), i64)
+          s1 = s1 + int(iand(int(raw_u8(off + k)), 255), i64)
           s2 = s2 + s1
           k = k + 1
         end do
         s1 = mod(s1, ADLER_MOD)
         s2 = mod(s2, ADLER_MOD)
       end do
+      prev_row = cur_row
+      off = off + row_len
+    end do
+    deallocate(cur_row, prev_row, f0, f1, f2, f4)
+    adler = ior(shiftl(s2, 16), s1)
 
-      ! Emit scanline bytes directly into stored deflate blocks.
-      r_pos = 1
-      do while (r_pos <= row_len)
-        if (b_rem == 0) then
-          b_idx = b_idx + 1
-          b_len = min(MAX_STORED_BLOCK, raw_rem)
-          bfinal = merge(1, 0, b_idx == nblocks)
-          nlen_val = int(ieor(int(b_len, i64), 65535_i64))
-          zbuf(pos + 1) = achar(bfinal)
-          zbuf(pos + 2) = achar(mod(b_len, 256))
-          zbuf(pos + 3) = achar(b_len / 256)
-          zbuf(pos + 4) = achar(mod(nlen_val, 256))
-          zbuf(pos + 5) = achar(nlen_val / 256)
-          pos = pos + 5
-          b_rem = b_len
-        end if
-        chunk = min(b_rem, row_len - r_pos + 1)
-        zbuf(pos + 1:pos + chunk) = row_b(r_pos:r_pos + chunk - 1)
-        pos = pos + chunk
-        r_pos = r_pos + chunk
-        b_rem = b_rem - chunk
-        raw_rem = raw_rem - chunk
+    ! Step 2: Build RFC 1951 Fixed-Huffman tables (bit-reversed for LSB-first stream).
+    do k = 0, 143
+      lit_bits(k) = 8
+      lit_code(k) = rev_bits(48 + k, 8)
+    end do
+    do k = 144, 255
+      lit_bits(k) = 9
+      lit_code(k) = rev_bits(400 + (k - 144), 9)
+    end do
+    do k = 256, 279
+      lit_bits(k) = 7
+      lit_code(k) = rev_bits(k - 256, 7)
+    end do
+    do k = 280, 285
+      lit_bits(k) = 8
+      lit_code(k) = rev_bits(192 + (k - 280), 8)
+    end do
+    do k = 0, 29
+      dist_code(k) = rev_bits(k, 5)
+    end do
+    do k = 1, 29
+      lo = LEN_BASE(k)
+      if (k < 29) then
+        hi = LEN_BASE(k + 1) - 1
+      else
+        hi = 258
+      end if
+      do j = lo, hi
+        len_sym(j) = 256 + k
+        len_eb(j)  = LEN_EXTRA(k)
+        len_ev(j)  = j - lo
       end do
     end do
 
-    adler = ior(shiftl(s2, 16), s1)
+    ! Step 3: Fast O(1)-probe LZ77 + Fixed-Huffman stream (dist=1, dist=3, and 3-byte hash).
+    allocate(cbuf(stored_len))
+    cbuf(1) = achar(120)  ! CMF: deflate, 32K window (0x78)
+    cbuf(2) = achar(1)    ! FLG: check bits for 0x7801
+    pos = 2
+    bitbuf = 0_i64
+    nbits = 0
+    overflowed = .false.
+    limit = stored_len - 12
+
+    ! BFINAL = 1, BTYPE = 01 (fixed Huffman) -> 3 bits = 0b011 = 3.
+    call put_bits(3, 3)
+
+    head = 0
+    p = 1
+    do while (p <= raw_len)
+      if (pos >= limit) then
+        overflowed = .true.
+        exit
+      end if
+      best_len = 0
+      best_dist = 0
+      mlim = min(258, raw_len - p + 1)
+      if (mlim >= 3) then
+        b0 = iand(int(raw_u8(p)), 255)
+        b1 = iand(int(raw_u8(p + 1)), 255)
+        b2 = iand(int(raw_u8(p + 2)), 255)
+        h = iand(ieor(shiftl(b0, 7), ieor(shiftl(b1, 3), b2)), HASH_MASK)
+        cand_pos = head(h)
+        head(h) = p
+
+        ! Candidate 1: dist = 1 (single-byte runs, common after PNG Sub/Up/Paeth).
+        if (p > 1) then
+          if (raw_u8(p - 1) == raw_u8(p) .and. raw_u8(p) == raw_u8(p + 1) .and. &
+              raw_u8(p) == raw_u8(p + 2)) then
+            mlen = 3
+            do while (mlen < mlim)
+              if (raw_u8(p + mlen) /= raw_u8(p)) exit
+              mlen = mlen + 1
+            end do
+            best_len = mlen
+            best_dist = 1
+          end if
+        end if
+
+        ! Candidate 2: dist = 3 (solid RGB triples).
+        if (p > 3 .and. best_len < mlim) then
+          if (raw_u8(p - 3) == raw_u8(p) .and. raw_u8(p - 2) == raw_u8(p + 1) .and. &
+              raw_u8(p - 1) == raw_u8(p + 2)) then
+            mlen = 3
+            do while (mlen < mlim)
+              if (raw_u8(p + mlen - 3) /= raw_u8(p + mlen)) exit
+              mlen = mlen + 1
+            end do
+            if (mlen > best_len) then
+              best_len = mlen
+              best_dist = 3
+            end if
+          end if
+        end if
+
+        ! Candidate 3: 3-byte hash table match within 32K sliding window.
+        if (cand_pos > 0 .and. best_len < mlim) then
+          cand_dist = p - cand_pos
+          if (cand_dist >= 1 .and. cand_dist <= 32768) then
+            if (raw_u8(cand_pos) == raw_u8(p) .and. &
+                raw_u8(cand_pos + 1) == raw_u8(p + 1) .and. &
+                raw_u8(cand_pos + 2) == raw_u8(p + 2)) then
+              mlen = 3
+              do while (mlen < mlim)
+                if (raw_u8(cand_pos + mlen) /= raw_u8(p + mlen)) exit
+                mlen = mlen + 1
+              end do
+              if (mlen > best_len) then
+                best_len = mlen
+                best_dist = cand_dist
+              end if
+            end if
+          end if
+        end if
+      end if
+
+      if (best_len >= 3) then
+        sym = len_sym(best_len)
+        call put_bits(lit_code(sym), lit_bits(sym))
+        eb = len_eb(best_len)
+        if (eb > 0) call put_bits(len_ev(best_len), eb)
+
+        ! Binary search distance code 0..29.
+        lo = 1; hi = 30
+        do while (lo < hi)
+          mid = (lo + hi + 1) / 2
+          if (DIST_BASE(mid) <= best_dist) then
+            lo = mid
+          else
+            hi = mid - 1
+          end if
+        end do
+        d_idx = lo - 1
+        call put_bits(dist_code(d_idx), 5)
+        eb = DIST_EXTRA(lo)
+        if (eb > 0) call put_bits(best_dist - DIST_BASE(lo), eb)
+
+        ! Update hash for the next byte inside the match to keep chains fresh.
+        if (p + 1 <= raw_len - 2) then
+          b0 = iand(int(raw_u8(p + 1)), 255)
+          b1 = iand(int(raw_u8(p + 2)), 255)
+          b2 = iand(int(raw_u8(p + 3)), 255)
+          head(iand(ieor(shiftl(b0, 7), ieor(shiftl(b1, 3), b2)), HASH_MASK)) = p + 1
+        end if
+        p = p + best_len
+      else
+        sym = iand(int(raw_u8(p)), 255)
+        call put_bits(lit_code(sym), lit_bits(sym))
+        p = p + 1
+      end if
+    end do
+
+    if (.not. overflowed) then
+      ! End-of-block symbol 256 (7 zero bits) + byte flush.
+      call put_bits(lit_code(256), lit_bits(256))
+      if (nbits > 0) then
+        pos = pos + 1
+        cbuf(pos) = achar(int(iand(bitbuf, 255_i64)))
+        bitbuf = 0_i64
+        nbits = 0
+      end if
+      if (pos + 4 < stored_len) then
+        call put_be32(cbuf(pos + 1:pos + 4), adler)
+        z_len = pos + 4
+        allocate(zbuf(z_len))
+        zbuf(1:z_len) = cbuf(1:z_len)
+        deallocate(cbuf, raw_u8)
+        return
+      end if
+    end if
+
+    ! Fallback: RFC 1951 uncompressed stored blocks (exact worst-case guarantee).
+    deallocate(cbuf)
+    z_len = stored_len
+    allocate(zbuf(z_len))
+    zbuf(1) = achar(120)
+    zbuf(2) = achar(1)
+    pos = 2
+    raw_rem = raw_len
+    b_rem = 0
+    b_idx = 0
+    r_pos = 1
+    do while (r_pos <= raw_len)
+      if (b_rem == 0) then
+        b_idx = b_idx + 1
+        b_len = min(MAX_STORED_BLOCK, raw_rem)
+        bfinal = merge(1, 0, b_idx == nblocks)
+        nlen_val = int(ieor(int(b_len, i64), 65535_i64))
+        zbuf(pos + 1) = achar(bfinal)
+        zbuf(pos + 2) = achar(mod(b_len, 256))
+        zbuf(pos + 3) = achar(b_len / 256)
+        zbuf(pos + 4) = achar(mod(nlen_val, 256))
+        zbuf(pos + 5) = achar(nlen_val / 256)
+        pos = pos + 5
+        b_rem = b_len
+      end if
+      chunk = min(b_rem, raw_len - r_pos + 1)
+      do k = 1, chunk
+        zbuf(pos + k) = achar(iand(int(raw_u8(r_pos + k - 1)), 255))
+      end do
+      pos = pos + chunk
+      r_pos = r_pos + chunk
+      b_rem = b_rem - chunk
+      raw_rem = raw_rem - chunk
+    end do
     call put_be32(zbuf(pos + 1:pos + 4), adler)
-    deallocate(row_b)
+    deallocate(raw_u8)
+  contains
+    subroutine put_bits(val, n)
+      integer, intent(in) :: val, n
+      bitbuf = ior(bitbuf, shiftl(int(val, i64), nbits))
+      nbits = nbits + n
+      do while (nbits >= 8)
+        pos = pos + 1
+        if (pos <= limit + 8) cbuf(pos) = achar(int(iand(bitbuf, 255_i64)))
+        bitbuf = shiftr(bitbuf, 8)
+        nbits = nbits - 8
+      end do
+    end subroutine put_bits
   end subroutine encode_rgb_zlib
 
   !> Start streaming a zero-dependency Animated PNG (APNG) file.
@@ -1147,17 +1508,19 @@ contains
     deallocate(img)
   end subroutine write_studio_tui_png
 
-  !> Render a HiDPI / 1080p / 4K smooth bilinear cinema PNG with OKLab palette,
-  !> subtle cinema vignette, and optional translucent obsidian+phosphor corner placard.
-  subroutine write_cinema_png(path, field, nx, ny, theme_id, out_w, out_h, title, subtitle, st)
+  !> Render a HiDPI / 1080p / 4K smooth Catmull-Rom cinema PNG with linear-light
+  !> OKLab interpolation, Interleaved Gradient Noise dithering, optional display
+  !> optics (OLED/CRT/Vector/LCD), subtle cinema vignette, and translucent placard.
+  subroutine write_cinema_png(path, field, nx, ny, theme_id, out_w, out_h, title, subtitle, st, display_profile)
     character(len=*), intent(in) :: path, title, subtitle
     integer, intent(in) :: nx, ny, theme_id, out_w, out_h
     real(sp), intent(in) :: field(nx, ny)
     type(status_t), intent(out) :: st
+    integer, intent(in), optional :: display_profile
     type(palette_lut_t) :: lut
     integer, allocatable :: img(:, :, :), ix_tab(:), iy_tab(:)
-    real(sp), allocatable :: tx_tab(:), dx2_tab(:)
-    integer :: x, y, iy0, iy1, iym1, iyp2, ix0, ix1, ixm1, ixp2, idx0, idx1
+    real(sp), allocatable :: tx_tab(:), dx2_tab(:), opt_f(:, :), opt_t(:, :)
+    integer :: x, y, iy0, iy1, iym1, iyp2, ix0, ix1, ixm1, ixp2, dprof
     real(sp) :: fy, ty, val, dy_n, vig, sc_txt, pad_x, pad_y, bw, bh, tw1, tw2, adv_x
     real(sp) :: fl, f_frac, c_rgb(3), dither, r0, r1, r2, r3
     integer :: acc(3), acc_hi(3), glow_c(3), mid(3), bg_c(3), txt_hi(3)
@@ -1171,6 +1534,19 @@ contains
     call palette_init(lut, theme_id, st)
     if (.not. status_is_ok(st)) return
 
+    dprof = DISPLAY_OLED
+    if (present(display_profile)) then
+      if (display_profile >= 1 .and. display_profile <= NUM_DISPLAY_PROFILES) dprof = display_profile
+    end if
+    allocate(opt_f(nx, ny))
+    if (dprof /= DISPLAY_OLED) then
+      allocate(opt_t(nx, ny))
+      call display_apply_optics(dprof, lut%is_diverging, nx, ny, field, opt_f, opt_t)
+      deallocate(opt_t)
+    else
+      opt_f = field
+    end if
+
     allocate(img(3, out_w, out_h), ix_tab(out_w), iy_tab(out_h), tx_tab(out_w), dx2_tab(out_w))
     do x = 1, out_w
       fl = 1.0_sp + real(x - 1, sp) * real(nx - 1, sp) / real(out_w - 1, sp)
@@ -1180,7 +1556,7 @@ contains
       dx2_tab(x) = f_frac * f_frac * 0.65_sp
     end do
 
-    ! Smooth 4-tap Catmull-Rom bicubic upsampling + continuous OKLab LUT interpolation + dither.
+    ! Smooth 4-tap Catmull-Rom bicubic upsampling + linear-light LUT interpolation + IGN dither.
     do y = 1, out_h
       fy = 1.0_sp + real(y - 1, sp) * real(ny - 1, sp) / real(out_h - 1, sp)
       iy0  = max(1, min(ny, int(fy)))
@@ -1194,22 +1570,18 @@ contains
         ixm1 = max(1, ix0 - 1)
         ix1  = min(nx, ix0 + 1)
         ixp2 = min(nx, ix0 + 2)
-        r0 = catmull_rom_sp(field(ixm1, iym1), field(ix0, iym1), field(ix1, iym1), field(ixp2, iym1), tx_tab(x))
-        r1 = catmull_rom_sp(field(ixm1, iy0 ), field(ix0, iy0 ), field(ix1, iy0 ), field(ixp2, iy0 ), tx_tab(x))
-        r2 = catmull_rom_sp(field(ixm1, iy1 ), field(ix0, iy1 ), field(ix1, iy1 ), field(ixp2, iy1 ), tx_tab(x))
-        r3 = catmull_rom_sp(field(ixm1, iyp2), field(ix0, iyp2), field(ix1, iyp2), field(ixp2, iyp2), tx_tab(x))
+        r0 = catmull_rom_sp(opt_f(ixm1, iym1), opt_f(ix0, iym1), opt_f(ix1, iym1), opt_f(ixp2, iym1), tx_tab(x))
+        r1 = catmull_rom_sp(opt_f(ixm1, iy0 ), opt_f(ix0, iy0 ), opt_f(ix1, iy0 ), opt_f(ixp2, iy0 ), tx_tab(x))
+        r2 = catmull_rom_sp(opt_f(ixm1, iy1 ), opt_f(ix0, iy1 ), opt_f(ix1, iy1 ), opt_f(ixp2, iy1 ), tx_tab(x))
+        r3 = catmull_rom_sp(opt_f(ixm1, iyp2), opt_f(ix0, iyp2), opt_f(ix1, iyp2), opt_f(ixp2, iyp2), tx_tab(x))
         val = max(0.0_sp, min(1.0_sp, catmull_rom_sp(r0, r1, r2, r3, ty)))
-        fl = val * real(LUT_SIZE - 1, sp)
-        idx0 = max(0, min(LUT_SIZE - 1, int(fl)))
-        idx1 = min(LUT_SIZE - 1, idx0 + 1)
-        f_frac = fl - real(idx0, sp)
-        c_rgb = (1.0_sp - f_frac) * real(lut%rgb(:, idx0), sp) + f_frac * real(lut%rgb(:, idx1), sp)
+        call palette_sample_linear(lut, val, c_rgb)
         vig = max(0.80_sp, 1.0_sp - 0.12_sp * (dx2_tab(x) + dy_n * dy_n * 0.85_sp))
-        dither = (real(mod(x * 73 + y * 151, 17), sp) / 16.0_sp - 0.5_sp) * 0.75_sp
+        dither = ign_dither(x, y) * 0.85_sp
         img(:, x, y) = max(0, min(255, nint(c_rgb * vig + dither)))
       end do
     end do
-    deallocate(ix_tab, iy_tab, tx_tab, dx2_tab)
+    deallocate(ix_tab, iy_tab, tx_tab, dx2_tab, opt_f)
 
     if (len_trim(title) > 0) then
       sc_txt = max(1.0_sp, real(out_h, sp) / 720.0_sp)

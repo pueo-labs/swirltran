@@ -1051,10 +1051,28 @@ contains
           end if
 
           if (disp_profile == DISPLAY_LCD) then
-            out_c = min(255, out_c + 12)
+            ! BT.1886-inspired lifted shadow toe for daylight matte IPS panels.
+            out_c(1) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(1), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(1), dp) / 255.0_dp))))
+            out_c(2) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(2), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(2), dp) / 255.0_dp))))
+            out_c(3) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(3), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(3), dp) / 255.0_dp))))
           else if (disp_profile == DISPLAY_VECTOR) then
-            out_c(1) = nint(out_c(1) * 0.72_dp)
-            out_c(3) = nint(out_c(3) * 0.85_dp)
+            ! Tektronix green phosphor filament accent on coastlines, graticule, and limb.
+            if (on_coast .or. on_grid .or. limb > 0.35_dp) then
+              out_c(1) = min(255, nint(real(out_c(1), dp) * 0.55_dp + 30.0_dp))
+              out_c(2) = min(255, nint(real(out_c(2), dp) * 1.18_dp + 55.0_dp))
+              out_c(3) = min(255, nint(real(out_c(3), dp) * 0.72_dp + 20.0_dp))
+            else
+              out_c(1) = nint(real(out_c(1), dp) * 0.45_dp)
+              out_c(2) = nint(real(out_c(2), dp) * 0.80_dp)
+              out_c(3) = nint(real(out_c(3), dp) * 0.55_dp)
+            end if
+          else if (disp_profile == DISPLAY_CRT) then
+            ! Subtle radial electron-deflection vignette + faceplate phosphor floor.
+            out_c = min(255, nint((4.0_dp + 0.985_dp * real(out_c, dp)) * &
+                 max(0.78_dp, 1.0_dp - 0.14_dp * (r2 / max(1.0_dp, 1.15_dp)))))
           end if
 
           if (cov < 0.995_dp) then
@@ -1198,10 +1216,30 @@ contains
                  on_land, on_coast, sun_day, out_c)
           end if
           if (disp_profile == DISPLAY_LCD) then
-            out_c = min(255, out_c + 12)
+            ! BT.1886-inspired lifted shadow toe for daylight matte IPS panels.
+            out_c(1) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(1), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(1), dp) / 255.0_dp))))
+            out_c(2) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(2), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(2), dp) / 255.0_dp))))
+            out_c(3) = min(255, nint(255.0_dp * (0.85_dp * (real(out_c(3), dp) / 255.0_dp)**0.82_dp + &
+                 0.15_dp * (real(out_c(3), dp) / 255.0_dp))))
           else if (disp_profile == DISPLAY_VECTOR) then
-            out_c(1) = nint(out_c(1) * 0.72_dp)
-            out_c(3) = nint(out_c(3) * 0.85_dp)
+            ! Tektronix green phosphor filament accent on coastlines and graticule.
+            if (on_coast .or. on_grid) then
+              out_c(1) = min(255, nint(real(out_c(1), dp) * 0.55_dp + 30.0_dp))
+              out_c(2) = min(255, nint(real(out_c(2), dp) * 1.18_dp + 55.0_dp))
+              out_c(3) = min(255, nint(real(out_c(3), dp) * 0.72_dp + 20.0_dp))
+            else
+              out_c(1) = nint(real(out_c(1), dp) * 0.45_dp)
+              out_c(2) = nint(real(out_c(2), dp) * 0.80_dp)
+              out_c(3) = nint(real(out_c(3), dp) * 0.55_dp)
+            end if
+          else if (disp_profile == DISPLAY_CRT) then
+            ! Subtle radial electron-deflection vignette + faceplate phosphor floor.
+            out_c = min(255, nint((4.0_dp + 0.985_dp * real(out_c, dp)) * &
+                 max(0.78_dp, 1.0_dp - 0.10_dp * ( &
+                 (2.0_dp * real(px - 1, dp) / real(max(1, out_w - 1), dp) - 1.0_dp)**2 + &
+                 (2.0_dp * real(py - 1, dp) / real(max(1, out_h - 1), dp) - 1.0_dp)**2))))
           end if
           rgb(:, px, py) = max(0, min(255, nint(real(out_c, dp) * scan_f)))
         end do

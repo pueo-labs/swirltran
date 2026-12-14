@@ -23,7 +23,11 @@ program check_modes
 
   failures = 0
 
-  ! 1. Visual scale presets.
+  ! 1. Visual scale presets (including Wave 29 tiny/potato preset).
+  call scale_resolve_dims('tiny', .false., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 64 .and. ny == 36, 'visual tiny -> 64x36')
+  call scale_resolve_dims('tiny', .true., 0, 0, .false., nx, ny, st)
+  call expect(status_is_ok(st) .and. nx == 128 .and. ny == 128, 'bench tiny -> 128x128')
   call scale_resolve_dims('small', .false., 0, 0, .false., nx, ny, st)
   call expect(status_is_ok(st) .and. nx == 80 .and. ny == 48, 'visual small -> 80x48')
   call scale_resolve_dims('medium', .false., 0, 0, .false., nx, ny, st)

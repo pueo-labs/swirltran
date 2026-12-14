@@ -6,8 +6,9 @@ program check_viz
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_png, only: verify_png_file
-  use swirltran_viz, only: swirl_movie_t, swirl_normalize, swirl_save_png, &
-       swirl_movie_open, swirl_movie_frame, swirl_movie_close
+  use swirltran_viz, only: swirl_movie_t, swirl_gif_t, swirl_normalize, swirl_save_png, &
+       swirl_movie_open, swirl_movie_frame, swirl_movie_close, &
+       swirl_gif_open, swirl_gif_frame, swirl_gif_close
   use swirltran_live, only: swirl_live_t, swirl_live_open, swirl_live_draw, &
        swirl_live_close
   implicit none
@@ -60,11 +61,13 @@ contains
   subroutine test_save_png_and_movie_apng()
     character(len=*), parameter :: PNG_FILE = 'build_test_viz_snap.png'
     character(len=*), parameter :: APNG_FILE = 'build_test_viz_mov.png'
+    character(len=*), parameter :: GIF_FILE = 'build_test_viz_mov.gif'
     real(dp) :: field_dp(24, 16)
     real(sp) :: field_sp(24, 16)
     type(swirl_movie_t) :: mov
+    type(swirl_gif_t) :: gif
     type(status_t) :: st
-    integer :: i, j, f, vw, vh, vframes, u, ios
+    integer :: i, j, f, vw, vh, vframes, u, ios, gsize
 
     do j = 1, 16
       do i = 1, 24
@@ -107,9 +110,25 @@ contains
            'swirl_movie APNG passes pure-Fortran 4-frame CRC-32 & fcTL verifier')
     end if
 
+    call swirl_gif_open(gif, GIF_FILE, 24, 16, st, theme='thermal', scale=1, fps=10, &
+         vmin=-1.0_dp, vmax=1.0_dp, display='crt')
+    call expect(status_is_ok(st), 'swirl_gif_open initializes delta GIF stream')
+    if (status_is_ok(st)) then
+      call swirl_gif_frame(gif, field_dp, st)
+      call expect(status_is_ok(st), 'swirl_gif_frame(dp) ok')
+      call swirl_gif_frame(gif, field_sp * 0.5_sp, st)
+      call expect(status_is_ok(st), 'swirl_gif_frame(sp) ok')
+      call swirl_gif_close(gif, st)
+      inquire(file=GIF_FILE, size=gsize, iostat=ios)
+      call expect(status_is_ok(st) .and. ios == 0 .and. gsize > 800, &
+           'swirl_gif_close writes valid streaming GIF')
+    end if
+
     open(newunit=u, file=PNG_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
     open(newunit=u, file=APNG_FILE, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+    open(newunit=u, file=GIF_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_save_png_and_movie_apng
 

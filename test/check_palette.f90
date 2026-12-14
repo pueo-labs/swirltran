@@ -16,7 +16,7 @@ program check_palette
        display_profile_from_name, display_profile_name, display_apply_optics, &
        cbrt_dp, srgb_to_linear, linear_to_srgb, linear_to_oklab, oklab_to_linear, &
        rgb_to_256_xterm, xterm_256_rgb, tonemap_optical, apply_persistence, &
-       apply_persistence_diverging
+       apply_persistence_diverging, bayer4_dither, ign_dither, palette_sample_linear
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -25,7 +25,7 @@ program check_palette
   real(dp) :: dl, da, db, step_dist, chroma, hue_deg, dhue, max_jnd
   real(dp) :: l256, l256_prev
   integer :: xrgb(3)
-  real(sp) :: c_sp(3), back_sp(3)
+  real(sp) :: c_sp(3), back_sp(3), lin_rgb_sp(3), bd, id_v
   type(rng_t) :: g
   type(palette_lut_t) :: lut
   type(status_t) :: st
@@ -227,6 +227,21 @@ program check_palette
   call display_apply_optics(DISPLAY_VECTOR, .true., 16, 16, opt_in, opt_out, opt_tmp)
   call expect(opt_out(9, 8) < 0.49_sp, &
        'diverging Vector cyan peak preserves cyan filament polarity on neutral neighbor')
+
+  ! 9. Wave 29: continuous thermal chroma, dual-radius CRT halo, dithering & linear LUT sampling.
+  call palette_init(lut, THEME_THERMAL, st)
+  call expect(hypot(lut%oklab(2, 107), lut%oklab(3, 107)) > 0.05_dp, &
+       'continuous OKLab thermal ramp has no neutral-grey chroma pinch near t=0.42')
+  opt_in = 0.0_sp; opt_in(8, 8) = 1.0_sp
+  call display_apply_optics(DISPLAY_CRT, .false., 16, 16, opt_in, opt_crt, opt_tmp)
+  call expect(opt_crt(11, 8) > opt_crt(1, 8), &
+       'dual-radius CRT TIR halation extends subtle wide glow beyond tight core')
+  bd = bayer4_dither(3, 2); id_v = ign_dither(3, 2)
+  call expect(bd >= -0.5_sp .and. bd <= 0.5_sp .and. id_v >= -0.5_sp .and. id_v <= 0.5_sp, &
+       'bayer4_dither and ign_dither lie strictly within [-0.5, 0.5]')
+  call palette_sample_linear(lut, 0.5_sp, lin_rgb_sp)
+  call expect(all(lin_rgb_sp >= 0.0_sp) .and. all(lin_rgb_sp <= 255.0_sp) .and. &
+       any(lin_rgb_sp > 20.0_sp), 'palette_sample_linear interpolates valid sRGB values')
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_palette: ', failures, ' failed'

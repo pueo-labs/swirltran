@@ -22,6 +22,7 @@ program swirltran_main
        write_studio_tui_png, write_cinema_png, write_bench_card_png, &
        write_quad_showcase_png, write_earth_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
+  use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
        PRES_FFT_DCT, PRES_MG_V22
@@ -114,13 +115,15 @@ program swirltran_main
        verify_half_block_bytes
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
        renderer_set_theme, renderer_set_decay, renderer_set_display, &
+       renderer_set_dither, renderer_adapt_bandwidth, &
        renderer_invalidate, renderer_clear_persist, renderer_attenuate_persist, &
-       renderer_build_frame, renderer_write_frame, renderer_frame_bytes
+       renderer_build_frame, renderer_build_rgb_frame, renderer_write_frame, &
+       renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
-       tty_enable_mouse, tty_poll_event, tty_restore
+       tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -139,7 +142,8 @@ program swirltran_main
   logical :: solo_hud_auto
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
   character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg
-  character(len=256) :: screenshot_path, apng_path, out_dir, jsonl_path
+  character(len=256) :: screenshot_path, apng_path, gif_path, out_dir, jsonl_path
+  type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, import_npy_path, import_csv_path
   character(len=256) :: open_path, analyze_dir, verify_png_path
@@ -155,8 +159,9 @@ program swirltran_main
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
+  logical :: eco_mode, dither_on, dither_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
-  integer :: fps, seconds, max_frames, nx, ny, hysteresis, adv_scheme, pres_method, nx_art, ny_art
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
   real(sp) :: decay_lambda, afterglow_ms
@@ -186,6 +191,7 @@ program swirltran_main
   display_prof = DISPLAY_OLED
   screenshot_path = ''
   apng_path = ''
+  gif_path = ''
   out_dir = '.'
   jsonl_path = ''
   scenario_path = ''
@@ -243,6 +249,7 @@ program swirltran_main
   studio_locked = .false.
   theme_set = .false.; display_set = .false.; fps_set = .false.
   adv_set = .false.; pres_set = .false.; hyst_set = .false.
+  eco_mode = .false.; dither_on = .false.; dither_set = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
   studio_start_act = 0
@@ -253,6 +260,7 @@ program swirltran_main
   nx = 160
   ny = 96
   hysteresis = 4
+  quant_step = 3
   bench_steps = 50
   bench_reps = 5
   query_ix = 1
@@ -273,6 +281,7 @@ program swirltran_main
   examples = bundled_examples()
   call parse_cli(ok)
   if (.not. ok) error stop 2
+  if (eco_mode .and. (.not. fps_set)) fps = 10
 
   mode = detect_color_mode()
   select case (trim(color_arg))
@@ -773,7 +782,7 @@ contains
 
   !> Resolve the command first so positional open and --replay obey the same rules.
   subroutine validate_outputs()
-    character(len=280) :: outputs(4), inputs(12)
+    character(len=280) :: outputs(5), inputs(12)
     integer :: i, j
     logical :: text_only, has_scene
 
@@ -785,7 +794,7 @@ contains
       write(error_unit, '(a)') '--query and --query-latlon require open or --replay'
       error stop 2
     end if
-    outputs = [character(len=280) :: screenshot_path, apng_path, record_input_path, jsonl_path]
+    outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, jsonl_path]
     if (all(outputs == '')) return
     inputs = [character(len=280) :: scenario_path, terrain_path, hurdat_path, replay_dir, replay_input_path, &
          earth_data_path, trim(replay_dir)//'/scene.nml', trim(replay_dir)//'/fields.bin', &
@@ -797,7 +806,7 @@ contains
         write(error_unit, '(a)') 'Expected an output path, got an option. Prefix a literal filename with ./'
         error stop 2
       end if
-      if (i <= 2 .and. .not. is_safe_png_path(outputs(i))) then
+      if (i <= 3 .and. .not. is_safe_png_path(outputs(i))) then
         write(error_unit, '(a)') 'Invalid PNG path. Use forward slashes, no .. and at most 240 bytes.'
         error stop 2
       end if
@@ -824,6 +833,11 @@ contains
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
       error stop 2
     end if
+    if (gif_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
+         run_swirlmark .or. replay_dir /= '' .or. show_palette)) then
+      write(error_unit, '(a)') '--record-gif supports individual fluid scenes, play, noise and hurdat2'
+      error stop 2
+    end if
     if (screenshot_path /= '' .and. (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette))) then
       write(error_unit, '(a)') '--screenshot requires a scene, replay, palette, earth, quad or swirlmark'
@@ -831,7 +845,7 @@ contains
     end if
   end subroutine validate_outputs
 
-  !> Stream the exact field used for each standalone scene, including paused frames.
+  !> Stream the exact field used for each standalone scene (APNG and/or delta GIF).
   subroutine record_scene_frame(movie, field, tid, target_fps, tty)
     type(apng_writer_t), intent(inout) :: movie
     real(sp), intent(in) :: field(:, :)
@@ -839,36 +853,115 @@ contains
     type(tty_state_t), intent(inout) :: tty
     type(status_t) :: result, cleanup
 
-    if (len_trim(apng_path) == 0) return
-    result = status_ok()
-    if (.not. movie%active) then
-      call apng_begin(movie, trim(apng_path), size(field, 1), size(field, 2), 2, min(30, target_fps), result)
+    if (len_trim(apng_path) > 0) then
+      result = status_ok()
+      if (.not. movie%active) then
+        call apng_begin(movie, trim(apng_path), size(field, 1), size(field, 2), 2, min(30, target_fps), result)
+      end if
+      if (status_is_ok(result)) call apng_add_field_frame(movie, field, tid, result, display_profile=display_prof)
+      if (.not. status_is_ok(result)) then
+        call tty_restore(tty, output_unit)
+        if (movie%active) call apng_finish(movie, cleanup)
+        if (scene_gif%active) call gif_finish(scene_gif, cleanup)
+        write(error_unit, '(a)') trim(result%message)
+        error stop 1
+      end if
     end if
-    if (status_is_ok(result)) call apng_add_field_frame(movie, field, tid, result, display_profile=display_prof)
+    if (len_trim(gif_path) > 0) then
+      call record_gif_frame(field, tid, target_fps, tty)
+    end if
+  end subroutine record_scene_frame
+
+  subroutine record_gif_frame(field, tid, target_fps, tty)
+    real(sp), intent(in) :: field(:, :)
+    integer, intent(in) :: tid, target_fps
+    type(tty_state_t), intent(inout) :: tty
+    type(status_t) :: result, cleanup
+
+    if (len_trim(gif_path) == 0) return
+    result = status_ok()
+    if (.not. scene_gif%active) then
+      call gif_begin(scene_gif, trim(gif_path), size(field, 1), size(field, 2), 2, &
+           min(30, target_fps), tid, result)
+    end if
+    if (status_is_ok(result)) call gif_add_field_frame(scene_gif, field, result, display_profile=display_prof)
     if (.not. status_is_ok(result)) then
       call tty_restore(tty, output_unit)
-      if (movie%active) call apng_finish(movie, cleanup)
+      if (scene_gif%active) call gif_finish(scene_gif, cleanup)
       write(error_unit, '(a)') trim(result%message)
       error stop 1
     end if
-  end subroutine record_scene_frame
+  end subroutine record_gif_frame
+
+  subroutine finish_scene_gif()
+    type(status_t) :: result
+    if (len_trim(gif_path) == 0) return
+    if (.not. scene_gif%active) then
+      write(error_unit, '(a)') 'GIF recording stopped before the first frame'
+      error stop 1
+    end if
+    call gif_finish(scene_gif, result)
+    if (.not. status_is_ok(result)) then
+      write(error_unit, '(a)') trim(result%message)
+      error stop 1
+    end if
+    write(output_unit, '(a,i0,a,a)') 'saved animated GIF (', scene_gif%frame_count, ' frames): ', trim(gif_path)
+  end subroutine finish_scene_gif
 
   subroutine finish_scene_movie(movie)
     type(apng_writer_t), intent(inout) :: movie
     type(status_t) :: result
 
-    if (len_trim(apng_path) == 0) return
-    if (.not. movie%active) then
-      write(error_unit, '(a)') 'Recording stopped before the first frame'
-      error stop 1
+    if (len_trim(apng_path) > 0) then
+      if (.not. movie%active) then
+        write(error_unit, '(a)') 'Recording stopped before the first frame'
+        error stop 1
+      end if
+      call apng_finish(movie, result)
+      if (.not. status_is_ok(result)) then
+        write(error_unit, '(a)') trim(result%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', movie%frame_count, ' frames): ', trim(apng_path)
     end if
-    call apng_finish(movie, result)
-    if (.not. status_is_ok(result)) then
-      write(error_unit, '(a)') trim(result%message)
-      error stop 1
-    end if
-    write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', movie%frame_count, ' frames): ', trim(apng_path)
+    call finish_scene_gif()
   end subroutine finish_scene_movie
+
+  !> Unified pure-Fortran frame pacing with overrun rebasing and low-CPU POSIX
+  !> kernel VTIME blocking when paused or running in --eco mode.
+  subroutine pace_frame(c_target, c_rate, target_dt_s, tty, is_paused)
+    integer(i64), intent(inout) :: c_target
+    integer(i64), intent(in) :: c_rate
+    real(dp), intent(in) :: target_dt_s
+    type(tty_state_t), intent(inout) :: tty
+    logical, intent(in) :: is_paused
+    integer(i64) :: c_now, dt_ticks
+    logical :: want_idle
+
+    dt_ticks = max(1_i64, nint(target_dt_s * real(max(1_i64, c_rate), dp), i64))
+    want_idle = tty%raw_active .and. (is_paused .or. eco_mode .or. target_dt_s >= 0.095_dp)
+    if (want_idle) then
+      call tty_set_vtime(tty, 1)
+    else if (tty%raw_active) then
+      call tty_set_vtime(tty, 0)
+    end if
+
+    c_target = c_target + dt_ticks
+    call system_clock(c_now)
+    if (c_now >= c_target) then
+      c_target = c_now
+      return
+    end if
+    if (want_idle) then
+      ! Next tty_poll_event blocks in the OS kernel up to 100 ms at ~0% CPU.
+      c_target = c_now
+      return
+    end if
+    do
+      call system_clock(c_now)
+      if (c_now >= c_target) exit
+    end do
+  end subroutine pace_frame
 
   subroutine parse_cli(parsed_ok)
     logical, intent(out) :: parsed_ok
@@ -919,6 +1012,33 @@ contains
         want_stats = .true.
       case ('--plain')
         force_plain = .true.
+      case ('--eco', '--low-cpu')
+        eco_mode = .true.
+      case ('--dither')
+        dither_on = .true.
+        dither_set = .true.
+      case ('--no-dither')
+        dither_on = .false.
+        dither_set = .true.
+      case ('--quant-step')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--quant-step requires an integer in 1..32'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, quant_step, ok_num)
+        if (.not. ok_num .or. quant_step < 1 .or. quant_step > 32) then
+          write(error_unit, '(a)') '--quant-step must be in 1..32'
+          parsed_ok = .false.; return
+        end if
+      case ('--record-gif')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--record-gif requires an output path (e.g. loop.gif)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, gif_path)
       case ('--no-sync')
         use_sync = .false.
       case ('--sync')
@@ -2887,6 +3007,7 @@ contains
         call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
         if (.not. status_is_ok(ast)) exit
       end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -2954,6 +3075,7 @@ contains
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
+    call finish_scene_gif()
 
     if (is_headless .or. print_stats) then
       srec%scenario = 'smoke_plume'
@@ -3519,6 +3641,7 @@ contains
         call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
         if (.not. status_is_ok(ast)) exit
       end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -3570,6 +3693,7 @@ contains
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
+    call finish_scene_gif()
     if (is_headless .or. print_stats) then
       dg = rt_diagnostics(sim)
       srec%scenario = 'preset_rt'
@@ -3885,6 +4009,7 @@ contains
         call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
         if (.not. status_is_ok(ast)) exit
       end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -3937,6 +4062,7 @@ contains
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
+    call finish_scene_gif()
     if (is_headless .or. print_stats) then
       call gyre_diagnostics(sim, dg)
       srec%scenario = 'preset_gyre'
@@ -4098,6 +4224,7 @@ contains
         call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
         if (.not. status_is_ok(ast)) exit
       end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
 
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
@@ -4150,6 +4277,7 @@ contains
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
+    call finish_scene_gif()
     if (is_headless .or. print_stats) then
       call jupiter_diagnostics(sim, dg)
       srec%scenario = 'preset_jupiter'
@@ -5355,6 +5483,7 @@ contains
             quit_now = .true.; exit
           end if
         end if
+        call record_gif_frame(disp, cur_tid, target_fps, tty)
 
         if (.not. is_headless) then
           if (color_mode == MODE_PLAIN) then
@@ -5401,16 +5530,7 @@ contains
               quit_now = .true.; exit
             end if
           end if
-          c_target = c_target + nint(target_dt_s * real(max(1_i64, c_rate), dp), i64)
-          call system_clock(c_now)
-          if (c_now > c_target) then
-            c_target = c_now
-          else
-            do
-              call system_clock(c_now)
-              if (c_now >= c_target) exit
-            end do
-          end if
+          call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
         end if
       end do
 
@@ -5455,6 +5575,7 @@ contains
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
+    call finish_scene_gif()
     if (.not. status_is_ok(act_err)) then
       call particles_destroy(pc)
       deallocate(disp, disp_raw)
@@ -5774,7 +5895,7 @@ contains
       write(sub, '(i0,a,i0,a,a,a)') cinema_w, 'x', cinema_h, ' ~ ', &
            trim(palette_theme_name(tid)), ' ~ 100% Fortran 2018'
       call write_cinema_png(trim(path), fld, w, h, tid, cinema_w, cinema_h, &
-           trim(label), trim(sub), rst)
+           trim(label), trim(sub), rst, display_profile=display_prof)
     else
       call write_field_png(trim(path), fld, w, h, tid, &
            max(1, min(3, (4096 - 20) / max(1, max(w, h)))), rst, display_profile=display_prof)
@@ -5876,25 +5997,27 @@ contains
     integer, intent(in) :: color_mode, req_w, req_h, target_fps, dur_sec, nframes_opt
     logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
     character(len=*), intent(in) :: cap_path
-    integer :: pw, ph, nsteps, f, i, j, row_c, col_c, ios
-    integer :: idx_t, idx_b, c_top(3), c_bot(3), div_col(3)
+    integer :: pw, ph, nsteps, f, i, j, col_c, total_w, total_h
+    integer :: idx_t, div_col(3)
     type(jupiter_sim_t) :: jup
     type(gyre_sim_t) :: gyr
     type(rt_sim_t) :: rts
     type(kh_sim_t) :: khs
     type(particle_cloud_t) :: pc_j, pc_g
     type(palette_lut_t) :: lut1, lut2, lut3, lut4
+    type(renderer_t) :: qrend
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(status_t) :: rst, tty_st
     real(sp), allocatable :: f1(:, :), f2(:, :), f3(:, :), f4(:, :)
-    character(len=:), allocatable :: frame_buf
+    integer, allocatable :: qrgb(:, :, :)
     character(len=128) :: footer_s
     character(len=16) :: mcups_s
-    integer(i64) :: c_rate, c_t0, c_now, c_target, dt_ticks
+    integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
     real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s, h_j, dt_j, nu4_j
-    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin, tfound
-    integer :: q_hud_awake, term_c, term_r, fpos, fcap, last_t(3), last_b(3)
+    real(sp) :: write_ms
+    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin, tfound, skip_render
+    integer :: q_hud_awake, term_c, term_r
 
     ! Per-panel resolution (auto-fitted to live terminal width/height without wrapping).
     pw = max(32, min(160, (req_w / 2) - mod(req_w / 2, 2)))
@@ -5972,17 +6095,27 @@ contains
       if (is_cont .and. (.not. tty%raw_active)) is_cont = .false.
     end if
 
-    ! Preallocate fixed frame buffer once (eliminates O(N^2) per-cell string reallocations).
-    fcap = max(4096, (2 * pw + 4) * (ph + 4) * 44 + 4096)
-    allocate(character(len=fcap) :: frame_buf)
+    ! Diffed, zero-allocation RGB half-block renderer for the 2x2 Quad Wall.
+    total_w = 2 * pw + 1
+    total_h = 2 * ph + 2
+    col_c = total_w
+    allocate(qrgb(3, total_w, total_h))
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call renderer_init(qrend, total_w, total_h, color_mode, THEME_AMBER, rst, &
+           use_sync=sync_on, hysteresis=hysteresis, quant_step=quant_step, &
+           dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call tty_restore(tty, output_unit)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+    end if
 
     call system_clock(c_t0, c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
-    dt_ticks = max(1_i64, int(target_dt_s * real(c_rate, dp), i64))
     c_target = c_t0
     div_col = [48, 54, 68]
-    paused = .false.; quit_now = .false.; f = 0
+    paused = .false.; quit_now = .false.; skip_render = .false.; f = 0
     q_hud_auto = .not. hud_set
     q_hud_pin = hud_set .and. show_hud
     q_hud_awake = max(60, 4 * target_fps)
@@ -6046,107 +6179,52 @@ contains
       end if
 
       if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-        fpos = 0
-        if (sync_on) call buf_append(frame_buf, fpos, sync_start())
-        call buf_append(frame_buf, fpos, cursor_home())
-        do row_c = 1, ph / 2
-          j = 2 * row_c - 1
-          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
-          do i = 1, pw
-            idx_t = quantize_level(f1(i, j)); idx_b = quantize_level(f1(i, j + 1))
-            c_top = lut1%rgb(:, idx_t); c_bot = lut1%rgb(:, idx_b)
-            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
-              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
-              last_t = c_top; last_b = c_bot
-            end if
-            if (idx_t == idx_b) then
-              call buf_append(frame_buf, fpos, ' ')
-            else
-              call buf_append(frame_buf, fpos, HALF_BLOCK)
-            end if
-          end do
-          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V)
-          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
-          do i = 1, pw
-            idx_t = quantize_level(f2(i, j)); idx_b = quantize_level(f2(i, j + 1))
-            c_top = lut2%rgb(:, idx_t); c_bot = lut2%rgb(:, idx_b)
-            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
-              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
-              last_t = c_top; last_b = c_bot
-            end if
-            if (idx_t == idx_b) then
-              call buf_append(frame_buf, fpos, ' ')
-            else
-              call buf_append(frame_buf, fpos, HALF_BLOCK)
-            end if
-          end do
-          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
-        end do
-        col_c = 2 * pw + 1
-        call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // &
-             repeat(BOX_H, col_c) // reset_seq(color_mode) // achar(10))
-        do row_c = 1, ph / 2
-          j = 2 * row_c - 1
-          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
-          do i = 1, pw
-            idx_t = quantize_level(f3(i, j)); idx_b = quantize_level(f3(i, j + 1))
-            c_top = lut3%rgb(:, idx_t); c_bot = lut3%rgb(:, idx_b)
-            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
-              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
-              last_t = c_top; last_b = c_bot
-            end if
-            if (idx_t == idx_b) then
-              call buf_append(frame_buf, fpos, ' ')
-            else
-              call buf_append(frame_buf, fpos, HALF_BLOCK)
-            end if
-          end do
-          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, div_col, [10, 12, 18]) // BOX_V)
-          last_t = [-1, -1, -1]; last_b = [-1, -1, -1]
-          do i = 1, pw
-            idx_t = quantize_level(f4(i, j)); idx_b = quantize_level(f4(i, j + 1))
-            c_top = lut4%rgb(:, idx_t); c_bot = lut4%rgb(:, idx_b)
-            if (any(c_top /= last_t) .or. any(c_bot /= last_b)) then
-              call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
-              last_t = c_top; last_b = c_bot
-            end if
-            if (idx_t == idx_b) then
-              call buf_append(frame_buf, fpos, ' ')
-            else
-              call buf_append(frame_buf, fpos, HALF_BLOCK)
-            end if
-          end do
-          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
-        end do
-        call system_clock(c_now)
-        elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-        fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
-        if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
-        if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
-          write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD 4-PDE WALL (', pw, 'x', ph, &
-               ' x4) ', fps_now, 'fps  h:HUD Space:pause r:reset s:snap q:quit'
-          c_top = [246, 178, 66]; c_bot = [10, 12, 18]
-          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
-               trim(footer_s(1:min(len_trim(footer_s), max(20, col_c - 2)))) // &
-               clear_eol_seq(color_mode) // reset_seq(color_mode))
+        if (skip_render .and. (.not. paused)) then
+          skip_render = .false.
         else
-          call buf_append(frame_buf, fpos, reset_seq(color_mode) // clear_eol_seq(color_mode))
-        end if
-        if (sync_on) call buf_append(frame_buf, fpos, sync_end())
-        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf(1:fpos)
-        flush(output_unit)
+          ! Composite all 4 independent OKLab PDE panels into one RGB canvas.
+          do j = 1, ph
+            do i = 1, pw
+              idx_t = quantize_level(f1(i, j))
+              qrgb(:, i, j) = lut1%rgb(:, idx_t)
+              idx_t = quantize_level(f2(i, j))
+              qrgb(:, pw + 1 + i, j) = lut2%rgb(:, idx_t)
+              idx_t = quantize_level(f3(i, j))
+              qrgb(:, i, ph + 2 + j) = lut3%rgb(:, idx_t)
+              idx_t = quantize_level(f4(i, j))
+              qrgb(:, pw + 1 + i, ph + 2 + j) = lut4%rgb(:, idx_t)
+            end do
+            qrgb(:, pw + 1, j) = div_col
+            qrgb(:, pw + 1, ph + 2 + j) = div_col
+          end do
+          do i = 1, total_w
+            qrgb(:, i, ph + 1) = div_col
+            qrgb(:, i, ph + 2) = [10, 12, 18]
+          end do
 
-        c_target = c_target + dt_ticks
-        do
           call system_clock(c_now)
-          if (c_now >= c_target) exit
-        end do
-        if (c_now > c_target + dt_ticks) c_target = c_now
+          elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
+          fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
+          if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
+          if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
+            write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD [JUP|GYRE|RT|KH] (', pw, 'x', ph, &
+                 ' x4) ', fps_now, 'fps  h:HUD Space:pause r:reset s:snap q:quit'
+          else
+            footer_s = ''
+          end if
+          call renderer_build_rgb_frame(qrend, qrgb, trim(footer_s), rst)
+          call system_clock(c_w0)
+          if (status_is_ok(rst)) call renderer_write_frame(qrend, output_unit, rst)
+          call system_clock(c_w1)
+          write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
+          call renderer_adapt_bandwidth(qrend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
       end if
     end do
-    deallocate(frame_buf)
-
+    deallocate(qrgb)
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call renderer_destroy(qrend)
       call tty_restore(tty, output_unit)
     end if
 
@@ -6196,6 +6274,7 @@ contains
 
     type(earth_sim_t) :: sim
     type(palette_lut_t) :: lut
+    type(renderer_t) :: erend
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(scene_pack_t) :: spk
@@ -6203,17 +6282,17 @@ contains
     type(asc_grid_t) :: ag
     type(status_t) :: rst
     integer, allocatable :: rgb(:, :, :), png_rgb(:, :, :)
-    character(len=:), allocatable :: frame_buf
     character(len=220) :: footer_s
     character(len=160) :: data_title, data_details
     character(len=220) :: legend
     character(len=16) :: p_low, l_low, d_low
-    integer :: vw, vh, term_c, term_r, nframes, f, row_c, i, j, ios, ev_i, kc, dk, rand_d
-    integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h, c_top(3), c_bot(3)
-    integer :: last_top(3), last_bot(3), prev_mc, prev_mr, fpos, fcap
-    integer(i64) :: c_rate, c_t0, c_now, c_target, dt_ticks
+    integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d
+    integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h
+    integer :: prev_mc, prev_mr
+    integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
     real(dp) :: target_dt_s, elapsed_s, fps_now
-    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, is_cont_e
+    real(sp) :: write_ms
+    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, is_cont_e, skip_render
 
     vw = max(40, min(260, req_w - mod(req_w, 2)))
     vh = max(24, min(140, req_h - mod(req_h, 2)))
@@ -6326,8 +6405,14 @@ contains
     end if
 
     allocate(rgb(3, vw, vh))
-    fcap = max(4096, (vw + 4) * (vh / 2 + 4) * 44 + 4096)
-    allocate(character(len=fcap) :: frame_buf)
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call renderer_init(erend, vw, vh, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hysteresis, quant_step=quant_step, &
+           dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+    end if
 
     nframes = merge(nframes_opt, max(1, target_fps * dur_sec), nframes_opt > 0)
     if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
@@ -6353,8 +6438,8 @@ contains
     call system_clock(c_t0, c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
     target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
-    dt_ticks = max(1_i64, int(target_dt_s * real(c_rate, dp), i64))
     c_target = c_t0
+    skip_render = .false.
     f = 0
 
     do while ((.not. quit_now) .and. (is_cont_e .or. f < nframes))
@@ -6448,72 +6533,41 @@ contains
       end if
 
       if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-        call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
-        fpos = 0
-        if (sync_on) call buf_append(frame_buf, fpos, sync_start())
-        call buf_append(frame_buf, fpos, cursor_home())
-        do row_c = 1, vh / 2
-          j = 2 * row_c - 1
-          last_top = [-1, -1, -1]; last_bot = [-1, -1, -1]
-          do i = 1, vw
-            c_top = rgb(:, i, j)
-            c_bot = rgb(:, i, j + 1)
-            if (all(c_top == c_bot)) then
-              if (any(c_bot /= last_bot)) then
-                call buf_append(frame_buf, fpos, bg_seq(color_mode, c_bot))
-                last_bot = c_bot
-              end if
-              call buf_append(frame_buf, fpos, ' ')
-            else
-              if (any(c_top /= last_top) .or. any(c_bot /= last_bot)) then
-                call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot))
-                last_top = c_top; last_bot = c_bot
-              end if
-              call buf_append(frame_buf, fpos, HALF_BLOCK)
-            end if
-          end do
-          call buf_append(frame_buf, fpos, reset_seq(color_mode) // achar(10))
-        end do
-
-        call system_clock(c_now)
-        elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-        fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
-        if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
-        if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
-          if (sim%layer == EARTH_LAYER_DATA) then
-            footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
-            c_top = [235, 240, 248]; c_bot = [10, 14, 22]
-          else if (sim%alert_frames > 0) then
-            footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
-            c_top = [255, 118, 86]; c_bot = [22, 10, 14]
-          else
-            write(footer_s, '(a,a,a,a,a,a,a,f5.1,a)') &
-                 ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
-                 ' | ', trim(palette_theme_name(cur_tid)), ' ', fps_now, &
-                 'fps  1-6:Disasters x:Rand c:Clear p:Map l:Layer t:Theme h:HUD q:Quit'
-            c_top = lut%rgb(:, 225); c_bot = [10, 12, 18]
-          end if
-          call buf_append(frame_buf, fpos, fg_bg_seq(color_mode, c_top, c_bot) // ' ' // GLYPH_DOT // &
-               trim(footer_s(1:min(len_trim(footer_s), max(20, vw - 2)))) // &
-               clear_eol_seq(color_mode) // reset_seq(color_mode))
+        if (skip_render .and. (.not. paused)) then
+          skip_render = .false.
         else
-          call buf_append(frame_buf, fpos, reset_seq(color_mode) // clear_eol_seq(color_mode))
-        end if
-        if (sync_on) call buf_append(frame_buf, fpos, sync_end())
-        write(output_unit, '(a)', advance='no', iostat=ios) frame_buf(1:fpos)
-        flush(output_unit)
-
-        c_target = c_target + dt_ticks
-        do
+          call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
           call system_clock(c_now)
-          if (c_now >= c_target) exit
-        end do
-        if (c_now > c_target + dt_ticks) c_target = c_now
+          elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
+          fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
+          if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
+          if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
+            if (sim%layer == EARTH_LAYER_DATA) then
+              footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
+            else if (sim%alert_frames > 0) then
+              footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
+            else
+              write(footer_s, '(a,a,a,a,a,a,a,f5.1,a)') &
+                   ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
+                   ' | ', trim(palette_theme_name(cur_tid)), ' ', fps_now, &
+                   'fps  1-6:Disasters x:Rand c:Clear p:Map l:Layer t:Theme h:HUD q:Quit'
+            end if
+          else
+            footer_s = ''
+          end if
+          call renderer_build_rgb_frame(erend, rgb, trim(footer_s), rst)
+          call system_clock(c_w0)
+          if (status_is_ok(rst)) call renderer_write_frame(erend, output_unit, rst)
+          call system_clock(c_w1)
+          write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
+          call renderer_adapt_bandwidth(erend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
       end if
     end do
-    deallocate(frame_buf)
 
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
+      call renderer_destroy(erend)
       call tty_restore(tty, output_unit)
     end if
 
