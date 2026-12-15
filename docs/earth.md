@@ -12,6 +12,7 @@ Click either animation for the 1152 x 720 loop. For a static view, see [real glo
 
 ```sh
 swirltran earth scenarios/global_weather_sample   # 3D Blue Marble Earth with bundled Open-Meteo global weather
+swirltran earth --prognostic baroclinic           # True 2-layer Phillips baroclinic cyclogenesis & warm/cold fronts
 swirltran earth --prognostic galewsky             # True prognostic spherical SWE: Galewsky (2004) barotropic jet roll-up
 swirltran earth --prognostic williamson5          # True prognostic spherical SWE: 2000m Rockies mountain Rossby wave train
 swirltran earth scenarios/global_weather_sample --prognostic open-meteo # Live forecast initialized from Open-Meteo winds
@@ -25,11 +26,13 @@ swirltran earth --4k earth_4k.png                 # export 3840x2160 3D Earth wa
 swirltran earth my_era5_grid.npy                  # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
 ```
 
-## Prognostic Global Spherical Shallow-Water Atmosphere (Wave 48)
+## Prognostic Global Spherical Shallow-Water Atmosphere (Waves 48 & 51)
 
-![Prognostic spherical shallow-water Galewsky 2004 barotropic jet roll-up on the 3D Blue Marble globe](media/swirltran-earth-prognostic.png)
+| 1-Layer Galewsky Barotropic Jet (`--prognostic galewsky`) | 2-Layer Phillips Baroclinic Cyclogenesis (`--prognostic baroclinic`) |
+|---|---|
+| ![Prognostic spherical shallow-water Galewsky 2004 barotropic jet roll-up on the 3D Blue Marble globe](media/swirltran-earth-prognostic.png) | ![2-Layer baroclinic spherical shallow-water Phillips cyclogenesis and warm/cold fronts on the 3D Blue Marble globe](media/swirltran-earth-baroclinic.png) |
 
-Run `swirltran earth --prognostic galewsky` (or `williamson2`, `williamson5`, `williamson6`, or `scenarios/global_weather_sample --prognostic open-meteo`) to integrate a true global Sadourny (1975) energy-conserving Arakawa C-grid shallow-water atmosphere directly on the sphere with 5-smooth FFT zonal polar filtering and RK4 time stepping (`src/core/swirltran_sphere_swe.f90`, Suite #45 `test/check_sphere_swe.f90`). Press `w` live in `swirltran earth` to cycle prognostic cases.
+Run `swirltran earth --prognostic baroclinic` (2-layer coupled baroclinic cyclogenesis with exact Montgomery potentials, APE -> EKE conversion, and warm/cold fronts) or `galewsky`, `williamson2`, `williamson5`, `williamson6`, or `scenarios/global_weather_sample --prognostic open-meteo` to integrate a true global Sadourny (1975) energy-conserving Arakawa C-grid shallow-water atmosphere directly on the sphere with 5-smooth FFT zonal polar filtering and RK4 time stepping (`src/core/swirltran_sphere_swe.f90`, Suite #45 `test/check_sphere_swe.f90`). Press `w` live in `swirltran earth` to cycle prognostic cases.
 
 ## Live 24-Hour Animated Global Weather, USGS Quakes & NASA EONET Hazards (Wave 36)
 
@@ -53,7 +56,7 @@ swirltran earth --events data/eonet.nml --proj map
 
 ## What the spherical tests establish
 
-- **Global Prognostic Spherical Shallow-Water Dynamical Core (`src/core/swirltran_sphere_swe.f90`, Wave 48):** Sadourny (1975) / Arakawa-Lamb (1981) energy-conserving staggered Arakawa C-grid solver with exact spherical area weights, 5-smooth mixed-radix Stockham FFT zonal polar filtering (zero mass drift, uniform polar CFL), and RK4 time integration. Suite #45 (`test/check_sphere_swe.f90`) verifies Williamson et al. (1992) Case 2 (`p = 2.04`, `dM/M = 0.00E+00`, `dE/E = 9.74E-14`), Case 5 (5-day 2000 m mountain Rossby wave train, `dM/M = 1.79E-16`, `dE/E = 3.48E-06`), Case 6 (3-day nonlinear Rossby-Haurwitz wave, `dM/M = 2.11E-16`), Galewsky et al. (2004) barotropic jet instability roll-up (`max|v| = 16.90 m/s`, `|zeta| = 1.19E-04 s^-1`), and deterministic real Open-Meteo lat-lon prognostic initialization.
+- **Global Prognostic 1-Layer & 2-Layer Spherical Shallow-Water Dynamical Core (`src/core/swirltran_sphere_swe.f90`, Waves 48 & 51):** Sadourny (1975) / Arakawa-Lamb (1981) energy-conserving staggered Arakawa C-grid solver with exact spherical area weights, 5-smooth mixed-radix Stockham FFT zonal polar filtering (zero mass drift, uniform polar CFL), and RK4 time integration. Suite #45 (`test/check_sphere_swe.f90`) verifies Williamson et al. (1992) Case 2 (`p = 2.04`, `dM/M = 0.00E+00`, `dE/E = 9.74E-14`), Case 5 (5-day 2000 m mountain Rossby wave train, `dM/M = 1.79E-16`, `dE/E = 3.48E-06`), Case 6 (3-day nonlinear Rossby-Haurwitz wave, `dM/M = 2.11E-16`), Galewsky et al. (2004) barotropic jet instability roll-up (`max|v| = 16.90 m/s`, `|zeta| = 1.19E-04 s^-1`), deterministic real Open-Meteo lat-lon prognostic initialization, and the Wave 51 **2-Layer Coupled Baroclinic Core** (`sphere_swe2_t`, `rho_1 / rho_2 = 0.80`, reduced gravity `g' = g(1 - rho_1/rho_2)`): exact discrete thermal-wind balance (`dM1/M1 = 1.67E-16`, `dM2/M2 = 0.00E+00`, `dE/E = 2.17E-16`, `max|v| = 1.08E-12 m/s`) and Phillips (1954) baroclinic cyclogenesis threshold (subcritical `10 m/s` calm vs supercritical `58 m/s` cyclone eruption converting APE into EKE with zero floor repairs).
 - The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6, and `swirltran_earth` also provides a prognostic 4th-order RK4 spherical barotropic absolute-vorticity advector (`earth_step_barotropic`) verified to converge at 2nd order in space (`ratio = 3.97` across `64x32 -> 128x64`) in `check_earth`. `check_earth` tests divergence, signed curl, prognostic spherical transport, solar cloud drop shadows, multi-frame atmosphere interpolation, and `--events` namelist rendering across both 3D Globe and 2D Map.
 - **Exact Spherical Coriolis (`f(phi) = 2 * Omega * sin(phi)`):** Northern Hemisphere cyclones spin counter-clockwise (`zeta > 0`); Southern Hemisphere cyclones spin clockwise (`zeta < 0`).
 - **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 960 curved 5-point wind-speed-colored RK2 spherical ribbons (`o` key) and spherical `cos(lat)`-aware wind LIC (`--lic` / `f` key).
@@ -85,7 +88,7 @@ The CLI checks projection, layer and disaster names before rendering. A typo pro
 - **Mouse Click (or Right-Click)**: Click-to-inspect telemetry probe (lat/lon, land/ocean, elevation, wind, temp, clouds) with glowing crosshair reticle (`c` or space click clears)
 - **`e` / `r`**: Cycle attached geolocated hazard beacons (`--events`) / reset camera, zoom, and probe
 - **`t` / `d`**: Cycle 7 OKLab palettes (`thermal`, `ice`, `amber`, `p31`, `p39`, `green`, `anomaly`) & 4 display optics (`oled`, `crt`, `vector`, `lcd`)
-- **`o` / `f` / `g` / `w`**: Toggle 960 curved wind ribbons / spherical wind LIC overlay / 30-deg lat-lon graticule / live prognostic spherical SWE presets (`Galewsky -> Williamson-5 -> Williamson-6 -> Off`)
+- **`o` / `f` / `g` / `w`**: Toggle 960 curved wind ribbons / spherical wind LIC overlay / 30-deg lat-lon graticule / live prognostic spherical SWE presets (`2-Layer Baroclinic -> Galewsky -> Williamson-5 -> Williamson-6 -> Off`)
 - **`u`**: Step UTC solar clock forward by +2 hours (updates Spencer solar declination, subsolar longitude, and nightside city lights)
 - **`h`**: Cycle Auto-Hiding Cinema HUD (Auto-Hide 4s -> Pinned -> Zen Hidden)
 - **`Space` / `.` / `s` / `q`**: Pause / single-step / save HiDPI `earth_snap.png` / clean quit

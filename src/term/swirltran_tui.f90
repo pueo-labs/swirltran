@@ -1010,7 +1010,7 @@ contains
       write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --les / --qcrit / --export-vtk F / --order 2|5|c|f / --modes N / --fortran-seq'
-      write(unit_no, '(a)') '  --prognostic galewsky|williamson2|williamson5|williamson6|open-meteo'
+      write(unit_no, '(a)') '  --prognostic galewsky|baroclinic|williamson2|williamson5|williamson6|open-meteo'
       write(unit_no, '(a)') '  --derived raw|grad|laplacian|anomaly|speed|vorticity|divergence|ke / --scope'
       write(unit_no, '(a)') '  --gt V / --lt V / --between LO,HI / --top K / --bottom K / --bbox LAT0,LAT1,LON0,LON1'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'

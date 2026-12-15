@@ -8,14 +8,19 @@ program check_sphere_swe
   use swirltran_sphere_swe, only: SPHERE_RADIUS_M, SPHERE_GRAV, &
        SPHERE_PRESET_WILLIAMSON2, SPHERE_PRESET_WILLIAMSON5, &
        SPHERE_PRESET_WILLIAMSON6, SPHERE_PRESET_GALEWSKY, SPHERE_PRESET_REAL_ATMO, &
-       sphere_swe_t, sphere_swe_diag_t, &
+       SPHERE_PRESET_BAROCLINIC, &
+       sphere_swe_t, sphere_swe_diag_t, sphere_swe2_t, sphere_swe2_diag_t, &
        sphere_swe_init, sphere_swe_destroy, &
        sphere_swe_init_williamson2, sphere_swe_init_williamson5, &
        sphere_swe_init_williamson6, sphere_swe_init_galewsky, &
        sphere_swe_init_from_latlon, sphere_swe_init_preset, &
        sphere_swe_preset_from_name, sphere_swe_preset_name, &
        sphere_swe_step, sphere_swe_diagnostics, sphere_swe_export_earth, &
-       sphere_swe_checksum, sphere_swe_williamson2_exact
+       sphere_swe_checksum, sphere_swe_williamson2_exact, &
+       sphere_swe2_init, sphere_swe2_destroy, &
+       sphere_swe2_init_baroclinic, sphere_swe2_init_from_latlon, &
+       sphere_swe2_step, sphere_swe2_diagnostics, sphere_swe2_export_earth, &
+       sphere_swe2_checksum
   implicit none
 
   integer :: failures
@@ -26,6 +31,7 @@ program check_sphere_swe
   call test_williamson6_rossby_haurwitz()
   call test_galewsky_barotropic_jet()
   call test_real_atmo_determinism_and_guards()
+  call test_baroclinic_2layer_phillips()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_sphere_swe: all passed'
@@ -229,6 +235,92 @@ contains
     call sphere_swe_destroy(s1)
     call sphere_swe_destroy(s2)
   end subroutine test_real_atmo_determinism_and_guards
+
+  subroutine test_baroclinic_2layer_phillips()
+    type(sphere_swe2_t) :: s_bal, s_sub, s_sup, s_dup, s_bad
+    type(sphere_swe2_diag_t) :: d0, d1, dsub, dsup0, dsup1
+    type(status_t) :: st
+    real(sp) :: u_e(64, 32), v_e(64, 32), vo_e(64, 32), ta_e(64, 32), cl_e(64, 32)
+    real(dp) :: dm1, dm2, de, eke_rat
+    integer :: day
+    integer(i64) :: c1, c2
+
+    call sphere_swe2_init(s_bad, 30, 16, st, rho_ratio_in=1.2_dp)
+    call expect(.not. status_is_ok(st), 'sphere_swe2_init rejects invalid rho_ratio')
+    call sphere_swe2_init(s_bad, 31, 16, st)
+    call expect(.not. status_is_ok(st), 'sphere_swe2_init rejects non-5-smooth nlon')
+    call expect(sphere_swe_preset_from_name('baroclinic') == SPHERE_PRESET_BAROCLINIC .and. &
+                len_trim(sphere_swe_preset_name(SPHERE_PRESET_BAROCLINIC)) > 0, &
+         'baroclinic preset slug and label resolve cleanly')
+
+    ! 1. Exact discrete thermal-wind balance + inviscid 2-layer mass & energy conservation (24h).
+    call sphere_swe2_init(s_bal, 64, 32, st)
+    call expect(status_is_ok(st), 'sphere_swe2_init 64x32 balanced')
+    call sphere_swe2_init_baroclinic(s_bal, u_jet_in=55.0_dp, amp_pert_in=0.0_dp, hyperdiff_in=0.0_dp)
+    call sphere_swe2_diagnostics(s_bal, d0)
+    call sphere_swe2_step(s_bal, 86400.0_dp)
+    call sphere_swe2_diagnostics(s_bal, d1)
+    dm1 = abs(d1%mass1 - d0%mass1) / max(1.0e-30_dp, abs(d0%mass1))
+    dm2 = abs(d1%mass2 - d0%mass2) / max(1.0e-30_dp, abs(d0%mass2))
+    de  = abs(d1%energy - d0%energy) / max(1.0e-30_dp, abs(d0%energy))
+    write(output_unit, '(a,es9.2,a,es9.2,a,es9.2,a,es9.2)') &
+         '[2-Layer Balanced 24h] dM1/M1=', dm1, ' dM2/M2=', dm2, ' dE/E=', de, ' max|v|=', max(d1%max_abs_v1, d1%max_abs_v2)
+    call expect(dm1 < 1.0e-13_dp .and. dm2 < 1.0e-13_dp .and. de < 1.0e-11_dp, &
+         '2-layer inviscid balanced flow conserves M1, M2 (<1e-13) and total energy (<1e-11)')
+    call expect(max(d1%max_abs_v1, d1%max_abs_v2) < 1.0e-8_dp, &
+         'exact discrete thermal-wind balance stays stationary (<1e-8 m/s)')
+    call sphere_swe2_destroy(s_bal)
+
+    ! 2. Phillips (1954) Subcritical (10 m/s) vs Supercritical (58 m/s) baroclinic cyclogenesis (8d, 64x32).
+    call sphere_swe2_init(s_sub, 64, 32, st)
+    call sphere_swe2_init_baroclinic(s_sub, u_jet_in=10.0_dp, amp_pert_in=160.0_dp, hyperdiff_in=2.0e-5_dp)
+    do day = 1, 8
+      call sphere_swe2_step(s_sub, 86400.0_dp)
+    end do
+    call sphere_swe2_diagnostics(s_sub, dsub)
+    call sphere_swe2_destroy(s_sub)
+
+    call sphere_swe2_init(s_sup, 64, 32, st)
+    call sphere_swe2_init_baroclinic(s_sup, u_jet_in=58.0_dp, amp_pert_in=160.0_dp, hyperdiff_in=2.0e-5_dp)
+    call sphere_swe2_diagnostics(s_sup, dsup0)
+    do day = 1, 8
+      call sphere_swe2_step(s_sup, 86400.0_dp)
+    end do
+    call sphere_swe2_diagnostics(s_sup, dsup1)
+    dm1 = abs(dsup1%mass1 - dsup0%mass1) / max(1.0e-30_dp, abs(dsup0%mass1))
+    dm2 = abs(dsup1%mass2 - dsup0%mass2) / max(1.0e-30_dp, abs(dsup0%mass2))
+    eke_rat = dsup1%eke / max(1.0_dp, dsub%eke)
+    write(output_unit, '(a,f5.2,a,f6.2,a,f6.2,a,f8.1,a,f6.3,a,f6.1,a,es9.2)') &
+         '[Phillips Baroclinic 8d 64x32] sub|v2|=', dsub%max_abs_v2, ' sup|v2|=', dsup1%max_abs_v2, &
+         ' sup|v1|=', dsup1%max_abs_v1, ' EKE_x=', eke_rat, &
+         ' APE_frac=', dsup1%ape / max(1.0_dp, dsup0%ape), ' tilt=', dsup1%phase_tilt_deg, ' dM2/M2=', dm2
+    call expect(all(ieee_is_finite(s_sup%h)) .and. dm1 < 1.0e-12_dp .and. dm2 < 1.0e-12_dp .and. &
+                dsup1%floor_repairs == 0, &
+         'supercritical 2-layer baroclinic run conserves M1 & M2 with zero floor repairs')
+    call expect(dsub%max_abs_v2 < 2.0_dp .and. dsup1%max_abs_v2 > 3.0_dp .and. &
+                dsup1%max_abs_v1 > 12.0_dp .and. eke_rat > 12.0_dp, &
+         'Phillips threshold: subcritical shear stays calm while supercritical shear erupts into cyclones')
+    call expect(dsup1%ape < dsup0%ape, &
+         'baroclinic instability converts Available Potential Energy (APE) into Eddy Kinetic Energy (EKE)')
+
+    ! 3. Export to swirltran_earth + bit-exact determinism + real lat-lon init.
+    call sphere_swe2_export_earth(s_sup, u_e, v_e, vo_e, ta_e, cl_e)
+    call expect(all(ieee_is_finite(u_e)) .and. all(ieee_is_finite(ta_e)) .and. &
+                minval(cl_e) >= 0.0_sp .and. maxval(cl_e) <= 1.0_sp .and. maxval(abs(ta_e)) > 5.0_sp, &
+         'sphere_swe2_export_earth produces valid frontal temp anomalies and cyclone clouds')
+
+    call sphere_swe2_init(s_dup, 64, 32, st)
+    call sphere_swe2_init_from_latlon(s_dup, u_e, v_e, 64, 32)
+    call sphere_swe2_step(s_dup, 14400.0_dp)
+    c1 = sphere_swe2_checksum(s_dup)
+    call sphere_swe2_init_from_latlon(s_dup, u_e, v_e, 64, 32)
+    call sphere_swe2_step(s_dup, 14400.0_dp)
+    c2 = sphere_swe2_checksum(s_dup)
+    call expect(c1 == c2 .and. c1 /= 0_i64, '2-layer real lat-lon init is bit-exact deterministic')
+
+    call sphere_swe2_destroy(s_sup)
+    call sphere_swe2_destroy(s_dup)
+  end subroutine test_baroclinic_2layer_phillips
 
   subroutine expect(cond, msg)
     logical, intent(in) :: cond

@@ -106,7 +106,9 @@ jobs:
           fpm run --profile release -- --verify-png /tmp/earth_globe.png
           fpm run --profile release -- earth --storm KATRINA --headless --frames 2 --screenshot /tmp/earth_dis.png
           fpm run --profile release -- --verify-png /tmp/earth_dis.png
-          rm -f /tmp/earth_globe.png /tmp/earth_dis.png
+          fpm run --profile release -- earth --prognostic baroclinic --headless --frames 2 --screenshot /tmp/earth_baro.png
+          fpm run --profile release -- --verify-png /tmp/earth_baro.png
+          rm -f /tmp/earth_globe.png /tmp/earth_dis.png /tmp/earth_baro.png
           fpm run --profile release -- open scenarios/ndbc_46041_sample.txt
           fpm run --profile release -- open scenarios/swpc_geomag_sample.txt
           fpm run --profile release -- open scenarios/hurdat2_legends.txt
@@ -116,6 +118,8 @@ jobs:
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-globe.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-map.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-disasters.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-prognostic.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-baroclinic.png
           fpm run --profile release -- --verify-png docs/media/swirltran-3d.png
           python3 tools/swirltran_fetch.py list
           fpm run --profile release --runner "python3 -B tools/check_open_meteo.py"

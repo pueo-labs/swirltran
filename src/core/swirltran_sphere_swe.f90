@@ -32,8 +32,10 @@ module swirltran_sphere_swe
 
   public :: SPHERE_RADIUS_M, SPHERE_OMEGA, SPHERE_GRAV
   public :: SPHERE_PRESET_WILLIAMSON2, SPHERE_PRESET_WILLIAMSON5, &
-            SPHERE_PRESET_WILLIAMSON6, SPHERE_PRESET_GALEWSKY, SPHERE_PRESET_REAL_ATMO
+            SPHERE_PRESET_WILLIAMSON6, SPHERE_PRESET_GALEWSKY, SPHERE_PRESET_REAL_ATMO, &
+            SPHERE_PRESET_BAROCLINIC
   public :: sphere_swe_t, sphere_swe_diag_t
+  public :: sphere_swe2_t, sphere_swe2_diag_t
   public :: sphere_swe_init, sphere_swe_destroy
   public :: sphere_swe_init_williamson2, sphere_swe_init_williamson5, &
             sphere_swe_init_williamson6, sphere_swe_init_galewsky, &
@@ -42,6 +44,10 @@ module swirltran_sphere_swe
   public :: sphere_swe_step, sphere_swe_step_rk4
   public :: sphere_swe_diagnostics, sphere_swe_export_earth, sphere_swe_checksum
   public :: sphere_swe_williamson2_exact
+  public :: sphere_swe2_init, sphere_swe2_destroy
+  public :: sphere_swe2_init_baroclinic, sphere_swe2_init_from_latlon
+  public :: sphere_swe2_step, sphere_swe2_step_rk4
+  public :: sphere_swe2_diagnostics, sphere_swe2_export_earth, sphere_swe2_checksum
 
   real(dp), parameter :: PI_DP           = 3.1415926535897932384626433832795_dp
   real(dp), parameter :: TWO_PI_DP       = 6.2831853071795864769252867665590_dp
@@ -56,6 +62,7 @@ module swirltran_sphere_swe
   integer, parameter :: SPHERE_PRESET_WILLIAMSON6 = 3
   integer, parameter :: SPHERE_PRESET_GALEWSKY    = 4
   integer, parameter :: SPHERE_PRESET_REAL_ATMO   = 5
+  integer, parameter :: SPHERE_PRESET_BAROCLINIC  = 6
 
   type :: sphere_swe_t
     integer :: nlon = 0
@@ -116,6 +123,65 @@ module swirltran_sphere_swe
     real(dp) :: max_abs_zeta = 0.0_dp
     integer :: floor_repairs = 0
   end type sphere_swe_diag_t
+
+  !> Wave 51: 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core.
+  !> Layer 1 = upper troposphere (rho_1), Layer 2 = lower troposphere (rho_2 > rho_1),
+  !> density ratio rho_ratio = rho_1 / rho_2, reduced gravity g' = g * (1 - rho_ratio).
+  type :: sphere_swe2_t
+    integer :: nlon = 0
+    integer :: nlat = 0
+    integer :: step_count = 0
+    integer :: floor_repairs = 0
+    real(dp) :: dlon = 0.0_dp
+    real(dp) :: dlat = 0.0_dp
+    real(dp) :: dlat_eff = 0.0_dp
+    real(dp) :: sim_time_s = 0.0_dp
+    real(dp) :: cfl = 0.78_dp
+    real(dp) :: hyperdiff_coef = 0.0_dp
+    real(dp) :: rho_ratio = 0.80_dp
+    real(dp) :: h1_ref = 6000.0_dp
+    real(dp) :: h2_ref = 6000.0_dp
+    logical :: use_polar_filter = .true.
+
+    real(dp), allocatable :: lon_c(:), lon_u(:)
+    real(dp), allocatable :: lat_c(:), cos_c(:), sin_c(:), dmu_c(:)
+    real(dp), allocatable :: lat_v(:), cos_v(:), f_v(:)
+    real(dp), allocatable :: w_filt_c(:, :), w_filt_v(:, :)
+    logical, allocatable :: need_filt_c(:), need_filt_v(:)
+    type(fft_plan_t) :: fft_lon
+
+    ! Prognostic 2-layer state: index 3 = 1 (upper) or 2 (lower).
+    real(dp), allocatable :: h(:, :, :), hs(:, :), u(:, :, :), v(:, :, :)
+    real(dp), allocatable :: h0(:, :, :), u0(:, :, :), v0(:, :, :)
+    real(dp), allocatable :: ht(:, :, :), ut(:, :, :), vt(:, :, :)
+    real(dp), allocatable :: kh1(:, :, :), ku1(:, :, :), kv1(:, :, :)
+    real(dp), allocatable :: kh2(:, :, :), ku2(:, :, :), kv2(:, :, :)
+    real(dp), allocatable :: kh3(:, :, :), ku3(:, :, :), kv3(:, :, :)
+    real(dp), allocatable :: kh4(:, :, :), ku4(:, :, :), kv4(:, :, :)
+    real(dp), allocatable :: uflux(:, :, :), vflux(:, :, :), phi(:, :, :), qv(:, :, :)
+    real(dp), allocatable :: lap_h(:, :), lap_u(:, :), lap_v(:, :)
+    real(dp), allocatable :: lap2_h(:, :), lap2_u(:, :), lap2_v(:, :)
+    complex(dp), allocatable :: fft_buf(:), fft_wrk(:)
+  end type sphere_swe2_t
+
+  type :: sphere_swe2_diag_t
+    real(dp) :: mass1 = 0.0_dp
+    real(dp) :: mass2 = 0.0_dp
+    real(dp) :: energy = 0.0_dp
+    real(dp) :: ke1 = 0.0_dp
+    real(dp) :: ke2 = 0.0_dp
+    real(dp) :: eke = 0.0_dp
+    real(dp) :: pe = 0.0_dp
+    real(dp) :: ape = 0.0_dp
+    real(dp) :: min_h1 = 0.0_dp
+    real(dp) :: min_h2 = 0.0_dp
+    real(dp) :: max_speed1 = 0.0_dp
+    real(dp) :: max_speed2 = 0.0_dp
+    real(dp) :: max_abs_v1 = 0.0_dp
+    real(dp) :: max_abs_v2 = 0.0_dp
+    real(dp) :: phase_tilt_deg = 0.0_dp
+    integer :: floor_repairs = 0
+  end type sphere_swe2_diag_t
 
 contains
 
@@ -638,6 +704,8 @@ contains
       pid = SPHERE_PRESET_GALEWSKY
     case ('open-meteo', 'real', 'live', 'atmo', 'forecast')
       pid = SPHERE_PRESET_REAL_ATMO
+    case ('baroclinic', 'phillips', 'cyclogenesis', 'fronts', '2layer')
+      pid = SPHERE_PRESET_BAROCLINIC
     case default
       pid = SPHERE_PRESET_GALEWSKY
     end select
@@ -652,6 +720,7 @@ contains
     case (SPHERE_PRESET_WILLIAMSON6); label = 'Williamson-6 Rossby-Haurwitz'
     case (SPHERE_PRESET_GALEWSKY);    label = 'Galewsky Barotropic Jet'
     case (SPHERE_PRESET_REAL_ATMO);   label = 'Open-Meteo Prognostic SWE'
+    case (SPHERE_PRESET_BAROCLINIC);  label = '2-Layer Baroclinic Cyclones'
     case default;                     label = 'Spherical Shallow-Water'
     end select
   end function sphere_swe_preset_name
@@ -1046,5 +1115,733 @@ contains
     c3 = bit_checksum_dp(sim%v)
     crc = iand(ieor(c1, ieor(ishft(c2, 1), ishft(c3, 2))), 4294967295_i64)
   end function sphere_swe_checksum
+
+  !===========================================================================
+  ! Wave 51: 2-Layer Coupled Baroclinic Spherical Shallow-Water Core
+  !===========================================================================
+
+  subroutine sphere_swe2_init(sim, nlon, nlat, st, rho_ratio_in)
+    type(sphere_swe2_t), intent(out) :: sim
+    integer, intent(in) :: nlon, nlat
+    type(status_t), intent(out) :: st
+    real(dp), intent(in), optional :: rho_ratio_in
+    integer :: i, j, k, m
+    real(dp) :: lat_s, lat_n, s_k, rat
+
+    st = status_ok()
+    if (nlon < 16 .or. nlat < 8 .or. nlon > 1024 .or. nlat > 512) then
+      st = status_fail(STAT_INVALID_ARG, 'sphere_swe2_init: grid must be in [16..1024] x [8..512]')
+      return
+    end if
+    if (mod(nlon, 2) /= 0 .or. (.not. fft_is_5smooth(nlon))) then
+      st = status_fail(STAT_INVALID_ARG, 'sphere_swe2_init: nlon must be even and 5-smooth')
+      return
+    end if
+    if (present(rho_ratio_in)) then
+      if (.not. ieee_is_finite(rho_ratio_in) .or. rho_ratio_in <= 0.1_dp .or. rho_ratio_in >= 0.99_dp) then
+        st = status_fail(STAT_INVALID_ARG, 'sphere_swe2_init: rho_ratio must be in (0.1, 0.99)')
+        return
+      end if
+      sim%rho_ratio = rho_ratio_in
+    end if
+
+    sim%nlon = nlon
+    sim%nlat = nlat
+    sim%dlon = TWO_PI_DP / real(nlon, dp)
+    sim%dlat = PI_DP / real(nlat, dp)
+    sim%dlat_eff = 2.0_dp * sin(0.5_dp * sim%dlat)
+
+    call fft_plan_init(sim%fft_lon, nlon, st)
+    if (.not. status_is_ok(st)) return
+
+    allocate(sim%lon_c(nlon), sim%lon_u(nlon))
+    allocate(sim%lat_c(nlat), sim%cos_c(nlat), sim%sin_c(nlat), sim%dmu_c(nlat))
+    allocate(sim%lat_v(nlat - 1), sim%cos_v(nlat - 1), sim%f_v(nlat - 1))
+    allocate(sim%w_filt_c(nlon, nlat), sim%w_filt_v(nlon, nlat - 1))
+    allocate(sim%need_filt_c(nlat), sim%need_filt_v(nlat - 1))
+
+    do i = 1, nlon
+      sim%lon_c(i) = -PI_DP + (real(i, dp) - 0.5_dp) * sim%dlon
+      sim%lon_u(i) = -PI_DP + real(i, dp) * sim%dlon
+    end do
+    do j = 1, nlat
+      sim%lat_c(j) = -0.5_dp * PI_DP + (real(j, dp) - 0.5_dp) * sim%dlat
+      sim%cos_c(j) = cos(sim%lat_c(j))
+      sim%sin_c(j) = sin(sim%lat_c(j))
+      lat_s = -0.5_dp * PI_DP + real(j - 1, dp) * sim%dlat
+      lat_n = -0.5_dp * PI_DP + real(j, dp) * sim%dlat
+      sim%dmu_c(j) = sin(lat_n) - sin(lat_s)
+    end do
+    do j = 1, nlat - 1
+      sim%lat_v(j) = -0.5_dp * PI_DP + real(j, dp) * sim%dlat
+      sim%cos_v(j) = cos(sim%lat_v(j))
+      sim%f_v(j)   = 2.0_dp * SPHERE_OMEGA * sin(sim%lat_v(j))
+    end do
+
+    sim%w_filt_c = 1.0_dp
+    sim%need_filt_c = .false.
+    do j = 1, nlat
+      if (sim%cos_c(j) < COS_POLAR_CRIT) then
+        sim%need_filt_c(j) = .true.
+        do k = 1, nlon
+          m = k - 1
+          if (m > nlon / 2) m = nlon - m
+          if (m == 0) then
+            sim%w_filt_c(k, j) = 1.0_dp
+          else
+            s_k = sin(0.5_dp * real(m, dp) * sim%dlon)
+            rat = (sim%cos_c(j) / COS_POLAR_CRIT) / max(1.0e-12_dp, s_k)
+            sim%w_filt_c(k, j) = min(1.0_dp, rat * rat)
+          end if
+        end do
+      end if
+    end do
+
+    sim%w_filt_v = 1.0_dp
+    sim%need_filt_v = .false.
+    do j = 1, nlat - 1
+      if (sim%cos_v(j) < COS_POLAR_CRIT) then
+        sim%need_filt_v(j) = .true.
+        do k = 1, nlon
+          m = k - 1
+          if (m > nlon / 2) m = nlon - m
+          if (m == 0) then
+            sim%w_filt_v(k, j) = 1.0_dp
+          else
+            s_k = sin(0.5_dp * real(m, dp) * sim%dlon)
+            rat = (sim%cos_v(j) / COS_POLAR_CRIT) / max(1.0e-12_dp, s_k)
+            sim%w_filt_v(k, j) = min(1.0_dp, rat * rat)
+          end if
+        end do
+      end if
+    end do
+
+    allocate(sim%h(nlon, nlat, 2), sim%hs(nlon, nlat), sim%u(nlon, nlat, 2), sim%v(nlon, nlat - 1, 2))
+    allocate(sim%h0(nlon, nlat, 2), sim%u0(nlon, nlat, 2), sim%v0(nlon, nlat - 1, 2))
+    allocate(sim%ht(nlon, nlat, 2), sim%ut(nlon, nlat, 2), sim%vt(nlon, nlat - 1, 2))
+    allocate(sim%kh1(nlon, nlat, 2), sim%ku1(nlon, nlat, 2), sim%kv1(nlon, nlat - 1, 2))
+    allocate(sim%kh2(nlon, nlat, 2), sim%ku2(nlon, nlat, 2), sim%kv2(nlon, nlat - 1, 2))
+    allocate(sim%kh3(nlon, nlat, 2), sim%ku3(nlon, nlat, 2), sim%kv3(nlon, nlat - 1, 2))
+    allocate(sim%kh4(nlon, nlat, 2), sim%ku4(nlon, nlat, 2), sim%kv4(nlon, nlat - 1, 2))
+    allocate(sim%uflux(nlon, nlat, 2), sim%vflux(nlon, nlat - 1, 2))
+    allocate(sim%phi(nlon, nlat, 2), sim%qv(nlon, nlat - 1, 2))
+    allocate(sim%lap_h(nlon, nlat), sim%lap_u(nlon, nlat), sim%lap_v(nlon, nlat - 1))
+    allocate(sim%lap2_h(nlon, nlat), sim%lap2_u(nlon, nlat), sim%lap2_v(nlon, nlat - 1))
+    allocate(sim%fft_buf(nlon), sim%fft_wrk(nlon))
+
+    sim%h(:, :, 1) = sim%h1_ref
+    sim%h(:, :, 2) = sim%h2_ref
+    sim%hs = 0.0_dp
+    sim%u  = 0.0_dp
+    sim%v  = 0.0_dp
+    sim%step_count = 0
+    sim%floor_repairs = 0
+    sim%sim_time_s = 0.0_dp
+  end subroutine sphere_swe2_init
+
+  subroutine sphere_swe2_destroy(sim)
+    type(sphere_swe2_t), intent(inout) :: sim
+    call fft_plan_destroy(sim%fft_lon)
+    if (allocated(sim%lon_c)) deallocate(sim%lon_c, sim%lon_u)
+    if (allocated(sim%lat_c)) deallocate(sim%lat_c, sim%cos_c, sim%sin_c, sim%dmu_c)
+    if (allocated(sim%lat_v)) deallocate(sim%lat_v, sim%cos_v, sim%f_v)
+    if (allocated(sim%w_filt_c)) deallocate(sim%w_filt_c, sim%w_filt_v)
+    if (allocated(sim%need_filt_c)) deallocate(sim%need_filt_c, sim%need_filt_v)
+    if (allocated(sim%h)) deallocate(sim%h, sim%hs, sim%u, sim%v)
+    if (allocated(sim%h0)) deallocate(sim%h0, sim%u0, sim%v0)
+    if (allocated(sim%ht)) deallocate(sim%ht, sim%ut, sim%vt)
+    if (allocated(sim%kh1)) deallocate(sim%kh1, sim%ku1, sim%kv1)
+    if (allocated(sim%kh2)) deallocate(sim%kh2, sim%ku2, sim%kv2)
+    if (allocated(sim%kh3)) deallocate(sim%kh3, sim%ku3, sim%kv3)
+    if (allocated(sim%kh4)) deallocate(sim%kh4, sim%ku4, sim%kv4)
+    if (allocated(sim%uflux)) deallocate(sim%uflux, sim%vflux, sim%phi, sim%qv)
+    if (allocated(sim%lap_h)) deallocate(sim%lap_h, sim%lap_u, sim%lap_v)
+    if (allocated(sim%lap2_h)) deallocate(sim%lap2_h, sim%lap2_u, sim%lap2_v)
+    if (allocated(sim%fft_buf)) deallocate(sim%fft_buf, sim%fft_wrk)
+    sim%nlon = 0; sim%nlat = 0
+  end subroutine sphere_swe2_destroy
+
+  !> Initialize exact discrete thermal-wind balanced 2-layer baroclinic zonal jets
+  !> in both hemispheres (45N and 45S), with optional baroclinic interface perturbation.
+  !> Default u_jet=55 m/s exceeds the Phillips (1954) critical shear (U_c ~ 21 m/s)
+  !> and spontaneously converts APE -> EKE into extratropical cyclones and warm/cold fronts.
+  pure subroutine sphere_swe2_init_baroclinic(sim, u_jet_in, amp_pert_in, hyperdiff_in, both_hemi_in)
+    type(sphere_swe2_t), intent(inout) :: sim
+    real(dp), intent(in), optional :: u_jet_in, amp_pert_in, hyperdiff_in
+    logical, intent(in), optional :: both_hemi_in
+    integer :: nx, ny, i, j, it
+    real(dp) :: u_jet, amp_p, phi_0, sig_phi, g_prime, inv_a, inv_dlat
+    real(dp) :: u1_lat(sim%nlat), h1_lat(sim%nlat), h2_lat(sim%nlat), phi1_pot(sim%nlat)
+    real(dp) :: zeta_j, hq_j, cor_j, mean_p, sum_dmu, env_n, env_s, pert, lon_i, lat_j
+    logical :: both_hemi
+
+    nx = sim%nlon; ny = sim%nlat
+    u_jet = 55.0_dp
+    if (present(u_jet_in)) u_jet = u_jet_in
+    amp_p = 90.0_dp
+    if (present(amp_pert_in)) amp_p = amp_pert_in
+    sim%hyperdiff_coef = 6.0e-5_dp
+    if (present(hyperdiff_in)) sim%hyperdiff_coef = max(0.0_dp, hyperdiff_in)
+    both_hemi = .true.
+    if (present(both_hemi_in)) both_hemi = both_hemi_in
+
+    sim%sim_time_s = 0.0_dp
+    sim%step_count = 0
+    sim%floor_repairs = 0
+    sim%hs = 0.0_dp
+    sim%h1_ref = 6000.0_dp
+    sim%h2_ref = 6000.0_dp
+    g_prime = SPHERE_GRAV * (1.0_dp - sim%rho_ratio)
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+    inv_dlat = 1.0_dp / sim%dlat_eff
+    phi_0 = 45.0_dp * PI_DP / 180.0_dp
+    sig_phi = 10.0_dp * PI_DP / 180.0_dp
+
+    ! Smooth upper-tropospheric jet u1(phi), quiescent lower layer u2(phi) = 0.
+    do j = 1, ny
+      lat_j = sim%lat_c(j)
+      env_n = exp(-((lat_j - phi_0) / sig_phi)**2)
+      env_s = merge(exp(-((lat_j + phi_0) / sig_phi)**2), 0.0_dp, both_hemi)
+      u1_lat(j) = u_jet * (env_n + env_s)
+    end do
+
+    ! Solve exact discrete C-grid thermal-wind balance (dv1/dt = dv2/dt = 0 to ~1e-15).
+    h1_lat = sim%h1_ref
+    h2_lat = sim%h2_ref
+    sum_dmu = sum(sim%dmu_c)
+    do it = 1, 40
+      phi1_pot(1) = 0.0_dp
+      do j = 1, ny - 1
+        zeta_j = -(inv_a / sim%cos_v(j)) * &
+             (u1_lat(j + 1) * sim%cos_c(j + 1) - u1_lat(j) * sim%cos_c(j)) * inv_dlat
+        hq_j = 0.5_dp * (h1_lat(j) + h1_lat(j + 1))
+        cor_j = 0.5_dp * ((sim%f_v(j) + zeta_j) / max(H_MIN_SAFE, hq_j)) * &
+                (h1_lat(j) * u1_lat(j) + h1_lat(j + 1) * u1_lat(j + 1))
+        phi1_pot(j + 1) = phi1_pot(j) - (SPHERE_RADIUS_M * sim%dlat_eff) * cor_j &
+             - 0.5_dp * (u1_lat(j + 1)**2 - u1_lat(j)**2)
+      end do
+      mean_p = sum(sim%dmu_c * phi1_pot) / max(1.0e-12_dp, sum_dmu)
+      do j = 1, ny
+        h1_lat(j) = max(500.0_dp, sim%h1_ref + (phi1_pot(j) - mean_p) / g_prime)
+        h2_lat(j) = max(500.0_dp, sim%h2_ref - sim%rho_ratio * (h1_lat(j) - sim%h1_ref))
+      end do
+    end do
+
+    do j = 1, ny
+      lat_j = sim%lat_c(j)
+      env_n = exp(-((lat_j - phi_0) / (0.85_dp * sig_phi))**2)
+      env_s = merge(exp(-((lat_j + phi_0) / (0.85_dp * sig_phi))**2), 0.0_dp, both_hemi)
+      do i = 1, nx
+        lon_i = sim%lon_c(i)
+        ! Zero-mean wavenumber-5/6 baroclinic interface perturbation (preserves exact M1, M2).
+        pert = amp_p * (env_n * (0.70_dp * cos(6.0_dp * lon_i) + 0.30_dp * sin(5.0_dp * lon_i + 0.7_dp)) + &
+                        env_s * (0.70_dp * cos(6.0_dp * lon_i + 1.1_dp) + 0.30_dp * sin(5.0_dp * lon_i)))
+        sim%h(i, j, 1) = h1_lat(j) - pert
+        sim%h(i, j, 2) = h2_lat(j) + pert
+        sim%u(i, j, 1) = u1_lat(j)
+        sim%u(i, j, 2) = 0.0_dp
+      end do
+    end do
+    sim%v = 0.0_dp
+  end subroutine sphere_swe2_init_baroclinic
+
+  !> Initialize 2-layer prognostic core from real North-to-South lat-lon wind fields
+  !> (using vertical shear proxy u1 = 1.45*u_obs aloft, u2 = 0.55*u_obs near surface).
+  pure subroutine sphere_swe2_init_from_latlon(sim, u_obs, v_obs, nlon_o, nlat_o)
+    type(sphere_swe2_t), intent(inout) :: sim
+    integer, intent(in) :: nlon_o, nlat_o
+    real(sp), intent(in) :: u_obs(nlon_o, nlat_o), v_obs(nlon_o, nlat_o)
+    integer :: i, j, io, jo, jo_s, nx, ny
+    real(dp) :: fx, fy, u_c, v_c, u1_z(sim%nlat), h1_z(sim%nlat), h2_z(sim%nlat), p1(sim%nlat)
+    real(dp) :: inv_a, inv_dlat, g_prime, zeta_j, hq_j, cor_j, mean_p, sum_dmu
+    integer :: it
+
+    nx = sim%nlon; ny = sim%nlat
+    sim%sim_time_s = 0.0_dp
+    sim%step_count = 0
+    sim%floor_repairs = 0
+    sim%hs = 0.0_dp
+    sim%hyperdiff_coef = 1.0e-4_dp
+    sim%h1_ref = 5000.0_dp
+    sim%h2_ref = 5000.0_dp
+
+    do j = 1, ny
+      fy = 1.0_dp + real(ny - j, dp) / real(max(1, ny - 1), dp) * real(nlat_o - 1, dp)
+      jo = max(1, min(nlat_o, nint(fy)))
+      u1_z(j) = 0.0_dp
+      do i = 1, nx
+        fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
+        io = max(1, min(nlon_o, nint(fx)))
+        u_c = max(-65.0_dp, min(65.0_dp, real(u_obs(io, jo), dp)))
+        sim%u(i, j, 1) = 1.45_dp * u_c
+        sim%u(i, j, 2) = 0.55_dp * u_c
+        u1_z(j) = u1_z(j) + (sim%u(i, j, 1) - sim%u(i, j, 2))
+      end do
+      u1_z(j) = u1_z(j) / real(nx, dp)
+    end do
+
+    do j = 1, ny - 1
+      fy = 1.0_dp + (real(ny - j, dp) - 0.5_dp) / real(max(1, ny - 1), dp) * real(nlat_o - 1, dp)
+      jo_s = max(1, min(nlat_o, nint(fy)))
+      do i = 1, nx
+        fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
+        io = max(1, min(nlon_o, nint(fx)))
+        v_c = max(-55.0_dp, min(55.0_dp, real(v_obs(io, jo_s), dp)))
+        sim%v(i, j, 1) = 1.25_dp * v_c
+        sim%v(i, j, 2) = 0.65_dp * v_c
+      end do
+    end do
+
+    g_prime = SPHERE_GRAV * (1.0_dp - sim%rho_ratio)
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+    inv_dlat = 1.0_dp / sim%dlat_eff
+    h1_z = sim%h1_ref; h2_z = sim%h2_ref
+    sum_dmu = sum(sim%dmu_c)
+    do it = 1, 20
+      p1(1) = 0.0_dp
+      do j = 1, ny - 1
+        zeta_j = -(inv_a / sim%cos_v(j)) * (u1_z(j + 1) * sim%cos_c(j + 1) - u1_z(j) * sim%cos_c(j)) * inv_dlat
+        hq_j = 0.5_dp * (h1_z(j) + h1_z(j + 1))
+        cor_j = 0.5_dp * ((sim%f_v(j) + zeta_j) / max(H_MIN_SAFE, hq_j)) * &
+                (h1_z(j) * u1_z(j) + h1_z(j + 1) * u1_z(j + 1))
+        p1(j + 1) = p1(j) - (SPHERE_RADIUS_M * sim%dlat_eff) * cor_j
+      end do
+      mean_p = sum(sim%dmu_c * p1) / max(1.0e-12_dp, sum_dmu)
+      do j = 1, ny
+        h1_z(j) = max(1000.0_dp, min(9000.0_dp, sim%h1_ref + (p1(j) - mean_p) / g_prime))
+        h2_z(j) = max(1000.0_dp, min(9000.0_dp, sim%h2_ref - sim%rho_ratio * (h1_z(j) - sim%h1_ref)))
+      end do
+    end do
+    do j = 1, ny
+      sim%h(:, j, 1) = h1_z(j)
+      sim%h(:, j, 2) = h2_z(j)
+    end do
+  end subroutine sphere_swe2_init_from_latlon
+
+  pure subroutine sphere_laplacian_c2(nx, ny, cos_c, cos_v, f_in, f_out)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: cos_c(ny), cos_v(ny - 1), f_in(nx, ny)
+    real(dp), intent(out) :: f_out(nx, ny)
+    integer :: i, j, im, ip
+    real(dp) :: fn, fs, fl
+
+    do j = 1, ny
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1)
+        ip = merge(1, i + 1, i == nx)
+        fl = cos_c(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
+        fn = 0.0_dp; fs = 0.0_dp
+        if (j < ny) fn = cos_v(j) * (f_in(i, j + 1) - f_in(i, j))
+        if (j > 1)  fs = cos_v(j - 1) * (f_in(i, j) - f_in(i, j - 1))
+        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, cos_c(j))
+      end do
+    end do
+  end subroutine sphere_laplacian_c2
+
+  pure subroutine sphere_laplacian_v2(nx, ny, cos_c, cos_v, f_in, f_out)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: cos_c(ny), cos_v(ny - 1), f_in(nx, ny - 1)
+    real(dp), intent(out) :: f_out(nx, ny - 1)
+    integer :: i, j, im, ip, nyv
+    real(dp) :: fn, fs, fl
+
+    nyv = ny - 1
+    do j = 1, nyv
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1)
+        ip = merge(1, i + 1, i == nx)
+        fl = cos_v(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
+        fn = 0.0_dp; fs = 0.0_dp
+        if (j < nyv) fn = cos_c(j + 1) * (f_in(i, j + 1) - f_in(i, j))
+        if (j > 1)   fs = cos_c(j) * (f_in(i, j) - f_in(i, j - 1))
+        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, cos_v(j))
+      end do
+    end do
+  end subroutine sphere_laplacian_v2
+
+  !> Exact Sadourny (1975) energy-conserving 2-layer coupled spherical C-grid RHS.
+  pure subroutine sphere_swe2_rhs(sim, h_in, u_in, v_in, dhdt, dudt, dvdt, dt_scale)
+    type(sphere_swe2_t), intent(inout) :: sim
+    real(dp), intent(in) :: h_in(sim%nlon, sim%nlat, 2), u_in(sim%nlon, sim%nlat, 2)
+    real(dp), intent(in) :: v_in(sim%nlon, sim%nlat - 1, 2)
+    real(dp), intent(out) :: dhdt(sim%nlon, sim%nlat, 2), dudt(sim%nlon, sim%nlat, 2)
+    real(dp), intent(out) :: dvdt(sim%nlon, sim%nlat - 1, 2)
+    real(dp), intent(in) :: dt_scale
+    integer :: i, j, im, ip, nx, ny, l
+    real(dp) :: inv_a, inv_dlon, inv_dlat, hq, zeta, ke_c, v_s, v_n, cor_u, cor_v, hd_rate, gam
+
+    nx = sim%nlon; ny = sim%nlat
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+    inv_dlon = 1.0_dp / sim%dlon
+    inv_dlat = 1.0_dp / sim%dlat_eff
+    gam = sim%rho_ratio
+
+    do l = 1, 2
+      do j = 1, ny
+        do i = 1, nx
+          ip = merge(1, i + 1, i == nx)
+          sim%uflux(i, j, l) = 0.5_dp * (h_in(i, j, l) + h_in(ip, j, l)) * u_in(i, j, l)
+        end do
+      end do
+      do j = 1, ny - 1
+        do i = 1, nx
+          sim%vflux(i, j, l) = 0.5_dp * (h_in(i, j, l) + h_in(i, j + 1, l)) * v_in(i, j, l) * sim%cos_v(j)
+        end do
+      end do
+    end do
+
+    do l = 1, 2
+      do j = 1, ny
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          v_s = 0.0_dp; v_n = 0.0_dp
+          if (j > 1)  v_s = sim%vflux(i, j - 1, l)
+          if (j < ny) v_n = sim%vflux(i, j, l)
+          dhdt(i, j, l) = -(sim%uflux(i, j, l) - sim%uflux(im, j, l)) * (inv_a * inv_dlon / sim%cos_c(j)) &
+                          -(v_n - v_s) * (inv_a / sim%dmu_c(j))
+
+          ke_c = 0.25_dp * (u_in(im, j, l)**2 + u_in(i, j, l)**2)
+          if (j > 1)  ke_c = ke_c + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (v_in(i, j - 1, l)**2)
+          if (j < ny) ke_c = ke_c + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (v_in(i, j, l)**2)
+          if (l == 1) then
+            sim%phi(i, j, 1) = SPHERE_GRAV * (h_in(i, j, 1) + h_in(i, j, 2) + sim%hs(i, j)) + ke_c
+          else
+            sim%phi(i, j, 2) = SPHERE_GRAV * (gam * h_in(i, j, 1) + h_in(i, j, 2) + sim%hs(i, j)) + ke_c
+          end if
+        end do
+      end do
+
+      do j = 1, ny - 1
+        do i = 1, nx
+          ip = merge(1, i + 1, i == nx)
+          zeta = (inv_a / sim%cos_v(j)) * &
+               ((v_in(ip, j, l) - v_in(i, j, l)) * inv_dlon - &
+                (u_in(i, j + 1, l) * sim%cos_c(j + 1) - u_in(i, j, l) * sim%cos_c(j)) * inv_dlat)
+          hq = 0.25_dp * (h_in(i, j, l) + h_in(ip, j, l) + h_in(i, j + 1, l) + h_in(ip, j + 1, l))
+          sim%qv(i, j, l) = (sim%f_v(j) + zeta) / max(H_MIN_SAFE, hq)
+        end do
+      end do
+
+      do j = 1, ny
+        do i = 1, nx
+          ip = merge(1, i + 1, i == nx)
+          cor_u = 0.0_dp
+          if (j < ny) cor_u = cor_u + sim%qv(i, j, l) * (sim%vflux(i, j, l) + sim%vflux(ip, j, l))
+          if (j > 1)  cor_u = cor_u + sim%qv(i, j - 1, l) * (sim%vflux(i, j - 1, l) + sim%vflux(ip, j - 1, l))
+          dudt(i, j, l) = 0.25_dp * cor_u / sim%cos_c(j) - &
+                          (sim%phi(ip, j, l) - sim%phi(i, j, l)) * (inv_a * inv_dlon / sim%cos_c(j))
+        end do
+      end do
+
+      do j = 1, ny - 1
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          cor_v = sim%qv(i, j, l) * (sim%uflux(i, j, l) + sim%uflux(i, j + 1, l)) + &
+                  sim%qv(im, j, l) * (sim%uflux(im, j, l) + sim%uflux(im, j + 1, l))
+          dvdt(i, j, l) = -0.25_dp * cor_v - (sim%phi(i, j + 1, l) - sim%phi(i, j, l)) * (inv_a * inv_dlat)
+        end do
+      end do
+
+      if (sim%hyperdiff_coef > 0.0_dp .and. dt_scale > 0.0_dp) then
+        hd_rate = sim%hyperdiff_coef / dt_scale
+        call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, h_in(:, :, l), sim%lap_h)
+        call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_h, sim%lap2_h)
+        dhdt(:, :, l) = dhdt(:, :, l) - hd_rate * sim%lap2_h
+
+        call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, u_in(:, :, l), sim%lap_u)
+        call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_u, sim%lap2_u)
+        dudt(:, :, l) = dudt(:, :, l) - hd_rate * sim%lap2_u
+
+        call sphere_laplacian_v2(nx, ny, sim%cos_c, sim%cos_v, v_in(:, :, l), sim%lap_v)
+        call sphere_laplacian_v2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_v, sim%lap2_v)
+        dvdt(:, :, l) = dvdt(:, :, l) - hd_rate * sim%lap2_v
+      end if
+
+      if (sim%use_polar_filter) then
+        call apply_zonal_polar_filter(sim%fft_lon, dhdt(:, :, l), sim%w_filt_c, sim%need_filt_c, &
+             nx, ny, sim%fft_buf, sim%fft_wrk)
+        call apply_zonal_polar_filter(sim%fft_lon, dudt(:, :, l), sim%w_filt_c, sim%need_filt_c, &
+             nx, ny, sim%fft_buf, sim%fft_wrk)
+        call apply_zonal_polar_filter(sim%fft_lon, dvdt(:, :, l), sim%w_filt_v, sim%need_filt_v, &
+             nx, ny - 1, sim%fft_buf, sim%fft_wrk)
+      end if
+    end do
+  end subroutine sphere_swe2_rhs
+
+  pure subroutine sphere_swe2_step_rk4(sim, dt_sec)
+    type(sphere_swe2_t), intent(inout) :: sim
+    real(dp), intent(in) :: dt_sec
+    integer :: i, j, l
+
+    sim%h0 = sim%h; sim%u0 = sim%u; sim%v0 = sim%v
+
+    call sphere_swe2_rhs(sim, sim%h0, sim%u0, sim%v0, sim%kh1, sim%ku1, sim%kv1, dt_sec)
+
+    sim%ht = sim%h0 + 0.5_dp * dt_sec * sim%kh1
+    sim%ut = sim%u0 + 0.5_dp * dt_sec * sim%ku1
+    sim%vt = sim%v0 + 0.5_dp * dt_sec * sim%kv1
+    call sphere_swe2_rhs(sim, sim%ht, sim%ut, sim%vt, sim%kh2, sim%ku2, sim%kv2, dt_sec)
+
+    sim%ht = sim%h0 + 0.5_dp * dt_sec * sim%kh2
+    sim%ut = sim%u0 + 0.5_dp * dt_sec * sim%ku2
+    sim%vt = sim%v0 + 0.5_dp * dt_sec * sim%kv2
+    call sphere_swe2_rhs(sim, sim%ht, sim%ut, sim%vt, sim%kh3, sim%ku3, sim%kv3, dt_sec)
+
+    sim%ht = sim%h0 + dt_sec * sim%kh3
+    sim%ut = sim%u0 + dt_sec * sim%ku3
+    sim%vt = sim%v0 + dt_sec * sim%kv3
+    call sphere_swe2_rhs(sim, sim%ht, sim%ut, sim%vt, sim%kh4, sim%ku4, sim%kv4, dt_sec)
+
+    sim%h = sim%h0 + (dt_sec / 6.0_dp) * (sim%kh1 + 2.0_dp * sim%kh2 + 2.0_dp * sim%kh3 + sim%kh4)
+    sim%u = sim%u0 + (dt_sec / 6.0_dp) * (sim%ku1 + 2.0_dp * sim%ku2 + 2.0_dp * sim%ku3 + sim%ku4)
+    sim%v = sim%v0 + (dt_sec / 6.0_dp) * (sim%kv1 + 2.0_dp * sim%kv2 + 2.0_dp * sim%kv3 + sim%kv4)
+
+    do l = 1, 2
+      do j = 1, sim%nlat
+        do i = 1, sim%nlon
+          if (sim%h(i, j, l) < H_MIN_SAFE) then
+            sim%h(i, j, l) = H_MIN_SAFE
+            sim%floor_repairs = sim%floor_repairs + 1
+          end if
+        end do
+      end do
+    end do
+
+    sim%sim_time_s = sim%sim_time_s + dt_sec
+    sim%step_count = sim%step_count + 1
+  end subroutine sphere_swe2_step_rk4
+
+  pure subroutine sphere_swe2_step(sim, total_dt_s)
+    type(sphere_swe2_t), intent(inout) :: sim
+    real(dp), intent(in) :: total_dt_s
+    real(dp) :: h_tot_max, u_max, c_grav, dx_eff, dt_cfl, dt_sub
+    integer :: nsub, s
+
+    if (total_dt_s <= 0.0_dp) return
+    h_tot_max = max(200.0_dp, maxval(sim%h(:, :, 1) + sim%h(:, :, 2)))
+    u_max = max(maxval(abs(sim%u)), maxval(abs(sim%v)))
+    c_grav = sqrt(SPHERE_GRAV * h_tot_max) + u_max
+    if (sim%use_polar_filter) then
+      dx_eff = SPHERE_RADIUS_M * min(COS_POLAR_CRIT * sim%dlon, sim%dlat)
+    else
+      dx_eff = SPHERE_RADIUS_M * min(sim%cos_c(1) * sim%dlon, sim%dlat)
+    end if
+    dt_cfl = sim%cfl * dx_eff / max(1.0_dp, c_grav)
+    nsub = max(1, ceiling(total_dt_s / max(1.0_dp, dt_cfl)))
+    nsub = min(nsub, 3000)
+    dt_sub = total_dt_s / real(nsub, dp)
+    do s = 1, nsub
+      call sphere_swe2_step_rk4(sim, dt_sub)
+    end do
+  end subroutine sphere_swe2_step
+
+  !> Exact 2-layer mass, total energy (density-weighted), EKE, APE, and vertical phase tilt.
+  pure subroutine sphere_swe2_diagnostics(sim, dg)
+    type(sphere_swe2_t), intent(in) :: sim
+    type(sphere_swe2_diag_t), intent(out) :: dg
+    integer :: i, j, im, nx, ny, jm_mid
+    real(dp) :: a2, cell_a, h1_c, h2_c, hs_c, ke1_c, ke2_c, u1_c, v1_c, u2_c, v2_c
+    real(dp) :: u1_bar, u2_bar, eke1_c, eke2_c, spd1, spd2, gam, area_tot, h1_m, h2_m, pe_flat
+    real(dp) :: row_m1(sim%nlon), row_m2(sim%nlon), row_k1(sim%nlon), row_k2(sim%nlon)
+    real(dp) :: row_ek(sim%nlon), row_pe(sim%nlon)
+    real(dp) :: col_m1(sim%nlat), col_m2(sim%nlat), col_k1(sim%nlat), col_k2(sim%nlat)
+    real(dp) :: col_ek(sim%nlat), col_pe(sim%nlat)
+    real(dp) :: c1_r, c1_i, c2_r, c2_i, ang1, ang2, d_ang, lon_i
+
+    nx = sim%nlon; ny = sim%nlat
+    a2 = SPHERE_RADIUS_M * SPHERE_RADIUS_M
+    gam = sim%rho_ratio
+    dg = sphere_swe2_diag_t()
+    dg%min_h1 = 1.0e30_dp; dg%min_h2 = 1.0e30_dp
+    dg%floor_repairs = sim%floor_repairs
+
+    do j = 1, ny
+      cell_a = a2 * sim%dlon * sim%dmu_c(j)
+      u1_bar = pairwise_sum_dp(sim%u(:, j, 1), 1, nx) / real(nx, dp)
+      u2_bar = pairwise_sum_dp(sim%u(:, j, 2), 1, nx) / real(nx, dp)
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1)
+        h1_c = sim%h(i, j, 1); h2_c = sim%h(i, j, 2); hs_c = sim%hs(i, j)
+        if (h1_c < dg%min_h1) dg%min_h1 = h1_c
+        if (h2_c < dg%min_h2) dg%min_h2 = h2_c
+
+        ke1_c = 0.25_dp * (sim%u(im, j, 1)**2 + sim%u(i, j, 1)**2)
+        ke2_c = 0.25_dp * (sim%u(im, j, 2)**2 + sim%u(i, j, 2)**2)
+        eke1_c = 0.25_dp * ((sim%u(im, j, 1) - u1_bar)**2 + (sim%u(i, j, 1) - u1_bar)**2)
+        eke2_c = 0.25_dp * ((sim%u(im, j, 2) - u2_bar)**2 + (sim%u(i, j, 2) - u2_bar)**2)
+        if (j > 1) then
+          ke1_c  = ke1_c  + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (sim%v(i, j - 1, 1)**2)
+          ke2_c  = ke2_c  + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (sim%v(i, j - 1, 2)**2)
+          eke1_c = eke1_c + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (sim%v(i, j - 1, 1)**2)
+          eke2_c = eke2_c + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (sim%v(i, j - 1, 2)**2)
+        end if
+        if (j < ny) then
+          ke1_c  = ke1_c  + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (sim%v(i, j, 1)**2)
+          ke2_c  = ke2_c  + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (sim%v(i, j, 2)**2)
+          eke1_c = eke1_c + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (sim%v(i, j, 1)**2)
+          eke2_c = eke2_c + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (sim%v(i, j, 2)**2)
+        end if
+
+        u1_c = 0.5_dp * (sim%u(im, j, 1) + sim%u(i, j, 1))
+        u2_c = 0.5_dp * (sim%u(im, j, 2) + sim%u(i, j, 2))
+        if (j == 1) then
+          v1_c = 0.5_dp * sim%v(i, 1, 1); v2_c = 0.5_dp * sim%v(i, 1, 2)
+        else if (j == ny) then
+          v1_c = 0.5_dp * sim%v(i, ny - 1, 1); v2_c = 0.5_dp * sim%v(i, ny - 1, 2)
+        else
+          v1_c = 0.5_dp * (sim%v(i, j - 1, 1) + sim%v(i, j, 1))
+          v2_c = 0.5_dp * (sim%v(i, j - 1, 2) + sim%v(i, j, 2))
+        end if
+        spd1 = hypot(u1_c, v1_c); spd2 = hypot(u2_c, v2_c)
+        if (spd1 > dg%max_speed1) dg%max_speed1 = spd1
+        if (spd2 > dg%max_speed2) dg%max_speed2 = spd2
+
+        row_m1(i) = cell_a * h1_c
+        row_m2(i) = cell_a * h2_c
+        row_k1(i) = cell_a * gam * h1_c * ke1_c
+        row_k2(i) = cell_a * h2_c * ke2_c
+        row_ek(i) = cell_a * (gam * h1_c * eke1_c + h2_c * eke2_c)
+        row_pe(i) = cell_a * 0.5_dp * SPHERE_GRAV * &
+                    (gam * (h1_c + h2_c + hs_c)**2 + (1.0_dp - gam) * (h2_c + hs_c)**2 - hs_c**2)
+      end do
+      col_m1(j) = pairwise_sum_dp(row_m1, 1, nx)
+      col_m2(j) = pairwise_sum_dp(row_m2, 1, nx)
+      col_k1(j) = pairwise_sum_dp(row_k1, 1, nx)
+      col_k2(j) = pairwise_sum_dp(row_k2, 1, nx)
+      col_ek(j) = pairwise_sum_dp(row_ek, 1, nx)
+      col_pe(j) = pairwise_sum_dp(row_pe, 1, nx)
+    end do
+
+    dg%max_abs_v1 = maxval(abs(sim%v(:, :, 1)))
+    dg%max_abs_v2 = maxval(abs(sim%v(:, :, 2)))
+    dg%mass1  = pairwise_sum_dp(col_m1, 1, ny)
+    dg%mass2  = pairwise_sum_dp(col_m2, 1, ny)
+    dg%ke1    = pairwise_sum_dp(col_k1, 1, ny)
+    dg%ke2    = pairwise_sum_dp(col_k2, 1, ny)
+    dg%eke    = pairwise_sum_dp(col_ek, 1, ny)
+    dg%pe     = pairwise_sum_dp(col_pe, 1, ny)
+    dg%energy = dg%ke1 + dg%ke2 + dg%pe
+
+    area_tot = 4.0_dp * PI_DP * a2
+    h1_m = dg%mass1 / area_tot
+    h2_m = dg%mass2 / area_tot
+    pe_flat = area_tot * 0.5_dp * SPHERE_GRAV * (gam * (h1_m + h2_m)**2 + (1.0_dp - gam) * h2_m**2)
+    dg%ape = max(0.0_dp, dg%pe - pe_flat)
+
+    ! Wavenumber-6 upper-vs-lower Montgomery-potential vertical phase tilt at 45N (>0 = westward with height).
+    jm_mid = max(1, min(ny, nint(0.75_dp * real(ny, dp))))
+    c1_r = 0.0_dp; c1_i = 0.0_dp; c2_r = 0.0_dp; c2_i = 0.0_dp
+    do i = 1, nx
+      lon_i = sim%lon_c(i)
+      h1_c = SPHERE_GRAV * (sim%h(i, jm_mid, 1) + sim%h(i, jm_mid, 2))
+      h2_c = SPHERE_GRAV * (gam * sim%h(i, jm_mid, 1) + sim%h(i, jm_mid, 2))
+      c1_r = c1_r + h1_c * cos(6.0_dp * lon_i)
+      c1_i = c1_i + h1_c * sin(6.0_dp * lon_i)
+      c2_r = c2_r + h2_c * cos(6.0_dp * lon_i)
+      c2_i = c2_i + h2_c * sin(6.0_dp * lon_i)
+    end do
+    if (hypot(c1_r, c1_i) > 1.0e-6_dp .and. hypot(c2_r, c2_i) > 1.0e-6_dp) then
+      ang1 = atan2(c1_i, c1_r)
+      ang2 = atan2(c2_i, c2_r)
+      d_ang = modulo(ang2 - ang1 + PI_DP, TWO_PI_DP) - PI_DP
+      dg%phase_tilt_deg = d_ang * 180.0_dp / PI_DP
+    end if
+  end subroutine sphere_swe2_diagnostics
+
+  !> Export 2-layer baroclinic prognostic fields to swirltran_earth (North-to-South):
+  !> winds (jet+cyclone blend), vorticity, baroclinic frontal temperature anomaly [C],
+  !> and warm-conveyor-belt cyclone cloud fraction [0..1].
+  pure subroutine sphere_swe2_export_earth(sim, u_out, v_out, vort_out, temp_anom_out, cloud_out)
+    type(sphere_swe2_t), intent(in) :: sim
+    real(sp), intent(out) :: u_out(sim%nlon, sim%nlat), v_out(sim%nlon, sim%nlat)
+    real(sp), intent(out) :: vort_out(sim%nlon, sim%nlat), temp_anom_out(sim%nlon, sim%nlat)
+    real(sp), intent(out) :: cloud_out(sim%nlon, sim%nlat)
+    integer :: i, j, im, ip, je, nx, ny
+    real(dp) :: u1_c, v1_c, u2_c, v2_c, z_s, z_n, z_c, z1_s, z1_n, z1_c, inv_a
+    real(dp) :: h2_bar, h2_eddy, dh2_dx, dh2_dy, cyc_v, cld
+
+    nx = sim%nlon; ny = sim%nlat
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+
+    do j = 1, ny
+      je = ny - j + 1
+      h2_bar = sum(sim%h(:, j, 2)) / real(nx, dp)
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1)
+        ip = merge(1, i + 1, i == nx)
+        u1_c = 0.5_dp * (sim%u(im, j, 1) + sim%u(i, j, 1))
+        u2_c = 0.5_dp * (sim%u(im, j, 2) + sim%u(i, j, 2))
+        if (j == 1) then
+          v1_c = 0.5_dp * sim%v(i, 1, 1); v2_c = 0.5_dp * sim%v(i, 1, 2)
+        else if (j == ny) then
+          v1_c = 0.5_dp * sim%v(i, ny - 1, 1); v2_c = 0.5_dp * sim%v(i, ny - 1, 2)
+        else
+          v1_c = 0.5_dp * (sim%v(i, j - 1, 1) + sim%v(i, j, 1))
+          v2_c = 0.5_dp * (sim%v(i, j - 1, 2) + sim%v(i, j, 2))
+        end if
+
+        ! Layer-1 and Layer-2 relative vorticity (combined tropospheric cyclonic signature).
+        z_s = 0.0_dp; z_n = 0.0_dp; z1_s = 0.0_dp; z1_n = 0.0_dp
+        if (j > 1) then
+          z_s = 0.5_dp * (inv_a / sim%cos_v(j - 1)) * ( &
+                ((sim%v(ip, j - 1, 2) - sim%v(i, j - 1, 2)) + (sim%v(i, j - 1, 2) - sim%v(im, j - 1, 2))) / sim%dlon - &
+                ((sim%u(i, j, 2) + sim%u(im, j, 2)) * sim%cos_c(j) - &
+                 (sim%u(i, j - 1, 2) + sim%u(im, j - 1, 2)) * sim%cos_c(j - 1)) / sim%dlat_eff )
+          z1_s = 0.5_dp * (inv_a / sim%cos_v(j - 1)) * ( &
+                ((sim%v(ip, j - 1, 1) - sim%v(i, j - 1, 1)) + (sim%v(i, j - 1, 1) - sim%v(im, j - 1, 1))) / sim%dlon - &
+                ((sim%u(i, j, 1) + sim%u(im, j, 1)) * sim%cos_c(j) - &
+                 (sim%u(i, j - 1, 1) + sim%u(im, j - 1, 1)) * sim%cos_c(j - 1)) / sim%dlat_eff )
+        end if
+        if (j < ny) then
+          z_n = 0.5_dp * (inv_a / sim%cos_v(j)) * ( &
+                ((sim%v(ip, j, 2) - sim%v(i, j, 2)) + (sim%v(i, j, 2) - sim%v(im, j, 2))) / sim%dlon - &
+                ((sim%u(i, j + 1, 2) + sim%u(im, j + 1, 2)) * sim%cos_c(j + 1) - &
+                 (sim%u(i, j, 2) + sim%u(im, j, 2)) * sim%cos_c(j)) / sim%dlat_eff )
+          z1_n = 0.5_dp * (inv_a / sim%cos_v(j)) * ( &
+                ((sim%v(ip, j, 1) - sim%v(i, j, 1)) + (sim%v(i, j, 1) - sim%v(im, j, 1))) / sim%dlon - &
+                ((sim%u(i, j + 1, 1) + sim%u(im, j + 1, 1)) * sim%cos_c(j + 1) - &
+                 (sim%u(i, j, 1) + sim%u(im, j, 1)) * sim%cos_c(j)) / sim%dlat_eff )
+        end if
+        if (j == 1) then
+          z_c = z_n; z1_c = z1_n
+        else if (j == ny) then
+          z_c = z_s; z1_c = z1_s
+        else
+          z_c = 0.5_dp * (z_s + z_n)
+          z1_c = 0.5_dp * (z1_s + z1_n)
+        end if
+
+        ! Eddy interface depression -(h2 - h2_bar(phi)) = warm/cold frontal temperature wave;
+        ! frontal clouds form in cyclonic lows and steep warm/cold frontal gradients.
+        h2_eddy = sim%h(i, j, 2) - h2_bar
+        dh2_dx = (sim%h(ip, j, 2) - sim%h(im, j, 2)) / max(1.0_dp, 2.0_dp * SPHERE_RADIUS_M * sim%cos_c(j) * sim%dlon)
+        dh2_dy = 0.0_dp
+        if (j > 1 .and. j < ny) then
+          dh2_dy = ((sim%h(i, j + 1, 2) - sim%h(i, j - 1, 2)) - &
+                    (sum(sim%h(:, j + 1, 2)) - sum(sim%h(:, j - 1, 2))) / real(nx, dp)) / &
+                   (2.0_dp * SPHERE_RADIUS_M * sim%dlat_eff)
+        end if
+        cyc_v = max(0.0_dp, sign(1.0_dp, sim%lat_c(j)) * (0.65_dp * z_c + 0.35_dp * z1_c))
+        cld = min(0.95_dp, 0.58_dp * min(1.0_dp, cyc_v / 3.0e-5_dp) + &
+                           0.42_dp * min(1.0_dp, hypot(dh2_dx, dh2_dy) / 8.0e-4_dp))
+
+        u_out(i, je) = real(0.55_dp * u1_c + 0.45_dp * u2_c, sp)
+        v_out(i, je) = real(0.55_dp * v1_c + 0.45_dp * v2_c, sp)
+        vort_out(i, je) = real(0.50_dp * z1_c + 0.50_dp * z_c, sp)
+        temp_anom_out(i, je) = real(max(-24.0_dp, min(24.0_dp, -0.028_dp * h2_eddy)), sp)
+        cloud_out(i, je) = real(cld, sp)
+      end do
+    end do
+  end subroutine sphere_swe2_export_earth
+
+  pure integer(i64) function sphere_swe2_checksum(sim) result(crc)
+    type(sphere_swe2_t), intent(in) :: sim
+    integer(i64) :: c1, c2, c3, c4
+    c1 = bit_checksum_dp(sim%h(:, :, 1))
+    c2 = bit_checksum_dp(sim%h(:, :, 2))
+    c3 = bit_checksum_dp(sim%u(:, :, 1))
+    c4 = bit_checksum_dp(sim%u(:, :, 2))
+    crc = iand(ieor(c1, ieor(ishft(c2, 1), ieor(ishft(c3, 2), ishft(c4, 3)))), 4294967295_i64)
+  end function sphere_swe2_checksum
 
 end module swirltran_sphere_swe
