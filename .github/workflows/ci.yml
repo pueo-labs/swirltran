@@ -666,7 +666,7 @@ jobs:
           run --verify-png v3d_anim.png
           run plume3d --scale tiny --frames 2 --color truecolor --no-alt
           run 3d --scale tiny --frames 2 --plain
-          run bench 3d --size 16x16 --steps 4 --reps 3
+          run bench 3d --size 16x16 --steps 4 --reps 5
           run quad --headless --frames 2 --screenshot quad.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
