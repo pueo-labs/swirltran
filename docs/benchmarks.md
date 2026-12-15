@@ -155,3 +155,15 @@ Key pure-Fortran 2018 kernel optimization wins on this APU (before vs after on t
 - **Mountain-Valley Diamond-Tiled Split Red/Black MAC (`steps_diamond_dc_f32`):** eliminates per-step pack/unpack and fuses `W = 5` RB-SOR sweeps per private L2-cache pass across independent `do concurrent` Mountain and Valley tiles, lifting 16-core 4K MAC from `287.6 MCUPS` to **`1491.46 MCUPS` (`179.8 FPS` at 4K UHD, `5.19x` speedup)** and CPU Multi-Core SwirlMark from `3403` to **`8134`** (`2.39x`).
 - **Device-resident Split Red/Black GPU MAC (`steps_dc_f32`):** replaces strided array slices and host Neumann BC syncs with unit-stride `(pr, pb)` planes and inline wall clamping, lifting `gfx1151` 4K MAC from `316.5` to **`484.72 MCUPS` (`58.4 FPS`)** and 1440p MAC to **`765.29 MCUPS` (`207.6 FPS`)**.
 - **Low-VGPR device-resident LBM (`lbm_dc_opt_sp`):** emitting D2Q5 thermal populations early before computing D2Q9 equilibria and folding the 4 periodic boundary edges into a single inline `do concurrent` ring boosted `gfx1151` Ref 512 LBM from `889.6` to **`2283.69 MLUPS` (`2.57x`, `8,711.6 FPS`)** and 4K LBM from `675.4` to **`870.72 MLUPS` (`105.0 FPS`)**, raising GPU SwirlMark from `4802` to **`7290`** (`+52%`).
+
+### True 3D D3Q19 Lattice Boltzmann Scaling (`swirltran bench 3d`, Wave 34)
+
+Measured on the same Gorgon Halo APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, ROCm `amdflang 24.0.0`, `OMPX_EAGER_ZERO_COPY_MAPS=1`) using untouched pure standard Fortran 2018 `lbm3d_bench_step_sp` (`do concurrent`, `real32`, 19 populations = `152 B/cell` read+write, zero `!$omp`, zero HIP/C):
+
+| 3D Grid | Voxels | CPU 1T (`-O3 -march=native`) | CPU 16C (`-fdo-concurrent=host`) | AMD GPU `gfx1151` (`-fdo-concurrent=device`) | GPU Speedup & FPS |
+|---|---:|---:|---:|---:|---|
+| `64x64x64` | 262,144 | `16.89 MLUPS` (`64.4 FPS`) | `203.39 MLUPS` (`775.9 FPS`, `12.0x`) | **`852.37 MLUPS`** (`129.6 GB/s`, `64.8% BW`) | **`50.5x` vs 1T / `4.19x` vs 16C** (`3,251.5 FPS`) |
+| `128x128x128` | 2,097,152 | `17.56 MLUPS` (`8.4 FPS`) | `218.87 MLUPS` (`104.4 FPS`, `12.5x`) | **`447.96 MLUPS`** (`68.1 GB/s`, `34.0% BW`) | **`25.5x` vs 1T / `2.05x` vs 16C** (`213.6 FPS`) |
+| `192x192x192` | 7,077,888 | - | `264.56 MLUPS` (`37.4 FPS`) | **`582.25 MLUPS`** (`88.5 GB/s`, `44.2% BW`) | **`2.20x` vs 16C** (**`82.3 FPS`** on 7.08M voxels) |
+
+All three targets produce identical `sink` verification checksums (`0.333346` at `64^3`, `0.333307` at `128^3`, `0.333377` at `192^3`). The `192^3` cube (1.08 GB working set) outruns `128^3` on `gfx1151` by avoiding power-of-2 L2 cache-set aliasing across the 19 SoA 3D planes.

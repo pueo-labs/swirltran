@@ -204,12 +204,12 @@ PY
 
 mapfile -t ALL_SRCS < <(resolve_sources)
 
-# Split shared host sources from the 2 hot benchmark kernel modules (lbm + bench).
+# Split shared host sources from the 3 hot benchmark kernel modules (lbm + bench + 3d).
 COMMON_SRCS=()
 KERNEL_SRCS=()
 for src in "${ALL_SRCS[@]}"; do
   base="$(basename "$src")"
-  if [ "$base" = "swirltran_lbm.f90" ] || [ "$base" = "swirltran_bench.f90" ]; then
+  if [ "$base" = "swirltran_lbm.f90" ] || [ "$base" = "swirltran_bench.f90" ] || [ "$base" = "swirltran_3d.f90" ]; then
     KERNEL_SRCS+=("$src")
   else
     COMMON_SRCS+=("$src")

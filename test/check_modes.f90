@@ -6,7 +6,7 @@ program check_modes
   use swirltran_palette, only: THEME_AMBER, THEME_ICE, THEME_P31, THEME_P39, THEME_THERMAL
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_RT, &
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
-       ART_ACT_LBM, ART_ACT_LAVA, &
+       ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -15,7 +15,7 @@ program check_modes
 
   integer :: failures, nx, ny, k, f_rt, f_jup
   type(status_t) :: st
-  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, prev_act
+  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, prev_act
   type(activity_tracker_t) :: tr
   logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
@@ -67,9 +67,9 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 13-act playlist metadata, unique solvers (incl. KH, RT, Fujiwhara, Gyre, Jupiter, SWE, P39 LBM, Lava),
+  ! 5. Museum 14-act playlist metadata, unique solvers (incl. KH, RT, Fujiwhara, Gyre, Jupiter, SWE, P39 LBM, Lava, 3D),
   !    no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 13, 'exhibition playlist has 13 curated physics acts')
+  call expect(ART_NUM_ACTS == 14, 'exhibition playlist has 14 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -92,6 +92,7 @@ program check_modes
   act11 = art_get_act(11)
   act12 = art_get_act(12)
   act13 = art_get_act(13)
+  act14 = art_get_act(14)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -112,6 +113,12 @@ program check_modes
        art_find_act_by_slug('lava-lamp') == 13 .and. &
        art_find_act_by_slug('cahn-hilliard') == 13, &
        'art_find_act_by_slug resolves lava aliases to act XIII')
+  call expect(act14%solver_kind == ART_ACT_VORTEX3D .and. act14%theme_id == THEME_ICE, &
+       'act XIV showcases 3D D3Q19 colliding vortex rings in Ice theme')
+  call expect(art_find_act_by_slug('3d') == 14 .and. &
+       art_find_act_by_slug('vortex3d') == 14 .and. &
+       art_find_act_by_slug('d3q19') == 14, &
+       'art_find_act_by_slug resolves 3d aliases to act XIV')
 
   ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
   s1 = art_act_seed(1)

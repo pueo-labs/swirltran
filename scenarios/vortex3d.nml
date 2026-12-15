@@ -1,0 +1,15 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 34 3D D3Q19 colliding vortex rings with Beer-Lambert volumetric raymarching.
+&swirltran_scenario
+  format_version = 1
+  mode           = 'vortex3d'
+  theme          = 'ice'
+  display        = 'oled'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 120
+  hysteresis     = 4
+  afterglow_ms   = 180.0
+  seed           = 42
+/
