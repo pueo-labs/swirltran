@@ -64,7 +64,7 @@ program swirltran_main
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
        fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, &
        fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb, &
-       lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp, W19
+       lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp, lbm3d_bench_step_aa_sp, W19
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -78,7 +78,8 @@ program swirltran_main
        euler_sim_t, euler_diag_t, euler_init, euler_destroy, &
        euler_init_bow_shock, euler_init_preset, euler_preset_from_name, &
        euler_preset_name, euler_step, euler_pulse, euler_stir, &
-       euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
+       euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum, &
+       euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
   use swirltran_mhd, only: MHD_BC_PERIODIC, MHD_BC_OUTFLOW, &
        MHD_VIEW_PLASMA, MHD_VIEW_CURRENT, MHD_VIEW_BMAG, MHD_VIEW_DENSITY, &
        mhd_sim_t, mhd_diag_t, mhd_init, mhd_destroy, &
@@ -1864,13 +1865,14 @@ contains
       case ('--solver')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--solver requires mac|lbm|both'
+          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
         if (trim(solver_arg) /= 'mac' .and. trim(solver_arg) /= 'lbm' .and. &
-            trim(solver_arg) /= 'both') then
-          write(error_unit, '(a)') '--solver must be mac, lbm, or both'
+            trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
+            trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler') then
+          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, or euler'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2252,6 +2254,9 @@ contains
           arg_i = arg_i + 1
         else if (trim(nxt) == '3d' .or. trim(nxt) == 'lbm3d') then
           solver_arg = '3d'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'euler') then
+          solver_arg = 'euler'
           arg_i = arg_i + 1
         end if
       end if
@@ -7374,9 +7379,14 @@ contains
     type(bench_row_t) :: cur_rows(6)
     type(status_t) :: bst
     logical :: all_ok, do_mac, do_lbm
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
 
     if (trim(schoice) == '3d' .or. trim(schoice) == 'lbm3d') then
-      call run_bench_3d_cli(custom_size, req_nx, nsteps, nreps)
+      call run_bench_3d_cli(custom_size, req_nx, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'euler') then
+      call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
       return
     end if
 
@@ -7384,7 +7394,12 @@ contains
     do_lbm = (trim(schoice) == 'lbm' .or. trim(schoice) == 'both')
     nsolvers = merge(2, 1, do_mac .and. do_lbm)
 
-    call measure_triad_gbs(2000000, nreps, triad_med, triad_min, triad_max)
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nreps, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nreps, triad_med, triad_min, triad_max)
+    end if
     call print_bench_header(output_unit, triad_med)
 
     if (do_sweep) then
@@ -7465,16 +7480,20 @@ contains
     end if
   end subroutine run_benchmark_cli
 
-  !> Benchmark 3D D3Q19 pull-fused BGK Lattice Boltzmann (CPU 1T / CPU MC / GPU do concurrent).
-  subroutine run_bench_3d_cli(custom_size, req_n, nsteps, nreps)
+  !> Benchmark 3D D3Q19 1-array AA-pattern BGK Lattice Boltzmann (CPU 1T / CPU MC / GPU).
+  subroutine run_bench_3d_cli(custom_size, req_n, nsteps, nreps, jpath)
+    use swirltran_reduce, only: bit_checksum_sp
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_n, nsteps, nreps
+    character(len=*), intent(in) :: jpath
     integer :: n3, stp, nr, r, s, q, i, j, k, ldx, ldy
-    real(sp), allocatable :: f3(:, :, :, :), fn3(:, :, :, :)
+    real(sp), allocatable :: f3(:, :, :, :)
     real(dp), allocatable :: times(:)
     real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mlups, gbs, fps3, bw_pct, sink_v
     real(sp) :: inv_tau, eps_u
     integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
     logical :: is_gpu
@@ -7482,6 +7501,7 @@ contains
     n3 = 64
     if (custom_size) n3 = max(16, min(256, req_n))
     stp = max(4, nsteps)
+    if (mod(stp, 2) /= 0) stp = stp + 1
     nr = max(3, nreps)
     inv_tau = 1.0_sp / 0.72_sp
 
@@ -7495,41 +7515,31 @@ contains
 
     ldx = lbm3d_opt_ldx(n3)
     ldy = lbm3d_opt_ldy(n3)
-    allocate(f3(ldx, 0:18, ldy, n3), fn3(ldx, 0:18, ldy, n3), times(nr))
+    allocate(f3(ldx, 0:18, ldy, n3), times(nr))
     do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u, q)
       eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
       do q = 0, 18
         f3(i, q, j, k) = real(W19(q), sp) * (1.0_sp + eps_u)
-        fn3(i, q, j, k) = real(W19(q), sp) * (1.0_sp + eps_u)
       end do
     end do
 
-    ! Warm-up
-    call lbm3d_bench_step_opt_sp(f3, fn3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
-    call lbm3d_bench_step_opt_sp(fn3, f3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
+    ! Warm-up both Odd and Even AA kernels (excluded from timing).
+    call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, .true., is_gpu)
+    call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, .false., is_gpu)
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
-    sink_v = 0.0_dp
     do r = 1, nr
       call system_clock(c0)
       do s = 1, stp
-        if (mod(s, 2) == 1) then
-          call lbm3d_bench_step_opt_sp(f3, fn3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
-        else
-          call lbm3d_bench_step_opt_sp(fn3, f3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
-        end if
+        call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, mod(s, 2) == 1, is_gpu)
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-      if (mod(stp, 2) == 1) then
-        sink_v = sink_v + real(fn3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
-      else
-        sink_v = sink_v + real(f3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
-      end if
     end do
+    ! Read sink once after all timed reps so GPU stays 100% resident with zero inter-rep transfer.
+    sink_v = real(f3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
 
-    ! Insertion sort small times(1:nr) for exact median.
     do i = 2, nr
       med_s = times(i)
       j = i - 1
@@ -7548,17 +7558,168 @@ contains
     fps3 = real(stp, dp) / med_s
 
     write(output_unit, '(a)') '================================================================================'
-    write(output_unit, '(a)') 'SWIRLTRAN 3D D3Q19 LBM BENCHMARK (do_concurrent, real32, 152 B/cell)'
+    write(output_unit, '(a)') 'SWIRLTRAN 3D D3Q19 LBM BENCHMARK (1-array AA do_concurrent, real32, 152 B/cell)'
     write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
     write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
          'grid:     ', n3, 'x', n3, 'x', n3, '   steps=', stp, '   reps=', nr
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a,f9.6)') &
          'result:   ', mlups, ' MLUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
-         fps3, ' FPS   sink=', sink_v / real(nr, dp)
+         fps3, ' FPS   sink=', sink_v
     write(output_unit, '(a)') '================================================================================'
-    deallocate(f3, fn3, times)
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'lbm_d3q19_aa'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = n3; jrow(1)%ny = n3 * n3; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 152
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mlups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%checksum = bit_checksum_sp(f3(1:n3, 0, 1:n3, n3 / 2))
+      jrow(1)%valid = (sink_v > 0.0_dp .and. sink_v < 2.0_dp)
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(f3, times)
   end subroutine run_bench_3d_cli
+
+  !> Wave 44 flat-array GPU/CPU SSP-RK2 MUSCL-HLLC 2D Compressible Euler benchmark.
+  subroutine run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+    use swirltran_reduce, only: bit_checksum_sp
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: nx_b, ny_b, ldx, stp, nr, r, s, i, j
+    real(sp), allocatable :: u(:, :, :), u1(:, :, :), w(:, :, :), sx(:, :, :), sy(:, :, :)
+    real(sp), allocatable :: u_ref(:, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_e, bw_pct
+    real(dp) :: err_s, ref_s, rel_l2
+    real(sp) :: gam, dt_dx
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: ok_e
+
+    nx_b = 512; ny_b = 512
+    if (custom_size) then
+      nx_b = max(32, min(4096, req_nx))
+      ny_b = max(32, min(4096, req_ny))
+    end if
+    stp = max(2, nsteps)
+    nr = max(3, nreps)
+    gam = 1.4_sp
+    dt_dx = 0.08_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    ldx = euler_bench_ldx(nx_b)
+    allocate(u(ldx, 4, ny_b), u1(ldx, 4, ny_b), w(ldx, 4, ny_b), sx(ldx, 4, ny_b), sy(ldx, 4, ny_b))
+    allocate(u_ref(ldx, 4, ny_b), times(nr))
+
+    ! Reference verification: 2 explicit_loop steps vs 2 do_concurrent steps.
+    call euler_bench_init_sp(u_ref, nx_b, ny_b, ldx, gam)
+    call euler_bench_step_sp(u_ref, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call euler_bench_step_sp(u_ref, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call euler_bench_init_sp(u, nx_b, ny_b, ldx, gam)
+    call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    err_s = 0.0_dp; ref_s = 0.0_dp
+    do j = 1, ny_b
+      do i = 1, nx_b
+        err_s = err_s + real(u(i, 1, j) - u_ref(i, 1, j), dp)**2 + &
+                        real(u(i, 4, j) - u_ref(i, 4, j), dp)**2
+        ref_s = ref_s + real(u_ref(i, 1, j), dp)**2 + real(u_ref(i, 4, j), dp)**2
+      end do
+    end do
+    rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
+    ok_e = (rel_l2 <= 1.0e-5_dp)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call euler_bench_init_sp(u, nx_b, ny_b, ldx, gam)
+      call system_clock(c0)
+      do s = 1, stp
+        call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(nx_b, dp) * real(ny_b, dp) * real(stp, dp)
+    mcups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (336.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps_e = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 2D COMPRESSIBLE EULER BENCHMARK (SSP-RK2 MUSCL-HLLC, f32, 336 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+         'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps_e, ' FPS'
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'euler_hllc_rk2'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 336
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mcups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%rel_l2_vs_loop = rel_l2
+      jrow(1)%checksum = bit_checksum_sp(u(1:nx_b, 1, 1:ny_b))
+      jrow(1)%valid = ok_e
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(u, u1, w, sx, sy, u_ref, times)
+    if (.not. ok_e) then
+      write(error_unit, '(a)') 'euler benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_bench_euler_cli
 
   !> Universal `swirltran open <path>` auto-detector for .npy, .csv/.tsv, .asc,
   !> SWRLPK01 scene packs, and plain-text NOAA HURDAT2 / NDBC / SWPC files.

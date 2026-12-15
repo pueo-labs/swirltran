@@ -36,6 +36,7 @@ module swirltran_3d
   public :: fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb
   public :: lbm3d_eq_single, lbm3d_bench_step_sp
   public :: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp
+  public :: lbm3d_bench_step_aa_sp
 
   integer, parameter :: FLUID3D_BC_PERIODIC  = 1
   integer, parameter :: FLUID3D_BC_CHANNEL_Y = 2
@@ -1410,5 +1411,288 @@ contains
     c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
     fn(i, 17, j, k) = om1 * f17 + b2 * (ca + c3); fn(i, 18, j, k) = om1 * f18 + b2 * (ca - c3)
   end subroutine lbm3d_opt_cell_sp
+
+  !> Wave 44 1-Array Bit-Exact AA-Pattern 3D D3Q19 LBM step on Row-Bundled Doubly-Padded SoA
+  !> f(ldx, 0:18, ldy, nz). Cuts memory 2x, eliminates x86 RFO write-allocate, and makes
+  !> Even steps 100% local zero-neighbor in-place. Bit-exact (0.00E+00) vs 2-array opt kernel.
+  pure subroutine lbm3d_bench_step_aa_sp(f, nx, ny, nz, ldx, ldy, inv_tau, step_odd, is_gpu)
+    integer, intent(in) :: nx, ny, nz, ldx, ldy
+    real(sp), intent(inout) :: f(ldx, 0:18, ldy, nz)
+    real(sp), intent(in) :: inv_tau
+    logical, intent(in) :: step_odd, is_gpu
+    real(sp) :: om1, rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca
+    real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18
+    integer :: i, j, k, im, ip, jm, jp, km, kp
+
+    om1 = 1.0_sp - inv_tau
+
+    if (.not. step_odd) then
+      ! AA-Even: 100% local zero-neighbor in-place read-OPP / write-dir.
+      if (is_gpu) then
+        do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local( &
+             f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, &
+             rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca)
+          f0  = f(i,  0, j, k)
+          f1  = f(i,  2, j, k);  f2  = f(i,  1, j, k)
+          f3  = f(i,  4, j, k);  f4  = f(i,  3, j, k)
+          f5  = f(i,  6, j, k);  f6  = f(i,  5, j, k)
+          f7  = f(i,  8, j, k);  f8  = f(i,  7, j, k)
+          f9  = f(i, 10, j, k);  f10 = f(i,  9, j, k)
+          f11 = f(i, 12, j, k);  f12 = f(i, 11, j, k)
+          f13 = f(i, 14, j, k);  f14 = f(i, 13, j, k)
+          f15 = f(i, 16, j, k);  f16 = f(i, 15, j, k)
+          f17 = f(i, 18, j, k);  f18 = f(i, 17, j, k)
+
+          rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+                f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
+          irho = 1.0_sp / rho
+          ux = (f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) * irho
+          uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+          uz = (f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) * irho
+
+          u2 = 1.0_sp - 1.5_sp * (ux * ux + uy * uy + uz * uz)
+          b0 = inv_tau * W0_SP * rho
+          b1 = inv_tau * W1_SP * rho
+          b2 = inv_tau * W2_SP * rho
+
+          f(i, 0, j, k) = om1 * f0 + b0 * u2
+          c3 = 3.0_sp * ux; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 1, j, k) = om1 * f1 + b1 * (ca + c3); f(i, 2, j, k) = om1 * f2 + b1 * (ca - c3)
+          c3 = 3.0_sp * uy; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 3, j, k) = om1 * f3 + b1 * (ca + c3); f(i, 4, j, k) = om1 * f4 + b1 * (ca - c3)
+          c3 = 3.0_sp * uz; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 5, j, k) = om1 * f5 + b1 * (ca + c3); f(i, 6, j, k) = om1 * f6 + b1 * (ca - c3)
+          c = ux + uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 7, j, k) = om1 * f7 + b2 * (ca + c3); f(i, 8, j, k) = om1 * f8 + b2 * (ca - c3)
+          c = ux - uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 9, j, k) = om1 * f9 + b2 * (ca + c3); f(i, 10, j, k) = om1 * f10 + b2 * (ca - c3)
+          c = ux + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 11, j, k) = om1 * f11 + b2 * (ca + c3); f(i, 12, j, k) = om1 * f12 + b2 * (ca - c3)
+          c = ux - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 13, j, k) = om1 * f13 + b2 * (ca + c3); f(i, 14, j, k) = om1 * f14 + b2 * (ca - c3)
+          c = uy + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 15, j, k) = om1 * f15 + b2 * (ca + c3); f(i, 16, j, k) = om1 * f16 + b2 * (ca - c3)
+          c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+          f(i, 17, j, k) = om1 * f17 + b2 * (ca + c3); f(i, 18, j, k) = om1 * f18 + b2 * (ca - c3)
+        end do
+      else
+        do concurrent (k = 1:nz) local( &
+             j, i, f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, &
+             rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca)
+          do j = 1, ny
+            do i = 1, nx
+              f0  = f(i,  0, j, k)
+              f1  = f(i,  2, j, k);  f2  = f(i,  1, j, k)
+              f3  = f(i,  4, j, k);  f4  = f(i,  3, j, k)
+              f5  = f(i,  6, j, k);  f6  = f(i,  5, j, k)
+              f7  = f(i,  8, j, k);  f8  = f(i,  7, j, k)
+              f9  = f(i, 10, j, k);  f10 = f(i,  9, j, k)
+              f11 = f(i, 12, j, k);  f12 = f(i, 11, j, k)
+              f13 = f(i, 14, j, k);  f14 = f(i, 13, j, k)
+              f15 = f(i, 16, j, k);  f16 = f(i, 15, j, k)
+              f17 = f(i, 18, j, k);  f18 = f(i, 17, j, k)
+
+              rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+                    f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
+              irho = 1.0_sp / rho
+              ux = (f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) * irho
+              uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+              uz = (f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) * irho
+
+              u2 = 1.0_sp - 1.5_sp * (ux * ux + uy * uy + uz * uz)
+              b0 = inv_tau * W0_SP * rho
+              b1 = inv_tau * W1_SP * rho
+              b2 = inv_tau * W2_SP * rho
+
+              f(i, 0, j, k) = om1 * f0 + b0 * u2
+              c3 = 3.0_sp * ux; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 1, j, k) = om1 * f1 + b1 * (ca + c3); f(i, 2, j, k) = om1 * f2 + b1 * (ca - c3)
+              c3 = 3.0_sp * uy; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 3, j, k) = om1 * f3 + b1 * (ca + c3); f(i, 4, j, k) = om1 * f4 + b1 * (ca - c3)
+              c3 = 3.0_sp * uz; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 5, j, k) = om1 * f5 + b1 * (ca + c3); f(i, 6, j, k) = om1 * f6 + b1 * (ca - c3)
+              c = ux + uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 7, j, k) = om1 * f7 + b2 * (ca + c3); f(i, 8, j, k) = om1 * f8 + b2 * (ca - c3)
+              c = ux - uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 9, j, k) = om1 * f9 + b2 * (ca + c3); f(i, 10, j, k) = om1 * f10 + b2 * (ca - c3)
+              c = ux + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 11, j, k) = om1 * f11 + b2 * (ca + c3); f(i, 12, j, k) = om1 * f12 + b2 * (ca - c3)
+              c = ux - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 13, j, k) = om1 * f13 + b2 * (ca + c3); f(i, 14, j, k) = om1 * f14 + b2 * (ca - c3)
+              c = uy + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 15, j, k) = om1 * f15 + b2 * (ca + c3); f(i, 16, j, k) = om1 * f16 + b2 * (ca - c3)
+              c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+              f(i, 17, j, k) = om1 * f17 + b2 * (ca + c3); f(i, 18, j, k) = om1 * f18 + b2 * (ca - c3)
+            end do
+          end do
+        end do
+      end if
+      return
+    end if
+
+    ! AA-Odd: pull-collide-push in-place with OPP direction swap (race-free bijection).
+    if (is_gpu) then
+      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local( &
+           im, ip, jm, jp, km, kp, &
+           f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, &
+           rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca)
+        im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+        km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+
+        f0  = f(i,   0, j,  k)
+        f1  = f(im,  1, j,  k);  f2  = f(ip,  2, j,  k)
+        f3  = f(i,   3, jm, k);  f4  = f(i,   4, jp, k)
+        f5  = f(i,   5, j,  km); f6  = f(i,   6, j,  kp)
+        f7  = f(im,  7, jm, k);  f8  = f(ip,  8, jp, k)
+        f9  = f(im,  9, jp, k);  f10 = f(ip, 10, jm, k)
+        f11 = f(im, 11, j,  km); f12 = f(ip, 12, j,  kp)
+        f13 = f(im, 13, j,  kp); f14 = f(ip, 14, j,  km)
+        f15 = f(i,  15, jm, km); f16 = f(i,  16, jp, kp)
+        f17 = f(i,  17, jm, kp); f18 = f(i,  18, jp, km)
+
+        rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+              f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
+        irho = 1.0_sp / rho
+        ux = (f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) * irho
+        uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+        uz = (f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) * irho
+
+        u2 = 1.0_sp - 1.5_sp * (ux * ux + uy * uy + uz * uz)
+        b0 = inv_tau * W0_SP * rho
+        b1 = inv_tau * W1_SP * rho
+        b2 = inv_tau * W2_SP * rho
+
+        f(i,   0, j,  k)  = om1 * f0  + b0 * u2
+        c3 = 3.0_sp * ux; ca = u2 + 0.5_sp * c3 * c3
+        f(ip,  2, j,  k)  = om1 * f1  + b1 * (ca + c3); f(im,  1, j,  k)  = om1 * f2  + b1 * (ca - c3)
+        c3 = 3.0_sp * uy; ca = u2 + 0.5_sp * c3 * c3
+        f(i,   4, jp, k)  = om1 * f3  + b1 * (ca + c3); f(i,   3, jm, k)  = om1 * f4  + b1 * (ca - c3)
+        c3 = 3.0_sp * uz; ca = u2 + 0.5_sp * c3 * c3
+        f(i,   6, j,  kp) = om1 * f5  + b1 * (ca + c3); f(i,   5, j,  km) = om1 * f6  + b1 * (ca - c3)
+        c = ux + uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(ip,  8, jp, k)  = om1 * f7  + b2 * (ca + c3); f(im,  7, jm, k)  = om1 * f8  + b2 * (ca - c3)
+        c = ux - uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(ip, 10, jm, k)  = om1 * f9  + b2 * (ca + c3); f(im,  9, jp, k)  = om1 * f10 + b2 * (ca - c3)
+        c = ux + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(ip, 12, j,  kp) = om1 * f11 + b2 * (ca + c3); f(im, 11, j,  km) = om1 * f12 + b2 * (ca - c3)
+        c = ux - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(ip, 14, j,  km) = om1 * f13 + b2 * (ca + c3); f(im, 13, j,  kp) = om1 * f14 + b2 * (ca - c3)
+        c = uy + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(i,  16, jp, kp) = om1 * f15 + b2 * (ca + c3); f(i,  15, jm, km) = om1 * f16 + b2 * (ca - c3)
+        c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+        f(i,  18, jp, km) = om1 * f17 + b2 * (ca + c3); f(i,  17, jm, kp) = om1 * f18 + b2 * (ca - c3)
+      end do
+    else
+      do concurrent (k = 1:nz) local( &
+           km, kp, j, jm, jp, i, &
+           f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, &
+           rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca)
+        km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+          call lbm3d_aa_odd_cell_sp(f, ldx, ldy, nz, 1, j, k, nx, min(nx, 2), jm, jp, km, kp, inv_tau, om1)
+          do i = 2, nx - 1
+            f0  = f(i,      0, j,  k)
+            f1  = f(i - 1,  1, j,  k);  f2  = f(i + 1,  2, j,  k)
+            f3  = f(i,      3, jm, k);  f4  = f(i,      4, jp, k)
+            f5  = f(i,      5, j,  km); f6  = f(i,      6, j,  kp)
+            f7  = f(i - 1,  7, jm, k);  f8  = f(i + 1,  8, jp, k)
+            f9  = f(i - 1,  9, jp, k);  f10 = f(i + 1, 10, jm, k)
+            f11 = f(i - 1, 11, j,  km); f12 = f(i + 1, 12, j,  kp)
+            f13 = f(i - 1, 13, j,  kp); f14 = f(i + 1, 14, j,  km)
+            f15 = f(i,     15, jm, km); f16 = f(i,     16, jp, kp)
+            f17 = f(i,     17, jm, kp); f18 = f(i,     18, jp, km)
+
+            rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+                  f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
+            irho = 1.0_sp / rho
+            ux = (f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) * irho
+            uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+            uz = (f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) * irho
+
+            u2 = 1.0_sp - 1.5_sp * (ux * ux + uy * uy + uz * uz)
+            b0 = inv_tau * W0_SP * rho
+            b1 = inv_tau * W1_SP * rho
+            b2 = inv_tau * W2_SP * rho
+
+            f(i,      0, j,  k)  = om1 * f0  + b0 * u2
+            c3 = 3.0_sp * ux; ca = u2 + 0.5_sp * c3 * c3
+            f(i + 1,  2, j,  k)  = om1 * f1  + b1 * (ca + c3); f(i - 1,  1, j,  k)  = om1 * f2  + b1 * (ca - c3)
+            c3 = 3.0_sp * uy; ca = u2 + 0.5_sp * c3 * c3
+            f(i,      4, jp, k)  = om1 * f3  + b1 * (ca + c3); f(i,      3, jm, k)  = om1 * f4  + b1 * (ca - c3)
+            c3 = 3.0_sp * uz; ca = u2 + 0.5_sp * c3 * c3
+            f(i,      6, j,  kp) = om1 * f5  + b1 * (ca + c3); f(i,      5, j,  km) = om1 * f6  + b1 * (ca - c3)
+            c = ux + uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i + 1,  8, jp, k)  = om1 * f7  + b2 * (ca + c3); f(i - 1,  7, jm, k)  = om1 * f8  + b2 * (ca - c3)
+            c = ux - uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i + 1, 10, jm, k)  = om1 * f9  + b2 * (ca + c3); f(i - 1,  9, jp, k)  = om1 * f10 + b2 * (ca - c3)
+            c = ux + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i + 1, 12, j,  kp) = om1 * f11 + b2 * (ca + c3); f(i - 1, 11, j,  km) = om1 * f12 + b2 * (ca - c3)
+            c = ux - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i + 1, 14, j,  km) = om1 * f13 + b2 * (ca + c3); f(i - 1, 13, j,  kp) = om1 * f14 + b2 * (ca - c3)
+            c = uy + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i,     16, jp, kp) = om1 * f15 + b2 * (ca + c3); f(i,     15, jm, km) = om1 * f16 + b2 * (ca - c3)
+            c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+            f(i,     18, jp, km) = om1 * f17 + b2 * (ca + c3); f(i,     17, jm, kp) = om1 * f18 + b2 * (ca - c3)
+          end do
+          if (nx > 1) then
+            call lbm3d_aa_odd_cell_sp(f, ldx, ldy, nz, nx, j, k, nx - 1, 1, jm, jp, km, kp, inv_tau, om1)
+          end if
+        end do
+      end do
+    end if
+  end subroutine lbm3d_bench_step_aa_sp
+
+  pure subroutine lbm3d_aa_odd_cell_sp(f, ldx, ldy, nz, i, j, k, im, ip, jm, jp, km, kp, inv_tau, om1)
+    integer, intent(in) :: ldx, ldy, nz, i, j, k, im, ip, jm, jp, km, kp
+    real(sp), intent(inout) :: f(ldx, 0:18, ldy, nz)
+    real(sp), intent(in) :: inv_tau, om1
+    real(sp) :: rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca
+    real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18
+
+    f0  = f(i,   0, j,  k)
+    f1  = f(im,  1, j,  k);  f2  = f(ip,  2, j,  k)
+    f3  = f(i,   3, jm, k);  f4  = f(i,   4, jp, k)
+    f5  = f(i,   5, j,  km); f6  = f(i,   6, j,  kp)
+    f7  = f(im,  7, jm, k);  f8  = f(ip,  8, jp, k)
+    f9  = f(im,  9, jp, k);  f10 = f(ip, 10, jm, k)
+    f11 = f(im, 11, j,  km); f12 = f(ip, 12, j,  kp)
+    f13 = f(im, 13, j,  kp); f14 = f(ip, 14, j,  km)
+    f15 = f(i,  15, jm, km); f16 = f(i,  16, jp, kp)
+    f17 = f(i,  17, jm, kp); f18 = f(i,  18, jp, km)
+
+    rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+          f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
+    irho = 1.0_sp / rho
+    ux = (f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) * irho
+    uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+    uz = (f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) * irho
+
+    u2 = 1.0_sp - 1.5_sp * (ux * ux + uy * uy + uz * uz)
+    b0 = inv_tau * W0_SP * rho
+    b1 = inv_tau * W1_SP * rho
+    b2 = inv_tau * W2_SP * rho
+
+    f(i,   0, j,  k)  = om1 * f0  + b0 * u2
+    c3 = 3.0_sp * ux; ca = u2 + 0.5_sp * c3 * c3
+    f(ip,  2, j,  k)  = om1 * f1  + b1 * (ca + c3); f(im,  1, j,  k)  = om1 * f2  + b1 * (ca - c3)
+    c3 = 3.0_sp * uy; ca = u2 + 0.5_sp * c3 * c3
+    f(i,   4, jp, k)  = om1 * f3  + b1 * (ca + c3); f(i,   3, jm, k)  = om1 * f4  + b1 * (ca - c3)
+    c3 = 3.0_sp * uz; ca = u2 + 0.5_sp * c3 * c3
+    f(i,   6, j,  kp) = om1 * f5  + b1 * (ca + c3); f(i,   5, j,  km) = om1 * f6  + b1 * (ca - c3)
+    c = ux + uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(ip,  8, jp, k)  = om1 * f7  + b2 * (ca + c3); f(im,  7, jm, k)  = om1 * f8  + b2 * (ca - c3)
+    c = ux - uy; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(ip, 10, jm, k)  = om1 * f9  + b2 * (ca + c3); f(im,  9, jp, k)  = om1 * f10 + b2 * (ca - c3)
+    c = ux + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(ip, 12, j,  kp) = om1 * f11 + b2 * (ca + c3); f(im, 11, j,  km) = om1 * f12 + b2 * (ca - c3)
+    c = ux - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(ip, 14, j,  km) = om1 * f13 + b2 * (ca + c3); f(im, 13, j,  kp) = om1 * f14 + b2 * (ca - c3)
+    c = uy + uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(i,  16, jp, kp) = om1 * f15 + b2 * (ca + c3); f(i,  15, jm, km) = om1 * f16 + b2 * (ca - c3)
+    c = uy - uz; c3 = 3.0_sp * c; ca = u2 + 0.5_sp * c3 * c3
+    f(i,  18, jp, km) = om1 * f17 + b2 * (ca + c3); f(i,  17, jm, kp) = om1 * f18 + b2 * (ca - c3)
+  end subroutine lbm3d_aa_odd_cell_sp
 
 end module swirltran_3d

@@ -7,7 +7,7 @@ program check_bench
        run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
        swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, &
        swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64, &
-       sor_gpu_scalar_w2_f32
+       sor_gpu_scalar_w2_f32, sor_gpu_bundled_w2_f32, q_wavefront_w2_f32
   implicit none
 
   integer :: failures, k, u, ios
@@ -159,6 +159,59 @@ program check_bench
       end do
       call expect(maxval(abs(p_g(2:31, 2:23) - p32(2:31, 2:23))) == 0.0_sp, &
            'Wave 37 GPU W=2 VGPR-wavefront matches rbsor_wavefront_f32 bit-for-bit (0.00E+00)')
+
+      ! Wave 44 Row-Bundled Odd-128B W=2 GPU RB-SOR + W=2 q-diffusion bit-exact parity.
+      block
+        real(sp) :: prb1(32, 0:1, 24), prb2(32, 0:1, 24), drb(32, 0:1, 24), p_b(32, 24)
+        real(sp) :: q0(32, 24), q1(32, 24), q2_ref(32, 24), q2_wf(32, 24)
+        prb1 = 0.0_sp; prb2 = 0.0_sp; drb = 0.0_sp
+        do jg = 1, 24
+          do ig = 1, 16
+            drb(ig, 0, jg) = gdr(ig, jg)
+            drb(ig, 1, jg) = gdb(ig, jg)
+          end do
+        end do
+        do pg = 1, 5
+          if (mod(pg, 2) == 1) then
+            call sor_gpu_bundled_w2_f32(prb1, prb2, drb, 16, 32, 24, 3, -0.5_sp, 0.375_sp)
+          else
+            call sor_gpu_bundled_w2_f32(prb2, prb1, drb, 16, 32, 24, 3, -0.5_sp, 0.375_sp)
+          end if
+        end do
+        p_b = 0.0_sp
+        do jg = 2, 23
+          do ig = 1, 16
+            if (iand(jg, 1) == 0) then
+              p_b(2 * ig - 1, jg) = merge(prb2(ig, 1, jg), prb2(1, 0, jg), ig > 1)
+              p_b(2 * ig,     jg) = merge(prb2(ig, 0, jg), prb2(16, 1, jg), ig < 16)
+            else
+              p_b(2 * ig - 1, jg) = merge(prb2(ig, 0, jg), prb2(1, 1, jg), ig > 1)
+              p_b(2 * ig,     jg) = merge(prb2(ig, 1, jg), prb2(16, 0, jg), ig < 16)
+            end if
+          end do
+        end do
+        call expect(maxval(abs(p_b(2:31, 2:23) - p32(2:31, 2:23))) == 0.0_sp, &
+             'Wave 44 Row-Bundled W=2 GPU RB-SOR matches rbsor_wavefront_f32 bit-for-bit (0.00E+00)')
+
+        ! W=2 FTCS q-diffusion bit-exact parity across 2 consecutive sweeps.
+        q0 = d32
+        q1 = q0; q2_ref = q0
+        do jg = 2, 23
+          do ig = 2, 31
+            q1(ig, jg) = q0(ig, jg) + 0.05_sp * &
+                 (q0(ig - 1, jg) + q0(ig + 1, jg) + q0(ig, jg - 1) + q0(ig, jg + 1) - 4.0_sp * q0(ig, jg))
+          end do
+        end do
+        do jg = 2, 23
+          do ig = 2, 31
+            q2_ref(ig, jg) = q1(ig, jg) + 0.05_sp * &
+                 (q1(ig - 1, jg) + q1(ig + 1, jg) + q1(ig, jg - 1) + q1(ig, jg + 1) - 4.0_sp * q1(ig, jg))
+          end do
+        end do
+        call q_wavefront_w2_f32(q0, q2_wf, 32, 24, 3, 0.05_sp)
+        call expect(maxval(abs(q2_wf - q2_ref)) == 0.0_sp, &
+             'Wave 44 W=2 FTCS q-diffusion wavefront matches 2-pass reference bit-for-bit (0.00E+00)')
+      end block
     end block
   end block
 

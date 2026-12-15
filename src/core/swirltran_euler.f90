@@ -37,6 +37,7 @@ module swirltran_euler
   public :: euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
   public :: euler_sod_exact, euler_shu_vortex_exact
   public :: euler_preset_from_name, euler_preset_name
+  public :: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
 
   integer, parameter :: EULER_BC_OUTFLOW       = 0
   integer, parameter :: EULER_BC_WALL          = 1
@@ -1548,5 +1549,301 @@ contains
     c4 = bit_checksum_dp(sim%en)
     crc = iand(ieor(c1, ieor(ishft(c2, 1), ieor(ishft(c3, 2), ishft(c4, 3)))), 4294967295_i64)
   end function euler_checksum
+
+  !> Odd multiple of 32 real32 floats (128 B cache line) >= nx for GPU/SIMD Euler bench SoA.
+  pure integer function euler_bench_ldx(nx) result(ldx)
+    integer, intent(in) :: nx
+    ldx = ((max(1, nx) + 31) / 32) * 32
+    if (mod(ldx / 32, 2) == 0) ldx = ldx + 32
+  end function euler_bench_ldx
+
+  !> Initialize smooth periodic 2D Shu (1998) isentropic vortex in flat real32 SoA u(ldx, 1:4, ny).
+  pure subroutine euler_bench_init_sp(u, nx, ny, ldx, gam)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: gam
+    real(sp), intent(out) :: u(ldx, 4, ny)
+    integer :: i, j
+    real(dp) :: x, y, dx_v, dy_v, r2, du, dv, dt_v, rho_v, p_v, u_v, v_v, inv_gm1, g_dp
+    real(dp), parameter :: BETA_V = 5.0_dp
+
+    g_dp = real(gam, dp)
+    inv_gm1 = 1.0_dp / (g_dp - 1.0_dp)
+    do concurrent (j = 1:ny, i = 1:ldx) local(x, y, dx_v, dy_v, r2, du, dv, dt_v, rho_v, p_v, u_v, v_v)
+      if (i <= nx) then
+        x = 10.0_dp * (real(i, dp) - 0.5_dp) / real(nx, dp)
+        y = 10.0_dp * (real(j, dp) - 0.5_dp) / real(ny, dp)
+        dx_v = x - 5.0_dp
+        dy_v = y - 5.0_dp
+        r2 = dx_v * dx_v + dy_v * dy_v
+        du = -(BETA_V / (2.0_dp * PI_DP)) * exp(0.5_dp * (1.0_dp - r2)) * dy_v
+        dv =  (BETA_V / (2.0_dp * PI_DP)) * exp(0.5_dp * (1.0_dp - r2)) * dx_v
+        dt_v = -((g_dp - 1.0_dp) * BETA_V * BETA_V / (8.0_dp * g_dp * PI_DP * PI_DP)) * exp(1.0_dp - r2)
+        rho_v = max(0.1_dp, (1.0_dp + dt_v)**inv_gm1)
+        p_v   = rho_v**g_dp
+        u_v   = 1.0_dp + du
+        v_v   = 1.0_dp + dv
+        u(i, 1, j) = real(rho_v, sp)
+        u(i, 2, j) = real(rho_v * u_v, sp)
+        u(i, 3, j) = real(rho_v * v_v, sp)
+        u(i, 4, j) = real(p_v * inv_gm1 + 0.5_dp * rho_v * (u_v * u_v + v_v * v_v), sp)
+      else
+        u(i, 1, j) = 1.0_sp; u(i, 2, j) = 0.0_sp; u(i, 3, j) = 0.0_sp; u(i, 4, j) = 1.0_sp
+      end if
+    end do
+  end subroutine euler_bench_init_sp
+
+  pure real(sp) function minmod3_sp(a, b, c) result(m)
+    real(sp), intent(in) :: a, b, c
+    if (a > 0.0_sp .and. b > 0.0_sp .and. c > 0.0_sp) then
+      m = min(a, min(b, c))
+    else if (a < 0.0_sp .and. b < 0.0_sp .and. c < 0.0_sp) then
+      m = max(a, max(b, c))
+    else
+      m = 0.0_sp
+    end if
+  end function minmod3_sp
+
+  !> Single-precision Toro (1994) HLLC 1D Euler flux for flat-array GPU/CPU benchmark kernel.
+  pure subroutine hllc_flux_sp(rL, unL, utL, pL, rR, unR, utR, pR, gam, f1, f2, f3, f4)
+    real(sp), intent(in) :: rL, unL, utL, pL, rR, unR, utR, pR, gam
+    real(sp), intent(out) :: f1, f2, f3, f4
+    real(sp) :: inv_gm1, cL, cR, sL, sR, denom, sM
+    real(sp) :: eL, eR, fl1, fl2, fl3, fl4, fr1, fr2, fr3, fr4, coeff, e_s
+
+    inv_gm1 = 1.0_sp / (gam - 1.0_sp)
+    cL = sqrt(gam * pL / rL)
+    cR = sqrt(gam * pR / rR)
+    sL = min(unL - cL, unR - cR)
+    sR = max(unL + cL, unR + cR)
+
+    eL  = pL * inv_gm1 + 0.5_sp * rL * (unL * unL + utL * utL)
+    fl1 = rL * unL
+    fl2 = rL * unL * unL + pL
+    fl3 = rL * unL * utL
+    fl4 = (eL + pL) * unL
+    if (sL >= 0.0_sp) then
+      f1 = fl1; f2 = fl2; f3 = fl3; f4 = fl4; return
+    end if
+
+    eR  = pR * inv_gm1 + 0.5_sp * rR * (unR * unR + utR * utR)
+    fr1 = rR * unR
+    fr2 = rR * unR * unR + pR
+    fr3 = rR * unR * utR
+    fr4 = (eR + pR) * unR
+    if (sR <= 0.0_sp) then
+      f1 = fr1; f2 = fr2; f3 = fr3; f4 = fr4; return
+    end if
+
+    denom = rL * (sL - unL) - rR * (sR - unR)
+    if (abs(denom) > 1.0e-12_sp) then
+      sM = (pR - pL + rL * unL * (sL - unL) - rR * unR * (sR - unR)) / denom
+    else
+      sM = 0.5_sp * (unL + unR)
+    end if
+
+    if (sM >= 0.0_sp) then
+      coeff = rL * (sL - unL) / (sL - sM)
+      e_s = eL / rL + (sM - unL) * (sM + pL / (rL * (sL - unL)))
+      f1 = fl1 + sL * (coeff - rL)
+      f2 = fl2 + sL * (coeff * sM - rL * unL)
+      f3 = fl3 + sL * (coeff * utL - rL * utL)
+      f4 = fl4 + sL * (coeff * e_s - eL)
+    else
+      coeff = rR * (sR - unR) / (sR - sM)
+      e_s = eR / rR + (sM - unR) * (sM + pR / (rR * (sR - unR)))
+      f1 = fr1 + sR * (coeff - rR)
+      f2 = fr2 + sR * (coeff * sM - rR * unR)
+      f3 = fr3 + sR * (coeff * utR - rR * utR)
+      f4 = fr4 + sR * (coeff * e_s - eR)
+    end if
+  end subroutine hllc_flux_sp
+
+  pure subroutine euler_bench_cell_stage_sp(u_cur, w, sx, sy, u_out, nx, ny, ldx, &
+       i, j, gam, dt_dx, stage2)
+    integer, intent(in) :: nx, ny, ldx, i, j
+    real(sp), intent(in) :: u_cur(ldx, 4, ny)
+    real(sp), intent(in) :: w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
+    real(sp), intent(inout) :: u_out(ldx, 4, ny)
+    real(sp), intent(in) :: gam, dt_dx
+    logical, intent(in) :: stage2
+    integer :: im, ip, jm, jp
+    real(sp) :: rL, uL, vL, pL, rR, uR, vR, pR
+    real(sp) :: fl1, fl2, fl3, fl4, fr1, fr2, fr3, fr4
+    real(sp) :: gb1, gb2, gb3, gb4, gt1, gt2, gt3, gt4
+    real(sp) :: d1, d2, d3, d4, rc, uc, vc, pc, ke, emin, inv_gm1
+    real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
+
+    im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+    jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+
+    ! Left X face (im | i).
+    rL = w(im, 1, j) + 0.5_sp * sx(im, 1, j); uL = w(im, 2, j) + 0.5_sp * sx(im, 2, j)
+    vL = w(im, 3, j) + 0.5_sp * sx(im, 3, j); pL = w(im, 4, j) + 0.5_sp * sx(im, 4, j)
+    if (rL <= RMIN .or. pL <= PMIN) then
+      rL = w(im, 1, j); uL = w(im, 2, j); vL = w(im, 3, j); pL = w(im, 4, j)
+    end if
+    rR = w(i, 1, j) - 0.5_sp * sx(i, 1, j); uR = w(i, 2, j) - 0.5_sp * sx(i, 2, j)
+    vR = w(i, 3, j) - 0.5_sp * sx(i, 3, j); pR = w(i, 4, j) - 0.5_sp * sx(i, 4, j)
+    if (rR <= RMIN .or. pR <= PMIN) then
+      rR = w(i, 1, j); uR = w(i, 2, j); vR = w(i, 3, j); pR = w(i, 4, j)
+    end if
+    call hllc_flux_sp(rL, uL, vL, pL, rR, uR, vR, pR, gam, fl1, fl2, fl3, fl4)
+
+    ! Right X face (i | ip).
+    rL = w(i, 1, j) + 0.5_sp * sx(i, 1, j); uL = w(i, 2, j) + 0.5_sp * sx(i, 2, j)
+    vL = w(i, 3, j) + 0.5_sp * sx(i, 3, j); pL = w(i, 4, j) + 0.5_sp * sx(i, 4, j)
+    if (rL <= RMIN .or. pL <= PMIN) then
+      rL = w(i, 1, j); uL = w(i, 2, j); vL = w(i, 3, j); pL = w(i, 4, j)
+    end if
+    rR = w(ip, 1, j) - 0.5_sp * sx(ip, 1, j); uR = w(ip, 2, j) - 0.5_sp * sx(ip, 2, j)
+    vR = w(ip, 3, j) - 0.5_sp * sx(ip, 3, j); pR = w(ip, 4, j) - 0.5_sp * sx(ip, 4, j)
+    if (rR <= RMIN .or. pR <= PMIN) then
+      rR = w(ip, 1, j); uR = w(ip, 2, j); vR = w(ip, 3, j); pR = w(ip, 4, j)
+    end if
+    call hllc_flux_sp(rL, uL, vL, pL, rR, uR, vR, pR, gam, fr1, fr2, fr3, fr4)
+
+    ! Bottom Y face (jm | j).
+    rL = w(i, 1, jm) + 0.5_sp * sy(i, 1, jm); uL = w(i, 2, jm) + 0.5_sp * sy(i, 2, jm)
+    vL = w(i, 3, jm) + 0.5_sp * sy(i, 3, jm); pL = w(i, 4, jm) + 0.5_sp * sy(i, 4, jm)
+    if (rL <= RMIN .or. pL <= PMIN) then
+      rL = w(i, 1, jm); uL = w(i, 2, jm); vL = w(i, 3, jm); pL = w(i, 4, jm)
+    end if
+    rR = w(i, 1, j) - 0.5_sp * sy(i, 1, j); uR = w(i, 2, j) - 0.5_sp * sy(i, 2, j)
+    vR = w(i, 3, j) - 0.5_sp * sy(i, 3, j); pR = w(i, 4, j) - 0.5_sp * sy(i, 4, j)
+    if (rR <= RMIN .or. pR <= PMIN) then
+      rR = w(i, 1, j); uR = w(i, 2, j); vR = w(i, 3, j); pR = w(i, 4, j)
+    end if
+    call hllc_flux_sp(rL, vL, uL, pL, rR, vR, uR, pR, gam, gb1, gb3, gb2, gb4)
+
+    ! Top Y face (j | jp).
+    rL = w(i, 1, j) + 0.5_sp * sy(i, 1, j); uL = w(i, 2, j) + 0.5_sp * sy(i, 2, j)
+    vL = w(i, 3, j) + 0.5_sp * sy(i, 3, j); pL = w(i, 4, j) + 0.5_sp * sy(i, 4, j)
+    if (rL <= RMIN .or. pL <= PMIN) then
+      rL = w(i, 1, j); uL = w(i, 2, j); vL = w(i, 3, j); pL = w(i, 4, j)
+    end if
+    rR = w(i, 1, jp) - 0.5_sp * sy(i, 1, jp); uR = w(i, 2, jp) - 0.5_sp * sy(i, 2, jp)
+    vR = w(i, 3, jp) - 0.5_sp * sy(i, 3, jp); pR = w(i, 4, jp) - 0.5_sp * sy(i, 4, jp)
+    if (rR <= RMIN .or. pR <= PMIN) then
+      rR = w(i, 1, jp); uR = w(i, 2, jp); vR = w(i, 3, jp); pR = w(i, 4, jp)
+    end if
+    call hllc_flux_sp(rL, vL, uL, pL, rR, vR, uR, pR, gam, gt1, gt3, gt2, gt4)
+
+    d1 = dt_dx * ((fl1 - fr1) + (gb1 - gt1))
+    d2 = dt_dx * ((fl2 - fr2) + (gb2 - gt2))
+    d3 = dt_dx * ((fl3 - fr3) + (gb3 - gt3))
+    d4 = dt_dx * ((fl4 - fr4) + (gb4 - gt4))
+
+    if (stage2) then
+      rc = 0.5_sp * (u_out(i, 1, j) + u_cur(i, 1, j) + d1)
+      uc = 0.5_sp * (u_out(i, 2, j) + u_cur(i, 2, j) + d2)
+      vc = 0.5_sp * (u_out(i, 3, j) + u_cur(i, 3, j) + d3)
+      pc = 0.5_sp * (u_out(i, 4, j) + u_cur(i, 4, j) + d4)
+    else
+      rc = u_cur(i, 1, j) + d1
+      uc = u_cur(i, 2, j) + d2
+      vc = u_cur(i, 3, j) + d3
+      pc = u_cur(i, 4, j) + d4
+    end if
+    if (rc < RMIN) rc = RMIN
+    inv_gm1 = 1.0_sp / (gam - 1.0_sp)
+    ke = 0.5_sp * (uc * uc + vc * vc) / rc
+    emin = PMIN * inv_gm1
+    if (pc - ke < emin) pc = ke + emin
+    u_out(i, 1, j) = rc; u_out(i, 2, j) = uc; u_out(i, 3, j) = vc; u_out(i, 4, j) = pc
+  end subroutine euler_bench_cell_stage_sp
+
+  !> Wave 44 Flat-Array GPU-Offloadable SSP-RK2 MUSCL-HLLC 2D Compressible Euler benchmark step.
+  !> Zero derived-type accesses inside do concurrent -> native AMD ROCm / NVIDIA GPU offload.
+  !> Modeled DRAM traffic: 336 B/cell per full SSP-RK2 step (real32).
+  pure subroutine euler_bench_step_sp(u, u1, w, sx, sy, nx, ny, ldx, gam, dt_dx, use_dc)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(inout) :: u(ldx, 4, ny)
+    real(sp), intent(out) :: u1(ldx, 4, ny), w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
+    real(sp), intent(in) :: gam, dt_dx
+    logical, intent(in) :: use_dc
+    integer :: i, j, k, im, ip, jm, jp, stg
+    real(sp) :: gm1, rc, uc, vc, pc
+    real(sp), parameter :: TH = 1.3_sp, RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
+
+    gm1 = gam - 1.0_sp
+    do stg = 1, 2
+      if (use_dc) then
+        if (stg == 1) then
+          do concurrent (j = 1:ny, i = 1:nx) local(rc, uc, vc, pc)
+            rc = max(RMIN, u(i, 1, j))
+            uc = u(i, 2, j) / rc; vc = u(i, 3, j) / rc
+            pc = max(PMIN, gm1 * (u(i, 4, j) - 0.5_sp * rc * (uc * uc + vc * vc)))
+            w(i, 1, j) = rc; w(i, 2, j) = uc; w(i, 3, j) = vc; w(i, 4, j) = pc
+          end do
+        else
+          do concurrent (j = 1:ny, i = 1:nx) local(rc, uc, vc, pc)
+            rc = max(RMIN, u1(i, 1, j))
+            uc = u1(i, 2, j) / rc; vc = u1(i, 3, j) / rc
+            pc = max(PMIN, gm1 * (u1(i, 4, j) - 0.5_sp * rc * (uc * uc + vc * vc)))
+            w(i, 1, j) = rc; w(i, 2, j) = uc; w(i, 3, j) = vc; w(i, 4, j) = pc
+          end do
+        end if
+        do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, k)
+          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+          do k = 1, 4
+            sx(i, k, j) = minmod3_sp(TH * (w(i, k, j) - w(im, k, j)), &
+                                     0.5_sp * (w(ip, k, j) - w(im, k, j)), &
+                                     TH * (w(ip, k, j) - w(i, k, j)))
+            sy(i, k, j) = minmod3_sp(TH * (w(i, k, j) - w(i, k, jm)), &
+                                     0.5_sp * (w(i, k, jp) - w(i, k, jm)), &
+                                     TH * (w(i, k, jp) - w(i, k, j)))
+          end do
+        end do
+        if (stg == 1) then
+          do concurrent (j = 1:ny, i = 1:nx)
+            call euler_bench_cell_stage_sp(u, w, sx, sy, u1, nx, ny, ldx, i, j, gam, dt_dx, .false.)
+          end do
+        else
+          do concurrent (j = 1:ny, i = 1:nx)
+            call euler_bench_cell_stage_sp(u1, w, sx, sy, u, nx, ny, ldx, i, j, gam, dt_dx, .true.)
+          end do
+        end if
+      else
+        do j = 1, ny
+          do i = 1, nx
+            if (stg == 1) then
+              rc = max(RMIN, u(i, 1, j))
+              uc = u(i, 2, j) / rc; vc = u(i, 3, j) / rc
+              pc = max(PMIN, gm1 * (u(i, 4, j) - 0.5_sp * rc * (uc * uc + vc * vc)))
+            else
+              rc = max(RMIN, u1(i, 1, j))
+              uc = u1(i, 2, j) / rc; vc = u1(i, 3, j) / rc
+              pc = max(PMIN, gm1 * (u1(i, 4, j) - 0.5_sp * rc * (uc * uc + vc * vc)))
+            end if
+            w(i, 1, j) = rc; w(i, 2, j) = uc; w(i, 3, j) = vc; w(i, 4, j) = pc
+          end do
+        end do
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+          do i = 1, nx
+            im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+            do k = 1, 4
+              sx(i, k, j) = minmod3_sp(TH * (w(i, k, j) - w(im, k, j)), &
+                                       0.5_sp * (w(ip, k, j) - w(im, k, j)), &
+                                       TH * (w(ip, k, j) - w(i, k, j)))
+              sy(i, k, j) = minmod3_sp(TH * (w(i, k, j) - w(i, k, jm)), &
+                                       0.5_sp * (w(i, k, jp) - w(i, k, jm)), &
+                                       TH * (w(i, k, jp) - w(i, k, j)))
+            end do
+          end do
+        end do
+        do j = 1, ny
+          do i = 1, nx
+            if (stg == 1) then
+              call euler_bench_cell_stage_sp(u, w, sx, sy, u1, nx, ny, ldx, i, j, gam, dt_dx, .false.)
+            else
+              call euler_bench_cell_stage_sp(u1, w, sx, sy, u, nx, ny, ldx, i, j, gam, dt_dx, .true.)
+            end if
+          end do
+        end do
+      end if
+    end do
+  end subroutine euler_bench_step_sp
 
 end module swirltran_euler

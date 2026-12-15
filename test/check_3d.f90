@@ -20,7 +20,7 @@ program check_3d
        fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, fluid3d_checksum, &
        fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
        lbm3d_eq_single, lbm3d_bench_step_sp, lbm3d_opt_ldx, lbm3d_opt_ldy, &
-       lbm3d_bench_step_opt_sp
+       lbm3d_bench_step_opt_sp, lbm3d_bench_step_aa_sp
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -312,6 +312,30 @@ contains
       err_gpu = sqrt(err_gpu / max(1.0e-30_dp, sum(sim%f**2)))
       call expect(err_cpu < 1.0e-5_dp .and. err_gpu < 1.0e-5_dp .and. diff_cg < 1.0e-6_dp, &
            'Row-Bundled Doubly-Padded 3D LBM CPU & GPU paths match reference fluid3d_step')
+
+      ! 6. Wave 44 1-Array AA-Pattern 3D D3Q19 bit-exact (0.00E+00) parity vs 2-array opt kernel.
+      block
+        real(sp), allocatable :: fa_c(:, :, :, :), fa_g(:, :, :, :), fr1(:, :, :, :), fr2(:, :, :, :)
+        real(sp) :: d_aa_c, d_aa_g
+        integer :: s_aa
+        allocate(fa_c(ldx3, 0:18, ldy3, 20), fa_g(ldx3, 0:18, ldy3, 20))
+        allocate(fr1(ldx3, 0:18, ldy3, 20), fr2(ldx3, 0:18, ldy3, 20))
+        fa_c = fo; fa_g = fo; fr1 = fo; fr2 = 0.0_sp
+        do s_aa = 1, 6
+          if (mod(s_aa, 2) == 1) then
+            call lbm3d_bench_step_opt_sp(fr1, fr2, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), .false.)
+          else
+            call lbm3d_bench_step_opt_sp(fr2, fr1, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), .false.)
+          end if
+          call lbm3d_bench_step_aa_sp(fa_c, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), mod(s_aa, 2) == 1, .false.)
+          call lbm3d_bench_step_aa_sp(fa_g, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), mod(s_aa, 2) == 1, .true.)
+        end do
+        d_aa_c = maxval(abs(fa_c(1:20, 0:18, 1:20, 1:20) - fr1(1:20, 0:18, 1:20, 1:20)))
+        d_aa_g = maxval(abs(fa_g(1:20, 0:18, 1:20, 1:20) - fr1(1:20, 0:18, 1:20, 1:20)))
+        call expect(d_aa_c == 0.0_sp .and. d_aa_g == 0.0_sp, &
+             'Wave 44 1-array AA-pattern 3D D3Q19 matches 2-array opt bit-for-bit (0.00E+00)')
+        deallocate(fa_c, fa_g, fr1, fr2)
+      end block
       deallocate(fo, fn_cpu, fn_gpu)
     end block
 

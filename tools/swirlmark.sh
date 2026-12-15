@@ -204,12 +204,12 @@ PY
 
 mapfile -t ALL_SRCS < <(resolve_sources)
 
-# Split shared host sources from the 3 hot benchmark kernel modules (lbm + bench + 3d).
+# Split shared host sources from the 4 hot benchmark kernel modules (lbm + bench + 3d + euler).
 COMMON_SRCS=()
 KERNEL_SRCS=()
 for src in "${ALL_SRCS[@]}"; do
   base="$(basename "$src")"
-  if [ "$base" = "swirltran_lbm.f90" ] || [ "$base" = "swirltran_bench.f90" ] || [ "$base" = "swirltran_3d.f90" ]; then
+  if [ "$base" = "swirltran_lbm.f90" ] || [ "$base" = "swirltran_bench.f90" ] || [ "$base" = "swirltran_3d.f90" ] || [ "$base" = "swirltran_euler.f90" ]; then
     KERNEL_SRCS+=("$src")
   else
     COMMON_SRCS+=("$src")
@@ -368,12 +368,16 @@ NTGT="${#TARGETS[@]}"
 SCORES=()
 TRIADS=()
 VERDICTS=()
+LBM3D_RATES=()
+EULER_RATES=()
 
 for idx in "${!TARGETS[@]}"; do
   tag="${TARGETS[$idx]}"
   lbl="${LABELS[$idx]}"
   bin="${BINS[$idx]}"
   log="$WORK/run_${tag}.log"
+  log3d="$WORK/run3d_${tag}.log"
+  loge="$WORK/runeuler_${tag}.log"
 
   run_args=("swirlmark" "--max-tier" "$MAX_TIER" "--reps" "$REPS")
   # Avoid repeating CPU 1T baseline on every target unless this is the final
@@ -391,12 +395,25 @@ for idx in "${!TARGETS[@]}"; do
   echo ">>> Running ${lbl} ..."
   "$bin" "${run_args[@]}" | tee "$log"
 
+  b3d_args=("bench" "3d" "--size" "128x128" "--steps" "8" "--reps" "$REPS")
+  be_args=("bench" "euler" "--size" "512x512" "--steps" "10" "--reps" "$REPS")
+  if [ -n "$JSONL_DIR" ]; then
+    b3d_args+=("--jsonl" "${JSONL_DIR}/bench3d_${tag}.jsonl")
+    be_args+=("--jsonl" "${JSONL_DIR}/bencheuler_${tag}.jsonl")
+  fi
+  "$bin" "${b3d_args[@]}" | tee "$log3d"
+  "$bin" "${be_args[@]}" | tee "$loge"
+
   sc="$(awk '/^SWIRLMARK SCORE:/ {print $3; exit}' "$log" || echo "0")"
   tr="$(awk '/^STREAM triad \(target\):/ {print $4; exit}' "$log" || echo "0.0")"
   vd="$(sed -n 's/^SWIRLMARK SCORE: *[0-9]* *| *VERDICT: *//p; s/^SWIRLMARK SCORE: *[0-9]* *(\([^)]*\)).*/\1/p' "$log" | head -n 1)"
+  r3d="$(awk '/^result:/ {print $2; exit}' "$log3d" || echo "0.0")"
+  reu="$(awk '/^result:/ {print $2; exit}' "$loge" || echo "0.0")"
   SCORES+=("${sc:-0}")
   TRIADS+=("${tr:-0.0}")
   VERDICTS+=("${vd:-UNKNOWN}")
+  LBM3D_RATES+=("${r3d:-0.0}")
+  EULER_RATES+=("${reu:-0.0}")
 done
 
 BASE_SCORE="${SCORES[0]:-1}"
@@ -406,13 +423,14 @@ fi
 
 echo ""
 echo "================================================================================"
-echo "SWIRLMARK RIG SUMMARY (CPU + GPU)"
+echo "SWIRLMARK RIG SUMMARY (2D MAC+LBM + 3D D3Q19 + 2D EULER)"
 echo "--------------------------------------------------------------------------------"
-printf "%-24s  %10s  %9s  %8s  %s\n" "Target" "Triad GB/s" "Score" "Speedup" "Verdict"
+printf "%-24s %9s %7s %7s %11s %11s  %s\n" "Target" "Triad" "Score" "Speedup" "3D 128^3" "Euler 512" "Verdict"
 for idx in "${!TARGETS[@]}"; do
   spd="$(awk -v s="${SCORES[$idx]}" -v b="$BASE_SCORE" 'BEGIN { printf "%.2fx", (b > 0 ? s / b : 1.0) }')"
-  printf "%-24s  %10s  %9s  %8s  %s\n" \
-    "${LABELS[$idx]}" "${TRIADS[$idx]}" "${SCORES[$idx]}" "$spd" "${VERDICTS[$idx]}"
+  printf "%-24s %6s GB %7s %7s %8s ML %8s MC  %s\n" \
+    "${LABELS[$idx]}" "${TRIADS[$idx]}" "${SCORES[$idx]}" "$spd" \
+    "${LBM3D_RATES[$idx]}" "${EULER_RATES[$idx]}" "${VERDICTS[$idx]}"
 done
 echo "================================================================================"
 if [ -n "$SCREENSHOT" ]; then

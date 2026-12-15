@@ -18,7 +18,8 @@ module swirltran_bench_impl
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_reduce, only: bit_checksum_sp, bit_checksum_dp, pairwise_sum2d_dp
   use swirltran_lbm, only: lbm_bench_step_sp, lbm_bench_step_dp, &
-       lbm_bundled_ldx, lbm_bench_step_bundled_sp
+       lbm_bundled_ldx, lbm_bench_step_bundled_sp, &
+       lbm_bench_step_aa_sp, lbm_aa_unpack_dp
   implicit none
   private
 
@@ -28,7 +29,8 @@ module swirltran_bench_impl
   public :: variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
   public :: swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score
-  public :: rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32
+  public :: rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32, &
+            sor_gpu_bundled_w2_f32, q_wavefront_w2_f32
 
   integer, parameter :: VAR_LOOP       = 1
   integer, parameter :: VAR_ARRAY      = 2
@@ -430,7 +432,7 @@ contains
     real(dp), intent(out) :: f_out64(nx, ny, 0:8), g_out64(nx, ny, 0:4)
     real(dp), allocatable :: f0_dp(:, :, :), g0_dp(:, :, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
-    real(sp), allocatable :: qb(:, :, :), qbn(:, :, :)
+    real(sp), allocatable :: qb0(:, :, :), qb(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: itf, itt, ga
     integer(i64) :: c0, c1, crate
@@ -454,59 +456,36 @@ contains
       call swirlmark_detect_target(tgt_id, tgt_lbl)
       is_gpu = (tgt_id(1:3) == 'gpu')
       ldx = lbm_bundled_ldx(nx)
-      allocate(qb(ldx, 0:13, ny), qbn(ldx, 0:13, ny))
-      qb = 0.0_sp; qbn = 0.0_sp
-      do j = 1, ny
+      allocate(qb0(ldx, 0:13, ny), qb(ldx, 0:13, ny))
+      qb0 = 0.0_sp; qb = 0.0_sp
+      do concurrent (j = 1:ny, i = 1:nx) local(p)
         do p = 0, 8
-          do i = 1, nx
-            qb(i, p, j) = real(f0_dp(i, j, p), sp)
-          end do
+          qb0(i, p, j) = real(f0_dp(i, j, p), sp)
         end do
         do p = 0, 4
-          do i = 1, nx
-            qb(i, 9 + p, j) = real(g0_dp(i, j, p), sp)
-          end do
+          qb0(i, 9 + p, j) = real(g0_dp(i, j, p), sp)
         end do
       end do
-      call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
+      do concurrent (j = 1:ny, p = 0:13, i = 1:nx)
+        qb(i, p, j) = qb0(i, p, j)
+      end do
+      ! Warm-up both Odd and Even AA kernels (excluded from timing).
+      call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, .true., is_gpu)
+      call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, .false., is_gpu)
       do r = 1, nrep
-        do j = 1, ny
-          do p = 0, 8
-            do i = 1, nx
-              qb(i, p, j) = real(f0_dp(i, j, p), sp)
-            end do
-          end do
-          do p = 0, 4
-            do i = 1, nx
-              qb(i, 9 + p, j) = real(g0_dp(i, j, p), sp)
-            end do
-          end do
+        do concurrent (j = 1:ny, p = 0:13, i = 1:nx)
+          qb(i, p, j) = qb0(i, p, j)
         end do
         call system_clock(c0)
         do s = 1, steps
-          if (mod(s, 2) == 1) then
-            call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
-          else
-            call lbm_bench_step_bundled_sp(qbn, qb, nx, ny, ldx, itf, itt, ga, is_gpu)
-          end if
+          call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, mod(s, 2) == 1, is_gpu)
         end do
         call system_clock(c1)
         times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
       end do
-      if (mod(steps, 2) == 1) then
-        do j = 1, ny
-          do p = 0, 8; f_out64(1:nx, j, p) = real(qbn(1:nx, p, j), dp); end do
-          do p = 0, 4; g_out64(1:nx, j, p) = real(qbn(1:nx, 9 + p, j), dp); end do
-        end do
-        row%checksum = bit_checksum_sp(qbn(1:nx, 0, 1:ny))
-      else
-        do j = 1, ny
-          do p = 0, 8; f_out64(1:nx, j, p) = real(qb(1:nx, p, j), dp); end do
-          do p = 0, 4; g_out64(1:nx, j, p) = real(qb(1:nx, 9 + p, j), dp); end do
-        end do
-        row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
-      end if
-      deallocate(qb, qbn)
+      call lbm_aa_unpack_dp(qb, f_out64, g_out64, nx, ny, ldx, mod(steps, 2) == 1)
+      row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
+      deallocate(qb0, qb)
     else
       allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
       ! Warm-up (excluded from timing).
@@ -629,22 +608,27 @@ contains
     type(bench_row_t), intent(out) :: row
     real(dp), intent(out) :: p_final64(nx, ny)
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
-    real(sp), allocatable :: pr(:, :), pb(:, :), pr2(:, :), pb2(:, :), dr(:, :), db(:, :)
+    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
+    real(sp), allocatable :: p_rb(:, :, :), p_rb2(:, :, :), d_rb(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: h, dt, omega, d_diff
     integer(i64) :: c0, c1, crate
-    integer :: r, s
+    integer :: r, s, ldx_rb
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
     logical :: use_dm
 
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
     allocate(times(nrep))
-    if (vid == VAR_CONCURRENT) allocate(pr(nx / 2, ny), pb(nx / 2, ny), &
-         pr2(nx / 2, ny), pb2(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
     call swirlmark_detect_target(tgt_id, tgt_lbl)
     use_dm = (vid == VAR_CONCURRENT .and. &
               (trim(tgt_id) == 'cpu-1t' .or. trim(tgt_id) == 'cpu-mp') .and. ny >= 48)
+    ldx_rb = lbm_bundled_ldx(nx / 2)
+    if (use_dm) then
+      allocate(pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
+    else if (vid == VAR_CONCURRENT) then
+      allocate(p_rb(ldx_rb, 0:1, ny), p_rb2(ldx_rb, 0:1, ny), d_rb(ldx_rb, 0:1, ny))
+    end if
     h = 1.0_sp / real(ny, sp)
     dt = 0.01_sp
     d_diff = 0.05_sp
@@ -655,7 +639,7 @@ contains
     if (use_dm) then
       call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
     else if (vid == VAR_CONCURRENT) then
-      call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, 1)
+      call steps_dc_f32(u, v, p, q, q_tmp, p_rb, p_rb2, d_rb, ldx_rb, nx, ny, h, dt, d_diff, omega, n_sor, 1)
     else
       call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
     end if
@@ -668,7 +652,7 @@ contains
       if (use_dm) then
         call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
       else if (vid == VAR_CONCURRENT) then
-        call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, omega, n_sor, steps)
+        call steps_dc_f32(u, v, p, q, q_tmp, p_rb, p_rb2, d_rb, ldx_rb, nx, ny, h, dt, d_diff, omega, n_sor, steps)
       else
         do s = 1, steps
           call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, omega, n_sor)
@@ -681,7 +665,8 @@ contains
     p_final64 = real(p, dp) + real(q, dp)
     call fill_row_metrics(row, vid, PREC_F32, nx, ny, steps, n_sor, nrep, &
          triad_gbs, times, bit_checksum_sp(p, bit_checksum_sp(q)))
-    if (allocated(pr)) deallocate(pr, pb, pr2, pb2, dr, db)
+    if (allocated(pr)) deallocate(pr, pb, dr, db)
+    if (allocated(p_rb)) deallocate(p_rb, p_rb2, d_rb)
     deallocate(u, v, p, div, q, q_tmp, times)
   end subroutine time_variant_f32
 
@@ -1249,17 +1234,194 @@ contains
     end do
   end subroutine sor_gpu_scalar_w2_f32
 
-  !> 100% device-resident, unit-stride Split Red-Black MAC projection + diffusion (real32).
-  !> Uses bit-exact W=2 VGPR-wavefront temporal blocking on GPU grids >= 250K cells
-  !> (512x512 through 4K UHD), cutting DRAM RB-SOR traffic and kernel launches by 2x
-  !> with 0.00E+00 drift while targeting ~30,720 active wavefront threads for peak CU fill.
-  pure subroutine steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
-    integer, intent(in) :: nx, ny, n_sor, steps
+  !> Wave 44 Row-Bundled Odd-128B Padded W=2 VGPR-Wavefront RB-SOR pass for GPU offload.
+  !> Packs Red (0) and Black (1) per row in p(ldx_rb, 0:1, ny) with odd-128B ldx_rb,
+  !> eliminating 64 KiB cache-set aliasing at 512x512/1440p/4K and halving TLB pressure.
+  !> Bit-exact (0.00E+00) against explicit_loop RB-SOR.
+  pure subroutine sor_gpu_bundled_w2_f32(p_in, p_out, d_rb, hx, ldx_rb, ny, nty, om1, om_q)
+    integer, intent(in) :: hx, ldx_rb, ny, nty
+    real(sp), intent(in) :: p_in(ldx_rb, 0:1, ny), d_rb(ldx_rb, 0:1, ny), om1, om_q
+    real(sp), intent(out) :: p_out(ldx_rb, 0:1, ny)
+    integer :: ty, k, y0, y1, j0, j1, j2, j3, km1, kp1, km2, kp2, j_load, j_start
+    real(sp) :: a0, b0, c0, d0, e0, a1, b1, c1, d1, e1, a2, b2, c2, d2, e2
+    real(sp) :: r1a0, r1b0, r1c0, r1d0, r1e0, r1a1, r1b1, r1c1, r1d1, r1e1, r1b2, r1c2, r1d2
+    real(sp) :: bb1b0, bb1c0, bb1d0, bb1b1, bb1c1, bb1d1, bb1b2, bb1c2, bb1d2
+    real(sp) :: r2b0, r2c0, r2d0, r2b1, r2c1, r2d1, r2c2, b2c
+
+    do concurrent (ty = 1:nty, k = 1:hx) local( &
+         y0, y1, j0, j1, j2, j3, km1, kp1, km2, kp2, j_load, j_start, &
+         a0, b0, c0, d0, e0, a1, b1, c1, d1, e1, a2, b2, c2, d2, e2, &
+         r1a0, r1b0, r1c0, r1d0, r1e0, r1a1, r1b1, r1c1, r1d1, r1e1, r1b2, r1c2, r1d2, &
+         bb1b0, bb1c0, bb1d0, bb1b1, bb1c1, bb1d1, bb1b2, bb1c2, bb1d2, &
+         r2b0, r2c0, r2d0, r2b1, r2c1, r2d1, r2c2, b2c)
+      y0 = 2 + ((ty - 1) * (ny - 2)) / nty
+      y1 = 1 + (ty * (ny - 2)) / nty
+      km1 = max(1, k - 1); kp1 = min(hx, k + 1)
+      km2 = max(1, k - 2); kp2 = min(hx, k + 2)
+
+      r1a1 = 0.0_sp; r1b1 = 0.0_sp; r1c1 = 0.0_sp; r1d1 = 0.0_sp; r1e1 = 0.0_sp
+      r1b2 = 0.0_sp; r1c2 = 0.0_sp; r1d2 = 0.0_sp
+      bb1b1 = 0.0_sp; bb1c1 = 0.0_sp; bb1d1 = 0.0_sp
+      bb1b2 = 0.0_sp; bb1c2 = 0.0_sp; bb1d2 = 0.0_sp
+      r2b1 = 0.0_sp; r2c1 = 0.0_sp; r2d1 = 0.0_sp; r2c2 = 0.0_sp
+
+      j_start = max(2, y0 - 3)
+      j_load = max(2, j_start - 1)
+      a2 = p_in(km2, 1, j_load); b2 = p_in(km1, 1, j_load); c2 = p_in(k, 1, j_load)
+      d2 = p_in(kp1, 1, j_load); e2 = p_in(kp2, 1, j_load)
+      a1 = p_in(km2, 1, j_start); b1 = p_in(km1, 1, j_start); c1 = p_in(k, 1, j_start)
+      d1 = p_in(kp1, 1, j_start); e1 = p_in(kp2, 1, j_start)
+
+      do j0 = j_start, y1 + 3
+        j_load = min(ny - 1, j0 + 1)
+        a0 = p_in(km2, 1, j_load); b0 = p_in(km1, 1, j_load); c0 = p_in(k, 1, j_load)
+        d0 = p_in(kp1, 1, j_load); e0 = p_in(kp2, 1, j_load)
+
+        if (j0 <= ny - 1) then
+          if (iand(j0, 1) == 0) then
+            r1a0 = upd_r_f32(km2, j0, hx, ny, p_in(km2, 0, j0), a1, b1, a2, a0, d_rb(km2, 0, j0), om1, om_q)
+            r1b0 = upd_r_f32(km1, j0, hx, ny, p_in(km1, 0, j0), b1, c1, b2, b0, d_rb(km1, 0, j0), om1, om_q)
+            r1c0 = upd_r_f32(k,   j0, hx, ny, p_in(k,   0, j0), c1, d1, c2, c0, d_rb(k,   0, j0), om1, om_q)
+            r1d0 = upd_r_f32(kp1, j0, hx, ny, p_in(kp1, 0, j0), d1, e1, d2, d0, d_rb(kp1, 0, j0), om1, om_q)
+            r1e0 = p_in(kp2, 0, j0)
+          else
+            r1a0 = p_in(km2, 0, j0)
+            r1b0 = upd_r_f32(km1, j0, hx, ny, p_in(km1, 0, j0), a1, b1, b2, b0, d_rb(km1, 0, j0), om1, om_q)
+            r1c0 = upd_r_f32(k,   j0, hx, ny, p_in(k,   0, j0), b1, c1, c2, c0, d_rb(k,   0, j0), om1, om_q)
+            r1d0 = upd_r_f32(kp1, j0, hx, ny, p_in(kp1, 0, j0), c1, d1, d2, d0, d_rb(kp1, 0, j0), om1, om_q)
+            r1e0 = upd_r_f32(kp2, j0, hx, ny, p_in(kp2, 0, j0), d1, e1, e2, e0, d_rb(kp2, 0, j0), om1, om_q)
+          end if
+        else
+          r1a0 = r1a1; r1b0 = r1b1; r1c0 = r1c1; r1d0 = r1d1; r1e0 = r1e1
+        end if
+
+        j1 = j0 - 1
+        if (j1 >= 2 .and. j1 <= ny - 1) then
+          if (iand(j1, 1) == 0) then
+            bb1b0 = upd_b_f32(km1, j1, hx, ny, b2, r1a1, r1b1, r1b2, r1b0, d_rb(km1, 1, j1), om1, om_q)
+            bb1c0 = upd_b_f32(k,   j1, hx, ny, c2, r1b1, r1c1, r1c2, r1c0, d_rb(k,   1, j1), om1, om_q)
+            bb1d0 = upd_b_f32(kp1, j1, hx, ny, d2, r1c1, r1d1, r1d2, r1d0, d_rb(kp1, 1, j1), om1, om_q)
+          else
+            bb1b0 = upd_b_f32(km1, j1, hx, ny, b2, r1b1, r1c1, r1b2, r1b0, d_rb(km1, 1, j1), om1, om_q)
+            bb1c0 = upd_b_f32(k,   j1, hx, ny, c2, r1c1, r1d1, r1c2, r1c0, d_rb(k,   1, j1), om1, om_q)
+            bb1d0 = upd_b_f32(kp1, j1, hx, ny, d2, r1d1, r1e1, r1d2, r1d0, d_rb(kp1, 1, j1), om1, om_q)
+          end if
+        else
+          bb1b0 = bb1b1; bb1c0 = bb1c1; bb1d0 = bb1d1
+        end if
+
+        j2 = j0 - 2
+        if (j2 >= 2 .and. j2 <= ny - 1) then
+          if (iand(j2, 1) == 0) then
+            r2b0 = upd_r_f32(km1, j2, hx, ny, r1b2, bb1b1, bb1c1, bb1b2, bb1b0, d_rb(km1, 0, j2), om1, om_q)
+            r2c0 = upd_r_f32(k,   j2, hx, ny, r1c2, bb1c1, bb1d1, bb1c2, bb1c0, d_rb(k,   0, j2), om1, om_q)
+            r2d0 = r1d2
+          else
+            r2b0 = r1b2
+            r2c0 = upd_r_f32(k,   j2, hx, ny, r1c2, bb1b1, bb1c1, bb1c2, bb1c0, d_rb(k,   0, j2), om1, om_q)
+            r2d0 = upd_r_f32(kp1, j2, hx, ny, r1d2, bb1c1, bb1d1, bb1d2, bb1d0, d_rb(kp1, 0, j2), om1, om_q)
+          end if
+        else
+          r2b0 = r2b1; r2c0 = r2c1; r2d0 = r2d1
+        end if
+
+        j3 = j0 - 3
+        if (j3 >= y0 .and. j3 <= y1) then
+          if (iand(j3, 1) == 0) then
+            b2c = upd_b_f32(k, j3, hx, ny, bb1c2, r2b1, r2c1, r2c2, r2c0, d_rb(k, 1, j3), om1, om_q)
+          else
+            b2c = upd_b_f32(k, j3, hx, ny, bb1c2, r2c1, r2d1, r2c2, r2c0, d_rb(k, 1, j3), om1, om_q)
+          end if
+          p_out(k, 0, j3) = r2c1
+          p_out(k, 1, j3) = b2c
+        end if
+
+        a2 = a1; b2 = b1; c2 = c1; d2 = d1; e2 = e1
+        a1 = a0; b1 = b0; c1 = c0; d1 = d0; e1 = e0
+        r1b2 = r1b1; r1c2 = r1c1; r1d2 = r1d1
+        r1a1 = r1a0; r1b1 = r1b0; r1c1 = r1c0; r1d1 = r1d0; r1e1 = r1e0
+        bb1b2 = bb1b1; bb1c2 = bb1c1; bb1d2 = bb1d1
+        bb1b1 = bb1b0; bb1c1 = bb1c0; bb1d1 = bb1d0
+        r2c2 = r2c1
+        r2b1 = r2b0; r2c1 = r2c0; r2d1 = r2d0
+      end do
+    end do
+  end subroutine sor_gpu_bundled_w2_f32
+
+  pure real(sp) function ftcs_cell_f32(i, j, nx, ny, qc, ql, qr, qb, qt, d) result(res)
+    integer, intent(in) :: i, j, nx, ny
+    real(sp), intent(in) :: qc, ql, qr, qb, qt, d
+    if (i > 1 .and. i < nx .and. j > 1 .and. j < ny) then
+      res = qc + d * (ql + qr + qb + qt - 4.0_sp * qc)
+    else
+      res = qc
+    end if
+  end function ftcs_cell_f32
+
+  !> Wave 44 bit-exact W=2 (2 FTCS diffusion steps in 1 DRAM pass) pure-scalar VGPR wavefront.
+  !> Zero local arrays -> zero GPU scratch spill; halves scalar q DRAM traffic & launches.
+  pure subroutine q_wavefront_w2_f32(q_in, q_out, nx, ny, nty, d_diff)
+    integer, intent(in) :: nx, ny, nty
+    real(sp), intent(in) :: q_in(nx, ny), d_diff
+    real(sp), intent(out) :: q_out(nx, ny)
+    integer :: ty, i, im2, im1, ip1, ip2, y0, y1, j_start, j0, j1, j2, j_lo2, j_lo1, j_ld
+    real(sp) :: a2, b2, c2, d2, e2, a1, b1, c1, d1, e1, a0, b0, c0, d0, e0
+    real(sp) :: tl0, tc0, tr0, tl1, tc1, tr1, tc2
+
+    do concurrent (ty = 1:nty, i = 1:nx) local( &
+         im2, im1, ip1, ip2, y0, y1, j_start, j0, j1, j2, j_lo2, j_lo1, j_ld, &
+         a2, b2, c2, d2, e2, a1, b1, c1, d1, e1, a0, b0, c0, d0, e0, &
+         tl0, tc0, tr0, tl1, tc1, tr1, tc2)
+      y0 = 1 + ((ty - 1) * ny) / nty
+      y1 = (ty * ny) / nty
+      im1 = max(1, i - 1); ip1 = min(nx, i + 1)
+      im2 = max(1, i - 2); ip2 = min(nx, i + 2)
+
+      j_start = max(1, y0 - 1)
+      j_lo2 = max(1, j_start - 2)
+      j_lo1 = max(1, j_start - 1)
+      a2 = q_in(im2, j_lo2); b2 = q_in(im1, j_lo2); c2 = q_in(i, j_lo2)
+      d2 = q_in(ip1, j_lo2); e2 = q_in(ip2, j_lo2)
+      a1 = q_in(im2, j_lo1); b1 = q_in(im1, j_lo1); c1 = q_in(i, j_lo1)
+      d1 = q_in(ip1, j_lo1); e1 = q_in(ip2, j_lo1)
+      tl1 = 0.0_sp; tc1 = 0.0_sp; tr1 = 0.0_sp; tc2 = 0.0_sp
+
+      do j0 = j_start, y1 + 2
+        j_ld = min(ny, j0)
+        a0 = q_in(im2, j_ld); b0 = q_in(im1, j_ld); c0 = q_in(i, j_ld)
+        d0 = q_in(ip1, j_ld); e0 = q_in(ip2, j_ld)
+
+        j1 = j0 - 1
+        if (j1 >= 1 .and. j1 <= ny) then
+          tl0 = ftcs_cell_f32(im1, j1, nx, ny, b1, a1, c1, b2, b0, d_diff)
+          tc0 = ftcs_cell_f32(i,   j1, nx, ny, c1, b1, d1, c2, c0, d_diff)
+          tr0 = ftcs_cell_f32(ip1, j1, nx, ny, d1, c1, e1, d2, d0, d_diff)
+        else
+          tl0 = tl1; tc0 = tc1; tr0 = tr1
+        end if
+
+        j2 = j0 - 2
+        if (j2 >= y0 .and. j2 <= y1) then
+          q_out(i, j2) = ftcs_cell_f32(i, j2, nx, ny, tc1, tl1, tr1, tc2, tc0, d_diff)
+        end if
+
+        a2 = a1; b2 = b1; c2 = c1; d2 = d1; e2 = e1
+        a1 = a0; b1 = b0; c1 = c0; d1 = d0; e1 = e0
+        tc2 = tc1
+        tl1 = tl0; tc1 = tc0; tr1 = tr0
+      end do
+    end do
+  end subroutine q_wavefront_w2_f32
+
+  !> Wave 44 100% device-resident, odd-128B Row-Bundled Split Red-Black MAC projection + diffusion (f32).
+  !> Fuses pack+div (s=1), grad+unpack (s=steps), enables W=2 VGPR wavefront on all grids ny>=32
+  !> (with tile_h >= 16 halo cap), and evolves decoupled scalar q via bit-exact W=2 wavefront.
+  pure subroutine steps_dc_f32(u, v, p, q, q_tmp, p_rb, p_rb2, d_rb, ldx_rb, nx, ny, h, dt, d_diff, om, n_sor, steps)
+    integer, intent(in) :: ldx_rb, nx, ny, n_sor, steps
     real(sp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
-    real(sp), intent(out) :: pr(nx / 2, ny), pb(nx / 2, ny), pr2(nx / 2, ny), pb2(nx / 2, ny)
-    real(sp), intent(out) :: dr(nx / 2, ny), db(nx / 2, ny)
+    real(sp), intent(out) :: p_rb(ldx_rb, 0:1, ny), p_rb2(ldx_rb, 0:1, ny), d_rb(ldx_rb, 0:1, ny)
     real(sp), intent(in) :: h, dt, d_diff, om
-    integer :: hx, s, ks, j, k, jj, off, kr, kb, i1, i2, nty, npass
+    integer :: hx, s, ks, j, k, jj, off, kr, kb, i1, i2, nty, npass, nq2, q_nty
     logical :: use_w2
     real(sp) :: inv_hdt, h2, om1, om_q, sc, pc, pl, pr_n, pb_n, pt_n
     real(sp) :: d1, d2, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c
@@ -1270,45 +1432,58 @@ contains
     om1 = 1.0_sp - om
     om_q = om * 0.25_sp
     sc = dt / h
-    use_w2 = (int(nx, i64) * int(ny, i64) >= 250000_i64 .and. ny >= 64 .and. &
-              mod(n_sor, 2) == 0 .and. mod(n_sor / 2, 2) == 0)
-
-    ! Pack initial p -> (pr, pb) once (pr2/pb2 are overwritten by pass 1; q_tmp borders seeded on s=1).
-    do concurrent (j = 1:ny, k = 1:hx)
-      if (iand(j, 1) == 0) then
-        pb(k, j) = p(2 * k - 1, j)
-        pr(k, j) = p(2 * k,     j)
-      else
-        pr(k, j) = p(2 * k - 1, j)
-        pb(k, j) = p(2 * k,     j)
-      end if
-    end do
+    use_w2 = (nx * ny >= 250000 .and. ny >= 32 .and. mod(n_sor, 2) == 0 .and. mod(n_sor / 2, 2) == 0)
+    nty = max(1, min(max(1, (ny - 2) / 4), max(1, (30720 + hx / 2) / hx)))
 
     do s = 1, steps
-      ! 1. Fused divergence directly into Split Red/Black rhs planes (dr, db).
-      do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
-        i1 = 2 * k - 1
-        i2 = 2 * k
-        d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
-        d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
-        if (iand(j, 1) == 0) then
-          db(k, j) = d1
-          dr(k, j) = d2
-        else
-          dr(k, j) = d1
-          db(k, j) = d2
-        end if
-      end do
+      ! 1. Divergence into bundled d_rb (fused with initial pack p -> p_rb on s=1).
+      if (s == 1) then
+        do concurrent (j = 1:ny, k = 1:hx) local(i1, i2, d1, d2)
+          i1 = 2 * k - 1
+          i2 = 2 * k
+          if (iand(j, 1) == 0) then
+            p_rb(k, 1, j) = p(i1, j)
+            p_rb(k, 0, j) = p(i2, j)
+          else
+            p_rb(k, 0, j) = p(i1, j)
+            p_rb(k, 1, j) = p(i2, j)
+          end if
+          if (j >= 2 .and. j <= ny - 1) then
+            d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+            d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+            if (iand(j, 1) == 0) then
+              d_rb(k, 1, j) = d1
+              d_rb(k, 0, j) = d2
+            else
+              d_rb(k, 0, j) = d1
+              d_rb(k, 1, j) = d2
+            end if
+          end if
+        end do
+      else
+        do concurrent (j = 2:ny - 1, k = 1:hx) local(i1, i2, d1, d2)
+          i1 = 2 * k - 1
+          i2 = 2 * k
+          d1 = h2 * (((u(i1, j) - u(i1 - 1, j)) + (v(i1, j) - v(i1, j - 1))) * inv_hdt)
+          d2 = h2 * (((u(i2, j) - u(i2 - 1, j)) + (v(i2, j) - v(i2, j - 1))) * inv_hdt)
+          if (iand(j, 1) == 0) then
+            d_rb(k, 1, j) = d1
+            d_rb(k, 0, j) = d2
+          else
+            d_rb(k, 0, j) = d1
+            d_rb(k, 1, j) = d2
+          end if
+        end do
+      end if
 
-      ! 2. Unit-stride 2D do concurrent RB-SOR (W=2 VGPR wavefront on >=250K GPU grids).
+      ! 2. Odd-128B Row-Bundled W=2 VGPR-wavefront RB-SOR (active on all grids ny >= 32).
       if (use_w2) then
         npass = n_sor / 2
-        nty = max(8, min(max(8, (ny - 2) / 8), max(1, (30720 + hx / 2) / hx)))
         do ks = 1, npass
           if (mod(ks, 2) == 1) then
-            call sor_gpu_scalar_w2_f32(pr, pb, pr2, pb2, dr, db, hx, ny, nty, om1, om_q)
+            call sor_gpu_bundled_w2_f32(p_rb, p_rb2, d_rb, hx, ldx_rb, ny, nty, om1, om_q)
           else
-            call sor_gpu_scalar_w2_f32(pr2, pb2, pr, pb, dr, db, hx, ny, nty, om1, om_q)
+            call sor_gpu_bundled_w2_f32(p_rb2, p_rb, d_rb, hx, ldx_rb, ny, nty, om1, om_q)
           end if
         end do
       else
@@ -1316,67 +1491,129 @@ contains
           do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kr, pc, pl, pr_n, pb_n, pt_n)
             off = iand(j, 1)
             kr = k + off
-            pc = pr(kr, j)
-            pl   = merge(pc, pb(k,     j),     off == 0 .and. k == 1)
-            pr_n = merge(pc, pb(k + 1, j),     off == 1 .and. k == hx - 1)
-            pb_n = merge(pc, pb(kr,    j - 1), j == 2)
-            pt_n = merge(pc, pb(kr,    j + 1), j == ny - 1)
-            pr(kr, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - dr(kr, j))
+            pc = p_rb(kr, 0, j)
+            pl   = merge(pc, p_rb(k,     1, j),     off == 0 .and. k == 1)
+            pr_n = merge(pc, p_rb(k + 1, 1, j),     off == 1 .and. k == hx - 1)
+            pb_n = merge(pc, p_rb(kr,    1, j - 1), j == 2)
+            pt_n = merge(pc, p_rb(kr,    1, j + 1), j == ny - 1)
+            p_rb(kr, 0, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - d_rb(kr, 0, j))
           end do
           do concurrent (j = 2:ny - 1, k = 1:hx - 1) local(off, kb, pc, pl, pr_n, pb_n, pt_n)
             off = 1 - iand(j, 1)
             kb = k + off
-            pc = pb(kb, j)
-            pl   = merge(pc, pr(k,     j),     off == 0 .and. k == 1)
-            pr_n = merge(pc, pr(k + 1, j),     off == 1 .and. k == hx - 1)
-            pb_n = merge(pc, pr(kb,    j - 1), j == 2)
-            pt_n = merge(pc, pr(kb,    j + 1), j == ny - 1)
-            pb(kb, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - db(kb, j))
+            pc = p_rb(kb, 1, j)
+            pl   = merge(pc, p_rb(k,     0, j),     off == 0 .and. k == 1)
+            pr_n = merge(pc, p_rb(k + 1, 0, j),     off == 1 .and. k == hx - 1)
+            pb_n = merge(pc, p_rb(kb,    0, j - 1), j == 2)
+            pt_n = merge(pc, p_rb(kb,    0, j + 1), j == ny - 1)
+            p_rb(kb, 1, j) = om1 * pc + om_q * (((pl + pr_n) + pb_n + pt_n) - d_rb(kb, 1, j))
           end do
         end do
       end if
 
-      ! 3. Fused pressure-gradient subtraction for u and v directly from (pr, pb).
-      do concurrent (j = 1:ny, k = 1:hx) local( &
-           jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
-        jj = min(ny - 1, max(2, j))
-        if (iand(jj, 1) == 0) then
-          p_od = pb(k, jj)
-          p_ev = pr(k, jj)
-          if (k < hx) then
-            p_no = pb(k + 1, jj)
-            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+      ! 3. Pressure-gradient subtraction for (u, v) fused with final unpack p_rb -> p on s=steps.
+      if (s < steps) then
+        do concurrent (j = 1:ny, k = 1:hx) local( &
+             jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+          jj = min(ny - 1, max(2, j))
+          if (iand(jj, 1) == 0) then
+            p_od = p_rb(k, 1, jj)
+            p_ev = p_rb(k, 0, jj)
+            if (k < hx) then
+              p_no = p_rb(k + 1, 1, jj)
+              u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+            end if
+          else
+            p_od = p_rb(k, 0, jj)
+            p_ev = p_rb(k, 1, jj)
+            if (k < hx) then
+              p_no = p_rb(k + 1, 0, jj)
+              u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+            end if
           end if
-        else
-          p_od = pr(k, jj)
-          p_ev = pb(k, jj)
-          if (k < hx) then
-            p_no = pr(k + 1, jj)
-            u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+          if (k >= 2 .and. k < hx) then
+            u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
           end if
-        end if
-        if (k >= 2 .and. k < hx) then
-          u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
-        end if
-        if (j >= 2 .and. j <= ny - 2) then
+          if (j >= 2 .and. j <= ny - 2) then
+            p_od_c = merge(p_od, p_ev, k > 1)
+            p_ev_c = merge(p_ev, p_od, k < hx)
+            if (iand(j, 1) == 0) then
+              p_od1 = p_rb(k, 0, j + 1)
+              p_ev1 = p_rb(k, 1, j + 1)
+            else
+              p_od1 = p_rb(k, 1, j + 1)
+              p_ev1 = p_rb(k, 0, j + 1)
+            end if
+            p_od1_c = merge(p_od1, p_ev1, k > 1)
+            p_ev1_c = merge(p_ev1, p_od1, k < hx)
+            v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+            v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
+          end if
+        end do
+      else
+        do concurrent (j = 1:ny, k = 1:hx) local( &
+             jj, p_od, p_ev, p_no, p_od_c, p_ev_c, p_od1, p_ev1, p_od1_c, p_ev1_c)
+          jj = min(ny - 1, max(2, j))
+          if (iand(jj, 1) == 0) then
+            p_od = p_rb(k, 1, jj)
+            p_ev = p_rb(k, 0, jj)
+            if (k < hx) then
+              p_no = p_rb(k + 1, 1, jj)
+              u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+            end if
+          else
+            p_od = p_rb(k, 0, jj)
+            p_ev = p_rb(k, 1, jj)
+            if (k < hx) then
+              p_no = p_rb(k + 1, 0, jj)
+              u(2 * k, j) = u(2 * k, j) - sc * (p_no - p_ev)
+            end if
+          end if
+          if (k >= 2 .and. k < hx) then
+            u(2 * k - 1, j) = u(2 * k - 1, j) - sc * (p_ev - p_od)
+          end if
           p_od_c = merge(p_od, p_ev, k > 1)
           p_ev_c = merge(p_ev, p_od, k < hx)
-          if (iand(j, 1) == 0) then
-            p_od1 = pr(k, j + 1)
-            p_ev1 = pb(k, j + 1)
-          else
-            p_od1 = pb(k, j + 1)
-            p_ev1 = pr(k, j + 1)
+          p(2 * k - 1, j) = p_od_c
+          p(2 * k,     j) = p_ev_c
+          if (j >= 2 .and. j <= ny - 2) then
+            if (iand(j, 1) == 0) then
+              p_od1 = p_rb(k, 0, j + 1)
+              p_ev1 = p_rb(k, 1, j + 1)
+            else
+              p_od1 = p_rb(k, 1, j + 1)
+              p_ev1 = p_rb(k, 0, j + 1)
+            end if
+            p_od1_c = merge(p_od1, p_ev1, k > 1)
+            p_ev1_c = merge(p_ev1, p_od1, k < hx)
+            v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
+            v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
           end if
-          p_od1_c = merge(p_od1, p_ev1, k > 1)
-          p_ev1_c = merge(p_ev1, p_od1, k < hx)
-          v(2 * k - 1, j) = v(2 * k - 1, j) - sc * (p_od1_c - p_od_c)
-          v(2 * k,     j) = v(2 * k,     j) - sc * (p_ev1_c - p_ev_c)
-        end if
-      end do
+        end do
+      end if
+    end do
 
-      ! 4. 128B-aligned ping-pong FTCS diffusion (seeds q_tmp borders on s=1, zero pre-copy).
-      if (s == 1) then
+    ! 4. Decoupled scalar q FTCS diffusion via bit-exact W=2 wavefront (halves q DRAM traffic).
+    nq2 = steps / 2
+    q_nty = max(1, min(max(1, (ny - 2) / 4), max(1, (30720 + nx / 2) / nx)))
+    do s = 1, nq2
+      if (mod(s, 2) == 1) then
+        call q_wavefront_w2_f32(q, q_tmp, nx, ny, q_nty, d_diff)
+      else
+        call q_wavefront_w2_f32(q_tmp, q, nx, ny, q_nty, d_diff)
+      end if
+    end do
+    if (mod(steps, 2) == 1) then
+      if (mod(nq2, 2) == 1) then
+        do concurrent (j = 1:ny, k = 1:nx)
+          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
+            q(k, j) = q_tmp(k, j) + d_diff * &
+                 (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
+          else
+            q(k, j) = q_tmp(k, j)
+          end if
+        end do
+      else
         do concurrent (j = 1:ny, k = 1:nx)
           if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
             q_tmp(k, j) = q(k, j) + d_diff * &
@@ -1385,39 +1622,13 @@ contains
             q_tmp(k, j) = q(k, j)
           end if
         end do
-      else if (mod(s, 2) == 1) then
-        do concurrent (j = 1:ny, k = 1:nx)
-          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
-            q_tmp(k, j) = q(k, j) + d_diff * &
-                 (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
-          end if
-        end do
-      else
-        do concurrent (j = 1:ny, k = 1:nx)
-          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
-            q(k, j) = q_tmp(k, j) + d_diff * &
-                 (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
-          end if
+        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+          q(k, j) = q_tmp(k, j)
         end do
       end if
-    end do
-
-    ! Unpack (pr, pb) -> p with exact Neumann BCs and finalize q once.
-    do concurrent (j = 1:ny, k = 1:hx) local(jj, p_od, p_ev)
-      jj = min(ny - 1, max(2, j))
-      if (iand(jj, 1) == 0) then
-        p_od = merge(pb(k, jj), pr(1, jj), k > 1)
-        p_ev = merge(pr(k, jj), pb(hx, jj), k < hx)
-      else
-        p_od = merge(pr(k, jj), pb(1, jj), k > 1)
-        p_ev = merge(pb(k, jj), pr(hx, jj), k < hx)
-      end if
-      p(2 * k - 1, j) = p_od
-      p(2 * k,     j) = p_ev
-    end do
-    if (mod(steps, 2) == 1) then
-      do concurrent (j = 1:ny, k = 1:nx)
-        if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) q(k, j) = q_tmp(k, j)
+    else if (mod(nq2, 2) == 1) then
+      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
+        q(k, j) = q_tmp(k, j)
       end do
     end if
   end subroutine steps_dc_f32
@@ -2366,11 +2577,12 @@ contains
     real(dp), intent(in) :: triad_gbs
     type(swirlmark_tier_t), intent(out) :: tier
     type(status_t), intent(out) :: st
-    integer :: nx, ny, steps, nrep, r, s, n_sor, ldx
+    integer :: nx, ny, steps, nrep, r, s, n_sor, ldx, ldx_rb
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
-    real(sp), allocatable :: pr(:, :), pb(:, :), pr2(:, :), pb2(:, :), dr(:, :), db(:, :)
+    real(sp), allocatable :: pr(:, :), pb(:, :), dr(:, :), db(:, :)
+    real(sp), allocatable :: p_rb(:, :, :), p_rb2(:, :, :), d_rb(:, :, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
-    real(sp), allocatable :: qb(:, :, :), qbn(:, :, :)
+    real(sp), allocatable :: qb(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: h, dt, d_diff, om, itf, itt, ga
     real(dp) :: cells_total
@@ -2413,11 +2625,15 @@ contains
 
     ! 1. MAC RB-SOR20 real32 timing.
     allocate(u(0:nx, ny), v(nx, 0:ny), p(nx, ny), div(nx, ny), q(nx, ny), q_tmp(nx, ny))
-    if (vid == VAR_CONCURRENT) allocate(pr(nx / 2, ny), pb(nx / 2, ny), &
-         pr2(nx / 2, ny), pb2(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
     call swirlmark_detect_target(tgt_id, tgt_lbl)
     use_wf = (vid == VAR_CONCURRENT .and. &
               (trim(tgt_id) == 'cpu-1t' .or. trim(tgt_id) == 'cpu-mp') .and. ny >= 48)
+    ldx_rb = lbm_bundled_ldx(nx / 2)
+    if (use_wf) then
+      allocate(pr(nx / 2, ny), pb(nx / 2, ny), dr(nx / 2, ny), db(nx / 2, ny))
+    else if (vid == VAR_CONCURRENT) then
+      allocate(p_rb(ldx_rb, 0:1, ny), p_rb2(ldx_rb, 0:1, ny), d_rb(ldx_rb, 0:1, ny))
+    end if
     h = 1.0_sp / real(ny, sp)
     dt = 0.01_sp
     d_diff = 0.05_sp
@@ -2427,7 +2643,7 @@ contains
     if (use_wf) then
       call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, 1)
     else if (vid == VAR_CONCURRENT) then
-      call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, om, n_sor, 1)
+      call steps_dc_f32(u, v, p, q, q_tmp, p_rb, p_rb2, d_rb, ldx_rb, nx, ny, h, dt, d_diff, om, n_sor, 1)
     else
       call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
     end if
@@ -2438,7 +2654,7 @@ contains
       if (use_wf) then
         call steps_diamond_dc_f32(u, v, p, q, q_tmp, pr, pb, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
       else if (vid == VAR_CONCURRENT) then
-        call steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
+        call steps_dc_f32(u, v, p, q, q_tmp, p_rb, p_rb2, d_rb, ldx_rb, nx, ny, h, dt, d_diff, om, n_sor, steps)
       else
         do s = 1, steps
           call step_f32(vid, u, v, p, div, q, q_tmp, nx, ny, h, dt, d_diff, om, n_sor)
@@ -2453,10 +2669,11 @@ contains
          nrep, triad_gbs, times, ck)
     tier%mac_row%valid = .true.
     tier%mac_fps = real(steps, dp) / max(tier%mac_row%median_s, 1.0e-9_dp)
-    if (allocated(pr)) deallocate(pr, pb, pr2, pb2, dr, db)
+    if (allocated(pr)) deallocate(pr, pb, dr, db)
+    if (allocated(p_rb)) deallocate(p_rb, p_rb2, d_rb)
     deallocate(u, v, p, div, q, q_tmp)
 
-    ! 2. LBM D2Q9 + D2Q5 real32 timing.
+    ! 2. LBM D2Q9 + D2Q5 real32 timing (1-array bit-exact AA-pattern on VAR_CONCURRENT).
     itf = 1.0_sp / 0.75_sp
     itt = 1.0_sp / 0.80_sp
     ga  = 1.0e-4_sp
@@ -2464,29 +2681,22 @@ contains
 
     if (vid == VAR_CONCURRENT) then
       ldx = lbm_bundled_ldx(nx)
-      allocate(qb(ldx, 0:13, ny), qbn(ldx, 0:13, ny))
+      allocate(qb(ldx, 0:13, ny))
       call init_lbm_bundled_sp(qb, nx, ny, ldx)
-      call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
+      call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, .true., is_gpu)
+      call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, .false., is_gpu)
 
       do r = 1, nrep
         call init_lbm_bundled_sp(qb, nx, ny, ldx)
         call system_clock(c0)
         do s = 1, steps
-          if (mod(s, 2) == 1) then
-            call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
-          else
-            call lbm_bench_step_bundled_sp(qbn, qb, nx, ny, ldx, itf, itt, ga, is_gpu)
-          end if
+          call lbm_bench_step_aa_sp(qb, nx, ny, ldx, itf, itt, ga, mod(s, 2) == 1, is_gpu)
         end do
         call system_clock(c1)
         times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
       end do
-      if (mod(steps, 2) == 1) then
-        tier%lbm_row%checksum = bit_checksum_sp(qbn(1:nx, 0, 1:ny))
-      else
-        tier%lbm_row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
-      end if
-      deallocate(qb, qbn)
+      tier%lbm_row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
+      deallocate(qb)
     else
       allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
       call init_lbm_bench_sp(f, g, nx, ny)
@@ -2587,7 +2797,8 @@ module swirltran_bench
        run_bench_case, run_lbm_bench_case, print_bench_header, &
        print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
        run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &
-       rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32
+       rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32, &
+       sor_gpu_bundled_w2_f32, q_wavefront_w2_f32
   use swirltran_bench_impl, only: crysis_num_tiers => swirlmark_num_tiers, &
        crysis_tier_t => swirlmark_tier_t, crysis_tier_spec => swirlmark_tier_spec, &
        run_crysis_tier => run_swirlmark_tier, crysis_compute_score => swirlmark_compute_score

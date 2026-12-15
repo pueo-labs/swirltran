@@ -136,34 +136,33 @@ Architectural observations:
 - **L2 cache resonance at `512x512`:** the RTX 4090's 72 MB L2 cache holds the entire `512x512` LBM state (`29 MB`), sustaining **`21,713 MLUPS`** (`269%` of off-chip VRAM triad bandwidth!).
 - **4K UHD (`3840x2160`, 8.29M cells):** the RTX 4090 saturates its `903.2 GB/s` memory bus (`146%` modeled BW via L2 reuse) to deliver **`567.1 FPS`** on MAC Navier-Stokes and **`901.0 FPS`** on thermal LBM.
 
-### Gorgon Halo Unified-Memory APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, Wave 39)
+### Gorgon Halo Unified-Memory APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, Wave 44)
 
 Measured with `bash tools/swirlmark.sh --max-tier 6 --reps 5` using untouched standard Fortran 2018 source compiled with ROCm `amdflang 24.0.0` (zero `!$omp` directives, zero C, zero HIP; `OMPX_EAGER_ZERO_COPY_MAPS=1` for zero-copy unified memory on `gfx1151`):
 
-| Tier | Grid | CPU 1T (`-O3 -march=native`) MAC / LBM | CPU 16C (`-fdo-concurrent=host`) MAC / LBM | AMD GPU (`gfx1151`, `-fdo-concurrent=device`) MAC / LBM | GPU 4K/Tier FPS (MAC / LBM) |
+| Tier | Grid | CPU 1T (`-O3 -march=native`) MAC / LBM | CPU 16C (`-fdo-concurrent=host`) MAC / LBM | AMD GPU (`gfx1151`, `-fdo-concurrent=device`) MAC / LBM | GPU Tier FPS (MAC / LBM) |
 |---|---|---:|---:|---:|---:|
-| `Retro CRT` | `160x96` | `264.35` / `601.59` | `248.23` / `2180.88` | `31.59` / `1259.07` | `2,056.9` / `81,970.8 fps` |
-| `Ref 512` | `512x512` | `314.14` / `379.01` | `1316.02` / **`6651.86`** | `429.39` / **`4512.97`** | `1,638.0` / **`17,215.6 fps`** |
-| `720p HD` | `1280x720` | `311.21` / `270.76` | `1775.16` / `1731.14` | **`1018.55`** / `1631.87` | `1,105.2` / `1,770.7 fps` |
-| `1080p FHD` | `1920x1080` | `252.11` / `262.85` | **`1842.53`** / `1112.21` | **`1140.99`** / **`1640.67`** | `550.2` / `791.2 fps` |
-| `1440p QHD` | `2560x1440` | `202.79` / `267.28` | `1713.04` / `1003.82` | `895.21` / `1384.09` | `242.8` / `375.5 fps` |
-| `4K UHD` | `3840x2160` | `187.92` / **`266.13`** (`32.1 fps`) | **`1495.84`** (`180.3 fps`) / **`924.09`** (`111.4 fps`) | **`881.62`** / **`1493.02`** | **`106.3` / `180.0 fps`** |
-| **Triad BW** | `16M real64` | `49.82 GB/s` | `108.31 GB/s` | **`200.27 GB/s`** | `384 MB` working set |
-| **SwirlMark** | Composite | **`2904`** (`4K EXASCALE READY`) | **`16557`** (`4K EXASCALE READY`) | **`12587`** (`4K EXASCALE READY`, `10.87x` vs CPU 1T ref) | All 6 tiers `PASS` |
+| `Retro CRT` | `160x96` | `278.33` / `395.13` | `55.47` / `1881.57` | `34.46` / `1382.88` | `2,243.7` / `90,031.0 fps` |
+| `Ref 512` | `512x512` | `327.49` / `567.91` | `1048.61` / **`8240.44`** | **`535.65`** / **`5550.09`** | `2,043.4` / **`21,171.9 fps`** |
+| `720p HD` | `1280x720` | `318.19` / `357.78` | `1538.08` / **`10020.32`** | **`1067.61`** / `1731.91` | `1,158.4` / `1,879.2 fps` |
+| `1080p FHD` | `1920x1080` | `249.02` / `318.87` | **`1713.17`** / **`2746.52`** | **`1141.94`** / `1640.25` | `550.7` / `791.0 fps` |
+| `1440p QHD` | `2560x1440` | `206.21` / `298.20` | `1627.90` / **`1909.64`** | `877.90` / `1412.39` | `238.1` / `383.1 fps` |
+| `4K UHD` | `3840x2160` | `187.54` / **`339.42`** (`40.9 fps`) | **`1458.83`** (`175.9 fps`) / **`1642.25`** (`198.0 fps`) | **`937.52`** / **`1471.66`** | **`113.0` / `177.4 fps`** |
+| **Triad BW** | `16M real64` | `47.60 GB/s` | `82.93 - 111.00 GB/s` | **`200.13 GB/s`** | `384 MB` working set |
+| **SwirlMark** | Composite | **`3142`** (`4K EXASCALE READY`) | **`23275`** (`4K EXASCALE READY`) | **`13401`** (`4K EXASCALE READY`, `11.97x` vs CPU 1T ref) | All 6 tiers `PASS` |
 
-Key pure-Fortran 2018 kernel optimization wins on this APU (before vs after on the exact same machine):
-- **Row-Bundled Padded SoA 2D LBM (`lbm_bench_step_bundled_sp`, Wave 39):** packs all 14 populations into `q(ldx, 0:13, ny)` with odd-128B-cacheline `ldx` padding to eliminate power-of-2 L1D/L2/MALL aliasing and cut GPU TLB footprint 14x. On CPU, 1D outer `do concurrent (j=1:ny)` + L1D-blocked (`IB=256`) unit-stride SIMD restores full 16-wide AVX-512 vectorization, lifting 16-core `Ref 512` LBM from `320.2` to **`6651.86 MLUPS` (`20.8x`)**, 4K LBM from `438.0` to **`924.09 MLUPS` (`111.4 FPS`)**, and CPU Multi-Core SwirlMark from `8328` to **`16557`**. On GPU `gfx1151`, a single full-domain 128B-aligned kernel with pair-wise low-VGPR release lifts 4K LBM from `875.1` to **`1493.02 MLUPS` (`180.0 FPS`, `83.5%` of Triad BW)** and `Ref 512` LBM to **`4512.97 MLUPS` (`17,216 FPS`)**.
-- **Occupancy-Tuned Bit-Exact Pure-Scalar `W = 2` VGPR-Wavefront GPU MAC (`sor_gpu_scalar_w2_f32`, Waves 37 & 39):** removes `132.8 MB` of dead buffer copies, aligns FTCS diffusion to 128B lines, enables `W = 2` across all GPU tiers `>= 250K` cells (`512x512` through `4K UHD`), and sizes `nty` to target `~30,720` concurrent wavefront threads (480 workgroups, zero tail imbalance on 40-CU `gfx1151`) with `0.00E+00` drift. Boosts `720p` MAC to **`1018.55 MCUPS`**, `1080p` MAC to **`1140.99 MCUPS`**, `4K UHD` MAC to **`881.62 MCUPS` (`106.3 FPS`, `19.25x` vs CPU 1T)**, and AMD GPU SwirlMark from `7639` to **`12587` (`10.87x` vs CPU 1T)**.
-- **Mountain-Valley Diamond-Tiled Split Red/Black MAC (`steps_diamond_dc_f32`):** eliminates per-step pack/unpack and fuses `W = 5` RB-SOR sweeps per private L2-cache pass across independent `do concurrent` Mountain and Valley tiles, sustaining **`1495.84 MCUPS` (`180.3 FPS` at 4K UHD)** on 16 Zen 5 cores.
+Key pure-Fortran 2018 kernel optimization wins on this APU (Wave 39 -> Wave 44 on the exact same machine):
+- **1-Array Bit-Exact AA-Pattern 2D LBM (`lbm_bench_step_aa_sp`, Wave 44):** replaces two-buffer ping-pong with Bailey et al. (2009) single-array Even/Odd pull-collide-push on odd-128B Row-Bundled SoA `q(ldx, 0:13, ny)`. Cuts memory footprint in half (`930 MB -> 465 MB` at 4K UHD; `720p HD` drops to `51.6 MB`, fitting wholly inside Zen 5's L3 cache), eliminates x86 RFO write-allocate, and preserves `0.00E+00` bit-exact parity. On 16 Zen 5 cores, `720p` LBM jumps `5.79x` (`1731 -> 10,020.32 MLUPS`, `10,873 FPS`), `1080p` jumps `2.47x` (`1112 -> 2,746.52 MLUPS`), `4K UHD` jumps `1.78x` (`924 -> 1,642.25 MLUPS`, **`198.0 FPS`**), and CPU Multi-Core SwirlMark climbs from `16,557` to **`23,275`** (`+40.6%`). On GPU `gfx1151`, `Ref 512` LBM rises from `4513` to **`5,550.09 MLUPS` (`21,172 FPS`, `26.75x` vs CPU 1T)** and `720p` rises to **`1,731.91 MLUPS`**.
+- **Odd-128B Row-Bundled `W = 2` VGPR-Wavefront GPU MAC + `q_wavefront_w2_f32` (Wave 44):** bundles red/black pressure and divergence planes into `p_rb(ldx_rb, 0:1, ny)` / `d_rb(ldx_rb, 0:1, ny)` with odd-128B cacheline padding, fuses initial `pack+div` (`s=1`) and final `grad+unpack` (`s=steps`), and runs decoupled scalar `q` diffusion via a bit-exact `W = 2` wavefront (`0.00E+00` drift). Lifts GPU `Ref 512` MAC from `429.4` to **`535.65 MCUPS` (`+24.7%`)**, `720p` MAC to **`1,067.61 MCUPS`**, `4K UHD` MAC from `881.6` to **`937.52 MCUPS` (`113.0 FPS`, `20.42x` vs CPU 1T)**, and AMD GPU SwirlMark from `12,587` to **`13,401` (`11.97x` vs CPU 1T)**.
+- **Mountain-Valley Diamond-Tiled Split Red/Black MAC (`steps_diamond_dc_f32`):** eliminates per-step pack/unpack and fuses `W = 5` RB-SOR sweeps per private L2-cache pass across independent `do concurrent` Mountain and Valley tiles, sustaining **`1458.83 - 1495.84 MCUPS` (`176 - 180 FPS` at 4K UHD)** on 16 Zen 5 cores.
 
-### True 3D D3Q19 Lattice Boltzmann Scaling (`swirltran bench 3d`, Wave 39)
+### 3D D3Q19 AA-Pattern LBM & 2D Compressible Euler Scaling (`bench 3d` & `bench euler`, Wave 44)
 
-Measured on the same Gorgon Halo APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, ROCm `amdflang 24.0.0`, `OMPX_EAGER_ZERO_COPY_MAPS=1`) using untouched pure standard Fortran 2018 `lbm3d_bench_step_opt_sp` on Row-Bundled Doubly-Padded SoA `f(ldx, 0:18, ldy, nz)` (`do concurrent`, `real32`, 19 populations = `152 B/cell` read+write, zero `!$omp`, zero HIP/C):
+Measured on the same Gorgon Halo APU (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, ROCm `amdflang 24.0.0`, `OMPX_EAGER_ZERO_COPY_MAPS=1`) using untouched pure standard Fortran 2018 `do concurrent` kernels (`real32`, zero `!$omp`, zero HIP/C):
 
-| 3D Grid | Voxels | CPU 16C (`-fdo-concurrent=host`) | AMD GPU `gfx1151` (`-fdo-concurrent=device`) | GPU Speedup & FPS |
-|---|---:|---:|---:|---|
-| `64x64x64` | 262,144 | `513.20 MLUPS` (`78.0 GB/s`, `80.3% BW`, `1,958 FPS`) | **`1066.39 MLUPS`** (`162.1 GB/s`, `81.1% BW`) | **`2.08x` vs 16C** (**`4,068 FPS`**) |
-| `128x128x128` | 2,097,152 | `442.88 MLUPS` (`67.3 GB/s`, `69.3% BW`, `211 FPS`) | **`1130.29 MLUPS`** (`171.8 GB/s`, **`85.9% BW`**) | **`2.55x` vs 16C** (**`539 FPS`**, `2.52x` over Wave 34) |
-| `192x192x192` | 7,077,888 | `470.35 MLUPS` (`71.5 GB/s`, `73.6% BW`, `66.5 FPS`) | **`1055.41 MLUPS`** (`160.4 GB/s`, `80.2% BW`) | **`2.24x` vs 16C** (**`149.1 FPS`** on 7.08M voxels) |
+| Benchmark Kernel | Grid | CPU 1T (`-O3 -march=native`) | CPU 16C (`-fdo-concurrent=host`) | AMD GPU `gfx1151` (`-fdo-concurrent=device`) | Speedup & Notes |
+|---|---|---:|---:|---:|---|
+| **3D D3Q19 1-Array AA LBM** (`152 B/cell`) | `128x128x128` (2.10M voxels) | `49.98 MLUPS` (`23.8 FPS`) | **`812.06 MLUPS`** (`123.4 GB/s`, `111.2% BW`, `387.2 FPS`) | **`1068.46 MLUPS`** (`162.4 GB/s`, `81.1% BW`, **`509.5 FPS`**) | **16C up `1.83x`** over Wave 39 2-array (`442.9 -> 812.1`); **half memory** (`330 -> 165 MB`), `0.00E+00` bit-exact parity |
+| **2D Euler SSP-RK2 MUSCL-HLLC** (`336 B/cell`) | `512x512` (262K cells) | `8.45 MCUPS` (`32.2 FPS`) | **`128.91 MCUPS`** (`43.3 GB/s`, `491.7 FPS`, `15.3x` vs 1T) | **`784.16 MCUPS`** (`263.5 GB/s`, `131.6% BW`, **`2,991.3 FPS`**) | **`92.8x` vs CPU 1T**, **`6.08x` vs 16C Zen 5**; flat odd-128B SoA `u(ldx, 4, ny)`, `dc_vs_loop = 3.55E-08 PASS` |
 
-Doubly-padded odd-cacheline strides (`ldx = odd*32`, `ldy = odd`) completely eliminate the Wave 34 `128^3` power-of-2 L2/MALL aliasing cliff (`448` -> **`1130.29 MLUPS`**), while single-kernel 128B-aligned GPU streaming and 1D-`k` AVX-512 CPU vectorization sustain `80-86%` of measured STREAM Triad bandwidth across all 3D cube sizes.
+Reference Wave 39 2-array 3D D3Q19 cube-size scaling on the same APU (`lbm3d_bench_step_opt_sp`, doubly-padded odd-cacheline strides eliminating the `128^3` power-of-2 L2/MALL aliasing cliff): `64^3` = `513.20` (16C) / **`1066.39 MLUPS` (`4,068 FPS`)** (GPU); `128^3` = `442.88` (16C) / **`1130.29 MLUPS` (`539 FPS`)** (GPU); `192^3` (7.08M voxels) = `470.35` (16C) / **`1055.41 MLUPS` (`149.1 FPS`)** (GPU).

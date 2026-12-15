@@ -729,6 +729,8 @@ jobs:
           run reconnection --solar scenarios/swpc_geomag_sample.txt --size 48x24 --frames 2 --headless --stats
           run briowu --size 48x24 --frames 2 --headless --stats
           run alfven --size 32x32 --frames 2 --headless --stats
+          run bench 3d --size 24x24 --steps 4 --reps 5 --jsonl bench3d.jsonl
+          run bench euler --size 48x48 --steps 4 --reps 5 --jsonl bencheuler.jsonl
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx sextant
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx kitty
           run info scene
