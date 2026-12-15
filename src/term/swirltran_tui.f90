@@ -863,7 +863,7 @@ contains
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
       write(unit_no, '(a)') '  play / studio           16-scene interactive gallery (auto-hiding HUD, Tab menu)'
-      write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
+      write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & --prognostic SWE'
       write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
       write(unit_no, '(a)') '  euler / shock / shuosher 2D compressible Euler (--order 2 MUSCL | --order 5 WENO5-Z)'
       write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
@@ -1006,6 +1006,7 @@ contains
       write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --les / --qcrit / --export-vtk F / --order 2|5|c|f / --modes N / --fortran-seq'
+      write(unit_no, '(a)') '  --prognostic galewsky|williamson2|williamson5|williamson6|open-meteo'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --json / --csv / --contract v1 / --index-space / --force / --all-frames / --all-fields'

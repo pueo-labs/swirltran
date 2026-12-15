@@ -24,6 +24,10 @@ module swirltran_earth
   use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_hurdat, only: hurdat_storm_t, holland_b_param, holland_profile, &
        haversine_km, hurdat_saffir_simpson
+  use swirltran_sphere_swe, only: sphere_swe_t, SPHERE_PRESET_REAL_ATMO, &
+       sphere_swe_init, sphere_swe_destroy, sphere_swe_init_preset, &
+       sphere_swe_init_from_latlon, sphere_swe_preset_from_name, &
+       sphere_swe_preset_name, sphere_swe_step, sphere_swe_export_earth
   implicit none
   private
 
@@ -44,7 +48,7 @@ module swirltran_earth
   public :: earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere
   public :: earth_attach_atmosphere_series, earth_set_atmo_pos
   public :: earth_read_events_nml, earth_attach_events, earth_events_subtitle
-  public :: earth_step_barotropic
+  public :: earth_step_barotropic, earth_enable_prognostic, earth_prognostic_subtitle
   public :: earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle
   public :: earth_screen_to_latlon, earth_probe_point, earth_format_probe
   public :: earth_solar_from_utc, earth_parse_utc, earth_set_utc, earth_set_camera
@@ -169,6 +173,10 @@ module swirltran_earth
     integer :: layer = EARTH_LAYER_WIND
     logical :: has_ext_data = .false.
     logical :: has_real_atmo = .false.
+    logical :: use_prog_swe = .false.
+    real(dp) :: prog_dt_s = 7200.0_dp
+    character(len=28) :: prog_label = ''
+    type(sphere_swe_t) :: prog_swe
     real(sp) :: atmo_vmax_ms = 56.0_sp
     ! Multi-frame animated global atmosphere series (Wave 36, e.g. 24h Open-Meteo loop).
     integer :: atmo_nt = 0
@@ -1335,6 +1343,9 @@ contains
     sim%n_events = 0
     sim%has_hurdat = .false.
     sim%hd_npts = 0
+    call sphere_swe_destroy(sim%prog_swe)
+    sim%use_prog_swe = .false.
+    sim%prog_label = ''
   end subroutine earth_destroy
 
   !> Attach any external equirectangular global 2D dataset onto the Earth viewer.
@@ -2008,7 +2019,28 @@ contains
       end if
     end if
 
-    if ((.not. sim%has_real_atmo) .and. (.not. sim%has_hurdat)) then
+    if (sim%use_prog_swe) then
+      call sphere_swe_step(sim%prog_swe, sim%prog_dt_s)
+      call sync_prog_swe_to_earth(sim)
+      ! Semi-Lagrangian spherical cloud advection driven by true prognostic SWE winds
+      ! plus cyclonic vorticity moisture convergence so cyclones form comma-cloud bands.
+      do concurrent (j = 1:sim%nlat, i = 1:sim%nlon) &
+           local(cphi, dlon_deg, dlat_deg, src_i, src_j, cl_adv, cl_eq)
+        cphi = max(0.18_dp, cos((90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / &
+                   real(sim%nlat, dp)) * DEG2RAD))
+        dlon_deg = (real(sim%u_ms(i, j), dp) * sim%prog_dt_s) / &
+                   (EARTH_RADIUS_M * cphi) * RAD2DEG
+        dlat_deg = (real(sim%v_ms(i, j), dp) * sim%prog_dt_s) / EARTH_RADIUS_M * RAD2DEG
+        src_i = real(i, dp) - dlon_deg * real(sim%nlon, dp) / 360.0_dp
+        src_j = real(j, dp) + dlat_deg * real(sim%nlat, dp) / 180.0_dp
+        cl_adv = sample_global_sp(sim%clouds, sim%nlon, sim%nlat, src_i, src_j)
+        cl_eq  = min(1.0_sp, 0.14_sp + 0.80_sp * min(1.0_sp, abs(sim%vort(i, j)) / 7.5e-5_sp))
+        sim%clouds_tmp(i, j) = max(0.0_sp, min(1.0_sp, 0.86_sp * cl_adv + 0.14_sp * cl_eq))
+      end do
+      call move_alloc(sim%clouds, cl_swap)
+      call move_alloc(sim%clouds_tmp, sim%clouds)
+      call move_alloc(cl_swap, sim%clouds_tmp)
+    else if ((.not. sim%has_real_atmo) .and. (.not. sim%has_hurdat)) then
       call earth_recompute_atmosphere(sim, init_clouds=.false.)
 
       ! Semi-Lagrangian spherical cloud advection + ITCZ/cyclone condensation relaxation.
@@ -3957,6 +3989,80 @@ contains
       call draw_event_beacon(rgb, out_w, out_h, px, py, col, r_core, r_ring)
     end do
   end subroutine render_events_map
+
+  !> Resample prognostic 96x48 spherical C-grid SWE state onto the Earth viewer grid.
+  pure subroutine sync_prog_swe_to_earth(sim)
+    type(earth_sim_t), intent(inout) :: sim
+    real(sp), allocatable :: su(:, :), sv(:, :), sz(:, :), sh(:, :)
+    integer :: i, j, snx, sny
+    real(dp) :: fx, fy
+
+    snx = sim%prog_swe%nlon; sny = sim%prog_swe%nlat
+    if (snx < 4 .or. sny < 4) return
+    allocate(su(snx, sny), sv(snx, sny), sz(snx, sny), sh(snx, sny))
+    call sphere_swe_export_earth(sim%prog_swe, su, sv, sz, sh)
+
+    do j = 1, sim%nlat
+      fy = (real(j, dp) - 0.5_dp) * real(sny, dp) / real(sim%nlat, dp) + 0.5_dp
+      do i = 1, sim%nlon
+        fx = (real(i, dp) - 0.5_dp) * real(snx, dp) / real(sim%nlon, dp) + 0.5_dp
+        sim%u_ms(i, j) = sample_global_sp(su, snx, sny, fx, fy)
+        sim%v_ms(i, j) = sample_global_sp(sv, snx, sny, fx, fy)
+        sim%vort(i, j) = sample_global_sp(sz, snx, sny, fx, fy)
+        sim%speed_ms(i, j) = hypot(sim%u_ms(i, j), sim%v_ms(i, j))
+      end do
+    end do
+    sim%atmo_vmax_ms = max(24.0_sp, maxval(sim%speed_ms))
+    deallocate(su, sv, sz, sh)
+  end subroutine sync_prog_swe_to_earth
+
+  !> Enable the Wave 48 prognostic spherical shallow-water dynamical core on the globe.
+  subroutine earth_enable_prognostic(sim, mode_name, st, pre_days)
+    type(earth_sim_t), intent(inout) :: sim
+    character(len=*), intent(in) :: mode_name
+    type(status_t), intent(out) :: st
+    real(dp), intent(in), optional :: pre_days
+    integer :: pid, d
+    real(dp) :: spin_d
+
+    st = status_ok()
+    call sphere_swe_destroy(sim%prog_swe)
+    call sphere_swe_init(sim%prog_swe, 96, 48, st)
+    if (.not. status_is_ok(st)) return
+
+    pid = sphere_swe_preset_from_name(trim(mode_name))
+    if (pid == SPHERE_PRESET_REAL_ATMO .or. &
+        (sim%has_real_atmo .and. len_trim(mode_name) == 0)) then
+      call sphere_swe_init_from_latlon(sim%prog_swe, sim%u_ms, sim%v_ms, &
+           sim%nlon, sim%nlat, north_to_south=.true., elev_in=sim%elev_m)
+    else
+      call sphere_swe_init_preset(sim%prog_swe, pid)
+    end if
+    sim%use_prog_swe = .true.
+    sim%prog_label = sphere_swe_preset_name(sim%prog_swe%preset_kind)
+    sim%prog_dt_s = 7200.0_dp
+    if (present(pre_days)) then
+      spin_d = max(0.0_dp, min(10.0_dp, pre_days))
+      do d = 1, int(spin_d)
+        call sphere_swe_step(sim%prog_swe, 86400.0_dp)
+      end do
+      if (spin_d - real(int(spin_d), dp) > 1.0e-6_dp) then
+        call sphere_swe_step(sim%prog_swe, (spin_d - real(int(spin_d), dp)) * 86400.0_dp)
+      end if
+    end if
+    call sync_prog_swe_to_earth(sim)
+    sim%clouds = min(1.0_sp, 0.14_sp + 0.80_sp * min(1.0_sp, abs(sim%vort) / 7.5e-5_sp))
+  end subroutine earth_enable_prognostic
+
+  !> Human-readable prognostic SWE status badge for Earth HUD & headless logs.
+  pure function earth_prognostic_subtitle(sim) result(line)
+    type(earth_sim_t), intent(in) :: sim
+    character(len=96) :: line
+    real(dp) :: hrs
+    hrs = sim%prog_swe%sim_time_s / 3600.0_dp
+    write(line, '(a,a,a,f6.1,a,f5.1,a)') 'SWE ', trim(sim%prog_label), &
+         ' T+', hrs, 'h  maxV=', maxval(sim%speed_ms), 'm/s'
+  end function earth_prognostic_subtitle
 
   !> Prognostic 4th-order RK4 spherical barotropic absolute-vorticity transport step:
   !>   d(zeta)/dt + (u / (a cos phi)) d(zeta)/dlam + (v / a) d(zeta + 2*Omega*sin phi)/dphi = 0

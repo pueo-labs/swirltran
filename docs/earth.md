@@ -12,6 +12,9 @@ Click either animation for the 1152 x 720 loop. For a static view, see [real glo
 
 ```sh
 swirltran earth scenarios/global_weather_sample   # 3D Blue Marble Earth with bundled Open-Meteo global weather
+swirltran earth --prognostic galewsky             # True prognostic spherical SWE: Galewsky (2004) barotropic jet roll-up
+swirltran earth --prognostic williamson5          # True prognostic spherical SWE: 2000m Rockies mountain Rossby wave train
+swirltran earth scenarios/global_weather_sample --prognostic open-meteo # Live forecast initialized from Open-Meteo winds
 swirltran earth --utc 2026-06-21T19:00:00Z --lon -30 --lat 22 --zoom 1.05 # Spencer (1971) UTC twilight & city lights
 swirltran earth --lic --utc 2026-12-21T06:00:00Z  # spherical wind LIC + winter solstice solar terminator
 swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # weather + seismic/volcanic beacons
@@ -44,6 +47,7 @@ swirltran earth --events data/eonet.nml --proj map
 
 ## What the spherical tests establish
 
+- **Global Prognostic Spherical Shallow-Water Dynamical Core (`src/core/swirltran_sphere_swe.f90`, Wave 48):** Sadourny (1975) / Arakawa-Lamb (1981) energy-conserving staggered Arakawa C-grid solver with exact spherical area weights, 5-smooth mixed-radix Stockham FFT zonal polar filtering (zero mass drift, uniform polar CFL), and RK4 time integration. Suite #45 (`test/check_sphere_swe.f90`) verifies Williamson et al. (1992) Case 2 (`p = 2.04`, `dM/M = 0.00E+00`, `dE/E = 9.74E-14`), Case 5 (5-day 2000 m mountain Rossby wave train, `dM/M = 1.79E-16`, `dE/E = 3.48E-06`), Case 6 (3-day nonlinear Rossby-Haurwitz wave, `dM/M = 2.11E-16`), Galewsky et al. (2004) barotropic jet instability roll-up (`max|v| = 16.90 m/s`, `|zeta| = 1.19E-04 s^-1`), and deterministic real Open-Meteo lat-lon prognostic initialization.
 - The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6, and `swirltran_earth` also provides a prognostic 4th-order RK4 spherical barotropic absolute-vorticity advector (`earth_step_barotropic`) verified to converge at 2nd order in space (`ratio = 3.97` across `64x32 -> 128x64`) in `check_earth`. `check_earth` tests divergence, signed curl, prognostic spherical transport, solar cloud drop shadows, multi-frame atmosphere interpolation, and `--events` namelist rendering across both 3D Globe and 2D Map.
 - **Exact Spherical Coriolis (`f(phi) = 2 * Omega * sin(phi)`):** Northern Hemisphere cyclones spin counter-clockwise (`zeta > 0`); Southern Hemisphere cyclones spin clockwise (`zeta < 0`).
 - **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 960 curved 5-point wind-speed-colored RK2 spherical ribbons (`o` key) and spherical `cos(lat)`-aware wind LIC (`--lic` / `f` key).
@@ -75,7 +79,7 @@ The CLI checks projection, layer and disaster names before rendering. A typo pro
 - **Mouse Click (or Right-Click)**: Click-to-inspect telemetry probe (lat/lon, land/ocean, elevation, wind, temp, clouds) with glowing crosshair reticle (`c` or space click clears)
 - **`e` / `r`**: Cycle attached geolocated hazard beacons (`--events`) / reset camera, zoom, and probe
 - **`t` / `d`**: Cycle 7 OKLab palettes (`thermal`, `ice`, `amber`, `p31`, `p39`, `green`, `anomaly`) & 4 display optics (`oled`, `crt`, `vector`, `lcd`)
-- **`o` / `f` / `g`**: Toggle 960 curved wind ribbons / spherical wind LIC overlay / 30-deg lat-lon graticule (polar-clamped at `+/-75 deg`)
+- **`o` / `f` / `g` / `w`**: Toggle 960 curved wind ribbons / spherical wind LIC overlay / 30-deg lat-lon graticule / live prognostic spherical SWE presets (`Galewsky -> Williamson-5 -> Williamson-6 -> Off`)
 - **`u`**: Step UTC solar clock forward by +2 hours (updates Spencer solar declination, subsolar longitude, and nightside city lights)
 - **`h`**: Cycle Auto-Hiding Cinema HUD (Auto-Hide 4s -> Pinned -> Zen Hidden)
 - **`Space` / `.` / `s` / `q`**: Pause / single-step / save HiDPI `earth_snap.png` / clean quit

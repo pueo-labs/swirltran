@@ -107,7 +107,8 @@ program swirltran_main
        earth_read_events_nml, earth_attach_events, earth_events_subtitle, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
-       earth_set_utc, earth_set_camera, earth_render_rgb
+       earth_set_utc, earth_set_camera, earth_enable_prognostic, &
+       earth_prognostic_subtitle, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -206,6 +207,7 @@ program swirltran_main
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg, quad_mode_arg
+  character(len=24) :: earth_prog_arg
   character(len=32) :: earth_utc_arg
   logical :: earth_lon_set, earth_lat_set, earth_zoom_set
   real(dp) :: earth_lon_val, earth_lat_val, earth_zoom_val
@@ -330,6 +332,7 @@ program swirltran_main
   earth_proj_arg = 'globe'
   earth_layer_arg = 'wind'
   earth_disaster_arg = ''
+  earth_prog_arg = ''
   earth_utc_arg = ''
   earth_lon_set = .false.; earth_lat_set = .false.; earth_zoom_set = .false.
   earth_lon_val = -44.0_dp; earth_lat_val = 20.0_dp; earth_zoom_val = 1.0_dp
@@ -1917,6 +1920,22 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_events_path)
+        run_earth = .true.
+      case ('--prognostic', '--swe-earth')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--prognostic requires galewsky|williamson2|williamson5|williamson6|open-meteo'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_prog_arg)
+        earth_prog_arg = to_lower_str(trim(earth_prog_arg))
+        select case (trim(earth_prog_arg))
+        case ('galewsky', 'jet', 'barotropic', 'williamson2', 'w2', 'williamson5', 'w5', 'mountain', &
+              'williamson6', 'w6', 'rossby', 'open-meteo', 'real', 'forecast')
+        case default
+          write(error_unit, '(a)') '--prognostic requires galewsky, williamson2, williamson5, williamson6, or open-meteo'
+          parsed_ok = .false.; return
+        end select
         run_earth = .true.
       case ('--max-tier')
         i = i + 1
@@ -8383,6 +8402,24 @@ contains
       end if
     end if
 
+    if (len_trim(earth_prog_arg) > 0) then
+      call earth_enable_prognostic(sim, trim(earth_prog_arg), rst, &
+           pre_days=merge(4.5_dp, merge(3.0_dp, 0.0_dp, &
+           trim(earth_prog_arg) == 'williamson5' .or. trim(earth_prog_arg) == 'w5' .or. &
+           trim(earth_prog_arg) == 'mountain'), &
+           (trim(earth_prog_arg) == 'galewsky' .or. trim(earth_prog_arg) == 'jet') .and. &
+           (is_headless .or. len_trim(cap_path) > 0)))
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        call earth_destroy(sim); error stop 1
+      end if
+      if (len_trim(layer_arg) == 0 .or. trim(l_low) == 'wind') then
+        if (trim(earth_prog_arg) == 'galewsky' .or. trim(earth_prog_arg) == 'jet') then
+          sim%layer = EARTH_LAYER_VORT
+        end if
+      end if
+    end if
+
     cur_tid = tid_in
     cur_disp = display_prof
     call palette_init(lut, cur_tid, rst)
@@ -8465,6 +8502,21 @@ contains
               sim%show_lic = .not. sim%show_lic
             else if (kc == iachar('u')) then
               sim%use_utc_sun = .not. sim%use_utc_sun
+            else if (kc == iachar('w')) then
+              if (.not. sim%use_prog_swe) then
+                call earth_enable_prognostic(sim, 'galewsky', rst)
+                sim%alert_msg = 'PROGNOSTIC SWE: Galewsky Barotropic Jet'
+              else if (index(sim%prog_label, 'Galewsky') > 0) then
+                call earth_enable_prognostic(sim, 'williamson5', rst)
+                sim%alert_msg = 'PROGNOSTIC SWE: Williamson-5 Mountain Wave'
+              else if (index(sim%prog_label, 'Mountain') > 0) then
+                call earth_enable_prognostic(sim, 'williamson6', rst)
+                sim%alert_msg = 'PROGNOSTIC SWE: Williamson-6 Rossby-Haurwitz'
+              else
+                sim%use_prog_swe = .false.
+                sim%alert_msg = 'PROGNOSTIC SWE: Off (Analytical/Archive mode)'
+              end if
+              sim%alert_frames = 90
             else if (kc >= iachar('1') .and. kc <= iachar('6')) then
               dk = kc - iachar('0')
               call earth_trigger_disaster(sim, dk, sim%cam_lon_deg, sim%cam_lat_deg)
@@ -8592,6 +8644,8 @@ contains
             else if (sim%has_hurdat) then
               call earth_hurdat_subtitle(sim, legend)
               footer_s = ' Hurricane ' // trim(sim%hd_name) // ' (' // trim(sim%hd_id) // ')  ' // trim(legend)
+            else if (sim%use_prog_swe) then
+              footer_s = ' ' // trim(earth_prognostic_subtitle(sim)) // '  [w:SWE p:Map l:Layer +/-:Zoom h:HUD]'
             else
               write(footer_s, '(a,a,a,a,a,a,a,f4.1,a,f5.1,a)') &
                    ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
@@ -8643,6 +8697,10 @@ contains
         call earth_hurdat_subtitle(sim, legend)
         write(output_unit, '(a,a,a,a,a,a)') 'NOAA HURDAT2 earth storm: Hurricane ', &
              trim(sim%hd_name), ' (', trim(sim%hd_id), ')  ', trim(legend)
+      else if (sim%use_prog_swe) then
+        write(output_unit, '(a,a,a,a,a,i0,a)') 'prognostic spherical SWE: ', &
+             trim(earth_prognostic_subtitle(sim)), ' [', trim(earth_layer_name(sim%layer)), &
+             ']  steps=', f, ''
       else if (sim%has_real_atmo) then
         write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
         if (sim%atmo_nt > 1) then

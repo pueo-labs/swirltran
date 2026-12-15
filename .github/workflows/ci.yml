@@ -703,6 +703,10 @@ jobs:
           run open fseq.bin --fortran-seq --shape 8x6 --dtype f32 --headless --frames 1
           run earth --utc 2026-06-21T16:30:00Z --lon -38 --lat 22 --zoom 1.2 --lic --headless --frames 2 --screenshot earth_v2.png
           run --verify-png earth_v2.png
+          run earth --prognostic galewsky --headless --frames 2 --screenshot earth_galewsky.png
+          run --verify-png earth_galewsky.png
+          run earth --prognostic williamson5 --headless --frames 2
+          run earth scenarios/global_weather_sample --prognostic open-meteo --headless --frames 2
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
           run --verify-png real_weather.png
@@ -805,7 +809,7 @@ jobs:
           grep -F 'contains a control character' error.log
           # Missing option arguments must terminate with a usage error, never a crash.
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
-            disaster utc lon lat zoom quad-mode contract max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
+            disaster utc lon lat zoom quad-mode contract prognostic max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
             window u-field v-field format shape dtype modes export-vtk \

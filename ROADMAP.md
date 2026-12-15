@@ -363,6 +363,10 @@ Implemented the opt-in versioned `swirltran.data.v1` comparison contract (`--con
 
 Upgraded `swirltran_3d` with local algebraic Smagorinsky LES (`--les`, verified `2.52x` enstrophy growth at `tau = 0.501`, `dM/M = 2.65e-14`), 3D Hunt-Wray-Moin Q-criterion glossy isosurface raymarching (`--qcrit`, live `m` toggle), and 3D ParaView VTK export (`--export-vtk`, `vtk_write_volume_3d`). Upgraded `swirltran_euler` with 5th-order Borges (2008) WENO5-Z + 3-stage SSP-RK3 (`--order 5`, Shu vortex `p = 4.37`, `dE/E < 1e-13`) and Shu-Osher shock-entropy preset (`swirltran shuosher`, `6` peaks, `amp = 1.011` vs `0.641` MUSCL). Added `fft_c2c_2d`, spectral 2D Helmholtz-Hodge decomposition (`swirltran helmholtz`, `ortho = 8.67e-17`), Sirovich Snapshot POD/EOF via pure-Fortran cyclic Jacobi eigensolver (`swirltran pod --modes N`, `|<EOF1,EOF2>| = 4.49e-16`), and native Fortran unformatted sequential binary ingestion (`--fortran-seq`).
 
+### Wave 48. Global prognostic spherical shallow-water atmosphere (Williamson 1992 & Galewsky 2004, done)
+
+Added `src/core/swirltran_sphere_swe.f90` (Kernel K23, Suite #45 `test/check_sphere_swe.f90`): Sadourny (1975) energy-conserving Arakawa C-grid spherical shallow-water dynamical core with 5-smooth FFT zonal polar filtering and RK4 CFL stepping. Verified on Williamson et al. (1992) Cases 2 (`p = 2.04`, `dM/M = 0.00E+00`, `dE/E = 9.74E-14`), 5 (5-day 2000 m mountain Rossby wave train, `dM/M = 1.79E-16`, `dE/E = 3.48E-06`), 6 (3-day Rossby-Haurwitz wave, `dM/M = 2.11E-16`), Galewsky et al. (2004) barotropic jet roll-up (`bal|v| = 0.34` vs `pert|v| = 16.90 m/s`, `|zeta| = 1.19E-04 s^-1`), and real Open-Meteo lat-lon prognostic forecasting wired into `swirltran earth --prognostic`.
+
 ### Distribution and future numerical work
 
 [Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. Wetting/drying coastal inundation is now implemented in `swirltran_shoreline` alongside the energy-conserving offshore Sadourny C-grid solver (`swirltran_swe`).
