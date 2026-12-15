@@ -23,7 +23,8 @@ program check_mhd
        mhd_init_alfven, mhd_init_preset, mhd_apply_solar_kp, &
        mhd_step, mhd_step_cfl, mhd_pulse, mhd_stir, &
        mhd_diagnostics, mhd_display_field, mhd_render_rgb, mhd_checksum, &
-       mhd_alfven_exact, mhd_preset_from_name, mhd_preset_name, mhd_view_name
+       mhd_alfven_exact, mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
+       mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
   implicit none
 
   integer :: failures, i, j, vm, dp_prof
@@ -189,6 +190,9 @@ program check_mhd
   call mhd_destroy(sim)
   call mhd_destroy(sim2)
 
+  ! 7. Flat real32 GPU-offloadable MHD benchmark kernel parity & discrete Flux-CT div(B)=0.
+  call test_mhd_bench_sp()
+
   if (failures == 0) then
     write(output_unit, '(a)') 'check_mhd: all passed'
   else
@@ -243,5 +247,60 @@ contains
       write(*, '(a,a)') 'FAIL: ', what
     end if
   end subroutine expect
+
+  subroutine test_mhd_bench_sp()
+    integer, parameter :: NB = 48
+    integer :: ldx, k, ii, jj, im, jm
+    real(sp), allocatable :: u_dc(:, :, :), u1(:, :, :), w(:, :, :), fx(:, :, :), fy(:, :, :)
+    real(sp), allocatable :: bxf_dc(:, :), byf_dc(:, :), bxf1(:, :), byf1(:, :), ezc(:, :)
+    real(sp), allocatable :: u_sq(:, :, :), bxf_sq(:, :), byf_sq(:, :)
+    real(sp) :: gam_sp, dt_dx, max_divb, div_c, diff_u, diff_b, min_r
+
+    ldx = mhd_bench_ldx(NB)
+    call expect(ldx == 96 .and. mhd_bench_ldx(64) == 96 .and. mhd_bench_ldx(96) == 96, &
+         'mhd_bench_ldx pads to odd multiple of 32 floats (128 B cache line)')
+
+    allocate(u_dc(ldx, 8, NB), u1(ldx, 8, NB), w(ldx, 8, NB), fx(ldx, 8, NB), fy(ldx, 8, NB))
+    allocate(bxf_dc(ldx, NB), byf_dc(ldx, NB), bxf1(ldx, NB), byf1(ldx, NB), ezc(ldx, NB))
+    allocate(u_sq(ldx, 8, NB), bxf_sq(ldx, NB), byf_sq(ldx, NB))
+    u1 = 0.0_sp; w = 0.0_sp; fx = 0.0_sp; fy = 0.0_sp; bxf1 = 0.0_sp; byf1 = 0.0_sp; ezc = 0.0_sp
+
+    gam_sp = 5.0_sp / 3.0_sp
+    dt_dx = 0.10_sp
+    call mhd_bench_init_sp(u_dc, bxf_dc, byf_dc, NB, NB, ldx, gam_sp)
+    u_sq = u_dc; bxf_sq = bxf_dc; byf_sq = byf_dc
+
+    do k = 1, 6
+      call mhd_bench_step_sp(u_dc, u1, w, fx, fy, bxf_dc, byf_dc, bxf1, byf1, ezc, &
+           NB, NB, ldx, gam_sp, dt_dx, use_dc=.true.)
+    end do
+    do k = 1, 6
+      call mhd_bench_step_sp(u_sq, u1, w, fx, fy, bxf_sq, byf_sq, bxf1, byf1, ezc, &
+           NB, NB, ldx, gam_sp, dt_dx, use_dc=.false.)
+    end do
+
+    diff_u = maxval(abs(u_dc(1:NB, :, 1:NB) - u_sq(1:NB, :, 1:NB)))
+    diff_b = max(maxval(abs(bxf_dc(1:NB, 1:NB) - bxf_sq(1:NB, 1:NB))), &
+                 maxval(abs(byf_dc(1:NB, 1:NB) - byf_sq(1:NB, 1:NB))))
+    min_r = minval(u_dc(1:NB, 1, 1:NB))
+    max_divb = 0.0_sp
+    do jj = 1, NB
+      jm = merge(NB, jj - 1, jj == 1)
+      do ii = 1, NB
+        im = merge(NB, ii - 1, ii == 1)
+        div_c = abs((bxf_dc(ii, jj) - bxf_dc(im, jj)) + (byf_dc(ii, jj) - byf_dc(ii, jm)))
+        if (div_c > max_divb) max_divb = div_c
+      end do
+    end do
+    write(output_unit, '(a,es9.2,a,es9.2,a,f6.3)') &
+         '[MHD Bench sp 48x48 6 steps] max|div_h(B)|=', real(max_divb, dp), &
+         ' dc_diff=', real(max(diff_u, diff_b), dp), ' min_rho=', real(min_r, dp)
+    call expect(diff_u == 0.0_sp .and. diff_b == 0.0_sp, &
+         'mhd_bench_step_sp do-concurrent matches sequential bit-for-bit')
+    call expect(max_divb < 5.0e-6_sp, 'mhd_bench_step_sp preserves Flux-CT div_h(B) to real32 machine eps')
+    call expect(min_r > 0.05_sp, 'mhd_bench_step_sp preserves strictly positive plasma density')
+
+    deallocate(u_dc, u1, w, fx, fy, bxf_dc, byf_dc, bxf1, byf1, ezc, u_sq, bxf_sq, byf_sq)
+  end subroutine test_mhd_bench_sp
 
 end program check_mhd

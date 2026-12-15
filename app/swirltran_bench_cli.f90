@@ -15,10 +15,13 @@ module swirltran_bench_cli
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_3d, only: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_aa_sp, W19
   use swirltran_euler, only: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
+  use swirltran_mhd, only: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
+  use swirltran_fft, only: FFT_MAX_STAGES, fft_is_5smooth, fft_bench_plan_sp, fft_bench_2d_sp
   implicit none
   private
 
-  public :: run_benchmark_cli, run_bench_3d_cli, run_bench_euler_cli, run_swirlmark_cli
+  public :: run_benchmark_cli, run_bench_3d_cli, run_bench_euler_cli
+  public :: run_bench_mhd_cli, run_bench_fft_cli, run_swirlmark_cli
 
 contains
 
@@ -41,6 +44,12 @@ contains
       return
     else if (trim(schoice) == 'euler') then
       call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'mhd') then
+      call run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'fft') then
+      call run_bench_fft_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
       return
     end if
 
@@ -219,6 +228,8 @@ contains
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a,f9.6)') &
          'result:   ', mlups, ' MLUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps3, ' FPS   sink=', sink_v
+    write(output_unit, '(a,f6.1,a)') &
+         'roofline: AI=1.38 FLOP/B  |  model=152 B/cell  |  ', bw_pct, '% of STREAM Triad'
     write(output_unit, '(a)') '================================================================================'
 
     if (len_trim(jpath) > 0) then
@@ -342,6 +353,8 @@ contains
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_e, ' FPS'
+    write(output_unit, '(a,f6.1,a)') &
+         'roofline: AI=1.85 FLOP/B  |  model=336 B/cell  |  ', bw_pct, '% of STREAM Triad'
     write(output_unit, '(a)') '================================================================================'
 
     if (len_trim(jpath) > 0) then
@@ -372,6 +385,312 @@ contains
       error stop 1
     end if
   end subroutine run_bench_euler_cli
+
+  !> Flat-array GPU/CPU 2.5D Flux-CT Compressible MHD benchmark (SSP-RK2, div(B)=0).
+  subroutine run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: nx_b, ny_b, ldx, stp, nr, r, s, i, j, im, jm
+    real(sp), allocatable :: u(:, :, :), u1(:, :, :), w(:, :, :), fx(:, :, :), fy(:, :, :)
+    real(sp), allocatable :: bxf(:, :), byf(:, :), bxf1(:, :), byf1(:, :), ezc(:, :)
+    real(sp), allocatable :: u_ref(:, :, :), bxf_ref(:, :), byf_ref(:, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_m, bw_pct
+    real(dp) :: err_s, ref_s, rel_l2, max_divb, div_c
+    real(sp) :: gam, dt_dx, min_r
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: ok_m
+
+    nx_b = 512; ny_b = 512
+    if (custom_size) then
+      nx_b = max(32, min(4096, req_nx))
+      ny_b = max(32, min(4096, req_ny))
+    end if
+    stp = max(2, nsteps)
+    nr = max(3, nreps)
+    gam = 5.0_sp / 3.0_sp
+    dt_dx = 0.08_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    ldx = mhd_bench_ldx(nx_b)
+    allocate(u(ldx, 8, ny_b), u1(ldx, 8, ny_b), w(ldx, 8, ny_b), fx(ldx, 8, ny_b), fy(ldx, 8, ny_b))
+    allocate(bxf(ldx, ny_b), byf(ldx, ny_b), bxf1(ldx, ny_b), byf1(ldx, ny_b), ezc(ldx, ny_b))
+    allocate(u_ref(ldx, 8, ny_b), bxf_ref(ldx, ny_b), byf_ref(ldx, ny_b), times(nr))
+    u1 = 0.0_sp; w = 0.0_sp; fx = 0.0_sp; fy = 0.0_sp; bxf1 = 0.0_sp; byf1 = 0.0_sp; ezc = 0.0_sp
+
+    ! Reference receipt: 2 explicit_loop steps vs 2 do_concurrent steps + div(B)=0 check.
+    call mhd_bench_init_sp(u_ref, bxf_ref, byf_ref, nx_b, ny_b, ldx, gam)
+    call mhd_bench_step_sp(u_ref, u1, w, fx, fy, bxf_ref, byf_ref, bxf1, byf1, ezc, &
+         nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call mhd_bench_step_sp(u_ref, u1, w, fx, fy, bxf_ref, byf_ref, bxf1, byf1, ezc, &
+         nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call mhd_bench_init_sp(u, bxf, byf, nx_b, ny_b, ldx, gam)
+    call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+         nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+         nx_b, ny_b, ldx, gam, dt_dx, .true.)
+
+    err_s = 0.0_dp; ref_s = 0.0_dp; max_divb = 0.0_dp
+    min_r = huge(1.0_sp)
+    do j = 1, ny_b
+      jm = merge(ny_b, j - 1, j == 1)
+      do i = 1, nx_b
+        im = merge(nx_b, i - 1, i == 1)
+        err_s = err_s + real(u(i, 1, j) - u_ref(i, 1, j), dp)**2 + &
+                        real(u(i, 5, j) - u_ref(i, 5, j), dp)**2 + &
+                        real(bxf(i, j) - bxf_ref(i, j), dp)**2
+        ref_s = ref_s + real(u_ref(i, 1, j), dp)**2 + real(u_ref(i, 5, j), dp)**2 + &
+                        real(bxf_ref(i, j), dp)**2
+        div_c = abs(real(bxf(i, j) - bxf(im, j), dp) + real(byf(i, j) - byf(i, jm), dp))
+        if (div_c > max_divb) max_divb = div_c
+        if (u(i, 1, j) < min_r) min_r = u(i, 1, j)
+      end do
+    end do
+    rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
+    ok_m = (rel_l2 <= 1.0e-5_dp .and. max_divb <= 5.0e-5_dp .and. min_r > 0.0_sp)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call mhd_bench_init_sp(u, bxf, byf, nx_b, ny_b, ldx, gam)
+      call system_clock(c0)
+      do s = 1, stp
+        call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+             nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(nx_b, dp) * real(ny_b, dp) * real(stp, dp)
+    mcups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (680.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps_m = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 2.5D FLUX-CT MHD BENCHMARK (SSP-RK2 HLLE+CT, f32, 680 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es8.2,a,es8.2,a,a)') &
+         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+         '   divB=', max_divb, '   dc_l2=', rel_l2, '   ', merge('PASS', 'FAIL', ok_m)
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+         'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps_m, ' FPS'
+    write(output_unit, '(a,f6.1,a)') &
+         'roofline: AI=1.47 FLOP/B  |  model=680 B/cell  |  ', bw_pct, '% of STREAM Triad'
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'mhd_fluxct_rk2'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 680
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mcups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%rel_l2_vs_loop = rel_l2
+      jrow(1)%checksum = bit_checksum_sp(u(1:nx_b, 1, 1:ny_b))
+      jrow(1)%valid = ok_m
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, u_ref, bxf_ref, byf_ref, times)
+    if (.not. ok_m) then
+      write(error_unit, '(a)') 'mhd benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_bench_mhd_cli
+
+  !> Flat-array GPU/CPU 2D 5-smooth Stockham FFT benchmark (split-complex real32).
+  subroutine run_bench_fft_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: nx_b, ny_b, stp, nr, r, s, i, j, b_cell
+    integer :: nsx, nsy, rx(FFT_MAX_STAGES), sx(FFT_MAX_STAGES), ox(FFT_MAX_STAGES)
+    integer :: ry(FFT_MAX_STAGES), sy(FFT_MAX_STAGES), oy(FFT_MAX_STAGES)
+    real(sp), allocatable :: twx_r(:), twx_i(:), twy_r(:), twy_i(:)
+    real(sp), allocatable :: re(:, :), im(:, :), wre(:, :), wim(:, :)
+    real(sp), allocatable :: tre(:, :), tim(:, :), twre(:, :), twim(:, :)
+    real(sp), allocatable :: re_ref(:, :), im_ref(:, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcells, gflops, gbs, fps_f, bw_pct
+    real(dp) :: err_s, ref_s, rel_l2, flops_cell, ai_fft
+    real(sp) :: inv_rt_n
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: ok_f
+
+    nx_b = 1024; ny_b = 1024
+    if (custom_size) then
+      nx_b = max(16, min(4096, req_nx))
+      ny_b = max(16, min(4096, req_ny))
+    end if
+    if (.not. fft_is_5smooth(nx_b) .or. .not. fft_is_5smooth(ny_b)) then
+      write(error_unit, '(a,i0,a,i0,a)') 'bench fft requires 5-smooth dimensions (got ', &
+           nx_b, 'x', ny_b, '; try 512x512, 720x720, 1024x1024, 1920x1080, or 2048x2048)'
+      error stop 2
+    end if
+    stp = max(2, nsteps)
+    nr = max(3, nreps)
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    call fft_bench_plan_sp(nx_b, nsx, rx, sx, ox, twx_r, twx_i, bst)
+    if (.not. status_is_ok(bst)) then
+      write(error_unit, '(a)') trim(bst%message); error stop 1
+    end if
+    call fft_bench_plan_sp(ny_b, nsy, ry, sy, oy, twy_r, twy_i, bst)
+    if (.not. status_is_ok(bst)) then
+      write(error_unit, '(a)') trim(bst%message); error stop 1
+    end if
+
+    allocate(re(nx_b, ny_b), im(nx_b, ny_b), wre(nx_b, ny_b), wim(nx_b, ny_b))
+    allocate(tre(ny_b, nx_b), tim(ny_b, nx_b), twre(ny_b, nx_b), twim(ny_b, nx_b))
+    allocate(re_ref(nx_b, ny_b), im_ref(nx_b, ny_b), times(nr))
+    wre = 0.0_sp; wim = 0.0_sp; tre = 0.0_sp; tim = 0.0_sp; twre = 0.0_sp; twim = 0.0_sp
+    inv_rt_n = 1.0_sp / sqrt(real(nx_b, sp) * real(ny_b, sp))
+
+    do j = 1, ny_b
+      do i = 1, nx_b
+        re_ref(i, j) = sin(real(i, sp) * 0.07_sp + real(j, sp) * 0.11_sp)
+        im_ref(i, j) = cos(real(i, sp) * 0.05_sp - real(j, sp) * 0.13_sp)
+      end do
+    end do
+    re = re_ref; im = im_ref
+
+    call fft_bench_2d_sp(nx_b, ny_b, re_ref, im_ref, wre, wim, tre, tim, twre, twim, &
+         nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, .false., inv_rt_n)
+    call fft_bench_2d_sp(nx_b, ny_b, re, im, wre, wim, tre, tim, twre, twim, &
+         nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, .true., inv_rt_n)
+
+    err_s = 0.0_dp; ref_s = 0.0_dp
+    do j = 1, ny_b
+      do i = 1, nx_b
+        err_s = err_s + real(re(i, j) - re_ref(i, j), dp)**2 + real(im(i, j) - im_ref(i, j), dp)**2
+        ref_s = ref_s + real(re_ref(i, j), dp)**2 + real(im_ref(i, j), dp)**2
+      end do
+    end do
+    rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
+    ok_f = (rel_l2 <= 1.0e-5_dp .and. ref_s > 0.0_dp)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call system_clock(c0)
+      do s = 1, stp
+        call fft_bench_2d_sp(nx_b, ny_b, re, im, wre, wim, tre, tim, twre, twim, &
+             nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, .true., inv_rt_n)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(nx_b, dp) * real(ny_b, dp) * real(stp, dp)
+    mcells = (cells_tot * 1.0e-6_dp) / med_s
+    b_cell = 16 * (nsx + nsy + 2)
+    flops_cell = 5.0_dp * log(real(nx_b, dp) * real(ny_b, dp)) / log(2.0_dp)
+    gflops = (flops_cell * cells_tot * 1.0e-9_dp) / med_s
+    gbs = (real(b_cell, dp) * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    ai_fft = flops_cell / real(b_cell, dp)
+    fps_f = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a,i0,a)') &
+         'SWIRLTRAN 2D 5-SMOOTH FFT BENCHMARK (Stockham split-c32, ', b_cell, ' B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_f)
+    write(output_unit, '(a,f8.2,a,f7.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+         'result:   ', gflops, ' GFLOP/s  (', mcells, ' Mc/s) | ', gbs, ' GB/s (', &
+         bw_pct, '% BW) | ', fps_f, ' FPS'
+    write(output_unit, '(a,f4.2,a,i0,a,f6.1,a)') &
+         'roofline: AI=', ai_fft, ' FLOP/B  |  model=', b_cell, ' B/cell  |  ', &
+         bw_pct, '% of STREAM Triad'
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'fft_5smooth_2d'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = b_cell
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = gflops
+      jrow(1)%min_mcups = (flops_cell * cells_tot * 1.0e-9_dp) / times(nr)
+      jrow(1)%max_mcups = (flops_cell * cells_tot * 1.0e-9_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%rel_l2_vs_loop = rel_l2
+      jrow(1)%checksum = bit_checksum_sp(re)
+      jrow(1)%valid = ok_f
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(twx_r, twx_i, twy_r, twy_i, re, im, wre, wim, tre, tim, twre, twim, re_ref, im_ref, times)
+    if (.not. ok_f) then
+      write(error_unit, '(a)') 'fft benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_bench_fft_cli
 
   !> Run SwirlMark multi-resolution CPU + GPU hardware benchmark ladder (Retro -> 4K).
   subroutine run_swirlmark_cli(max_tier, nreps, color_mode, jpath, card_path, compare_cpu, no_compare)
@@ -419,6 +738,7 @@ contains
            ' GB/s (real64, explicit_loop, 24 B/elem)'
     end if
     write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+    write(output_unit, '(a)') 'Roofline: MAC AI=0.68 FLOP/B (528 B/cell) | LBM AI=1.34 FLOP/B (112 B/cell)'
     write(output_unit, '(a)') 'Tier         Grid        MAC MCUPS  MAC FPS   LBM MLUPS  LBM FPS   %BW   Check'
 
     njrows = merge(4 * nt, 2 * nt, do_cmp)

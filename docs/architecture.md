@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 46, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 50, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -38,12 +38,13 @@ src/
     swirltran_rt.f90             ! Boussinesq Rayleigh-Taylor mushroom plumes (--preset rt)
     swirltran_lava.f90           ! Coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (--preset lava)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
+    swirltran_sphere_swe.f90     ! Global prognostic spherical Arakawa C-grid SWE + 5-smooth polar FFT (K23)
     swirltran_shoreline.f90      ! Audusse (2004) Hydrostatic-Reconstruction wetting/drying coastal run-up
     swirltran_flowviz.f90        ! Animated RK2 LIC, anti-aliased contours, 2.5D relief, particle ribbons
-    swirltran_analysis.f90       ! Field stats, diffing, 1D slices, 2D radial FFT spectrum E(k)
-    swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, and raw binary I/O
+    swirltran_analysis.f90       ! Stats, diff, slices, FFT E(k), Helmholtz-Hodge, Snapshot POD, derived fields, find
+    swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, Fortran sequential & raw binary I/O
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + SwirlMark + triad BW + JSONL
-    swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 14-act --art & adaptive dwell
+    swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 16-act --art & adaptive dwell
     swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/GIF/diff/normalize)
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
@@ -69,18 +70,20 @@ src/
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
   swirltran_cli_util.f90         ! Shared CLI parsing, string utilities, iterative heapsort/percentiles, scene PNG helper
-  swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff --contract v1, slice, spectrum, export, import, verify-png)
-  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and MAC/LBM/3D/Euler benchmark CLI runners
+  swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff --contract v1, find, slice, spectrum, helmholtz, pod, export, import)
+  swirltran_explore_cli.f90      ! Interactive BYOD Data Explorer (live probe, derived physics, hotspot jump, scope, PNG)
+  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and 6-archetype Roofline benchmark CLI (MAC/LBM/3D/Euler/MHD/FFT)
   swirltran_noaa_cli.f90         ! Real NOAA archive CLI (HURDAT2 tropical cyclones, NDBC ocean buoys, SWPC space weather)
   swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers
 example/
-  embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
+  embed_heat_demo.f90            ! Runnable 3-line external Fortran 2D live/APNG embedding example
+  embed_3d_raymarch.f90          ! Runnable external Fortran 3D volumetric raymarcher PNG embedding example
 skills/
   swirltran-data-lab/SKILL.md    ! Portable Agent Skill for the offline Data Lab --contract v1 flow
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA samples, Data Lab fixtures
 test/
-  check*.f90                     ! 44 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 45 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

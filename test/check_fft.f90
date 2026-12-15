@@ -2,10 +2,11 @@
 !> Makhoul O(N log N) DCT-II, and 2D power spectrum (swirltran_fft).
 program check_fft
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: dp
+  use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_fft, only: fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, &
-       fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_rfft_2d_power
+  use swirltran_fft, only: FFT_MAX_STAGES, fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, &
+       fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_c2c_2d, fft_rfft_2d_power, &
+       fft_bench_plan_sp, fft_bench_2d_sp
   implicit none
 
   real(dp), parameter :: PI_DP = 3.1415926535897932384626433832795_dp
@@ -18,6 +19,7 @@ program check_fft
   call test_dct2_against_matrix_oracle()
   call test_dst1_against_matrix_oracle()
   call test_2d_power_and_parseval()
+  call test_bench_2d_sp_parity()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_fft: all passed'
@@ -196,6 +198,64 @@ contains
     call expect(abs(sum(b * b) / real(14 * 11, dp) - sum(pb)) < 1.0e-12_dp, &
          'Parseval theorem holds on non-5-smooth DFT fallback')
   end subroutine test_2d_power_and_parseval
+
+  subroutine test_bench_2d_sp_parity()
+    integer, parameter :: NX = 48, NY = 30
+    type(status_t) :: st
+    integer :: nsx, nsy, rx(FFT_MAX_STAGES), sx(FFT_MAX_STAGES), ox(FFT_MAX_STAGES)
+    integer :: ry(FFT_MAX_STAGES), sy(FFT_MAX_STAGES), oy(FFT_MAX_STAGES)
+    real(sp), allocatable :: twx_r(:), twx_i(:), twy_r(:), twy_i(:)
+    real(sp) :: re_dc(NX, NY), im_dc(NX, NY), wre(NX, NY), wim(NX, NY)
+    real(sp) :: re_sq(NX, NY), im_sq(NX, NY)
+    real(sp) :: tre(NY, NX), tim(NY, NX), twre(NY, NX), twim(NY, NX)
+    complex(dp) :: ref(NX, NY)
+    real(dp) :: err_ref, max_ref
+    real(sp) :: diff_dc
+    integer :: i, j
+
+    call fft_bench_plan_sp(31, nsx, rx, sx, ox, twx_r, twx_i, st)
+    call expect(.not. status_is_ok(st), 'fft_bench_plan_sp rejects non-5-smooth N=31')
+
+    call fft_bench_plan_sp(NX, nsx, rx, sx, ox, twx_r, twx_i, st)
+    call expect(status_is_ok(st), 'fft_bench_plan_sp succeeds for NX=48')
+    call fft_bench_plan_sp(NY, nsy, ry, sy, oy, twy_r, twy_i, st)
+    call expect(status_is_ok(st), 'fft_bench_plan_sp succeeds for NY=30')
+
+    do j = 1, NY
+      do i = 1, NX
+        re_dc(i, j) = real(sin(real(i, dp) * 0.31_dp + real(j, dp) * 0.17_dp), sp)
+        im_dc(i, j) = real(cos(real(i, dp) * 0.19_dp - real(j, dp) * 0.43_dp), sp)
+        ref(i, j)   = cmplx(real(re_dc(i, j), dp), real(im_dc(i, j), dp), kind=dp)
+      end do
+    end do
+    re_sq = re_dc; im_sq = im_dc
+    wre = 0.0_sp; wim = 0.0_sp; tre = 0.0_sp; tim = 0.0_sp; twre = 0.0_sp; twim = 0.0_sp
+
+    call fft_bench_2d_sp(NX, NY, re_dc, im_dc, wre, wim, tre, tim, twre, twim, &
+         nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, use_dc=.true.)
+    call fft_bench_2d_sp(NX, NY, re_sq, im_sq, wre, wim, tre, tim, twre, twim, &
+         nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, use_dc=.false.)
+    diff_dc = max(maxval(abs(re_dc - re_sq)), maxval(abs(im_dc - im_sq)))
+    call expect(diff_dc == 0.0_sp, 'fft_bench_2d_sp do-concurrent matches sequential bit-for-bit')
+
+    call fft_c2c_2d(NX, NY, ref, inverse=.false., st=st)
+    call expect(status_is_ok(st), 'fft_c2c_2d reference succeeds on 48x30')
+    max_ref = max(1.0_dp, maxval(abs(ref)))
+    err_ref = 0.0_dp
+    do j = 1, NY
+      do i = 1, NX
+        err_ref = max(err_ref, abs(cmplx(real(re_dc(i, j), dp), real(im_dc(i, j), dp), kind=dp) - ref(i, j)))
+      end do
+    end do
+    err_ref = err_ref / max_ref
+    write(output_unit, '(a,es9.2,a,es9.2)') '[FFT Bench 2D sp 48x30] rel_err=', err_ref, ' dc_diff=', real(diff_dc, dp)
+    call expect(err_ref < 1.0e-5_dp, 'fft_bench_2d_sp matches dp 2D FFT reference within real32 precision')
+
+    if (allocated(twx_r)) deallocate(twx_r)
+    if (allocated(twx_i)) deallocate(twx_i)
+    if (allocated(twy_r)) deallocate(twy_r)
+    if (allocated(twy_i)) deallocate(twy_i)
+  end subroutine test_bench_2d_sp_parity
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

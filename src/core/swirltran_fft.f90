@@ -7,17 +7,19 @@
 !> (N = 2^a * 3^b * 5^c), enabling exact O(N log N) spectral solves and power
 !> spectra across the entire resolution ladder with pure do-concurrent-ready kernels.
 module swirltran_fft
-  use swirltran_kinds, only: dp
+  use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   implicit none
   private
 
-  public :: MAX_FFT_N, fft_plan_t
+  public :: MAX_FFT_N, FFT_MAX_STAGES, fft_plan_t
   public :: fft_is_5smooth, fft_plan_init, fft_plan_destroy
   public :: fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_c2c_2d, fft_rfft_2d_power
+  public :: fft_bench_plan_sp, fft_bench_2d_sp
 
   integer, parameter :: MAX_FFT_N = 16384
   integer, parameter :: MAX_STAGES = 32
+  integer, parameter :: FFT_MAX_STAGES = MAX_STAGES
   real(dp), parameter :: PI_DP = 3.1415926535897932384626433832795_dp
   real(dp), parameter :: TWO_PI_DP = 6.2831853071795864769252867665590_dp
   real(dp), parameter :: SQRT3_2 = 0.86602540378443864676372317075294_dp
@@ -421,5 +423,259 @@ contains
     end do
     deallocate(grid)
   end subroutine fft_rfft_2d_power
+
+  !> Build flat real32 Stockham stage tables (zero derived types inside do concurrent)
+  !> for GPU/multi-core-offloadable 2D 5-smooth FFT benchmarking.
+  subroutine fft_bench_plan_sp(n, nstages, rad, str, off, tw_re, tw_im, st)
+    integer, intent(in) :: n
+    integer, intent(out) :: nstages, rad(MAX_STAGES), str(MAX_STAGES), off(MAX_STAGES)
+    real(sp), allocatable, intent(out) :: tw_re(:), tw_im(:)
+    type(status_t), intent(out) :: st
+    type(fft_plan_t) :: p
+    integer :: nt
+
+    st = status_ok()
+    nstages = 0; rad = 0; str = 0; off = 0
+    call fft_plan_init(p, n, st)
+    if (.not. status_is_ok(st)) return
+    nstages = p%nstages
+    rad(1:nstages) = p%radices(1:nstages)
+    str(1:nstages) = p%strides(1:nstages)
+    off(1:nstages) = p%tw_off(1:nstages)
+    nt = size(p%tw_fwd)
+    allocate(tw_re(nt), tw_im(nt))
+    tw_re = real(real(p%tw_fwd, dp), sp)
+    tw_im = real(aimag(p%tw_fwd), sp)
+    call fft_plan_destroy(p)
+  end subroutine fft_bench_plan_sp
+
+  pure subroutine fft_stockham_rows_stage_sp(nx, ny, r, s, mp, off_t, tw_re, tw_im, &
+       sre, sim, dre, dim_a, use_dc)
+    integer, intent(in) :: nx, ny, r, s, mp, off_t
+    real(sp), intent(in) :: tw_re(:), tw_im(:), sre(nx, ny), sim(nx, ny)
+    real(sp), intent(out) :: dre(nx, ny), dim_a(nx, ny)
+    logical, intent(in) :: use_dc
+    real(sp), parameter :: SQ3_2 = real(SQRT3_2, sp)
+    real(sp), parameter :: C51 = real(C5_1, sp), S51 = real(S5_1, sp)
+    real(sp), parameter :: C52 = real(C5_2, sp), S52 = real(S5_2, sp)
+    integer :: row, b, j, k, bi, bo, ti, m, ms
+    real(sp) :: xr0, xi0, xr1, xi1, xr2, xi2, xr3, xi3, xr4, xi4
+    real(sp) :: wr1, wi1, wr2, wi2, wr3, wi3, wr4, wi4
+    real(sp) :: t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i
+    real(sp) :: u1r, u1i, u2r, u2i, a1r, a1i, a2r, a2i, b1r, b1i, b2r, b2i
+
+    m = r * mp
+    ms = mp * s
+    if (use_dc) then
+      do concurrent (row = 1:ny, b = 0:ms - 1) &
+           local(j, k, bi, bo, ti, xr0, xi0, xr1, xi1, xr2, xi2, xr3, xi3, xr4, xi4, &
+                 wr1, wi1, wr2, wi2, wr3, wi3, wr4, wi4, t1r, t1i, t2r, t2i, t3r, t3i, t4r, t4i, &
+                 u1r, u1i, u2r, u2i, a1r, a1i, a2r, a2i, b1r, b1i, b2r, b2i)
+        j = b / mp
+        k = b - j * mp + 1
+        bi = m * j + k
+        bo = mp * j + k
+        ti = off_t + j * (r - 1) + 1
+        if (r == 2) then
+          xr0 = sre(bi, row); xi0 = sim(bi, row)
+          xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+          wr1 = tw_re(ti); wi1 = tw_im(ti)
+          t1r = wr1 * xr1 - wi1 * xi1
+          t1i = wr1 * xi1 + wi1 * xr1
+          dre(bo, row)      = xr0 + t1r; dim_a(bo, row)      = xi0 + t1i
+          dre(bo + ms, row) = xr0 - t1r; dim_a(bo + ms, row) = xi0 - t1i
+        else if (r == 3) then
+          xr0 = sre(bi, row); xi0 = sim(bi, row)
+          xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+          xr2 = sre(bi + 2 * mp, row); xi2 = sim(bi + 2 * mp, row)
+          wr1 = tw_re(ti); wi1 = tw_im(ti); wr2 = tw_re(ti + 1); wi2 = tw_im(ti + 1)
+          t1r = wr1 * xr1 - wi1 * xi1; t1i = wr1 * xi1 + wi1 * xr1
+          t2r = wr2 * xr2 - wi2 * xi2; t2i = wr2 * xi2 + wi2 * xr2
+          a1r = t1r + t2r; a1i = t1i + t2i
+          b1r = SQ3_2 * (t1i - t2i); b1i = -SQ3_2 * (t1r - t2r)
+          dre(bo, row)          = xr0 + a1r; dim_a(bo, row)          = xi0 + a1i
+          dre(bo + ms, row)     = xr0 - 0.5_sp * a1r + b1r; dim_a(bo + ms, row)     = xi0 - 0.5_sp * a1i + b1i
+          dre(bo + 2 * ms, row) = xr0 - 0.5_sp * a1r - b1r; dim_a(bo + 2 * ms, row) = xi0 - 0.5_sp * a1i - b1i
+        else
+          xr0 = sre(bi, row); xi0 = sim(bi, row)
+          xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+          xr2 = sre(bi + 2 * mp, row); xi2 = sim(bi + 2 * mp, row)
+          xr3 = sre(bi + 3 * mp, row); xi3 = sim(bi + 3 * mp, row)
+          xr4 = sre(bi + 4 * mp, row); xi4 = sim(bi + 4 * mp, row)
+          wr1 = tw_re(ti); wi1 = tw_im(ti); wr2 = tw_re(ti + 1); wi2 = tw_im(ti + 1)
+          wr3 = tw_re(ti + 2); wi3 = tw_im(ti + 2); wr4 = tw_re(ti + 3); wi4 = tw_im(ti + 3)
+          t1r = wr1 * xr1 - wi1 * xi1; t1i = wr1 * xi1 + wi1 * xr1
+          t2r = wr2 * xr2 - wi2 * xi2; t2i = wr2 * xi2 + wi2 * xr2
+          t3r = wr3 * xr3 - wi3 * xi3; t3i = wr3 * xi3 + wi3 * xr3
+          t4r = wr4 * xr4 - wi4 * xi4; t4i = wr4 * xi4 + wi4 * xr4
+          u1r = t1r + t4r; u1i = t1i + t4i; u2r = t2r + t3r; u2i = t2i + t3i
+          a1r = xr0 + C51 * u1r + C52 * u2r; a1i = xi0 + C51 * u1i + C52 * u2i
+          a2r = xr0 + C52 * u1r + C51 * u2r; a2i = xi0 + C52 * u1i + C51 * u2i
+          b1r =  S51 * (t1i - t4i) + S52 * (t2i - t3i)
+          b1i = -S51 * (t1r - t4r) - S52 * (t2r - t3r)
+          b2r =  S52 * (t1i - t4i) - S51 * (t2i - t3i)
+          b2i = -S52 * (t1r - t4r) + S51 * (t2r - t3r)
+          dre(bo, row)          = xr0 + u1r + u2r; dim_a(bo, row)          = xi0 + u1i + u2i
+          dre(bo + ms, row)     = a1r + b1r;       dim_a(bo + ms, row)     = a1i + b1i
+          dre(bo + 2 * ms, row) = a2r + b2r;       dim_a(bo + 2 * ms, row) = a2i + b2i
+          dre(bo + 3 * ms, row) = a2r - b2r;       dim_a(bo + 3 * ms, row) = a2i - b2i
+          dre(bo + 4 * ms, row) = a1r - b1r;       dim_a(bo + 4 * ms, row) = a1i - b1i
+        end if
+      end do
+    else
+      do row = 1, ny
+        do b = 0, ms - 1
+          j = b / mp
+          k = b - j * mp + 1
+          bi = m * j + k
+          bo = mp * j + k
+          ti = off_t + j * (r - 1) + 1
+          if (r == 2) then
+            xr0 = sre(bi, row); xi0 = sim(bi, row)
+            xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+            wr1 = tw_re(ti); wi1 = tw_im(ti)
+            t1r = wr1 * xr1 - wi1 * xi1
+            t1i = wr1 * xi1 + wi1 * xr1
+            dre(bo, row)      = xr0 + t1r; dim_a(bo, row)      = xi0 + t1i
+            dre(bo + ms, row) = xr0 - t1r; dim_a(bo + ms, row) = xi0 - t1i
+          else if (r == 3) then
+            xr0 = sre(bi, row); xi0 = sim(bi, row)
+            xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+            xr2 = sre(bi + 2 * mp, row); xi2 = sim(bi + 2 * mp, row)
+            wr1 = tw_re(ti); wi1 = tw_im(ti); wr2 = tw_re(ti + 1); wi2 = tw_im(ti + 1)
+            t1r = wr1 * xr1 - wi1 * xi1; t1i = wr1 * xi1 + wi1 * xr1
+            t2r = wr2 * xr2 - wi2 * xi2; t2i = wr2 * xi2 + wi2 * xr2
+            a1r = t1r + t2r; a1i = t1i + t2i
+            b1r = SQ3_2 * (t1i - t2i); b1i = -SQ3_2 * (t1r - t2r)
+            dre(bo, row)          = xr0 + a1r; dim_a(bo, row)          = xi0 + a1i
+            dre(bo + ms, row)     = xr0 - 0.5_sp * a1r + b1r; dim_a(bo + ms, row)     = xi0 - 0.5_sp * a1i + b1i
+            dre(bo + 2 * ms, row) = xr0 - 0.5_sp * a1r - b1r; dim_a(bo + 2 * ms, row) = xi0 - 0.5_sp * a1i - b1i
+          else
+            xr0 = sre(bi, row); xi0 = sim(bi, row)
+            xr1 = sre(bi + mp, row); xi1 = sim(bi + mp, row)
+            xr2 = sre(bi + 2 * mp, row); xi2 = sim(bi + 2 * mp, row)
+            xr3 = sre(bi + 3 * mp, row); xi3 = sim(bi + 3 * mp, row)
+            xr4 = sre(bi + 4 * mp, row); xi4 = sim(bi + 4 * mp, row)
+            wr1 = tw_re(ti); wi1 = tw_im(ti); wr2 = tw_re(ti + 1); wi2 = tw_im(ti + 1)
+            wr3 = tw_re(ti + 2); wi3 = tw_im(ti + 2); wr4 = tw_re(ti + 3); wi4 = tw_im(ti + 3)
+            t1r = wr1 * xr1 - wi1 * xi1; t1i = wr1 * xi1 + wi1 * xr1
+            t2r = wr2 * xr2 - wi2 * xi2; t2i = wr2 * xi2 + wi2 * xr2
+            t3r = wr3 * xr3 - wi3 * xi3; t3i = wr3 * xi3 + wi3 * xr3
+            t4r = wr4 * xr4 - wi4 * xi4; t4i = wr4 * xi4 + wi4 * xr4
+            u1r = t1r + t4r; u1i = t1i + t4i; u2r = t2r + t3r; u2i = t2i + t3i
+            a1r = xr0 + C51 * u1r + C52 * u2r; a1i = xi0 + C51 * u1i + C52 * u2i
+            a2r = xr0 + C52 * u1r + C51 * u2r; a2i = xi0 + C52 * u1i + C51 * u2i
+            b1r =  S51 * (t1i - t4i) + S52 * (t2i - t3i)
+            b1i = -S51 * (t1r - t4r) - S52 * (t2r - t3r)
+            b2r =  S52 * (t1i - t4i) - S51 * (t2i - t3i)
+            b2i = -S52 * (t1r - t4r) + S51 * (t2r - t3r)
+            dre(bo, row)          = xr0 + u1r + u2r; dim_a(bo, row)          = xi0 + u1i + u2i
+            dre(bo + ms, row)     = a1r + b1r;       dim_a(bo + ms, row)     = a1i + b1i
+            dre(bo + 2 * ms, row) = a2r + b2r;       dim_a(bo + 2 * ms, row) = a2i + b2i
+            dre(bo + 3 * ms, row) = a2r - b2r;       dim_a(bo + 3 * ms, row) = a2i - b2i
+            dre(bo + 4 * ms, row) = a1r - b1r;       dim_a(bo + 4 * ms, row) = a1i - b1i
+          end if
+        end do
+      end do
+    end if
+  end subroutine fft_stockham_rows_stage_sp
+
+  !> Execute one full 2D forward 5-smooth FFT (row FFTs + transpose + col FFTs + transpose)
+  !> in flat split-complex real32 arrays with zero derived types inside do concurrent.
+  !> Optional out_scale (default 1.0) scales the final transpose store in-register
+  !> (e.g. 1/sqrt(nx*ny) for Parseval-unitary repeated transforms without overflow).
+  pure subroutine fft_bench_2d_sp(nx, ny, re, im, wre, wim, tre, tim, twre, twim, &
+       nsx, rx, sx, ox, twx_r, twx_i, nsy, ry, sy, oy, twy_r, twy_i, use_dc, out_scale)
+    integer, intent(in) :: nx, ny, nsx, nsy
+    integer, intent(in) :: rx(MAX_STAGES), sx(MAX_STAGES), ox(MAX_STAGES)
+    integer, intent(in) :: ry(MAX_STAGES), sy(MAX_STAGES), oy(MAX_STAGES)
+    real(sp), intent(in) :: twx_r(:), twx_i(:), twy_r(:), twy_i(:)
+    real(sp), intent(inout) :: re(nx, ny), im(nx, ny), wre(nx, ny), wim(nx, ny)
+    real(sp), intent(inout) :: tre(ny, nx), tim(ny, nx), twre(ny, nx), twim(ny, nx)
+    logical, intent(in) :: use_dc
+    real(sp), intent(in), optional :: out_scale
+    integer :: stg, r, s, m, mp, i, j
+    real(sp) :: sc
+    logical :: from_a
+
+    sc = 1.0_sp
+    if (present(out_scale)) sc = out_scale
+
+    from_a = .true.
+    do stg = 1, nsx
+      r = rx(stg); s = sx(stg); m = nx / s; mp = m / r
+      if (from_a) then
+        call fft_stockham_rows_stage_sp(nx, ny, r, s, mp, ox(stg), twx_r, twx_i, re, im, wre, wim, use_dc)
+      else
+        call fft_stockham_rows_stage_sp(nx, ny, r, s, mp, ox(stg), twx_r, twx_i, wre, wim, re, im, use_dc)
+      end if
+      from_a = .not. from_a
+    end do
+
+    ! Transpose (nx, ny) -> (ny, nx) into tre/tim so column FFTs are stride-1 contiguous.
+    if (use_dc) then
+      if (from_a) then
+        do concurrent (i = 1:nx, j = 1:ny)
+          tre(j, i) = re(i, j); tim(j, i) = im(i, j)
+        end do
+      else
+        do concurrent (i = 1:nx, j = 1:ny)
+          tre(j, i) = wre(i, j); tim(j, i) = wim(i, j)
+        end do
+      end if
+    else
+      if (from_a) then
+        do j = 1, ny
+          do i = 1, nx
+            tre(j, i) = re(i, j); tim(j, i) = im(i, j)
+          end do
+        end do
+      else
+        do j = 1, ny
+          do i = 1, nx
+            tre(j, i) = wre(i, j); tim(j, i) = wim(i, j)
+          end do
+        end do
+      end if
+    end if
+
+    from_a = .true.
+    do stg = 1, nsy
+      r = ry(stg); s = sy(stg); m = ny / s; mp = m / r
+      if (from_a) then
+        call fft_stockham_rows_stage_sp(ny, nx, r, s, mp, oy(stg), twy_r, twy_i, tre, tim, twre, twim, use_dc)
+      else
+        call fft_stockham_rows_stage_sp(ny, nx, r, s, mp, oy(stg), twy_r, twy_i, twre, twim, tre, tim, use_dc)
+      end if
+      from_a = .not. from_a
+    end do
+
+    ! Transpose back (ny, nx) -> (nx, ny) into re/im with optional unitary scaling.
+    if (use_dc) then
+      if (from_a) then
+        do concurrent (j = 1:ny, i = 1:nx)
+          re(i, j) = sc * tre(j, i); im(i, j) = sc * tim(j, i)
+        end do
+      else
+        do concurrent (j = 1:ny, i = 1:nx)
+          re(i, j) = sc * twre(j, i); im(i, j) = sc * twim(j, i)
+        end do
+      end if
+    else
+      if (from_a) then
+        do j = 1, ny
+          do i = 1, nx
+            re(i, j) = sc * tre(j, i); im(i, j) = sc * tim(j, i)
+          end do
+        end do
+      else
+        do j = 1, ny
+          do i = 1, nx
+            re(i, j) = sc * twre(j, i); im(i, j) = sc * twim(j, i)
+          end do
+        end do
+      end if
+    end if
+  end subroutine fft_bench_2d_sp
 
 end module swirltran_fft

@@ -1152,9 +1152,8 @@ contains
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
 
-    do concurrent (py = 1:out_h, px = 1:out_w) local( &
-         u_ndc, v_ndc, rd, rlen, t_near, t_far, hit, hit_cut, t0, t_end, ds, jitter, t, &
-         step_sz, p, p_lit, dens, dens_lit, shade, alpha, acc, trans, edge_v)
+    do py = 1, out_h
+      do px = 1, out_w
       u_ndc = (2.0_sp * (real(px, sp) - 0.5_sp) / real(out_w, sp) - 1.0_sp) * aspect * fov_s
       v_ndc = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(out_h, sp)) * fov_s
       rd = fwd + u_ndc * right + v_ndc * up
@@ -1215,6 +1214,7 @@ contains
         acc = acc + trans * edge_v
         out_f(px, py) = max(0.0_sp, min(1.0_sp, acc / (0.38_sp + 0.62_sp * acc)))
       end if
+      end do
     end do
   end subroutine fluid3d_render_scalar
 
@@ -1249,12 +1249,8 @@ contains
     eg = (lut%rgb(2, 140) + 125) / 2
     eb = (lut%rgb(3, 140) + 165) / 2
 
-    do concurrent (py = 1:out_h, px = 1:out_w) local( &
-         u_ndc, v_ndc, rd, rlen, t_near, t_far, hit, hit_cut, t0, t_end, ds, jitter, t, step_sz, &
-         prev_empty, p, p_lit, dens, dens_lit, c1, c2, shade, alpha, trans, edge_v, &
-         t1_v, t2_v, t3_v, t4_v, gx_d, gy_d, gz_d, gnrm, nx_d, ny_d, nz_d, hx, hy, hz, hlen, &
-         spec, rim, w_ch1, w_ch2, w_sum, er_c, eg_c, eb_c, depth_c, acc_r, acc_g, acc_b, &
-         scan_m, gain, idx)
+    do py = 1, out_h
+      do px = 1, out_w
       u_ndc = (2.0_sp * (real(px, sp) - 0.5_sp) / real(out_w, sp) - 1.0_sp) * aspect * fov_s
       v_ndc = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(out_h, sp)) * fov_s
       rd = fwd + u_ndc * right + v_ndc * up
@@ -1427,6 +1423,7 @@ contains
         rgb(2, px, py) = max(0, min(255, nint(acc_g * scan_m)))
         rgb(3, px, py) = max(0, min(255, nint(acc_b * scan_m)))
       end if
+      end do
     end do
   end subroutine fluid3d_render_rgb
 
