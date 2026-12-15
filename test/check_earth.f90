@@ -25,7 +25,8 @@ program check_earth
        earth_init, earth_destroy, earth_step, &
        earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
        earth_set_atmo_pos, earth_read_events_nml, earth_attach_events, &
-       earth_events_subtitle, earth_step_barotropic, MAX_GEO_EVENTS, earth_event_t, &
+       earth_events_subtitle, earth_step_barotropic, earth_enable_prognostic, &
+       earth_prognostic_subtitle, MAX_GEO_EVENTS, earth_event_t, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
        earth_solar_from_utc, earth_parse_utc, earth_set_utc, earth_set_camera, &
@@ -601,6 +602,27 @@ program check_earth
     call expect(sim%hc_valid .and. all(hi_a == hi_b), &
          'cached HiDPI map terrain produces identical RGB on repeat frame')
     sim%show_lic = .false.
+  end block
+
+  ! 11. Wave 48: Prognostic spherical shallow-water dynamical core inside Earth viewer.
+  block
+    character(len=96) :: psub
+    call earth_enable_prognostic(sim, 'galewsky', st, pre_days=1.0_dp)
+    call expect(status_is_ok(st) .and. sim%use_prog_swe, &
+         'earth_enable_prognostic initializes Galewsky barotropic jet cleanly')
+    call earth_step(sim)
+    call earth_step(sim)
+    psub = earth_prognostic_subtitle(sim)
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%layer = EARTH_LAYER_VORT
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(index(psub, 'Galewsky') > 0 .and. all(ieee_is_finite(sim%vort)) .and. &
+                maxval(sim%speed_ms) > 40.0_sp .and. maxval(rgb) > 100, &
+         'prognostic SWE advances and renders cleanly on 3D Blue Marble globe')
+    call earth_enable_prognostic(sim, 'open-meteo', st)
+    call earth_step(sim)
+    call expect(status_is_ok(st) .and. all(ieee_is_finite(sim%speed_ms)), &
+         'prognostic SWE initializes from attached Earth atmosphere cleanly')
   end block
 
   deallocate(rgb, sc, ext_g)
