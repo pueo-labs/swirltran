@@ -17,7 +17,8 @@ module swirltran_bench_impl
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_reduce, only: bit_checksum_sp, bit_checksum_dp, pairwise_sum2d_dp
-  use swirltran_lbm, only: lbm_bench_step_sp, lbm_bench_step_dp
+  use swirltran_lbm, only: lbm_bench_step_sp, lbm_bench_step_dp, &
+       lbm_bundled_ldx, lbm_bench_step_bundled_sp
   implicit none
   private
 
@@ -429,46 +430,111 @@ contains
     real(dp), intent(out) :: f_out64(nx, ny, 0:8), g_out64(nx, ny, 0:4)
     real(dp), allocatable :: f0_dp(:, :, :), g0_dp(:, :, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
+    real(sp), allocatable :: qb(:, :, :), qbn(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: itf, itt, ga
     integer(i64) :: c0, c1, crate
-    integer :: r, s
+    integer :: r, s, ldx, i, j, p
     real(dp) :: cells_total
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: is_gpu
 
     allocate(f0_dp(nx, ny, 0:8), g0_dp(nx, ny, 0:4))
-    allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
     allocate(times(nrep))
     call init_lbm_bench_dp(f0_dp, g0_dp, nx, ny)
     itf = 1.0_sp / 0.75_sp
     itt = 1.0_sp / 0.80_sp
     ga  = 1.0e-4_sp
 
-    ! Warm-up (excluded from timing).
-    f = real(f0_dp, sp); g = real(g0_dp, sp)
-    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
-
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
-    do r = 1, nrep
-      f = real(f0_dp, sp); g = real(g0_dp, sp)
-      call system_clock(c0)
-      do s = 1, steps
-        if (mod(s, 2) == 1) then
-          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
-        else
-          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
-        end if
-      end do
-      call system_clock(c1)
-      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-    end do
 
-    if (mod(steps, 2) == 1) then
-      f_out64 = real(fn, dp); g_out64 = real(gn, dp)
-      row%checksum = bit_checksum_sp(fn(:, :, 0))
+    if (vid == VAR_CONCURRENT) then
+      call swirlmark_detect_target(tgt_id, tgt_lbl)
+      is_gpu = (tgt_id(1:3) == 'gpu')
+      ldx = lbm_bundled_ldx(nx)
+      allocate(qb(ldx, 0:13, ny), qbn(ldx, 0:13, ny))
+      qb = 0.0_sp; qbn = 0.0_sp
+      do j = 1, ny
+        do p = 0, 8
+          do i = 1, nx
+            qb(i, p, j) = real(f0_dp(i, j, p), sp)
+          end do
+        end do
+        do p = 0, 4
+          do i = 1, nx
+            qb(i, 9 + p, j) = real(g0_dp(i, j, p), sp)
+          end do
+        end do
+      end do
+      call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
+      do r = 1, nrep
+        do j = 1, ny
+          do p = 0, 8
+            do i = 1, nx
+              qb(i, p, j) = real(f0_dp(i, j, p), sp)
+            end do
+          end do
+          do p = 0, 4
+            do i = 1, nx
+              qb(i, 9 + p, j) = real(g0_dp(i, j, p), sp)
+            end do
+          end do
+        end do
+        call system_clock(c0)
+        do s = 1, steps
+          if (mod(s, 2) == 1) then
+            call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
+          else
+            call lbm_bench_step_bundled_sp(qbn, qb, nx, ny, ldx, itf, itt, ga, is_gpu)
+          end if
+        end do
+        call system_clock(c1)
+        times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      end do
+      if (mod(steps, 2) == 1) then
+        do j = 1, ny
+          do p = 0, 8; f_out64(1:nx, j, p) = real(qbn(1:nx, p, j), dp); end do
+          do p = 0, 4; g_out64(1:nx, j, p) = real(qbn(1:nx, 9 + p, j), dp); end do
+        end do
+        row%checksum = bit_checksum_sp(qbn(1:nx, 0, 1:ny))
+      else
+        do j = 1, ny
+          do p = 0, 8; f_out64(1:nx, j, p) = real(qb(1:nx, p, j), dp); end do
+          do p = 0, 4; g_out64(1:nx, j, p) = real(qb(1:nx, 9 + p, j), dp); end do
+        end do
+        row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
+      end if
+      deallocate(qb, qbn)
     else
-      f_out64 = real(f, dp); g_out64 = real(g, dp)
-      row%checksum = bit_checksum_sp(f(:, :, 0))
+      allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
+      ! Warm-up (excluded from timing).
+      f = real(f0_dp, sp); g = real(g0_dp, sp)
+      call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+
+      do r = 1, nrep
+        f = real(f0_dp, sp); g = real(g0_dp, sp)
+        call system_clock(c0)
+        do s = 1, steps
+          if (mod(s, 2) == 1) then
+            call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+          else
+            call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
+          end if
+        end do
+        call system_clock(c1)
+        times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      end do
+
+      if (mod(steps, 2) == 1) then
+        f_out64 = real(fn, dp); g_out64 = real(gn, dp)
+        row%checksum = bit_checksum_sp(fn(:, :, 0))
+      else
+        f_out64 = real(f, dp); g_out64 = real(g, dp)
+        row%checksum = bit_checksum_sp(f(:, :, 0))
+      end if
+      deallocate(f, fn, g, gn)
     end if
 
     call sort_dp(times, nrep)
@@ -487,7 +553,7 @@ contains
     row%est_gbs = (real(row%modeled_b_cell, dp) * cells_total * 1.0e-9_dp) / row%median_s
     row%triad_gbs = triad_gbs
     row%bw_frac = row%est_gbs / max(triad_gbs, 1.0e-9_dp)
-    deallocate(f0_dp, g0_dp, f, fn, g, gn, times)
+    deallocate(f0_dp, g0_dp, times)
   end subroutine time_lbm_f32
 
   subroutine time_lbm_f64(vid, nx, ny, steps, nrep, triad_gbs, row, f_out64, g_out64)
@@ -1184,9 +1250,9 @@ contains
   end subroutine sor_gpu_scalar_w2_f32
 
   !> 100% device-resident, unit-stride Split Red-Black MAC projection + diffusion (real32).
-  !> Uses bit-exact W=2 VGPR-wavefront temporal blocking on out-of-cache GPU grids (>= 4.5M cells,
-  !> e.g. 4K UHD) where (pr, pb, dr, db) spills past 32 MB GPU L2/MALL, cutting DRAM RB-SOR traffic
-  !> by 2x with 0.00E+00 drift while keeping ultra-low-VGPR 2D sweeps on in-cache grids.
+  !> Uses bit-exact W=2 VGPR-wavefront temporal blocking on GPU grids >= 250K cells
+  !> (512x512 through 4K UHD), cutting DRAM RB-SOR traffic and kernel launches by 2x
+  !> with 0.00E+00 drift while targeting ~30,720 active wavefront threads for peak CU fill.
   pure subroutine steps_dc_f32(u, v, p, q, q_tmp, pr, pb, pr2, pb2, dr, db, nx, ny, h, dt, d_diff, om, n_sor, steps)
     integer, intent(in) :: nx, ny, n_sor, steps
     real(sp), intent(inout) :: u(0:nx, ny), v(nx, 0:ny), p(nx, ny), q(nx, ny), q_tmp(nx, ny)
@@ -1204,10 +1270,10 @@ contains
     om1 = 1.0_sp - om
     om_q = om * 0.25_sp
     sc = dt / h
-    use_w2 = (int(nx, i64) * int(ny, i64) >= 4500000_i64 .and. &
+    use_w2 = (int(nx, i64) * int(ny, i64) >= 250000_i64 .and. ny >= 64 .and. &
               mod(n_sor, 2) == 0 .and. mod(n_sor / 2, 2) == 0)
 
-    ! Pack initial p -> (pr, pb) and seed q_tmp boundaries once.
+    ! Pack initial p -> (pr, pb) once (pr2/pb2 are overwritten by pass 1; q_tmp borders seeded on s=1).
     do concurrent (j = 1:ny, k = 1:hx)
       if (iand(j, 1) == 0) then
         pb(k, j) = p(2 * k - 1, j)
@@ -1216,15 +1282,7 @@ contains
         pr(k, j) = p(2 * k - 1, j)
         pb(k, j) = p(2 * k,     j)
       end if
-      q_tmp(2 * k - 1, j) = q(2 * k - 1, j)
-      q_tmp(2 * k,     j) = q(2 * k,     j)
     end do
-    if (use_w2) then
-      do concurrent (j = 1:ny, k = 1:hx)
-        pr2(k, j) = pr(k, j)
-        pb2(k, j) = pb(k, j)
-      end do
-    end if
 
     do s = 1, steps
       ! 1. Fused divergence directly into Split Red/Black rhs planes (dr, db).
@@ -1242,10 +1300,10 @@ contains
         end if
       end do
 
-      ! 2. Unit-stride 2D do concurrent RB-SOR (W=2 VGPR wavefront on out-of-cache >=4.5M grids).
+      ! 2. Unit-stride 2D do concurrent RB-SOR (W=2 VGPR wavefront on >=250K GPU grids).
       if (use_w2) then
         npass = n_sor / 2
-        nty = max(8, min(16, (ny - 2) / 120))
+        nty = max(8, min(max(8, (ny - 2) / 8), max(1, (30720 + hx / 2) / hx)))
         do ks = 1, npass
           if (mod(ks, 2) == 1) then
             call sor_gpu_scalar_w2_f32(pr, pb, pr2, pb2, dr, db, hx, ny, nty, om1, om_q)
@@ -1317,16 +1375,29 @@ contains
         end if
       end do
 
-      ! 4. Ping-pong FTCS diffusion (zero intermediate copy pass).
-      if (mod(s, 2) == 1) then
-        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
-          q_tmp(k, j) = q(k, j) + d_diff * &
-               (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
+      ! 4. 128B-aligned ping-pong FTCS diffusion (seeds q_tmp borders on s=1, zero pre-copy).
+      if (s == 1) then
+        do concurrent (j = 1:ny, k = 1:nx)
+          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
+            q_tmp(k, j) = q(k, j) + d_diff * &
+                 (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
+          else
+            q_tmp(k, j) = q(k, j)
+          end if
+        end do
+      else if (mod(s, 2) == 1) then
+        do concurrent (j = 1:ny, k = 1:nx)
+          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
+            q_tmp(k, j) = q(k, j) + d_diff * &
+                 (q(k - 1, j) + q(k + 1, j) + q(k, j - 1) + q(k, j + 1) - 4.0_sp * q(k, j))
+          end if
         end do
       else
-        do concurrent (j = 2:ny - 1, k = 2:nx - 1)
-          q(k, j) = q_tmp(k, j) + d_diff * &
-               (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
+        do concurrent (j = 1:ny, k = 1:nx)
+          if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) then
+            q(k, j) = q_tmp(k, j) + d_diff * &
+                 (q_tmp(k - 1, j) + q_tmp(k + 1, j) + q_tmp(k, j - 1) + q_tmp(k, j + 1) - 4.0_sp * q_tmp(k, j))
+          end if
         end do
       end if
     end do
@@ -1345,8 +1416,8 @@ contains
       p(2 * k,     j) = p_ev
     end do
     if (mod(steps, 2) == 1) then
-      do concurrent (j = 2:ny - 1, k = 2:nx - 1)
-        q(k, j) = q_tmp(k, j)
+      do concurrent (j = 1:ny, k = 1:nx)
+        if (j >= 2 .and. j <= ny - 1 .and. k >= 2 .and. k <= nx - 1) q(k, j) = q_tmp(k, j)
       end do
     end if
   end subroutine steps_dc_f32
@@ -2240,6 +2311,45 @@ contains
     end do
   end subroutine init_lbm_bench_sp
 
+  !> Device-resident real32 LBM initializer for Row-Bundled Padded SoA q(ldx, 0:13, ny).
+  pure subroutine init_lbm_bundled_sp(q, nx, ny, ldx)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(out) :: q(ldx, 0:13, ny)
+    integer :: i, j
+    real(dp) :: kx, ky, x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm
+    real(dp), parameter :: W0 = 4.0_dp / 9.0_dp, WA = 1.0_dp / 9.0_dp, WD = 1.0_dp / 36.0_dp
+    real(dp), parameter :: T0W = 1.0_dp / 3.0_dp, TAW = 1.0_dp / 6.0_dp
+
+    kx = 2.0_dp * PI_DP / real(nx, dp)
+    ky = 2.0_dp * PI_DP / real(ny, dp)
+    do concurrent (j = 1:ny, i = 1:nx) local(x, y, ux0, uy0, rho0, t0, u2, bu, ux3, uy3, uxp, uxm)
+      y = (real(j, dp) - 0.5_dp) * ky
+      x = (real(i, dp) - 0.5_dp) * kx
+      ux0 = -0.04_dp * cos(x) * sin(y)
+      uy0 =  0.04_dp * sin(x) * cos(y)
+      rho0 = 1.0_dp - 0.75_dp * 0.0016_dp * (cos(2.0_dp * x) + cos(2.0_dp * y))
+      t0 = 0.5_dp + 0.3_dp * sin(x) * cos(y)
+      u2 = 1.5_dp * (ux0 * ux0 + uy0 * uy0)
+      bu = 1.0_dp - u2
+      ux3 = 3.0_dp * ux0; uy3 = 3.0_dp * uy0
+      uxp = ux3 + uy3;    uxm = ux3 - uy3
+      q(i,  0, j) = real(W0 * rho0 * bu, sp)
+      q(i,  1, j) = real(WA * rho0 * (bu + ux3 + 0.5_dp * ux3 * ux3), sp)
+      q(i,  2, j) = real(WA * rho0 * (bu + uy3 + 0.5_dp * uy3 * uy3), sp)
+      q(i,  3, j) = real(WA * rho0 * (bu - ux3 + 0.5_dp * ux3 * ux3), sp)
+      q(i,  4, j) = real(WA * rho0 * (bu - uy3 + 0.5_dp * uy3 * uy3), sp)
+      q(i,  5, j) = real(WD * rho0 * (bu + uxp + 0.5_dp * uxp * uxp), sp)
+      q(i,  6, j) = real(WD * rho0 * (bu - uxm + 0.5_dp * uxm * uxm), sp)
+      q(i,  7, j) = real(WD * rho0 * (bu - uxp + 0.5_dp * uxp * uxp), sp)
+      q(i,  8, j) = real(WD * rho0 * (bu + uxm + 0.5_dp * uxm * uxm), sp)
+      q(i,  9, j) = real(T0W * t0, sp)
+      q(i, 10, j) = real(TAW * t0 * (1.0_dp + ux3), sp)
+      q(i, 11, j) = real(TAW * t0 * (1.0_dp + uy3), sp)
+      q(i, 12, j) = real(TAW * t0 * (1.0_dp - ux3), sp)
+      q(i, 13, j) = real(TAW * t0 * (1.0_dp - uy3), sp)
+    end do
+  end subroutine init_lbm_bundled_sp
+
   !> Run one SwirlMark tier (MAC RB-SOR20 + LBM D2Q9+D2Q5 in do_concurrent f32).
   subroutine run_swirlmark_tier(tier_idx, reps, triad_gbs, tier, st)
     integer, intent(in) :: tier_idx, reps
@@ -2256,10 +2366,11 @@ contains
     real(dp), intent(in) :: triad_gbs
     type(swirlmark_tier_t), intent(out) :: tier
     type(status_t), intent(out) :: st
-    integer :: nx, ny, steps, nrep, r, s, n_sor
+    integer :: nx, ny, steps, nrep, r, s, n_sor, ldx
     real(sp), allocatable :: u(:, :), v(:, :), p(:, :), div(:, :), q(:, :), q_tmp(:, :)
     real(sp), allocatable :: pr(:, :), pb(:, :), pr2(:, :), pb2(:, :), dr(:, :), db(:, :)
     real(sp), allocatable :: f(:, :, :), fn(:, :, :), g(:, :, :), gn(:, :, :)
+    real(sp), allocatable :: qb(:, :, :), qbn(:, :, :)
     real(dp), allocatable :: times(:)
     real(sp) :: h, dt, d_diff, om, itf, itt, ga
     real(dp) :: cells_total
@@ -2267,7 +2378,7 @@ contains
     type(bench_row_t) :: chk_rows(6)
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
-    logical :: use_wf
+    logical :: use_wf, is_gpu
 
     st = status_ok()
     if (tier_idx < 1 .or. tier_idx > SWIRLMARK_NUM_TIERS) then
@@ -2346,27 +2457,61 @@ contains
     deallocate(u, v, p, div, q, q_tmp)
 
     ! 2. LBM D2Q9 + D2Q5 real32 timing.
-    allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
     itf = 1.0_sp / 0.75_sp
     itt = 1.0_sp / 0.80_sp
     ga  = 1.0e-4_sp
+    is_gpu = (tgt_id(1:3) == 'gpu')
 
-    call init_lbm_bench_sp(f, g, nx, ny)
-    call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+    if (vid == VAR_CONCURRENT) then
+      ldx = lbm_bundled_ldx(nx)
+      allocate(qb(ldx, 0:13, ny), qbn(ldx, 0:13, ny))
+      call init_lbm_bundled_sp(qb, nx, ny, ldx)
+      call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
 
-    do r = 1, nrep
-      call init_lbm_bench_sp(f, g, nx, ny)
-      call system_clock(c0)
-      do s = 1, steps
-        if (mod(s, 2) == 1) then
-          call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
-        else
-          call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
-        end if
+      do r = 1, nrep
+        call init_lbm_bundled_sp(qb, nx, ny, ldx)
+        call system_clock(c0)
+        do s = 1, steps
+          if (mod(s, 2) == 1) then
+            call lbm_bench_step_bundled_sp(qb, qbn, nx, ny, ldx, itf, itt, ga, is_gpu)
+          else
+            call lbm_bench_step_bundled_sp(qbn, qb, nx, ny, ldx, itf, itt, ga, is_gpu)
+          end if
+        end do
+        call system_clock(c1)
+        times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
       end do
-      call system_clock(c1)
-      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-    end do
+      if (mod(steps, 2) == 1) then
+        tier%lbm_row%checksum = bit_checksum_sp(qbn(1:nx, 0, 1:ny))
+      else
+        tier%lbm_row%checksum = bit_checksum_sp(qb(1:nx, 0, 1:ny))
+      end if
+      deallocate(qb, qbn)
+    else
+      allocate(f(nx, ny, 0:8), fn(nx, ny, 0:8), g(nx, ny, 0:4), gn(nx, ny, 0:4))
+      call init_lbm_bench_sp(f, g, nx, ny)
+      call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+
+      do r = 1, nrep
+        call init_lbm_bench_sp(f, g, nx, ny)
+        call system_clock(c0)
+        do s = 1, steps
+          if (mod(s, 2) == 1) then
+            call lbm_bench_step_sp(f, fn, g, gn, nx, ny, itf, itt, ga, vid)
+          else
+            call lbm_bench_step_sp(fn, f, gn, g, nx, ny, itf, itt, ga, vid)
+          end if
+        end do
+        call system_clock(c1)
+        times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      end do
+      if (mod(steps, 2) == 1) then
+        tier%lbm_row%checksum = bit_checksum_sp(fn(:, :, 0))
+      else
+        tier%lbm_row%checksum = bit_checksum_sp(f(:, :, 0))
+      end if
+      deallocate(f, fn, g, gn)
+    end if
 
     call sort_dp(times, nrep)
     cells_total = real(nx, dp) * real(ny, dp) * real(steps, dp)
@@ -2385,15 +2530,10 @@ contains
     tier%lbm_row%est_gbs = (112.0_dp * cells_total * 1.0e-9_dp) / tier%lbm_row%median_s
     tier%lbm_row%triad_gbs = triad_gbs
     tier%lbm_row%bw_frac = tier%lbm_row%est_gbs / max(triad_gbs, 1.0e-9_dp)
-    if (mod(steps, 2) == 1) then
-      tier%lbm_row%checksum = bit_checksum_sp(fn(:, :, 0))
-    else
-      tier%lbm_row%checksum = bit_checksum_sp(f(:, :, 0))
-    end if
     tier%lbm_row%valid = .true.
     tier%lbm_fps = real(steps, dp) / max(tier%lbm_row%median_s, 1.0e-9_dp)
 
-    deallocate(f, fn, g, gn, times)
+    deallocate(times)
   end subroutine run_swirlmark_tier_variant
 
   !> Compute composite SwirlMark score and SwirlMark tier verdict.
