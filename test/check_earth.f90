@@ -619,6 +619,18 @@ program check_earth
     call expect(index(psub, 'Galewsky') > 0 .and. all(ieee_is_finite(sim%vort)) .and. &
                 maxval(sim%speed_ms) > 40.0_sp .and. maxval(rgb) > 100, &
          'prognostic SWE advances and renders cleanly on 3D Blue Marble globe')
+    call earth_enable_prognostic(sim, 'baroclinic', st, pre_days=1.0_dp)
+    call expect(status_is_ok(st) .and. sim%use_prog_swe .and. sim%use_prog_swe2, &
+         'earth_enable_prognostic initializes 2-layer baroclinic cyclogenesis cleanly')
+    call earth_step(sim)
+    call earth_step(sim)
+    psub = earth_prognostic_subtitle(sim)
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%layer = EARTH_LAYER_TEMP
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(index(psub, '2L-SWE') > 0 .and. all(ieee_is_finite(sim%temp_c)) .and. &
+                all(ieee_is_finite(sim%clouds)) .and. maxval(rgb) > 100, &
+         '2-layer baroclinic prognostic SWE advances and renders frontal temp on globe')
     call earth_enable_prognostic(sim, 'open-meteo', st)
     call earth_step(sim)
     call expect(status_is_ok(st) .and. all(ieee_is_finite(sim%speed_ms)), &

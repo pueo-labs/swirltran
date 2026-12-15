@@ -5,6 +5,13 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [Unreleased]
+
+### Wave 51: 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core (`--prognostic baroclinic`)
+- Extended `src/core/swirltran_sphere_swe.f90` with a true 2-layer coupled density-stratified spherical shallow-water dynamical core (`sphere_swe2_t`, Phillips 1954 / Sadourny 1975 energy-conserving staggered Arakawa C-grid with `rho_1 / rho_2 = 0.80`, reduced gravity `g' = g(1 - rho_1/rho_2)`, coupled upper/lower Montgomery potentials, exact 1D discrete thermal-wind initialization, 5-smooth polar FFT filtering, and RK4 time integration).
+- Extended Suite #45 (`test/check_sphere_swe.f90`) with 2-layer balanced conservation (`dM1/M1 = 1.67E-16`, `dM2/M2 = 0.00E+00`, `dE/E = 2.17E-16`, `max|v| = 1.08E-12 m/s`), Phillips subcritical (`10 m/s`) vs supercritical (`58 m/s`) baroclinic cyclogenesis verification (spontaneous APE -> EKE conversion, westward vertical phase tilt, zero floor repairs), and bit-exact deterministic real lat-lon initialization.
+- Wired `swirltran earth --prognostic baroclinic` (aliases: `phillips`, `cyclogenesis`, `fronts`, `2layer`) and live `w` key cycling into `src/core/swirltran_earth.f90`, `app/main.f90`, `src/term/swirltran_tui.f90`, and `test/check_earth.f90`, exporting eddy warm/cold frontal temperature waves, tropospheric vorticity, and warm-conveyor-belt cyclone clouds onto the 3D Blue Marble globe (`docs/media/swirltran-earth-baroclinic.png`).
+
 ## [2.0.0] - 2026-12-15
 
 ### Wave 50: 6-Archetype CPU+GPU Roofline Benchmark (`bench mhd`, `bench fft`), 3D Embedding Example & v2.0.0 Release

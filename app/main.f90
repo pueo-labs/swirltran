@@ -2052,16 +2052,18 @@ contains
       case ('--prognostic', '--swe-earth')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--prognostic requires galewsky|williamson2|williamson5|williamson6|open-meteo'
+          write(error_unit, '(a)') '--prognostic requires galewsky|baroclinic|williamson2|williamson5|williamson6|open-meteo'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_prog_arg)
         earth_prog_arg = to_lower_str(trim(earth_prog_arg))
         select case (trim(earth_prog_arg))
-        case ('galewsky', 'jet', 'barotropic', 'williamson2', 'w2', 'williamson5', 'w5', 'mountain', &
+        case ('galewsky', 'jet', 'barotropic', 'baroclinic', 'phillips', 'cyclogenesis', 'fronts', '2layer', &
+              'williamson2', 'w2', 'williamson5', 'w5', 'mountain', &
               'williamson6', 'w6', 'rossby', 'open-meteo', 'real', 'forecast')
         case default
-          write(error_unit, '(a)') '--prognostic requires galewsky, williamson2, williamson5, williamson6, or open-meteo'
+          write(error_unit, '(a)') '--prognostic requires galewsky, baroclinic, williamson2, ' // &
+               'williamson5, williamson6, or open-meteo'
           parsed_ok = .false.; return
         end select
         run_earth = .true.
@@ -8592,21 +8594,38 @@ contains
     end if
 
     if (len_trim(earth_prog_arg) > 0) then
-      call earth_enable_prognostic(sim, trim(earth_prog_arg), rst, &
-           pre_days=merge(4.5_dp, merge(3.0_dp, 0.0_dp, &
-           trim(earth_prog_arg) == 'williamson5' .or. trim(earth_prog_arg) == 'w5' .or. &
-           trim(earth_prog_arg) == 'mountain'), &
-           (trim(earth_prog_arg) == 'galewsky' .or. trim(earth_prog_arg) == 'jet') .and. &
-           (is_headless .or. len_trim(cap_path) > 0)))
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message)
-        call earth_destroy(sim); error stop 1
-      end if
-      if (len_trim(layer_arg) == 0 .or. trim(l_low) == 'wind') then
-        if (trim(earth_prog_arg) == 'galewsky' .or. trim(earth_prog_arg) == 'jet') then
-          sim%layer = EARTH_LAYER_VORT
+      block
+        real(dp) :: prog_spin_d
+        logical :: is_baro_arg, is_galew_arg, is_w5_arg
+        is_baro_arg = (trim(earth_prog_arg) == 'baroclinic' .or. trim(earth_prog_arg) == 'phillips' .or. &
+                       trim(earth_prog_arg) == 'cyclogenesis' .or. trim(earth_prog_arg) == 'fronts' .or. &
+                       trim(earth_prog_arg) == '2layer')
+        is_galew_arg = (trim(earth_prog_arg) == 'galewsky' .or. trim(earth_prog_arg) == 'jet')
+        is_w5_arg = (trim(earth_prog_arg) == 'williamson5' .or. trim(earth_prog_arg) == 'w5' .or. &
+                     trim(earth_prog_arg) == 'mountain')
+        prog_spin_d = 0.0_dp
+        if (is_baro_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
+          prog_spin_d = 15.0_dp
+        else if (is_baro_arg) then
+          prog_spin_d = 10.0_dp
+        else if (is_galew_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
+          prog_spin_d = 4.5_dp
+        else if (is_w5_arg) then
+          prog_spin_d = 3.0_dp
         end if
-      end if
+        call earth_enable_prognostic(sim, trim(earth_prog_arg), rst, pre_days=prog_spin_d)
+        if (.not. status_is_ok(rst)) then
+          write(error_unit, '(a)') trim(rst%message)
+          call earth_destroy(sim); error stop 1
+        end if
+        if (len_trim(layer_arg) == 0 .or. trim(l_low) == 'wind') then
+          if (is_galew_arg) then
+            sim%layer = EARTH_LAYER_VORT
+          else if (is_baro_arg) then
+            sim%layer = EARTH_LAYER_TEMP
+          end if
+        end if
+      end block
     end if
 
     cur_tid = tid_in
@@ -8693,6 +8712,9 @@ contains
               sim%use_utc_sun = .not. sim%use_utc_sun
             else if (kc == iachar('w')) then
               if (.not. sim%use_prog_swe) then
+                call earth_enable_prognostic(sim, 'baroclinic', rst, pre_days=8.0_dp)
+                sim%alert_msg = '2-LAYER PROGNOSTIC SWE: Phillips Baroclinic Cyclogenesis'
+              else if (sim%use_prog_swe2) then
                 call earth_enable_prognostic(sim, 'galewsky', rst)
                 sim%alert_msg = 'PROGNOSTIC SWE: Galewsky Barotropic Jet'
               else if (index(sim%prog_label, 'Galewsky') > 0) then
@@ -8703,6 +8725,7 @@ contains
                 sim%alert_msg = 'PROGNOSTIC SWE: Williamson-6 Rossby-Haurwitz'
               else
                 sim%use_prog_swe = .false.
+                sim%use_prog_swe2 = .false.
                 sim%alert_msg = 'PROGNOSTIC SWE: Off (Analytical/Archive mode)'
               end if
               sim%alert_frames = 90
@@ -8935,10 +8958,17 @@ contains
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
            trim(subtitle), 'Holland 1980 vortex ~ NOAA Best Track', st)
     else if (sim%use_prog_swe) then
-      title = 'EARTH ~ Prognostic Spherical SWE ~ ' // trim(earth_layer_name(sim%layer))
-      subtitle = trim(earth_prognostic_subtitle(sim))
-      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(subtitle), 'Sadourny C-grid ~ RK4 + 5-smooth polar FFT', st)
+      if (sim%use_prog_swe2) then
+        title = 'EARTH ~ 2-Layer Baroclinic SWE ~ ' // trim(earth_layer_name(sim%layer))
+        subtitle = trim(earth_prognostic_subtitle(sim))
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), '2-Layer Phillips C-grid ~ RK4 + 5-smooth polar FFT', st)
+      else
+        title = 'EARTH ~ Prognostic Spherical SWE ~ ' // trim(earth_layer_name(sim%layer))
+        subtitle = trim(earth_prognostic_subtitle(sim))
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), 'Sadourny C-grid ~ RK4 + 5-smooth polar FFT', st)
+      end if
     else if (sim%has_real_atmo) then
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       subtitle = trim(data_details)

@@ -76,6 +76,10 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) | ![swirltran prognostic spherical shallow-water Galewsky 2004 barotropic jet on 3D globe](media/swirltran-earth-prognostic.png) |
 
+| 2-Layer Baroclinic Cyclogenesis (`swirltran earth --prognostic baroclinic`) | 6-Archetype SwirlMark Roofline Card (`swirltran swirlmark`) |
+|---|---|
+| ![swirltran 2-layer baroclinic spherical shallow-water cyclogenesis and warm/cold fronts](media/swirltran-earth-baroclinic.png) | ![swirltran SwirlMark performance benchmark card](media/swirltran-bench-card.png) |
+
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)
