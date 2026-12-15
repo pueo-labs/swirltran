@@ -17,17 +17,28 @@ module swirltran_analysis
   use swirltran_reduce, only: bit_checksum_sp
   use swirltran_palette, only: THEME_THERMAL, THEME_ANOMALY, palette_lut_t, palette_init
   use swirltran_png, only: write_rgb_png
-  use swirltran_scene_display, only: scene_is_nodata
+  use swirltran_scene, only: scene_pack_t, SWIRLTRAN_VERSION
+  use swirltran_scene_display, only: scene_prov_t, scene_is_nodata
   use swirltran_fft, only: fft_rfft_2d_power
   implicit none
   private
 
-  public :: field_stats_t, field_diff_t
+  public :: DATA_CONTRACT_SCHEMA
+  public :: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE
+  public :: field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t
   public :: compute_field_stats, write_field_stats, write_field_stats_csv_row
   public :: compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png
   public :: compute_radial_spectrum, write_radial_spectrum
   public :: write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
+  public :: is_iso_utc_timestamp, build_input_meta, evaluate_compare_contract
+  public :: write_input_meta_json, write_stats_contract_json, write_diff_contract_json
   public :: json_escape_ascii
+
+  character(len=*), parameter :: DATA_CONTRACT_SCHEMA = 'swirltran.data.v1'
+  integer, parameter :: CMP_COMPARABLE           = 1
+  integer, parameter :: CMP_INDEX_SPACE_ONLY     = 2
+  integer, parameter :: CMP_INCOMPATIBLE         = 3
+  integer, parameter :: CMP_INDEX_SPACE_OVERRIDE = 4
 
   type :: field_stats_t
     integer :: nx = 0
@@ -66,6 +77,61 @@ module swirltran_analysis
     character(len=8) :: cksum_b = '00000000'
     logical :: bit_exact = .false.
   end type field_diff_t
+
+  !> Explicit, provenance-honest metadata snapshot for one selected field/frame input.
+  type :: data_input_meta_t
+    character(len=256) :: path = ''
+    character(len=16)  :: fmt_kind = 'unknown'
+    character(len=64)  :: var_sel = ''
+    integer :: field_idx = 1
+    integer :: frame_idx = 1
+    integer :: level_idx = 1
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: nt = 0
+    integer :: nfields = 0
+    character(len=32)  :: field_name = ''
+    character(len=16)  :: units = ''
+    logical :: has_units = .false.
+    character(len=16)  :: prov_kind = 'unknown'
+    character(len=16)  :: raw_scene_kind = ''
+    logical :: has_provenance = .false.
+    character(len=64)  :: sha256 = ''
+    character(len=8)   :: checksum = '00000000'
+    logical :: has_bbox = .false.
+    real(dp) :: lon_min = 0.0_dp
+    real(dp) :: lon_max = 0.0_dp
+    real(dp) :: lat_min = 0.0_dp
+    real(dp) :: lat_max = 0.0_dp
+    logical :: has_grid_spacing = .false.
+    real(dp) :: dx_m = 0.0_dp
+    real(dp) :: dy_m = 0.0_dp
+    character(len=64)  :: crs_desc = ''
+    logical :: has_valid_utc = .false.
+    character(len=32)  :: valid_utc = ''
+    integer :: n_valid = 0
+    integer :: n_nodata = 0
+  end type data_input_meta_t
+
+  !> Result of checking scientific comparability between two selected inputs.
+  type :: data_compare_eval_t
+    integer :: status = CMP_COMPARABLE
+    character(len=24)  :: comparability = 'comparable'
+    character(len=128) :: caveat = ''
+    logical :: shape_mismatch = .false.
+    logical :: units_mismatch = .false.
+    logical :: bbox_mismatch = .false.
+    logical :: crs_mismatch = .false.
+    logical :: spacing_mismatch = .false.
+    logical :: time_mismatch = .false.
+    logical :: units_unknown = .false.
+    logical :: coords_unknown = .false.
+    logical :: time_unknown = .false.
+    logical :: prov_unknown = .false.
+    integer :: n_mismatches = 0
+    integer :: n_unknown = 0
+    character(len=128) :: provenance_note = ''
+  end type data_compare_eval_t
 
 contains
 
@@ -911,5 +977,410 @@ contains
     call write_rgb_png(path, img, img_w, img_h, st, description='swirltran Hovmoller space-time diagram')
     deallocate(img)
   end subroutine write_hovmoller_png
+
+  pure logical function is_digit_char(c) result(ok)
+    character(len=1), intent(in) :: c
+    ok = (iachar(c) >= iachar('0') .and. iachar(c) <= iachar('9'))
+  end function is_digit_char
+
+  pure function lower_ascii_str(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=len(s)) :: out
+    integer :: i, ic
+    out = s
+    do i = 1, len(s)
+      ic = iachar(s(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) out(i:i) = achar(ic + 32)
+    end do
+  end function lower_ascii_str
+
+  !> True only for real ISO-8601 UTC timestamps (YYYY-MM-DD[T ]HH:MM...), never placeholders.
+  pure logical function is_iso_utc_timestamp(s) result(ok)
+    character(len=*), intent(in) :: s
+    character(len=32) :: t
+    integer :: n
+
+    ok = .false.
+    t = adjustl(s)
+    n = len_trim(t)
+    if (n < 16) return
+    if (.not. (is_digit_char(t(1:1)) .and. is_digit_char(t(2:2)) .and. &
+               is_digit_char(t(3:3)) .and. is_digit_char(t(4:4)))) return
+    if (t(5:5) /= '-' .or. t(8:8) /= '-') return
+    if (.not. (is_digit_char(t(6:6)) .and. is_digit_char(t(7:7)) .and. &
+               is_digit_char(t(9:9)) .and. is_digit_char(t(10:10)))) return
+    if (t(11:11) /= 'T' .and. t(11:11) /= 't' .and. t(11:11) /= ' ') return
+    if (.not. (is_digit_char(t(12:12)) .and. is_digit_char(t(13:13)) .and. &
+               t(14:14) == ':' .and. is_digit_char(t(15:15)) .and. is_digit_char(t(16:16)))) return
+    ok = .true.
+  end function is_iso_utc_timestamp
+
+  !> Build an honest, non-inferential metadata snapshot for one selected field/frame.
+  pure subroutine build_input_meta(path, fmt_kind, var_sel, field_idx, frame_idx, level_idx, sc, prov, meta)
+    character(len=*), intent(in) :: path, fmt_kind, var_sel
+    integer, intent(in) :: field_idx, frame_idx, level_idx
+    type(scene_pack_t), intent(in) :: sc
+    type(scene_prov_t), intent(in) :: prov
+    type(data_input_meta_t), intent(out) :: meta
+    character(len=16) :: fkind_l, skind_l, u_raw, u_low
+    integer :: i, j, nv, nn
+
+    meta = data_input_meta_t()
+    meta%path = trim(path)
+    fkind_l = lower_ascii_str(adjustl(fmt_kind))
+    meta%fmt_kind = trim(fkind_l)
+    meta%var_sel = trim(var_sel)
+    meta%field_idx = field_idx
+    meta%frame_idx = frame_idx
+    meta%level_idx = level_idx
+    meta%nx = sc%nx; meta%ny = sc%ny; meta%nt = sc%nt; meta%nfields = sc%nfields
+    meta%raw_scene_kind = trim(sc%scene_kind)
+    meta%has_provenance = prov%loaded
+    meta%sha256 = trim(prov%archive_sha256)
+
+    if (field_idx >= 1 .and. field_idx <= sc%nfields) then
+      meta%field_name = trim(sc%field_names(field_idx))
+      u_raw = adjustl(sc%field_units(field_idx))
+      u_low = lower_ascii_str(u_raw)
+      if (trim(fkind_l) == 'swrlpk01') then
+        if (len_trim(u_raw) > 0 .and. trim(u_low) /= 'unknown' .and. &
+            trim(u_low) /= 'none' .and. trim(u_low) /= 'n/a' .and. trim(u_low) /= '?') then
+          meta%units = trim(u_raw)
+          meta%has_units = .true.
+        end if
+      else if (trim(fkind_l) == 'netcdf3') then
+        if (len_trim(u_raw) > 0 .and. trim(u_raw) /= '1' .and. trim(u_low) /= 'unknown' .and. &
+            trim(u_low) /= 'none' .and. trim(u_low) /= 'n/a' .and. trim(u_low) /= '?') then
+          meta%units = trim(u_raw)
+          meta%has_units = .true.
+        end if
+      else
+        ! CSV, NPY, VTK, raw binary, and ESRI ASCII headers carry no verified physical units.
+        meta%units = ''
+        meta%has_units = .false.
+      end if
+    end if
+
+    ! Provenance kind: never inferred from filenames; asserted only by SWRLPK01 manifests.
+    skind_l = lower_ascii_str(adjustl(sc%scene_kind))
+    if (trim(fkind_l) == 'swrlpk01') then
+      select case (trim(skind_l))
+      case ('observed', 'archive')
+        meta%prov_kind = 'observed'
+      case ('model', 'modeled')
+        meta%prov_kind = 'modeled'
+      case ('truth', 'synthetic')
+        meta%prov_kind = 'synthetic'
+      case default
+        meta%prov_kind = 'unknown'
+      end select
+    else
+      meta%prov_kind = 'unknown'
+    end if
+
+    ! Coordinates: bbox from provenance/NetCDF/ASC or explicit SWRLPK01 grid spacing.
+    if (prov%has_bbox) then
+      meta%has_bbox = .true.
+      meta%lon_min = prov%lon_min; meta%lon_max = prov%lon_max
+      meta%lat_min = prov%lat_min; meta%lat_max = prov%lat_max
+      meta%crs_desc = trim(sc%crs_desc)
+    end if
+    if (trim(fkind_l) == 'swrlpk01' .and. sc%dx_m > 0.0_dp .and. sc%dy_m > 0.0_dp) then
+      meta%has_grid_spacing = .true.
+      meta%dx_m = sc%dx_m
+      meta%dy_m = sc%dy_m
+      meta%crs_desc = trim(sc%crs_desc)
+    end if
+
+    ! Valid UTC timestamp: accept only real ISO-8601 UTC strings, never synthetic frame tags.
+    if (prov%loaded .and. frame_idx >= 1 .and. frame_idx <= min(prov%n_times, size(prov%valid_utc))) then
+      if (is_iso_utc_timestamp(prov%valid_utc(frame_idx))) then
+        meta%has_valid_utc = .true.
+        meta%valid_utc = trim(adjustl(prov%valid_utc(frame_idx)))
+      end if
+    end if
+
+    ! Selected-slice checksum and missing-data coverage.
+    if (allocated(sc%data) .and. field_idx >= 1 .and. field_idx <= sc%nfields .and. &
+        frame_idx >= 1 .and. frame_idx <= sc%nt) then
+      write(meta%checksum, '(z8.8)') bit_checksum_sp(sc%data(:, :, field_idx, frame_idx))
+      nv = 0; nn = 0
+      do j = 1, sc%ny
+        do i = 1, sc%nx
+          if (scene_is_nodata(sc%data(i, j, field_idx, frame_idx), sc%nodata_value)) then
+            nn = nn + 1
+          else
+            nv = nv + 1
+          end if
+        end do
+      end do
+      meta%n_valid = nv; meta%n_nodata = nn
+    end if
+  end subroutine build_input_meta
+
+  !> Deterministically evaluate scientific comparability between two selected inputs.
+  !> Disagreements in known metadata refuse scientific pass; missing metadata marks
+  !> index-space-only without pretending to be a scientific pass or a disagreement.
+  pure subroutine evaluate_compare_contract(ma, mb, allow_index_space, ev)
+    type(data_input_meta_t), intent(in) :: ma, mb
+    logical, intent(in) :: allow_index_space
+    type(data_compare_eval_t), intent(out) :: ev
+    real(dp) :: dbbox, tol_dx, tol_dy
+
+    ev = data_compare_eval_t()
+
+    if (ma%nx /= mb%nx .or. ma%ny /= mb%ny) then
+      ev%shape_mismatch = .true.
+      ev%n_mismatches = ev%n_mismatches + 1
+    end if
+
+    if (ma%has_units .and. mb%has_units) then
+      if (trim(ma%units) /= trim(mb%units)) then
+        ev%units_mismatch = .true.
+        ev%n_mismatches = ev%n_mismatches + 1
+      end if
+    else
+      ev%units_unknown = .true.
+      ev%n_unknown = ev%n_unknown + 1
+    end if
+
+    if (ma%has_bbox .and. mb%has_bbox) then
+      dbbox = max(abs(ma%lon_min - mb%lon_min), abs(ma%lon_max - mb%lon_max), &
+                  abs(ma%lat_min - mb%lat_min), abs(ma%lat_max - mb%lat_max))
+      if (dbbox > 1.0e-4_dp) then
+        ev%bbox_mismatch = .true.
+        ev%n_mismatches = ev%n_mismatches + 1
+      end if
+    else if (ma%has_grid_spacing .and. mb%has_grid_spacing .and. &
+             (.not. ma%has_bbox) .and. (.not. mb%has_bbox)) then
+      if (len_trim(ma%crs_desc) > 0 .and. len_trim(mb%crs_desc) > 0 .and. &
+          trim(ma%crs_desc) /= trim(mb%crs_desc)) then
+        ev%crs_mismatch = .true.
+        ev%n_mismatches = ev%n_mismatches + 1
+      end if
+      tol_dx = 1.0e-5_dp * max(1.0_dp, abs(ma%dx_m), abs(mb%dx_m))
+      tol_dy = 1.0e-5_dp * max(1.0_dp, abs(ma%dy_m), abs(mb%dy_m))
+      if (abs(ma%dx_m - mb%dx_m) > tol_dx .or. abs(ma%dy_m - mb%dy_m) > tol_dy) then
+        ev%spacing_mismatch = .true.
+        ev%n_mismatches = ev%n_mismatches + 1
+      end if
+    else
+      ev%coords_unknown = .true.
+      ev%n_unknown = ev%n_unknown + 1
+    end if
+
+    if (ma%has_valid_utc .and. mb%has_valid_utc) then
+      if (trim(ma%valid_utc) /= trim(mb%valid_utc)) then
+        ev%time_mismatch = .true.
+        ev%n_mismatches = ev%n_mismatches + 1
+      end if
+    else
+      ev%time_unknown = .true.
+      ev%n_unknown = ev%n_unknown + 1
+    end if
+
+    if (trim(ma%prov_kind) == 'unknown' .or. trim(mb%prov_kind) == 'unknown') then
+      ev%prov_unknown = .true.
+      ev%n_unknown = ev%n_unknown + 1
+      ev%provenance_note = 'provenance unknown for at least one input (' // &
+           trim(ma%prov_kind) // ' vs ' // trim(mb%prov_kind) // ')'
+    else if (trim(ma%prov_kind) == trim(mb%prov_kind)) then
+      ev%provenance_note = 'both inputs ' // trim(ma%prov_kind)
+    else
+      ev%provenance_note = 'comparing ' // trim(ma%prov_kind) // ' against ' // trim(mb%prov_kind)
+    end if
+
+    if (ev%shape_mismatch) then
+      ev%status = CMP_INCOMPATIBLE
+      ev%comparability = 'incompatible'
+      ev%caveat = 'grid shapes disagree; array comparison cannot proceed'
+    else if (ev%n_mismatches > 0) then
+      if (allow_index_space) then
+        ev%status = CMP_INDEX_SPACE_OVERRIDE
+        ev%comparability = 'index_space_override'
+        ev%caveat = 'index-space comparison only; known metadata disagrees (--index-space override)'
+      else
+        ev%status = CMP_INCOMPATIBLE
+        ev%comparability = 'incompatible'
+        ev%caveat = 'known metadata disagrees; scientific comparison refused'
+      end if
+    else if (ev%n_unknown > 0) then
+      ev%status = CMP_INDEX_SPACE_ONLY
+      ev%comparability = 'index_space_only'
+      ev%caveat = 'index-space comparison only'
+    else
+      ev%status = CMP_COMPARABLE
+      ev%comparability = 'comparable'
+      ev%caveat = ''
+    end if
+  end subroutine evaluate_compare_contract
+
+  pure real(dp) function safe_json_dp(v) result(out)
+    real(dp), intent(in) :: v
+    if (ieee_is_finite(v)) then
+      out = v
+    else
+      out = 0.0_dp
+    end if
+  end function safe_json_dp
+
+  pure function json_bool(b) result(out)
+    logical, intent(in) :: b
+    character(len=:), allocatable :: out
+    if (b) then
+      out = 'true'
+    else
+      out = 'false'
+    end if
+  end function json_bool
+
+  !> Write a JSON object fragment describing one selected input (no trailing newline).
+  subroutine write_input_meta_json(unit_no, m)
+    integer, intent(in) :: unit_no
+    type(data_input_meta_t), intent(in) :: m
+    real(dp) :: cov_frac
+    integer :: ntot
+
+    ntot = max(1, m%n_valid + m%n_nodata)
+    cov_frac = real(m%n_valid, dp) / real(ntot, dp)
+    write(unit_no, '(a,a,a,a,a)', advance='no') &
+         '{"path":"', json_escape_ascii(m%path), '","format":"', json_escape_ascii(m%fmt_kind), '",'
+    write(unit_no, '(a,a,a,i0,a,i0,a,i0,a)', advance='no') &
+         '"selection":{"var":"', json_escape_ascii(m%var_sel), '","field":', m%field_idx, &
+         ',"frame":', m%frame_idx, ',"level":', m%level_idx, '},'
+    write(unit_no, '(a,i0,a,i0,a,i0,a,i0,a)', advance='no') &
+         '"shape":{"nx":', m%nx, ',"ny":', m%ny, ',"nt":', m%nt, ',"nfields":', m%nfields, '},'
+    write(unit_no, '(a,a,a)', advance='no') '"field_name":"', json_escape_ascii(m%field_name), '","units":'
+    if (m%has_units) then
+      write(unit_no, '(a,a,a)', advance='no') '"', json_escape_ascii(m%units), '"'
+    else
+      write(unit_no, '(a)', advance='no') 'null'
+    end if
+    write(unit_no, '(a,a,a,a,a,a,a,a,a)', advance='no') &
+         ',"has_units":', json_bool(m%has_units), ',"provenance_kind":"', json_escape_ascii(m%prov_kind), &
+         '","has_provenance":', json_bool(m%has_provenance), ',"sha256":"', json_escape_ascii(m%sha256), '",'
+    write(unit_no, '(a,a,a,i0,a,i0,a,f8.6,a)', advance='no') &
+         '"checksum":"0x', m%checksum, '","coverage":{"n_valid":', m%n_valid, &
+         ',"n_nodata":', m%n_nodata, ',"valid_fraction":', cov_frac, '},'
+    if (m%has_bbox) then
+      write(unit_no, '(a,f10.4,a,f10.4,a,f10.4,a,f10.4,a,a,a)', advance='no') &
+           '"coordinates":{"has_bbox":true,"lon_min":', safe_json_dp(m%lon_min), &
+           ',"lon_max":', safe_json_dp(m%lon_max), ',"lat_min":', safe_json_dp(m%lat_min), &
+           ',"lat_max":', safe_json_dp(m%lat_max), ',"crs":"', json_escape_ascii(m%crs_desc), '"},'
+    else if (m%has_grid_spacing) then
+      write(unit_no, '(a,es14.6,a,es14.6,a,a,a)', advance='no') &
+           '"coordinates":{"has_bbox":false,"has_grid_spacing":true,"dx_m":', safe_json_dp(m%dx_m), &
+           ',"dy_m":', safe_json_dp(m%dy_m), ',"crs":"', json_escape_ascii(m%crs_desc), '"},'
+    else
+      write(unit_no, '(a)', advance='no') '"coordinates":{"has_bbox":false,"has_grid_spacing":false},'
+    end if
+    write(unit_no, '(a,a,a)', advance='no') '"has_valid_utc":', json_bool(m%has_valid_utc), ',"valid_utc":'
+    if (m%has_valid_utc) then
+      write(unit_no, '(a,a,a)', advance='no') '"', json_escape_ascii(m%valid_utc), '"}'
+    else
+      write(unit_no, '(a)', advance='no') 'null}'
+    end if
+  end subroutine write_input_meta_json
+
+  !> Write one versioned swirltran.data.v1 JSON or JSONL record for stats --contract v1.
+  subroutine write_stats_contract_json(unit_no, m, s, framing)
+    integer, intent(in) :: unit_no
+    type(data_input_meta_t), intent(in) :: m
+    type(field_stats_t), intent(in) :: s
+    character(len=*), intent(in) :: framing
+
+    write(unit_no, '(a,a,a,a,a,a,a)', advance='no') &
+         '{"schema":"', DATA_CONTRACT_SCHEMA, '","swirltran_version":"', SWIRLTRAN_VERSION, &
+         '","command":"stats","framing":"', json_escape_ascii(framing), '","input":'
+    call write_input_meta_json(unit_no, m)
+    write(unit_no, '(a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a)') &
+         ',"stats":{"min":', safe_json_dp(s%vmin), ',"p05":', safe_json_dp(s%p05), &
+         ',"p50":', safe_json_dp(s%p50), ',"mean":', safe_json_dp(s%mean), &
+         ',"std":', safe_json_dp(s%std), ',"p95":', safe_json_dp(s%p95), &
+         ',"p99":', safe_json_dp(s%p99), ',"max":', safe_json_dp(s%vmax), &
+         ',"rms":', safe_json_dp(s%rms), ',"skew":', safe_json_dp(s%skewness), '}}'
+  end subroutine write_stats_contract_json
+
+  subroutine write_string_flag_item(unit_no, active, label, first_item)
+    integer, intent(in) :: unit_no
+    logical, intent(in) :: active
+    character(len=*), intent(in) :: label
+    logical, intent(inout) :: first_item
+    if (.not. active) return
+    if (.not. first_item) write(unit_no, '(a)', advance='no') ','
+    write(unit_no, '(a,a,a)', advance='no') '"', json_escape_ascii(label), '"'
+    first_item = .false.
+  end subroutine write_string_flag_item
+
+  !> Write one versioned swirltran.data.v1 JSON or JSONL receipt for diff --contract v1.
+  subroutine write_diff_contract_json(unit_no, ma, mb, ev, df, framing, compute_ok, &
+       has_tol, tol_val, num_pass, sci_pass, outcome, art_req, art_path, art_prod, art_err, next_action)
+    integer, intent(in) :: unit_no
+    type(data_input_meta_t), intent(in) :: ma, mb
+    type(data_compare_eval_t), intent(in) :: ev
+    type(field_diff_t), intent(in) :: df
+    character(len=*), intent(in) :: framing, outcome, art_path, art_err, next_action
+    logical, intent(in) :: compute_ok, has_tol, num_pass, sci_pass, art_req, art_prod
+    real(dp), intent(in) :: tol_val
+    logical :: first_it
+
+    write(unit_no, '(a,a,a,a,a,a,a,a,a)', advance='no') &
+         '{"schema":"', DATA_CONTRACT_SCHEMA, '","swirltran_version":"', SWIRLTRAN_VERSION, &
+         '","command":"diff","framing":"', json_escape_ascii(framing), &
+         '","outcome":"', json_escape_ascii(outcome), '",'
+    write(unit_no, '(a,a,a,a,a,a,a,a,a,a,a)', advance='no') &
+         '"comparability":"', json_escape_ascii(ev%comparability), '","caveat":"', &
+         json_escape_ascii(ev%caveat), '","provenance_note":"', json_escape_ascii(ev%provenance_note), &
+         '","compute_ok":', json_bool(compute_ok), ',"numerical_pass":', &
+         json_bool(num_pass), ',"scientific_pass":'
+    write(unit_no, '(a)', advance='no') json_bool(sci_pass)
+
+    write(unit_no, '(a)', advance='no') ',"mismatches":['
+    first_it = .true.
+    call write_string_flag_item(unit_no, ev%shape_mismatch, 'grid_shape_mismatch', first_it)
+    call write_string_flag_item(unit_no, ev%units_mismatch, 'units_mismatch', first_it)
+    call write_string_flag_item(unit_no, ev%bbox_mismatch, 'bbox_mismatch', first_it)
+    call write_string_flag_item(unit_no, ev%crs_mismatch, 'crs_mismatch', first_it)
+    call write_string_flag_item(unit_no, ev%spacing_mismatch, 'grid_spacing_mismatch', first_it)
+    call write_string_flag_item(unit_no, ev%time_mismatch, 'valid_time_mismatch', first_it)
+
+    write(unit_no, '(a)', advance='no') '],"unknown_axes":['
+    first_it = .true.
+    call write_string_flag_item(unit_no, ev%units_unknown, 'units', first_it)
+    call write_string_flag_item(unit_no, ev%coords_unknown, 'coordinates', first_it)
+    call write_string_flag_item(unit_no, ev%time_unknown, 'valid_time', first_it)
+    call write_string_flag_item(unit_no, ev%prov_unknown, 'provenance', first_it)
+
+    write(unit_no, '(a)', advance='no') '],"input_a":'
+    call write_input_meta_json(unit_no, ma)
+    write(unit_no, '(a)', advance='no') ',"input_b":'
+    call write_input_meta_json(unit_no, mb)
+
+    if (compute_ok) then
+      write(unit_no, '(a,i0,a,i0,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,es14.6,' // &
+           'a,i0,a,i0,a,f10.6,a,a,a)', advance='no') &
+           ',"diff":{"n_both":', df%n_both, ',"mask_mismatch":', df%mask_mismatch, &
+           ',"l1":', safe_json_dp(df%l1), ',"l2":', safe_json_dp(df%l2), &
+           ',"rel_l2":', safe_json_dp(df%rel_l2), ',"rmse":', safe_json_dp(df%rmse), &
+           ',"bias":', safe_json_dp(df%bias), ',"linf":', safe_json_dp(df%linf), &
+           ',"max_ix":', df%max_ix, ',"max_iy":', df%max_iy, ',"corr_r":', safe_json_dp(df%corr_r), &
+           ',"bit_exact":', json_bool(df%bit_exact), '}'
+    else
+      write(unit_no, '(a)', advance='no') ',"diff":null'
+    end if
+
+    if (has_tol) then
+      write(unit_no, '(a,es14.6)', advance='no') ',"tolerance":', safe_json_dp(tol_val)
+    else
+      write(unit_no, '(a)', advance='no') ',"tolerance":null'
+    end if
+
+    write(unit_no, '(a,a,a,a,a,a,a,a,a)', advance='no') &
+         ',"artifact":{"requested":', json_bool(art_req), &
+         ',"path":"', json_escape_ascii(art_path), &
+         '","produced":', json_bool(art_prod), &
+         ',"error":"', json_escape_ascii(art_err), '"}'
+    write(unit_no, '(a,a,a)') ',"next_action":"', json_escape_ascii(next_action), '"}'
+  end subroutine write_diff_contract_json
 
 end module swirltran_analysis

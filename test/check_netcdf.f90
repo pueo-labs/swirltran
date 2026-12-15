@@ -8,7 +8,8 @@ program check_netcdf
   use swirltran_scene_display, only: scene_prov_t, scene_is_nodata
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_destroy, &
        npy_read_to_scene_pack, csv_read_to_scene_pack
-  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, &
+  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
+       nc3_write_info, nc3_write_info_json, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   implicit none
@@ -196,9 +197,23 @@ contains
     call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', level_idx=3)
     call expect(.not. status_is_ok(st), 'CF-1.8 4D rejects out-of-range --level 3')
 
-    ! Verify ncdump-style schema inspector runs cleanly.
+    ! Verify ncdump-style schema inspector and JSON inventory run cleanly.
     call nc3_write_info(output_unit, NC_CF, st)
     call expect(status_is_ok(st), 'nc3_write_info inspects CF-1.8 file cleanly')
+    block
+      integer :: ju, jios
+      character(len=1024) :: jline
+      open(newunit=ju, status='scratch', form='formatted', action='readwrite')
+      call nc3_write_info_json(ju, NC_CF, st)
+      write(ju, '(a)') ''
+      call expect(status_is_ok(st), 'nc3_write_info_json inspects CF-1.8 file cleanly')
+      rewind(ju)
+      read(ju, '(a)', iostat=jios) jline
+      close(ju)
+      call expect(jios == 0 .and. index(jline, '"cdf_version":1') > 0 .and. &
+           index(jline, '"name":"sst"') > 0 .and. index(jline, '"units":"K"') > 0, &
+           'nc3_write_info_json emits CDF version, variable name, and units')
+    end block
 
     open(newunit=u, file=NC_CF, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')

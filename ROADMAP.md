@@ -54,6 +54,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 43 | 2.5D Compressible Ideal/Resistive MHD with staggered Flux-CT Constrained Transport (`swirltran_mhd`, `div_h(B)_rel < 1e-14`, Orszag-Tang/Harris+SWPC/Brio-Wu/Alfven, Studio Act XVI, `scenarios/mhd.nml`, `check_mhd` #44) (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 44 | 1-array bit-exact AA-pattern 2D & 3D D3Q19 LBM (`23,275` CPU 16C / `13,401` AMD GPU SwirlMark; `812` CPU / `1068 MLUPS` GPU `128^3` at half memory), odd-128B row-bundled GPU MAC (`113 FPS` 4K), and flat-array GPU Euler bench (`784 MCUPS` / `2991 FPS` on `gfx1151`) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 45 | Earth Viewer v2 (UTC solar terminator, mid-ocean ridges/trenches, city corridors, 960 wind ribbons, spherical LIC, CLI camera & cached HiDPI), 3D tetrahedral raymarcher v2 + cutaway + Taylor-Green (`tg3d`), Flagship 24-bit RGB Quad Wall, and `v1.8.0` release (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 46 | Scientific Data Lab `--contract v1` (`inspect -> compare -> show` receipts, metadata refusal exit codes `0..5`, NetCDF JSON inventory, no-clobber guard, `scenarios/compare_fixtures/`, `skills/swirltran-data-lab/SKILL.md`) & modular `app/swirltran_bench_cli.f90` (done) | #91 | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -353,6 +354,10 @@ Implemented bit-exact (`0.00E+00`) 1-array AA-pattern streaming for 2D D2Q9+D2Q5
 ### Wave 45. Earth Viewer v2, 3D raymarcher v2 & Taylor-Green, Flagship RGB Quad Wall, and `v1.8.0` release (done)
 
 Upgraded `swirltran_earth` with Spencer (1971) UTC solar terminator (`--utc`, `u`), mid-ocean ridge and subduction trench bathymetry hillshading, global population-corridor nightside city lights, 960 curved 5-point wind-speed-colored ribbons, spherical `cos(lat)` wind LIC (`--lic`, `f`), CLI camera flags (`--lon/--lat/--zoom`), and cached HiDPI terrain. Upgraded `swirltran_3d` with `do concurrent` tetrahedral-normal adaptive raymarching, interactive cutaway slice plane (`x`, `[`/`]`, `=`/`-`, `b`, arrows), unrolled `do concurrent` stepping, and 3D Taylor-Green vortex breakdown (`tg3d`, verified `1.93x` 3D vortex-stretching enstrophy growth). Added the Flagship 24-bit RGB 2x2 Quad Command Wall (`Earth + 3D + Mach-3 Euler + 2D MHD`, `write_quad_rgb_showcase_png`, live `m` classic toggle, inline `--gfx`), refreshed showcase media PNGs, and released `v1.8.0`.
+
+### Wave 46. Scientific Data Lab Contract v1 (Issue #91) & Modular Benchmark CLI (done)
+
+Implemented the opt-in versioned `swirltran.data.v1` comparison contract (`--contract v1`, `--index-space`, `--force`) across `info`, `stats`, `diff`, and `export` in `swirltran_analysis`, `swirltran_netcdf`, and `swirltran_data_cli`, with distinct exit codes (`0..5`), non-inferential provenance disclosure, NetCDF-3 JSON schema inventory, no-clobber artifact protection separating `compute_ok` from `artifact.produced`, bundled sanitized fixtures (`scenarios/compare_fixtures/`), portable Agent Skill (`skills/swirltran-data-lab/SKILL.md`), 3-OS verification (`tools/check_data_contract.py`), and extraction of `app/swirltran_bench_cli.f90` from `app/main.f90`.
 
 ### Distribution and future numerical work
 

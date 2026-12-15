@@ -133,6 +133,7 @@ jobs:
           fpm run --profile release -- --preset tsunami --headless --size 96x64 --frames 40
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascade_ridge.asc --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
+          fpm run --profile release --runner "python3 -B tools/check_data_contract.py"
           fpm run --profile release -- --demo smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 20
           fpm run --profile release -- --art --headless --scale small --frames 40
           fpm run --profile release -- --bench --scale small --steps 5 --reps 5
@@ -406,6 +407,7 @@ jobs:
           fpm test --compiler "${FC}"
           fpm build --compiler "${FC}" --profile strict
           fpm test --compiler "${FC}" --profile strict
+          fpm run --compiler "${FC}" --profile strict --runner "python3 -B tools/check_data_contract.py"
 
       - name: Verify the macOS installer
         run: *verify-installer
@@ -516,6 +518,7 @@ jobs:
           fpm run --profile release -- --preset shallow-water --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset gyre --particles --headless --size 64x32 --frames 20
           fpm run --profile release -- --preset tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 20
+          fpm run --profile release --runner "python -B tools/check_data_contract.py"
 
       - name: Verify the Windows installer away from the checkout
         run: |
@@ -572,6 +575,7 @@ jobs:
           exe=$(find "$PWD/build" -type f -path '*/app/swirltran' -print -quit)
           test -x "$exe"
           python3 -B tools/check_open_meteo.py "$exe"
+          python3 -B tools/check_data_contract.py "$exe"
           version=$(awk -F'"' '/^version = / {print $2}' fpm.toml)
           test -n "$version"
           "$exe" --version | grep -F "swirltran $version ("
@@ -785,7 +789,7 @@ jobs:
           grep -F 'contains a control character' error.log
           # Missing option arguments must terminate with a usage error, never a crash.
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
-            disaster utc lon lat zoom quad-mode max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
+            disaster utc lon lat zoom quad-mode contract max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
             window u-field v-field format shape dtype \

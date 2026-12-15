@@ -1,0 +1,29 @@
+! swirltran scene pack manifest (format v1)
+&scene_meta
+  format_version = 1
+  scene_kind     = 'model'
+  scene_id       = 'cmp_model_a'
+  title          = 'Sanitized model wind speed control A'
+  generator_rev  = 'swirltran-1.8.0'
+  seed           = 42
+/
+&grid_spec
+  nx             = 8
+  ny             = 6
+  nt             = 1
+  nfields        = 1
+  dx_m           =   1.111950000000E+05
+  dy_m           =   1.111950000000E+05
+  dt_s           =   3.600000000000E+03
+  nodata_value   =  -9.99900000E+03
+  crs_desc       = 'EPSG:4326'
+  wind_convention = 'u_east_v_north'
+/
+&fields_spec
+  field_names(1) = 'wind_speed_10m'
+  field_units(1) = 'm/s'
+/
+&provenance
+  source_desc      = 'Bundled Data Lab control fixture (modeled)'
+  payload_checksum = '5CFB7069'
+/
