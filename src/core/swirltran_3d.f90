@@ -24,14 +24,15 @@ module swirltran_3d
 
   public :: FLUID3D_BC_PERIODIC, FLUID3D_BC_CHANNEL_Y
   public :: FLUID3D_PRESET_VORTEX_RINGS, FLUID3D_PRESET_PLUME, &
-            FLUID3D_PRESET_SHEAR_WAVE, FLUID3D_PRESET_POISEUILLE
+            FLUID3D_PRESET_SHEAR_WAVE, FLUID3D_PRESET_POISEUILLE, &
+            FLUID3D_PRESET_TAYLOR_GREEN
   public :: FLUID3D_MAX_DIM, FLUID3D_MAX_CELLS
   public :: CX19, CY19, CZ19, W19, OPP19
   public :: fluid3d_sim_t, fluid3d_diag_t
   public :: fluid3d_init, fluid3d_destroy
-  public :: fluid3d_init_vortex_rings, fluid3d_init_plume
+  public :: fluid3d_init_vortex_rings, fluid3d_init_plume, fluid3d_init_taylor_green
   public :: fluid3d_init_shear_wave, fluid3d_init_poiseuille
-  public :: fluid3d_step, fluid3d_pulse, fluid3d_orbit
+  public :: fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_zoom, fluid3d_set_cutaway
   public :: fluid3d_diagnostics, fluid3d_checksum
   public :: fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb
   public :: lbm3d_eq_single, lbm3d_bench_step_sp
@@ -45,6 +46,7 @@ module swirltran_3d
   integer, parameter :: FLUID3D_PRESET_PLUME        = 2
   integer, parameter :: FLUID3D_PRESET_SHEAR_WAVE   = 3
   integer, parameter :: FLUID3D_PRESET_POISEUILLE   = 4
+  integer, parameter :: FLUID3D_PRESET_TAYLOR_GREEN = 5
 
   integer, parameter :: FLUID3D_MAX_DIM   = 256
   integer, parameter :: FLUID3D_MAX_CELLS = 4194304  ! 160^3 / 128^3 x 2
@@ -89,6 +91,8 @@ module swirltran_3d
     real(sp) :: cam_yaw = 0.62_sp
     real(sp) :: cam_pitch = 0.34_sp
     real(sp) :: cam_dist = 3.35_sp
+    integer :: cut_axis = 0
+    real(sp) :: cut_pos = 0.0_sp
     real(dp), allocatable :: f(:, :, :, :)
     real(dp), allocatable :: fn(:, :, :, :)
     real(dp), allocatable :: rho(:, :, :)
@@ -108,6 +112,7 @@ module swirltran_3d
     real(dp) :: py = 0.0_dp
     real(dp) :: pz = 0.0_dp
     real(dp) :: ke = 0.0_dp
+    real(dp) :: enstrophy = 0.0_dp
     real(dp) :: max_u = 0.0_dp
     real(dp) :: dye_mass = 0.0_dp
   end type fluid3d_diag_t
@@ -176,6 +181,8 @@ contains
     sim%cam_yaw = 0.62_sp
     sim%cam_pitch = 0.34_sp
     sim%cam_dist = 3.35_sp
+    sim%cut_axis = 0
+    sim%cut_pos = 0.0_sp
 
     allocate(sim%f(nx, ny, nz, 0:18), sim%fn(nx, ny, nz, 0:18))
     allocate(sim%rho(nx, ny, nz), sim%ux(nx, ny, nz), sim%uy(nx, ny, nz), sim%uz(nx, ny, nz))
@@ -351,6 +358,51 @@ contains
     call fluid3d_update_vis(sim)
   end subroutine fluid3d_init_plume
 
+  !> Seed Brachet et al. (1983) 3D Taylor-Green Vortex Breakdown on periodic [0, 2*pi]^3.
+  !> Exhibits genuine 3D vortex stretching (enstrophy growth) impossible in 2D flows.
+  subroutine fluid3d_init_taylor_green(sim, u0_in)
+    type(fluid3d_sim_t), intent(inout) :: sim
+    real(dp), intent(in), optional :: u0_in
+    integer :: nx, ny, nz, i, j, k
+    real(dp) :: u0, x, y, z, rho, ux, uy, uz, feq(0:18)
+
+    nx = sim%nx; ny = sim%ny; nz = sim%nz
+    sim%preset_kind = FLUID3D_PRESET_TAYLOR_GREEN
+    sim%bc_kind = FLUID3D_BC_PERIODIC
+    sim%body_fx = 0.0_dp
+    sim%g_buoy = 0.0_dp
+    sim%advect_dye = .false.
+    sim%step_count = 0
+
+    u0 = 0.085_dp
+    if (present(u0_in)) u0 = max(0.01_dp, min(0.11_dp, abs(u0_in)))
+
+    do k = 1, nz
+      z = 2.0_dp * PI_DP * (real(k, dp) - 0.5_dp) / real(nz, dp)
+      do j = 1, ny
+        y = 2.0_dp * PI_DP * (real(j, dp) - 0.5_dp) / real(ny, dp)
+        do i = 1, nx
+          x = 2.0_dp * PI_DP * (real(i, dp) - 0.5_dp) / real(nx, dp)
+          ux  =  u0 * sin(x) * cos(y) * cos(z)
+          uy  = -u0 * cos(x) * sin(y) * cos(z)
+          uz  =  0.0_dp
+          rho = 1.0_dp + (3.0_dp / 16.0_dp) * u0 * u0 * (cos(2.0_dp * x) + cos(2.0_dp * y)) * &
+                (cos(2.0_dp * z) + 2.0_dp)
+          sim%rho(i, j, k) = rho
+          sim%ux(i, j, k) = ux
+          sim%uy(i, j, k) = uy
+          sim%uz(i, j, k) = uz
+          sim%dye(i, j, k)  = 0.0_sp
+          sim%dye2(i, j, k) = 0.0_sp
+          call lbm3d_eq_single(rho, ux, uy, uz, feq)
+          sim%f(i, j, k, :) = feq
+          sim%fn(i, j, k, :) = feq
+        end do
+      end do
+    end do
+    call fluid3d_update_vis(sim)
+  end subroutine fluid3d_init_taylor_green
+
   !> Initialize exact 3D decaying shear wave u_x(y, z, 0) = u0 * cos(ky*y) * cos(kz*z)
   !> for analytical viscosity verification nu = (tau - 0.5) / 3.
   subroutine fluid3d_init_shear_wave(sim, u0)
@@ -419,11 +471,12 @@ contains
   !> Advance the 3D D3Q19 lattice + optional 3D passive dye by one timestep.
   subroutine fluid3d_step(sim)
     type(fluid3d_sim_t), intent(inout) :: sim
-    integer :: nx, ny, nz, i, j, k, q, sx, sy, sz
-    real(dp) :: inv_tau, om1, g_fac, fx, fz, rho, ux, uy, uz, u2, cu, feq, frc
-    real(dp) :: fl(0:18)
+    integer :: nx, ny, nz, i, j, k, im, ip, jm, jp, km, kp
+    real(dp) :: inv_tau, om1, g_fac, fx, fz, rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca
+    real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18
+    real(dp) :: dye_mean, dye_sum, g1, g2, fx3, fz3
     real(dp), allocatable :: f_swap(:, :, :, :)
-    logical :: is_chan
+    logical :: is_chan, has_f
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     if (nx <= 0 .or. ny <= 0 .or. nz <= 0) return
@@ -432,41 +485,55 @@ contains
     om1 = 1.0_dp - inv_tau
     g_fac = 1.0_dp - 0.5_dp * inv_tau
     is_chan = (sim%bc_kind == FLUID3D_BC_CHANNEL_Y)
+    has_f = (abs(sim%body_fx) > 0.0_dp .or. abs(sim%g_buoy) > 0.0_dp)
 
     ! Enforce exact zero-net-force Boussinesq buoyancy in periodic cubes so mean(uz) never runs away.
-    block
-      real(dp) :: dye_mean, dye_sum
-      dye_mean = 0.0_dp
-      if (abs(sim%g_buoy) > 0.0_dp) then
-        dye_sum = 0.0_dp
-        do k = 1, nz; do j = 1, ny; do i = 1, nx
-          dye_sum = dye_sum + real(sim%dye(i, j, k), dp)
-        end do; end do; end do
-        dye_mean = dye_sum / real(max(1, nx * ny * nz), dp)
-      end if
+    dye_mean = 0.0_dp
+    if (abs(sim%g_buoy) > 0.0_dp) then
+      dye_sum = 0.0_dp
       do k = 1, nz; do j = 1, ny; do i = 1, nx
-        ! Pull-streaming with periodic x, z and optional halfway bounce-back y walls.
-        do q = 0, 18
-          sx = i - CX19(q)
-          if (sx < 1) sx = nx
-          if (sx > nx) sx = 1
-          sz = k - CZ19(q)
-          if (sz < 1) sz = nz
-          if (sz > nz) sz = 1
-          sy = j - CY19(q)
-          if (is_chan .and. (sy < 1 .or. sy > ny)) then
-            fl(q) = sim%f(i, j, k, OPP19(q))
-          else
-            if (sy < 1) sy = ny
-            if (sy > ny) sy = 1
-            fl(q) = sim%f(sx, sy, sz, q)
-          end if
-        end do
+        dye_sum = dye_sum + real(sim%dye(i, j, k), dp)
+      end do; end do; end do
+      dye_mean = dye_sum / real(max(1, nx * ny * nz), dp)
+    end if
 
-        rho = fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + fl(5) + fl(6) + &
-              fl(7) + fl(8) + fl(9) + fl(10) + fl(11) + fl(12) + &
-              fl(13) + fl(14) + fl(15) + fl(16) + fl(17) + fl(18)
+    do concurrent (k = 1:nz, j = 1:ny) local( &
+         km, kp, jm, jp, i, im, ip, fx, fz, rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca, &
+         g1, g2, fx3, fz3, &
+         f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18)
+      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+      jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        f0 = sim%f(i,  j, k,  0)
+        f1 = sim%f(im, j, k,  1); f2 = sim%f(ip, j, k,  2)
+        f5 = sim%f(i,  j, km, 5); f6 = sim%f(i,  j, kp, 6)
+        f11 = sim%f(im, j, km, 11); f12 = sim%f(ip, j, kp, 12)
+        f13 = sim%f(im, j, kp, 13); f14 = sim%f(ip, j, km, 14)
+
+        if (is_chan .and. j == 1) then
+          f3  = sim%f(i, j, k,  4); f7  = sim%f(i, j, k,  8)
+          f10 = sim%f(i, j, k,  9); f15 = sim%f(i, j, k, 16)
+          f17 = sim%f(i, j, k, 18)
+        else
+          f3  = sim%f(i,  jm, k,  3); f7  = sim%f(im, jm, k,  7)
+          f10 = sim%f(ip, jm, k, 10); f15 = sim%f(i,  jm, km, 15)
+          f17 = sim%f(i,  jm, kp, 17)
+        end if
+        if (is_chan .and. j == ny) then
+          f4  = sim%f(i, j, k,  3); f8  = sim%f(i, j, k,  7)
+          f9  = sim%f(i, j, k, 10); f16 = sim%f(i, j, k, 15)
+          f18 = sim%f(i, j, k, 17)
+        else
+          f4  = sim%f(i,  jp, k,  4); f8  = sim%f(ip, jp, k,  8)
+          f9  = sim%f(im, jp, k,  9); f16 = sim%f(i,  jp, kp, 16)
+          f18 = sim%f(i,  jp, km, 18)
+        end if
+
+        rho = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8 + f9 + f10 + &
+              f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18
         if (rho < 0.2_dp) rho = 0.2_dp
+        irho = 1.0_dp / rho
 
         fx = sim%body_fx
         fz = 0.0_dp
@@ -474,32 +541,78 @@ contains
           fz = sim%g_buoy * (real(sim%dye(i, j, k), dp) - dye_mean)
         end if
 
-        ux = ((fl(1) - fl(2) + fl(7) - fl(8) + fl(9) - fl(10) + &
-               fl(11) - fl(12) + fl(13) - fl(14)) + 0.5_dp * fx) / rho
-        uy = (fl(3) - fl(4) + fl(7) - fl(8) - fl(9) + fl(10) + &
-              fl(15) - fl(16) + fl(17) - fl(18)) / rho
-        uz = ((fl(5) - fl(6) + fl(11) - fl(12) - fl(13) + fl(14) + &
-               fl(15) - fl(16) - fl(17) + fl(18)) + 0.5_dp * fz) / rho
+        ux = ((f1 - f2 + f7 - f8 + f9 - f10 + f11 - f12 + f13 - f14) + 0.5_dp * fx) * irho
+        uy = (f3 - f4 + f7 - f8 - f9 + f10 + f15 - f16 + f17 - f18) * irho
+        uz = ((f5 - f6 + f11 - f12 - f13 + f14 + f15 - f16 - f17 + f18) + 0.5_dp * fz) * irho
 
         sim%rho(i, j, k) = rho
         sim%ux(i, j, k) = ux
         sim%uy(i, j, k) = uy
         sim%uz(i, j, k) = uz
 
-        u2 = 1.5_dp * (ux * ux + uy * uy + uz * uz)
-        do q = 0, 18
-          cu = real(CX19(q), dp) * ux + real(CY19(q), dp) * uy + real(CZ19(q), dp) * uz
-          feq = W19(q) * rho * (1.0_dp + 3.0_dp * cu + 4.5_dp * cu * cu - u2)
-          frc = 0.0_dp
-          if (abs(fx) > 0.0_dp .or. abs(fz) > 0.0_dp) then
-            frc = g_fac * W19(q) * ( &
-                 (3.0_dp * (real(CX19(q), dp) - ux) + 9.0_dp * cu * real(CX19(q), dp)) * fx + &
-                 (3.0_dp * (real(CZ19(q), dp) - uz) + 9.0_dp * cu * real(CZ19(q), dp)) * fz)
-          end if
-          sim%fn(i, j, k, q) = om1 * fl(q) + inv_tau * feq + frc
-        end do
-      end do; end do; end do
-    end block
+        u2 = 1.0_dp - 1.5_dp * (ux * ux + uy * uy + uz * uz)
+        b0 = inv_tau * W0_DP * rho
+        b1 = inv_tau * W1_DP * rho
+        b2 = inv_tau * W2_DP * rho
+
+        if (.not. has_f) then
+          sim%fn(i, j, k, 0) = om1 * f0 + b0 * u2
+          c3 = 3.0_dp * ux; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 1) = om1 * f1 + b1 * (ca + c3); sim%fn(i, j, k, 2) = om1 * f2 + b1 * (ca - c3)
+          c3 = 3.0_dp * uy; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 3) = om1 * f3 + b1 * (ca + c3); sim%fn(i, j, k, 4) = om1 * f4 + b1 * (ca - c3)
+          c3 = 3.0_dp * uz; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 5) = om1 * f5 + b1 * (ca + c3); sim%fn(i, j, k, 6) = om1 * f6 + b1 * (ca - c3)
+          c = ux + uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 7) = om1 * f7 + b2 * (ca + c3); sim%fn(i, j, k, 8) = om1 * f8 + b2 * (ca - c3)
+          c = ux - uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 9) = om1 * f9 + b2 * (ca + c3); sim%fn(i, j, k, 10) = om1 * f10 + b2 * (ca - c3)
+          c = ux + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 11) = om1 * f11 + b2 * (ca + c3); sim%fn(i, j, k, 12) = om1 * f12 + b2 * (ca - c3)
+          c = ux - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 13) = om1 * f13 + b2 * (ca + c3); sim%fn(i, j, k, 14) = om1 * f14 + b2 * (ca - c3)
+          c = uy + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 15) = om1 * f15 + b2 * (ca + c3); sim%fn(i, j, k, 16) = om1 * f16 + b2 * (ca - c3)
+          c = uy - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 17) = om1 * f17 + b2 * (ca + c3); sim%fn(i, j, k, 18) = om1 * f18 + b2 * (ca - c3)
+        else
+          g1 = g_fac * W1_DP; g2 = g_fac * W2_DP
+          fx3 = -3.0_dp * ux * fx; fz3 = -3.0_dp * uz * fz
+          sim%fn(i, j, k, 0) = om1 * f0 + b0 * u2 + g_fac * W0_DP * (fx3 + fz3)
+          c3 = 3.0_dp * ux; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 1) = om1 * f1 + b1 * (ca + c3) + g1 * ((3.0_dp + 6.0_dp * ux) * fx + fz3)
+          sim%fn(i, j, k, 2) = om1 * f2 + b1 * (ca - c3) + g1 * ((-3.0_dp + 6.0_dp * ux) * fx + fz3)
+          c3 = 3.0_dp * uy; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 3) = om1 * f3 + b1 * (ca + c3) + g1 * (fx3 + fz3)
+          sim%fn(i, j, k, 4) = om1 * f4 + b1 * (ca - c3) + g1 * (fx3 + fz3)
+          c3 = 3.0_dp * uz; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 5) = om1 * f5 + b1 * (ca + c3) + g1 * (fx3 + (3.0_dp + 6.0_dp * uz) * fz)
+          sim%fn(i, j, k, 6) = om1 * f6 + b1 * (ca - c3) + g1 * (fx3 + (-3.0_dp + 6.0_dp * uz) * fz)
+          c = ux + uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 7) = om1 * f7 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 8) = om1 * f8 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          c = ux - uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 9)  = om1 * f9  + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 10) = om1 * f10 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          c = ux + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 11) = om1 * f11 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
+                                                                   (3.0_dp * (1.0_dp - uz) + 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 12) = om1 * f12 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
+                                                                   (3.0_dp * (-1.0_dp - uz) + 9.0_dp * c) * fz)
+          c = ux - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 13) = om1 * f13 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
+                                                                   (3.0_dp * (-1.0_dp - uz) - 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 14) = om1 * f14 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
+                                                                   (3.0_dp * (1.0_dp - uz) - 9.0_dp * c) * fz)
+          c = uy + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 15) = om1 * f15 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) + 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 16) = om1 * f16 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) + 9.0_dp * c) * fz)
+          c = uy - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
+          sim%fn(i, j, k, 17) = om1 * f17 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) - 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 18) = om1 * f18 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) - 9.0_dp * c) * fz)
+        end if
+      end do
+    end do
 
     ! Zero-copy descriptor swap f <-> fn.
     call move_alloc(sim%f, f_swap)
@@ -527,71 +640,75 @@ contains
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     damp = merge(0.996_sp, 0.9992_sp, sim%preset_kind == FLUID3D_PRESET_PLUME)
 
-    do k = 1, nz; do j = 1, ny; do i = 1, nx
-      xb = real(i, sp) - real(sim%ux(i, j, k), sp)
-      yb = real(j, sp) - real(sim%uy(i, j, k), sp)
-      zb = real(k, sp) - real(sim%uz(i, j, k), sp)
+    do concurrent (k = 1:nz, j = 1:ny) local( &
+         i, xb, yb, zb, i0, j0, k0, i1, j1, k1, fx, fy, fz, &
+         c00, c10, c01, c11, c0, c1, val, x, y, z, r2, nozzle)
+      do i = 1, nx
+        xb = real(i, sp) - real(sim%ux(i, j, k), sp)
+        yb = real(j, sp) - real(sim%uy(i, j, k), sp)
+        zb = real(k, sp) - real(sim%uz(i, j, k), sp)
 
-      xb = modulo(xb - 1.0_sp, real(nx, sp)) + 1.0_sp
-      if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
-        yb = max(1.0_sp, min(real(ny, sp), yb))
-      else
-        yb = modulo(yb - 1.0_sp, real(ny, sp)) + 1.0_sp
-      end if
-      zb = modulo(zb - 1.0_sp, real(nz, sp)) + 1.0_sp
-
-      i0 = min(nx, max(1, int(floor(xb))))
-      j0 = min(ny, max(1, int(floor(yb))))
-      k0 = min(nz, max(1, int(floor(zb))))
-      i1 = merge(1, i0 + 1, i0 == nx)
-      if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
-        j1 = min(ny, j0 + 1)
-      else
-        j1 = merge(1, j0 + 1, j0 == ny)
-      end if
-      k1 = merge(1, k0 + 1, k0 == nz)
-
-      fx = xb - real(i0, sp)
-      fy = yb - real(j0, sp)
-      fz = zb - real(k0, sp)
-
-      c00 = sim%dye(i0, j0, k0) * (1.0_sp - fx) + sim%dye(i1, j0, k0) * fx
-      c10 = sim%dye(i0, j1, k0) * (1.0_sp - fx) + sim%dye(i1, j1, k0) * fx
-      c01 = sim%dye(i0, j0, k1) * (1.0_sp - fx) + sim%dye(i1, j0, k1) * fx
-      c11 = sim%dye(i0, j1, k1) * (1.0_sp - fx) + sim%dye(i1, j1, k1) * fx
-      c0 = c00 * (1.0_sp - fy) + c10 * fy
-      c1 = c01 * (1.0_sp - fy) + c11 * fy
-      val = (c0 * (1.0_sp - fz) + c1 * fz) * damp
-
-      if (sim%preset_kind == FLUID3D_PRESET_PLUME) then
-        x = 2.0_sp * (real(i, sp) - 0.5_sp) / real(nx, sp) - 1.0_sp
-        y = 2.0_sp * (real(j, sp) - 0.5_sp) / real(ny, sp) - 1.0_sp
-        z = 2.0_sp * (real(k, sp) - 0.5_sp) / real(nz, sp) - 1.0_sp
-        if (z < -0.62_sp) then
-          r2 = x * x + y * y
-          nozzle = exp(-(r2 / 0.055_sp + (z + 0.78_sp)**2 / 0.025_sp))
-          val = max(val, nozzle)
-        else if (z > 0.80_sp) then
-          val = val * 0.88_sp
+        xb = modulo(xb - 1.0_sp, real(nx, sp)) + 1.0_sp
+        if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+          yb = max(1.0_sp, min(real(ny, sp), yb))
+        else
+          yb = modulo(yb - 1.0_sp, real(ny, sp)) + 1.0_sp
         end if
-      end if
-      sim%dye_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, val))
+        zb = modulo(zb - 1.0_sp, real(nz, sp)) + 1.0_sp
 
-      if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
-        c00 = sim%dye2(i0, j0, k0) * (1.0_sp - fx) + sim%dye2(i1, j0, k0) * fx
-        c10 = sim%dye2(i0, j1, k0) * (1.0_sp - fx) + sim%dye2(i1, j1, k0) * fx
-        c01 = sim%dye2(i0, j0, k1) * (1.0_sp - fx) + sim%dye2(i1, j0, k1) * fx
-        c11 = sim%dye2(i0, j1, k1) * (1.0_sp - fx) + sim%dye2(i1, j1, k1) * fx
+        i0 = min(nx, max(1, int(floor(xb))))
+        j0 = min(ny, max(1, int(floor(yb))))
+        k0 = min(nz, max(1, int(floor(zb))))
+        i1 = merge(1, i0 + 1, i0 == nx)
+        if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+          j1 = min(ny, j0 + 1)
+        else
+          j1 = merge(1, j0 + 1, j0 == ny)
+        end if
+        k1 = merge(1, k0 + 1, k0 == nz)
+
+        fx = xb - real(i0, sp)
+        fy = yb - real(j0, sp)
+        fz = zb - real(k0, sp)
+
+        c00 = sim%dye(i0, j0, k0) * (1.0_sp - fx) + sim%dye(i1, j0, k0) * fx
+        c10 = sim%dye(i0, j1, k0) * (1.0_sp - fx) + sim%dye(i1, j1, k0) * fx
+        c01 = sim%dye(i0, j0, k1) * (1.0_sp - fx) + sim%dye(i1, j0, k1) * fx
+        c11 = sim%dye(i0, j1, k1) * (1.0_sp - fx) + sim%dye(i1, j1, k1) * fx
         c0 = c00 * (1.0_sp - fy) + c10 * fy
         c1 = c01 * (1.0_sp - fy) + c11 * fy
-        sim%dye2_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, (c0 * (1.0_sp - fz) + c1 * fz) * damp))
-      end if
-    end do; end do; end do
+        val = (c0 * (1.0_sp - fz) + c1 * fz) * damp
 
-    do k = 1, nz; do j = 1, ny; do i = 1, nx
+        if (sim%preset_kind == FLUID3D_PRESET_PLUME) then
+          x = 2.0_sp * (real(i, sp) - 0.5_sp) / real(nx, sp) - 1.0_sp
+          y = 2.0_sp * (real(j, sp) - 0.5_sp) / real(ny, sp) - 1.0_sp
+          z = 2.0_sp * (real(k, sp) - 0.5_sp) / real(nz, sp) - 1.0_sp
+          if (z < -0.62_sp) then
+            r2 = x * x + y * y
+            nozzle = exp(-(r2 / 0.055_sp + (z + 0.78_sp)**2 / 0.025_sp))
+            val = max(val, nozzle)
+          else if (z > 0.80_sp) then
+            val = val * 0.88_sp
+          end if
+        end if
+        sim%dye_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, val))
+
+        if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
+          c00 = sim%dye2(i0, j0, k0) * (1.0_sp - fx) + sim%dye2(i1, j0, k0) * fx
+          c10 = sim%dye2(i0, j1, k0) * (1.0_sp - fx) + sim%dye2(i1, j1, k0) * fx
+          c01 = sim%dye2(i0, j0, k1) * (1.0_sp - fx) + sim%dye2(i1, j0, k1) * fx
+          c11 = sim%dye2(i0, j1, k1) * (1.0_sp - fx) + sim%dye2(i1, j1, k1) * fx
+          c0 = c00 * (1.0_sp - fy) + c10 * fy
+          c1 = c01 * (1.0_sp - fy) + c11 * fy
+          sim%dye2_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, (c0 * (1.0_sp - fz) + c1 * fz) * damp))
+        end if
+      end do
+    end do
+
+    do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
       sim%dye(i, j, k) = sim%dye_tmp(i, j, k)
       if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) sim%dye2(i, j, k) = sim%dye2_tmp(i, j, k)
-    end do; end do; end do
+    end do
   end subroutine advect_dye_3d
 
   !> Recompute volumetric visual scalar vis(nx, ny, nz) blending dye and |curl u|.
@@ -601,30 +718,37 @@ contains
     real(sp) :: wx, wy, wz, wmag, d
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
-    do k = 1, nz; do j = 1, ny; do i = 1, nx
-      im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+    do concurrent (k = 1:nz, j = 1:ny) local(km, kp, jm, jp, i, im, ip, wx, wy, wz, wmag, d)
+      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
       if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
         jm = max(1, j - 1); jp = min(ny, j + 1)
       else
         jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
       end if
-      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
-
-      wx = 0.5_sp * real((sim%uz(i, jp, k) - sim%uz(i, jm, k)) - &
-                         (sim%uy(i, j, kp) - sim%uy(i, j, km)), sp)
-      wy = 0.5_sp * real((sim%ux(i, j, kp) - sim%ux(i, j, km)) - &
-                         (sim%uz(ip, j, k) - sim%uz(im, j, k)), sp)
-      wz = 0.5_sp * real((sim%uy(ip, j, k) - sim%uy(im, j, k)) - &
-                         (sim%ux(i, jp, k) - sim%ux(i, jm, k)), sp)
-      wmag = sqrt(wx * wx + wy * wy + wz * wz)
-      if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
-        d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
-      else
-        d = sim%dye(i, j, k)
-        sim%dye2(i, j, k) = min(1.0_sp, wmag * 16.0_sp)
-      end if
-      sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
-    end do; end do; end do
+      do i = 1, nx
+        im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        wx = 0.5_sp * real((sim%uz(i, jp, k) - sim%uz(i, jm, k)) - &
+                           (sim%uy(i, j, kp) - sim%uy(i, j, km)), sp)
+        wy = 0.5_sp * real((sim%ux(i, j, kp) - sim%ux(i, j, km)) - &
+                           (sim%uz(ip, j, k) - sim%uz(im, j, k)), sp)
+        wz = 0.5_sp * real((sim%uy(ip, j, k) - sim%uy(im, j, k)) - &
+                           (sim%ux(i, jp, k) - sim%ux(i, jm, k)), sp)
+        wmag = sqrt(wx * wx + wy * wy + wz * wz)
+        if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
+          d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
+          sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
+        else if (sim%preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) then
+          ! Dual-channel 3D vortex stretching: |w_z| golden columns + |w_xy| electric cyan ribs.
+          sim%dye(i, j, k)  = min(1.0_sp, abs(wz) * 28.0_sp)
+          sim%dye2(i, j, k) = min(1.0_sp, sqrt(wx * wx + wy * wy) * 32.0_sp)
+          sim%vis(i, j, k)  = max(0.0_sp, min(1.0_sp, (wmag * 26.0_sp - 0.16_sp) * 1.18_sp))
+        else
+          d = sim%dye(i, j, k)
+          sim%dye2(i, j, k) = min(1.0_sp, wmag * 16.0_sp)
+          sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
+        end if
+      end do
+    end do
   end subroutine fluid3d_update_vis
 
   !> Inject a fresh glowing 3D swirl puff / vortex impulse at the center.
@@ -667,31 +791,62 @@ contains
     sim%cam_pitch = max(-1.35_sp, min(1.35_sp, sim%cam_pitch + dpitch))
   end subroutine fluid3d_orbit
 
-  !> Exact double-precision pairwise diagnostics for mass, momentum, and KE.
+  !> Scale 3D camera distance safely within [1.95, 5.50].
+  pure subroutine fluid3d_zoom(sim, factor)
+    type(fluid3d_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: factor
+    if (ieee_is_finite(factor) .and. factor > 0.0_sp) then
+      sim%cam_dist = max(1.95_sp, min(5.50_sp, sim%cam_dist * factor))
+    end if
+  end subroutine fluid3d_zoom
+
+  !> Set interactive 3D cutaway slice axis (0=off, 1=X, 2=Y, 3=Z) and position in [-0.85, 0.85].
+  pure subroutine fluid3d_set_cutaway(sim, axis, pos)
+    type(fluid3d_sim_t), intent(inout) :: sim
+    integer, intent(in) :: axis
+    real(sp), intent(in), optional :: pos
+    sim%cut_axis = max(0, min(3, axis))
+    if (present(pos)) then
+      if (ieee_is_finite(pos)) sim%cut_pos = max(-0.85_sp, min(0.85_sp, pos))
+    end if
+  end subroutine fluid3d_set_cutaway
+
+  !> Exact double-precision pairwise diagnostics for mass, momentum, KE, and 3D enstrophy.
   subroutine fluid3d_diagnostics(sim, dg)
     type(fluid3d_sim_t), intent(in) :: sim
     type(fluid3d_diag_t), intent(out) :: dg
-    integer :: nx, ny, nz, i, j, k
+    integer :: nx, ny, nz, i, j, k, im, ip, jm, jp, km, kp
     real(dp) :: r_sl(FLUID3D_MAX_DIM), px_sl(FLUID3D_MAX_DIM), py_sl(FLUID3D_MAX_DIM)
-    real(dp) :: pz_sl(FLUID3D_MAX_DIM), ke_sl(FLUID3D_MAX_DIM), d_sl(FLUID3D_MAX_DIM)
+    real(dp) :: pz_sl(FLUID3D_MAX_DIM), ke_sl(FLUID3D_MAX_DIM), d_sl(FLUID3D_MAX_DIM), en_sl(FLUID3D_MAX_DIM)
     real(dp) :: row_r(FLUID3D_MAX_DIM), row_px(FLUID3D_MAX_DIM), row_py(FLUID3D_MAX_DIM)
-    real(dp) :: row_pz(FLUID3D_MAX_DIM), row_ke(FLUID3D_MAX_DIM), row_d(FLUID3D_MAX_DIM)
+    real(dp) :: row_pz(FLUID3D_MAX_DIM), row_ke(FLUID3D_MAX_DIM), row_d(FLUID3D_MAX_DIM), row_en(FLUID3D_MAX_DIM)
     real(dp) :: col_r(FLUID3D_MAX_DIM), col_px(FLUID3D_MAX_DIM), col_py(FLUID3D_MAX_DIM)
-    real(dp) :: col_pz(FLUID3D_MAX_DIM), col_ke(FLUID3D_MAX_DIM), col_d(FLUID3D_MAX_DIM)
-    real(dp) :: u2, umax
+    real(dp) :: col_pz(FLUID3D_MAX_DIM), col_ke(FLUID3D_MAX_DIM), col_d(FLUID3D_MAX_DIM), col_en(FLUID3D_MAX_DIM)
+    real(dp) :: u2, umax, wx, wy, wz
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     umax = 0.0_dp
     do k = 1, nz
+      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
       do j = 1, ny
+        if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+          jm = max(1, j - 1); jp = min(ny, j + 1)
+        else
+          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+        end if
         do i = 1, nx
+          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
           u2 = sim%ux(i, j, k)**2 + sim%uy(i, j, k)**2 + sim%uz(i, j, k)**2
           if (u2 > umax) umax = u2
+          wx = 0.5_dp * ((sim%uz(i, jp, k) - sim%uz(i, jm, k)) - (sim%uy(i, j, kp) - sim%uy(i, j, km)))
+          wy = 0.5_dp * ((sim%ux(i, j, kp) - sim%ux(i, j, km)) - (sim%uz(ip, j, k) - sim%uz(im, j, k)))
+          wz = 0.5_dp * ((sim%uy(ip, j, k) - sim%uy(im, j, k)) - (sim%ux(i, jp, k) - sim%ux(i, jm, k)))
           row_r(i) = sim%rho(i, j, k)
           row_px(i) = sim%rho(i, j, k) * sim%ux(i, j, k)
           row_py(i) = sim%rho(i, j, k) * sim%uy(i, j, k)
           row_pz(i) = sim%rho(i, j, k) * sim%uz(i, j, k)
           row_ke(i) = 0.5_dp * sim%rho(i, j, k) * u2
+          row_en(i) = 0.5_dp * (wx * wx + wy * wy + wz * wz)
           row_d(i) = real(sim%dye(i, j, k), dp)
         end do
         col_r(j) = pairwise_sum_dp(row_r, 1, nx)
@@ -699,6 +854,7 @@ contains
         col_py(j) = pairwise_sum_dp(row_py, 1, nx)
         col_pz(j) = pairwise_sum_dp(row_pz, 1, nx)
         col_ke(j) = pairwise_sum_dp(row_ke, 1, nx)
+        col_en(j) = pairwise_sum_dp(row_en, 1, nx)
         col_d(j) = pairwise_sum_dp(row_d, 1, nx)
       end do
       r_sl(k) = pairwise_sum_dp(col_r, 1, ny)
@@ -706,6 +862,7 @@ contains
       py_sl(k) = pairwise_sum_dp(col_py, 1, ny)
       pz_sl(k) = pairwise_sum_dp(col_pz, 1, ny)
       ke_sl(k) = pairwise_sum_dp(col_ke, 1, ny)
+      en_sl(k) = pairwise_sum_dp(col_en, 1, ny)
       d_sl(k) = pairwise_sum_dp(col_d, 1, ny)
     end do
 
@@ -714,6 +871,7 @@ contains
     dg%py = pairwise_sum_dp(py_sl, 1, nz)
     dg%pz = pairwise_sum_dp(pz_sl, 1, nz)
     dg%ke = pairwise_sum_dp(ke_sl, 1, nz)
+    dg%enstrophy = pairwise_sum_dp(en_sl, 1, nz)
     dg%max_u = sqrt(umax)
     dg%dye_mass = pairwise_sum_dp(d_sl, 1, nz)
   end subroutine fluid3d_diagnostics
@@ -786,6 +944,72 @@ contains
     val = c0 * (1.0_sp - fz) + c1 * fz
   end function sample_vol_trilin
 
+  !> Fused trilinear sample of 3 co-registered 3D volumes (computes indices & weights once).
+  pure subroutine sample_vol3_trilin(v1, v2, v3, nx, ny, nz, p, o1, o2, o3)
+    integer, intent(in) :: nx, ny, nz
+    real(sp), intent(in) :: v1(nx, ny, nz), v2(nx, ny, nz), v3(nx, ny, nz), p(3)
+    real(sp), intent(out) :: o1, o2, o3
+    real(sp) :: gx, gy, gz, fx, fy, fz, mx, my, mz, w000, w100, w010, w110, w001, w101, w011, w111
+    integer :: i0, j0, k0, i1, j1, k1
+
+    gx = max(1.0_sp, min(real(nx, sp), 0.5_sp * (p(1) + 1.0_sp) * real(nx - 1, sp) + 1.0_sp))
+    gy = max(1.0_sp, min(real(ny, sp), 0.5_sp * (p(2) + 1.0_sp) * real(ny - 1, sp) + 1.0_sp))
+    gz = max(1.0_sp, min(real(nz, sp), 0.5_sp * (p(3) + 1.0_sp) * real(nz - 1, sp) + 1.0_sp))
+
+    i0 = min(nx - 1, max(1, int(gx))); i1 = i0 + 1
+    j0 = min(ny - 1, max(1, int(gy))); j1 = j0 + 1
+    k0 = min(nz - 1, max(1, int(gz))); k1 = k0 + 1
+
+    fx = gx - real(i0, sp); mx = 1.0_sp - fx
+    fy = gy - real(j0, sp); my = 1.0_sp - fy
+    fz = gz - real(k0, sp); mz = 1.0_sp - fz
+
+    w000 = mx * my * mz; w100 = fx * my * mz; w010 = mx * fy * mz; w110 = fx * fy * mz
+    w001 = mx * my * fz; w101 = fx * my * fz; w011 = mx * fy * fz; w111 = fx * fy * fz
+
+    o1 = w000 * v1(i0, j0, k0) + w100 * v1(i1, j0, k0) + w010 * v1(i0, j1, k0) + w110 * v1(i1, j1, k0) + &
+         w001 * v1(i0, j0, k1) + w101 * v1(i1, j0, k1) + w011 * v1(i0, j1, k1) + w111 * v1(i1, j1, k1)
+    o2 = w000 * v2(i0, j0, k0) + w100 * v2(i1, j0, k0) + w010 * v2(i0, j1, k0) + w110 * v2(i1, j1, k0) + &
+         w001 * v2(i0, j0, k1) + w101 * v2(i1, j0, k1) + w011 * v2(i0, j1, k1) + w111 * v2(i1, j1, k1)
+    o3 = w000 * v3(i0, j0, k0) + w100 * v3(i1, j0, k0) + w010 * v3(i0, j1, k0) + w110 * v3(i1, j1, k0) + &
+         w001 * v3(i0, j0, k1) + w101 * v3(i1, j0, k1) + w011 * v3(i0, j1, k1) + w111 * v3(i1, j1, k1)
+  end subroutine sample_vol3_trilin
+
+  !> Clip ray segment [t_near, t_far] to half-space p(cut_axis) <= cut_pos when cutaway active.
+  pure subroutine clip_ray_cutaway(ro, rd, cut_axis, cut_pos, t_near, t_far, hit, hit_cut)
+    real(sp), intent(in) :: ro(3), rd(3), cut_pos
+    integer, intent(in) :: cut_axis
+    real(sp), intent(inout) :: t_near, t_far
+    logical, intent(inout) :: hit
+    logical, intent(out) :: hit_cut
+    real(sp) :: r_o, r_d, t_cut
+
+    hit_cut = .false.
+    if (.not. hit) return
+    if (cut_axis < 1 .or. cut_axis > 3) return
+    r_o = ro(cut_axis)
+    r_d = rd(cut_axis)
+    if (abs(r_d) < 1.0e-7_sp) then
+      if (r_o > cut_pos) hit = .false.
+      return
+    end if
+    t_cut = (cut_pos - r_o) / r_d
+    if (r_d < 0.0_sp) then
+      ! Ray enters valid half-space p <= cut_pos at t >= t_cut.
+      if (t_cut > t_near) then
+        t_near = t_cut
+        hit_cut = .true.
+      end if
+    else
+      ! Ray exits valid half-space p <= cut_pos at t <= t_cut.
+      if (t_cut < t_far) t_far = t_cut
+    end if
+    if (t_near >= t_far) then
+      hit = .false.
+      hit_cut = .false.
+    end if
+  end subroutine clip_ray_cutaway
+
   !> Subtle glowing wireframe distance check on cube [-1, 1]^3 boundary.
   pure real(sp) function cube_edge_glow(p) result(eg)
     real(sp), intent(in) :: p(3)
@@ -840,8 +1064,9 @@ contains
     real(sp) :: cam_pos(3), fwd(3), right(3), up(3), aspect, fov_s
     real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, ds, jitter, t
     real(sp) :: p(3), p_lit(3), dens, dens_lit, shade, alpha, acc, trans, edge_v
-    logical :: hit
-    integer :: px, py, s, nx, ny, nz
+    logical :: hit, hit_cut
+    integer :: px, py, nx, ny, nz
+    real(sp) :: t_end, step_sz
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     if (nx <= 0 .or. ny <= 0 .or. nz <= 0) then
@@ -853,7 +1078,9 @@ contains
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
 
-    do py = 1, out_h; do px = 1, out_w
+    do concurrent (py = 1:out_h, px = 1:out_w) local( &
+         u_ndc, v_ndc, rd, rlen, t_near, t_far, hit, hit_cut, t0, t_end, ds, jitter, t, &
+         step_sz, p, p_lit, dens, dens_lit, shade, alpha, acc, trans, edge_v)
       u_ndc = (2.0_sp * (real(px, sp) - 0.5_sp) / real(out_w, sp) - 1.0_sp) * aspect * fov_s
       v_ndc = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(out_h, sp)) * fov_s
       rd = fwd + u_ndc * right + v_ndc * up
@@ -861,26 +1088,39 @@ contains
       rd = rd / max(1.0e-7_sp, rlen)
 
       call fluid3d_ray_box(cam_pos, rd, t_near, t_far, hit)
+      if (hit .and. sim%cut_axis >= 1 .and. sim%cut_axis <= 3) then
+        call clip_ray_cutaway(cam_pos, rd, sim%cut_axis, sim%cut_pos, t_near, t_far, hit, hit_cut)
+      else
+        hit_cut = .false.
+      end if
       if (.not. hit) then
         out_f(px, py) = 0.0_sp
       else
         t0 = max(0.0_sp, t_near)
-        ds = (t_far - t0) / real(N_STEPS, sp)
-        ! Low-discrepancy per-pixel phase offset to eliminate raymarching slice banding.
+        t_end = t_far
+        ds = (t_end - t0) / real(N_STEPS, sp)
         jitter = real(modulo(px * 37 + py * 17, 16), sp) / 16.0_sp
 
         acc = 0.0_sp
         trans = 1.0_sp
         edge_v = 0.0_sp
         if (sim%show_box) then
-          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_far * rd) * 0.55_sp)
+          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_end * rd) * 0.55_sp)
         end if
 
-        do s = 0, N_STEPS - 1
-          t = t0 + (real(s, sp) + jitter) * ds
+        if (hit_cut) then
+          dens = sample_vol_trilin(sim%vis, nx, ny, nz, cam_pos + (t0 + 0.002_sp) * rd)
+          if (dens > 0.05_sp) then
+            acc = acc + 0.55_sp * dens
+            trans = trans * (1.0_sp - 0.35_sp * dens)
+          end if
+        end if
+
+        t = t0 + jitter * ds
+        do while (t < t_end .and. trans >= 0.025_sp)
           p = cam_pos + t * rd
           dens = sample_vol_trilin(sim%vis, nx, ny, nz, p)
-          if (dens > 0.06_sp) then
+          if (dens > 0.055_sp) then
             p_lit = p + 0.14_sp * LIGHT_DIR
             if (maxval(abs(p_lit)) <= 1.0_sp) then
               dens_lit = sample_vol_trilin(sim%vis, nx, ny, nz, p_lit)
@@ -891,20 +1131,21 @@ contains
             alpha = 1.0_sp - exp(-5.2_sp * dens * (0.30_sp + 0.70_sp * dens) * ds)
             acc = acc + trans * alpha * (0.45_sp + 1.55_sp * dens) * shade
             trans = trans * (1.0_sp - alpha)
-            if (trans < 0.025_sp) exit
+            step_sz = ds
+          else
+            step_sz = merge(2.0_sp * ds, ds, dens < 0.025_sp)
           end if
+          t = t + step_sz
         end do
 
         acc = acc + trans * edge_v
-        ! Filmic soft-knee tone curve for bright glowing vortex cores.
         out_f(px, py) = max(0.0_sp, min(1.0_sp, acc / (0.38_sp + 0.62_sp * acc)))
       end if
-    end do; end do
+    end do
   end subroutine fluid3d_render_scalar
 
-  !> Raymarch the 3D fluid volume directly to a dual-channel 24-bit RGB image (3, out_w, out_h)
-  !> with amber-gold Ring 1 / thermal core vs electric ice-cyan Ring 2 / vorticity halo,
-  !> 3D density-gradient Blinn-Phong specular shading, depth fog, and glass cube wireframe.
+  !> Raymarch v2: parallel do concurrent + fused 3-volume trilinear + 4-tap tetrahedral
+  !> Blinn-Phong normals + adaptive empty-space stepping + interactive cutaway slice plane.
   pure subroutine fluid3d_render_rgb(sim, lut, disp_prof, rgb, out_w, out_h)
     type(fluid3d_sim_t), intent(in) :: sim
     type(palette_lut_t), intent(in) :: lut
@@ -913,12 +1154,12 @@ contains
     integer, parameter :: N_STEPS = 60
     real(sp), parameter :: LIGHT_DIR(3) = [0.5145_sp, 0.5145_sp, 0.6860_sp]
     real(sp) :: cam_pos(3), fwd(3), right(3), up(3), aspect, fov_s
-    real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, ds, jitter, t, eps_g
+    real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, t_end, ds, jitter, t, eps_g, step_sz
     real(sp) :: p(3), p_lit(3), dens, dens_lit, c1, c2, shade, alpha, trans, edge_v
-    real(sp) :: gx_d, gy_d, gz_d, gnrm, nx_d, ny_d, nz_d, hx, hy, hz, hlen, spec, rim
+    real(sp) :: t1_v, t2_v, t3_v, t4_v, gx_d, gy_d, gz_d, gnrm, nx_d, ny_d, nz_d, hx, hy, hz, hlen, spec, rim
     real(sp) :: w_ch1, w_ch2, w_sum, er_c, eg_c, eb_c, depth_c, acc_r, acc_g, acc_b, scan_m, gain
-    logical :: hit
-    integer :: px, py, s, nx, ny, nz, idx, er, eg, eb
+    logical :: hit, hit_cut, prev_empty
+    integer :: px, py, nx, ny, nz, idx, er, eg, eb
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     if (nx <= 0 .or. ny <= 0 .or. nz <= 0) then
@@ -929,12 +1170,17 @@ contains
     call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up)
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
-    eps_g = 2.0_sp / real(max(8, min(nx, min(ny, nz))), sp)
+    eps_g = 1.65_sp / real(max(8, min(nx, min(ny, nz))), sp)
     er = (lut%rgb(1, 140) + 90) / 2
     eg = (lut%rgb(2, 140) + 125) / 2
     eb = (lut%rgb(3, 140) + 165) / 2
 
-    do py = 1, out_h; do px = 1, out_w
+    do concurrent (py = 1:out_h, px = 1:out_w) local( &
+         u_ndc, v_ndc, rd, rlen, t_near, t_far, hit, hit_cut, t0, t_end, ds, jitter, t, step_sz, &
+         prev_empty, p, p_lit, dens, dens_lit, c1, c2, shade, alpha, trans, edge_v, &
+         t1_v, t2_v, t3_v, t4_v, gx_d, gy_d, gz_d, gnrm, nx_d, ny_d, nz_d, hx, hy, hz, hlen, &
+         spec, rim, w_ch1, w_ch2, w_sum, er_c, eg_c, eb_c, depth_c, acc_r, acc_g, acc_b, &
+         scan_m, gain, idx)
       u_ndc = (2.0_sp * (real(px, sp) - 0.5_sp) / real(out_w, sp) - 1.0_sp) * aspect * fov_s
       v_ndc = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(out_h, sp)) * fov_s
       rd = fwd + u_ndc * right + v_ndc * up
@@ -942,6 +1188,11 @@ contains
       rd = rd / max(1.0e-7_sp, rlen)
 
       call fluid3d_ray_box(cam_pos, rd, t_near, t_far, hit)
+      if (hit .and. sim%cut_axis >= 1 .and. sim%cut_axis <= 3) then
+        call clip_ray_cutaway(cam_pos, rd, sim%cut_axis, sim%cut_pos, t_near, t_far, hit, hit_cut)
+      else
+        hit_cut = .false.
+      end if
       if (.not. hit) then
         if (disp_prof == DISPLAY_LCD) then
           rgb(:, px, py) = [8, 10, 14]
@@ -950,23 +1201,66 @@ contains
         end if
       else
         t0 = max(0.0_sp, t_near)
-        ds = (t_far - t0) / real(N_STEPS, sp)
+        t_end = t_far
+        ds = (t_end - t0) / real(N_STEPS, sp)
         jitter = real(modulo(px * 37 + py * 17, 16), sp) / 16.0_sp
 
         acc_r = 0.0_sp; acc_g = 0.0_sp; acc_b = 0.0_sp
         trans = 1.0_sp
         edge_v = 0.0_sp
         if (sim%show_box) then
-          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_far * rd) * 0.48_sp)
+          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_end * rd) * 0.48_sp)
         end if
 
-        do s = 0, N_STEPS - 1
-          t = t0 + (real(s, sp) + jitter) * ds
+        ! Crisp luminous cutaway cross-section plane when slicing through active fluid.
+        if (hit_cut) then
+          p = cam_pos + (t0 + 0.002_sp) * rd
+          call sample_vol3_trilin(sim%vis, sim%dye, sim%dye2, nx, ny, nz, p, dens, c1, c2)
+          if (dens > 0.05_sp) then
+            w_sum = c1 + c2
+            if (w_sum > 0.04_sp) then
+              w_ch1 = c1 / w_sum; w_ch2 = c2 / w_sum
+              er_c = w_ch1 * 255.0_sp + w_ch2 * (72.0_sp + 145.0_sp * dens)
+              eg_c = w_ch1 * (175.0_sp + 72.0_sp * dens) + w_ch2 * (215.0_sp + 38.0_sp * dens)
+              eb_c = w_ch1 * ( 64.0_sp + 125.0_sp * dens) + w_ch2 * 255.0_sp
+            else
+              idx = max(1, min(255, nint(min(1.0_sp, dens * 1.25_sp) * 255.0_sp)))
+              er_c = real(lut%rgb(1, idx), sp)
+              eg_c = real(lut%rgb(2, idx), sp)
+              eb_c = real(lut%rgb(3, idx), sp)
+            end if
+            alpha = min(0.72_sp, 0.24_sp + 0.65_sp * dens)
+            acc_r = acc_r + alpha * (er_c * 1.15_sp + 24.0_sp)
+            acc_g = acc_g + alpha * (eg_c * 1.15_sp + 24.0_sp)
+            acc_b = acc_b + alpha * (eb_c * 1.15_sp + 28.0_sp)
+            trans = trans * (1.0_sp - 0.55_sp * alpha)
+          else
+            ! Subtle frosted slice-plane rim outline.
+            acc_r = acc_r + 14.0_sp; acc_g = acc_g + 22.0_sp; acc_b = acc_b + 30.0_sp
+          end if
+        end if
+
+        t = t0 + jitter * ds
+        prev_empty = .true.
+        do while (t < t_end .and. trans >= 0.020_sp)
           p = cam_pos + t * rd
           dens = sample_vol_trilin(sim%vis, nx, ny, nz, p)
           if (dens > 0.055_sp) then
-            c1 = sample_vol_trilin(sim%dye,  nx, ny, nz, p)
-            c2 = sample_vol_trilin(sim%dye2, nx, ny, nz, p)
+            if (prev_empty .and. t > t0 + ds) then
+              ! Step back half-stride on surface entry after empty-space jump for zero banding.
+              t = t - ds
+              p = cam_pos + t * rd
+              call sample_vol3_trilin(sim%vis, sim%dye, sim%dye2, nx, ny, nz, p, dens, c1, c2)
+              prev_empty = .false.
+              if (dens <= 0.055_sp) then
+                t = t + ds
+                cycle
+              end if
+            else
+              call sample_vol3_trilin(sim%vis, sim%dye, sim%dye2, nx, ny, nz, p, dens, c1, c2)
+              prev_empty = .false.
+            end if
+
             p_lit = p + 0.14_sp * LIGHT_DIR
             if (maxval(abs(p_lit)) <= 1.0_sp) then
               dens_lit = sample_vol_trilin(sim%vis, nx, ny, nz, p_lit)
@@ -974,13 +1268,14 @@ contains
               dens_lit = 0.0_sp
             end if
 
-            ! 3D density-gradient normal for Blinn-Phong specular highlights & silhouette rim glow.
-            gx_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) + eps_g, p(2), p(3)]) - &
-                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) - eps_g, p(2), p(3)])
-            gy_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2) + eps_g, p(3)]) - &
-                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2) - eps_g, p(3)])
-            gz_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2), p(3) + eps_g]) - &
-                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2), p(3) - eps_g])
+            ! 4-tap Tetrahedral 3D density-gradient normal (33% fewer lookups than 6-tap central diff).
+            t1_v = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) + eps_g, p(2) - eps_g, p(3) - eps_g])
+            t2_v = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) - eps_g, p(2) - eps_g, p(3) + eps_g])
+            t3_v = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) - eps_g, p(2) + eps_g, p(3) - eps_g])
+            t4_v = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) + eps_g, p(2) + eps_g, p(3) + eps_g])
+            gx_d =  t1_v - t2_v - t3_v + t4_v
+            gy_d = -t1_v - t2_v + t3_v + t4_v
+            gz_d = -t1_v + t2_v - t3_v + t4_v
             gnrm = sqrt(gx_d * gx_d + gy_d * gy_d + gz_d * gz_d)
             spec = 0.0_sp; rim = 0.0_sp
             if (gnrm > 1.0e-3_sp) then
@@ -992,10 +1287,8 @@ contains
             end if
 
             shade = 0.56_sp + 0.72_sp * max(0.0_sp, min(1.0_sp, 0.56_sp + (dens - dens_lit) * 1.9_sp))
-            depth_c = 0.78_sp + 0.22_sp * max(0.0_sp, 1.0_sp - (t - t0) / max(0.1_sp, t_far - t0))
+            depth_c = 0.78_sp + 0.22_sp * max(0.0_sp, 1.0_sp - (t - t0) / max(0.1_sp, t_end - t0))
 
-            ! Dual-material emission: Ring 1 / thermal core = luminous amber-gold;
-            ! Ring 2 / shear vorticity shell = electric sapphire-cyan; smooth blend at collision.
             w_sum = c1 + c2
             if (w_sum > 0.04_sp) then
               w_ch1 = c1 / w_sum
@@ -1016,8 +1309,12 @@ contains
             acc_g = acc_g + gain * (eg_c + 125.0_sp * spec + 36.0_sp * rim)
             acc_b = acc_b + gain * (eb_c + 135.0_sp * spec + 48.0_sp * rim)
             trans = trans * (1.0_sp - alpha)
-            if (trans < 0.020_sp) exit
+            step_sz = ds
+          else
+            prev_empty = (dens < 0.025_sp)
+            step_sz = merge(2.0_sp * ds, ds, prev_empty)
           end if
+          t = t + step_sz
         end do
 
         if (edge_v > 0.0_sp) then
@@ -1035,7 +1332,6 @@ contains
           acc_b = acc_b + 14.0_sp * trans
         end if
 
-        ! Soft filmic shoulder to preserve glowing cores without flat RGB clipping.
         acc_r = 255.0_sp * (acc_r / (255.0_sp + 0.28_sp * max(0.0_sp, acc_r - 190.0_sp)))
         acc_g = 255.0_sp * (acc_g / (255.0_sp + 0.28_sp * max(0.0_sp, acc_g - 190.0_sp)))
         acc_b = 255.0_sp * (acc_b / (255.0_sp + 0.28_sp * max(0.0_sp, acc_b - 190.0_sp)))
@@ -1044,7 +1340,7 @@ contains
         rgb(2, px, py) = max(0, min(255, nint(acc_g * scan_m)))
         rgb(3, px, py) = max(0, min(255, nint(acc_b * scan_m)))
       end if
-    end do; end do
+    end do
   end subroutine fluid3d_render_rgb
 
   !> High-throughput peeled-interior 3D D3Q19 BGK step (real32) designed for

@@ -47,6 +47,7 @@ module swirltran_earth
   public :: earth_step_barotropic
   public :: earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle
   public :: earth_screen_to_latlon, earth_probe_point, earth_format_probe
+  public :: earth_solar_from_utc, earth_parse_utc, earth_set_utc, earth_set_camera
   public :: earth_render_rgb, earth_render_scalar
 
   real(dp), parameter :: PI_DP          = 3.14159265358979323846_dp
@@ -100,8 +101,9 @@ module swirltran_earth
   integer, parameter :: MAX_DISASTERS       = 6
   integer, parameter :: MAX_GEO_EVENTS      = 32
 
-  integer, parameter :: N_STORMS   = 6
-  integer, parameter :: N_DRIFTERS = 560
+  integer, parameter :: N_STORMS      = 6
+  integer, parameter :: N_DRIFTERS    = 960
+  integer, parameter :: DRIFTER_TRAIL = 5
 
   type :: earth_probe_t
     logical :: valid = .false.
@@ -153,6 +155,10 @@ module swirltran_earth
     real(dp) :: cam_lat_deg = 22.0_dp
     real(dp) :: cam_zoom = 1.0_dp
     real(dp) :: sun_lon_deg = -75.0_dp
+    real(dp) :: sun_lat_deg = 23.4_dp
+    logical :: use_utc_sun = .false.
+    character(len=24) :: utc_label = ''
+    logical :: show_lic = .false.
     logical :: has_probe = .false.
     real(dp) :: probe_lon_deg = 0.0_dp
     real(dp) :: probe_lat_deg = 0.0_dp
@@ -222,8 +228,17 @@ module swirltran_earth
     real(dp) :: d_lat(N_DRIFTERS) = 0.0_dp
     real(dp) :: d_plon(N_DRIFTERS) = 0.0_dp
     real(dp) :: d_plat(N_DRIFTERS) = 0.0_dp
+    real(dp) :: d_tlon(DRIFTER_TRAIL, N_DRIFTERS) = 0.0_dp
+    real(dp) :: d_tlat(DRIFTER_TRAIL, N_DRIFTERS) = 0.0_dp
+    real(sp) :: d_spd(N_DRIFTERS) = 0.0_sp
     integer :: d_age(N_DRIFTERS) = 0
     integer :: d_max(N_DRIFTERS) = 40
+    ! Cached HiDPI screen-space terrain (avoids recomputing elevation on fixed map / paused globe).
+    logical :: hc_valid = .false.
+    integer :: hc_w = 0, hc_h = 0, hc_proj = 0
+    real(dp) :: hc_lon = 0.0_dp, hc_lat = 0.0_dp, hc_zoom = 0.0_dp, hc_pasp = 0.0_dp
+    logical, allocatable :: hc_land(:, :)
+    real(sp), allocatable :: hc_elev(:, :)
     type(rng_t) :: rng
   end type earth_sim_t
 
@@ -784,7 +799,41 @@ contains
       shelf = max(shelf, 0.36_dp * exp(-(((lon - 16.0_dp) / 16.0_dp)**2 + ((lat - 35.5_dp) / 4.5_dp)**2)))
       shelf = max(shelf, 0.58_dp * exp(-(((lon - 51.0_dp) / 5.0_dp)**2 + ((lat - 26.5_dp) / 3.5_dp)**2)))
       shelf = max(shelf, 0.48_dp * exp(-(((lon - 148.0_dp) / 6.0_dp)**2 + ((lat + 18.0_dp) / 6.0_dp)**2)))
-      elev = -4600.0_dp * (1.0_dp - 0.86_dp * shelf) + 950.0_dp * (f_base - 0.5_dp)
+      f_ridge = ridged3_dp(ex * 12.5_dp + 1.7_dp, ey * 12.5_dp - 2.3_dp, ez * 12.5_dp + 0.5_dp, 2)
+      elev = -4600.0_dp * (1.0_dp - 0.86_dp * shelf) + 900.0_dp * (f_base - 0.5_dp)
+      ! Mid-ocean spreading ridges (Mid-Atlantic, East Pacific Rise, Indian Ocean ridges).
+      m = 0.0_dp
+      if (lon >= -52.0_dp .and. lon <= 5.0_dp) then
+        m = max(m, ridge_m(lon, lat, -22.0_dp,  64.0_dp, -30.0_dp,  38.0_dp, 3.6_dp, 1550.0_dp))
+        m = max(m, ridge_m(lon, lat, -30.0_dp,  38.0_dp, -42.0_dp,  12.0_dp, 3.8_dp, 1500.0_dp))
+        m = max(m, ridge_m(lon, lat, -42.0_dp,  12.0_dp, -14.0_dp,  -8.0_dp, 3.6_dp, 1450.0_dp))
+        m = max(m, ridge_m(lon, lat, -14.0_dp,  -8.0_dp, -12.0_dp, -52.0_dp, 3.8_dp, 1500.0_dp))
+      end if
+      if (lon >= -155.0_dp .and. lon <= -85.0_dp .and. lat <= 24.0_dp) then
+        m = max(m, ridge_m(lon, lat, -108.0_dp,  18.0_dp, -112.0_dp, -24.0_dp, 4.2_dp, 1350.0_dp))
+        m = max(m, ridge_m(lon, lat, -112.0_dp, -24.0_dp, -145.0_dp, -56.0_dp, 4.5_dp, 1300.0_dp))
+      end if
+      if (lon >= 20.0_dp .and. lon <= 145.0_dp .and. lat <= 12.0_dp) then
+        m = max(m, ridge_m(lon, lat,  58.0_dp,  10.0_dp,  68.0_dp, -25.0_dp, 4.0_dp, 1250.0_dp))
+        m = max(m, ridge_m(lon, lat,  68.0_dp, -25.0_dp, 138.0_dp, -50.0_dp, 4.2_dp, 1200.0_dp))
+      end if
+      elev = elev + m * (0.52_dp + 0.65_dp * f_ridge) * (1.0_dp - shelf)
+      ! Deep abyssal subduction trenches (Mariana, Tonga-Kermadec, Peru-Chile, Aleutian).
+      m = 0.0_dp
+      if (lon >= 134.0_dp .and. lon <= 156.0_dp .and. lat >= 6.0_dp .and. lat <= 38.0_dp) then
+        m = max(m, ridge_m(lon, lat, 143.0_dp, 11.5_dp, 146.5_dp, 24.5_dp, 2.2_dp, 3200.0_dp))
+        m = max(m, ridge_m(lon, lat, 143.0_dp, 26.0_dp, 144.5_dp, 37.0_dp, 2.2_dp, 2600.0_dp))
+      end if
+      if (abs(wrap_lon(lon + 175.0_dp)) < 12.0_dp .and. lat >= -38.0_dp .and. lat <= -12.0_dp) then
+        m = max(m, ridge_m(wrap_lon(lon + 180.0_dp), lat, 5.5_dp, -16.0_dp, 2.5_dp, -35.0_dp, 2.2_dp, 3000.0_dp))
+      end if
+      if (lon >= -84.0_dp .and. lon <= -66.0_dp .and. lat >= -42.0_dp .and. lat <= -2.0_dp) then
+        m = max(m, ridge_m(lon, lat, -81.0_dp, -6.0_dp, -72.0_dp, -36.0_dp, 2.0_dp, 2500.0_dp))
+      end if
+      if (lon >= -179.0_dp .and. lon <= -130.0_dp .and. lat >= 44.0_dp .and. lat <= 58.0_dp) then
+        m = max(m, ridge_m(lon, lat, -174.0_dp, 51.0_dp, -148.0_dp, 55.0_dp, 2.4_dp, 2400.0_dp))
+      end if
+      elev = elev - m * (1.0_dp - shelf)
       elev = min(-25.0_dp, elev)
       return
     end if
@@ -880,12 +929,12 @@ contains
     n2 = fbm3_dp(ex * 14.0_dp - 3.5_dp, ey * 14.0_dp + 2.1_dp, ez * 14.0_dp - 0.8_dp, 2)
 
     if (.not. is_land) then
-      ! Rich Blue Marble ocean: deep sapphire basins fading smoothly into coastal turquoise shelves.
-      shelf_t = smoothstep_dp(-2400.0_dp, -140.0_dp, elev_m)
-      deep_t  = smoothstep_dp(-4800.0_dp, -1800.0_dp, elev_m)
-      r = 12.0_dp + 10.0_dp * deep_t + 18.0_dp * shelf_t + 6.0_dp * (n1 - 0.5_dp)
-      g = 46.0_dp + 28.0_dp * deep_t + 46.0_dp * shelf_t + 10.0_dp * (n1 - 0.5_dp)
-      b = 112.0_dp + 36.0_dp * deep_t + 30.0_dp * shelf_t + 14.0_dp * (n1 - 0.5_dp)
+      ! Rich Blue Marble ocean: abyssal trenches -> deep sapphire basins -> mid-ocean ridges -> turquoise shelves.
+      shelf_t = smoothstep_dp(-2200.0_dp, -140.0_dp, elev_m)
+      deep_t  = smoothstep_dp(-5600.0_dp, -2000.0_dp, elev_m)
+      r = 10.0_dp + 12.0_dp * deep_t + 20.0_dp * shelf_t + 5.0_dp * (n1 - 0.5_dp)
+      g = 40.0_dp + 32.0_dp * deep_t + 48.0_dp * shelf_t + 9.0_dp * (n1 - 0.5_dp)
+      b = 98.0_dp + 48.0_dp * deep_t + 32.0_dp * shelf_t + 14.0_dp * (n1 - 0.5_dp)
       ! Subtle sea-ice pack edge near extreme poles.
       sea_ice = smoothstep_dp(76.0_dp, 85.0_dp, alat + 3.0_dp * (n1 - 0.5_dp))
       r = r * (1.0_dp - 0.72_dp * sea_ice) + 196.0_dp * (0.72_dp * sea_ice)
@@ -1116,6 +1165,11 @@ contains
     sim%cam_lon_deg = -44.0_dp
     sim%cam_lat_deg = 20.0_dp
     sim%sun_lon_deg = -58.0_dp
+    sim%sun_lat_deg = 23.4_dp
+    sim%use_utc_sun = .false.
+    sim%utc_label = ''
+    sim%show_lic = .false.
+    sim%hc_valid = .false.
     sim%auto_spin = .true.
     sim%show_drifters = .true.
     sim%show_grid = .true.
@@ -1200,6 +1254,9 @@ contains
         end if
         sim%dh_e(i, j) = (max(0.0_sp, sim%elev_m(ip, j)) - max(0.0_sp, sim%elev_m(im, j))) * 0.5_sp
         sim%dh_n(i, j) = (max(0.0_sp, sim%elev_m(i, jm)) - max(0.0_sp, sim%elev_m(i, jp))) * 0.5_sp
+      else
+        sim%dh_e(i, j) = (min(0.0_sp, sim%elev_m(ip, j)) - min(0.0_sp, sim%elev_m(im, j))) * 0.5_sp
+        sim%dh_n(i, j) = (min(0.0_sp, sim%elev_m(i, jm)) - min(0.0_sp, sim%elev_m(i, jp))) * 0.5_sp
       end if
     end do
 
@@ -1225,6 +1282,9 @@ contains
       sim%d_lat(k) = asin(max(-0.96_dp, min(0.96_dp, 2.0_dp * u2 - 1.0_dp))) * RAD2DEG
       sim%d_plon(k) = sim%d_lon(k)
       sim%d_plat(k) = sim%d_lat(k)
+      sim%d_tlon(:, k) = sim%d_lon(k)
+      sim%d_tlat(:, k) = sim%d_lat(k)
+      sim%d_spd(k) = 15.0_sp
       call rng_uniform64(sim%rng, u1)
       sim%d_max(k) = 24 + int(u1 * 32.0_dp)
       sim%d_age(k) = mod(k * 7, sim%d_max(k))
@@ -1263,6 +1323,9 @@ contains
     if (allocated(sim%atmo_c)) deallocate(sim%atmo_c)
     if (allocated(sim%atmo_t)) deallocate(sim%atmo_t)
     if (allocated(sim%atmo_times)) deallocate(sim%atmo_times)
+    if (allocated(sim%hc_land)) deallocate(sim%hc_land)
+    if (allocated(sim%hc_elev)) deallocate(sim%hc_elev)
+    sim%hc_valid = .false.
     sim%nlon = 0
     sim%nlat = 0
     sim%has_ext_data = .false.
@@ -1937,7 +2000,9 @@ contains
       sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 0.14_dp * wrap_lon(sim%hd_cur_lon - sim%cam_lon_deg))
       sim%cam_lat_deg = sim%cam_lat_deg + 0.14_dp * (sim%hd_cur_lat - sim%cam_lat_deg)
     else
-      sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.6_dp)
+      if (.not. sim%use_utc_sun) then
+        sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.6_dp)
+      end if
       if (sim%auto_spin .and. sim%proj == EARTH_PROJ_GLOBE) then
         sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 1.15_dp)
       end if
@@ -1981,6 +2046,8 @@ contains
       do k = 1, N_DRIFTERS
         sim%d_plon(k) = sim%d_lon(k)
         sim%d_plat(k) = sim%d_lat(k)
+        sim%d_tlon(2:DRIFTER_TRAIL, k) = sim%d_tlon(1:DRIFTER_TRAIL - 1, k)
+        sim%d_tlat(2:DRIFTER_TRAIL, k) = sim%d_tlat(1:DRIFTER_TRAIL - 1, k)
         call sample_wind_deg(sim, sim%d_lon(k), sim%d_lat(k), u_m, v_m)
         cphi = max(0.18_dp, cos(sim%d_lat(k) * DEG2RAD))
         dlon_deg = (u_m * dt_sec * v_boost) / (EARTH_RADIUS_M * cphi) * RAD2DEG
@@ -1991,6 +2058,9 @@ contains
         sim%d_lon(k) = wrap_lon(sim%d_lon(k) + (u_b * dt_sec * v_boost) / (EARTH_RADIUS_M * cphi) * RAD2DEG)
         sim%d_lat(k) = max(-84.0_dp, min(84.0_dp, &
                        sim%d_lat(k) + (v_b * dt_sec * v_boost) / EARTH_RADIUS_M * RAD2DEG))
+        sim%d_tlon(1, k) = sim%d_lon(k)
+        sim%d_tlat(1, k) = sim%d_lat(k)
+        sim%d_spd(k) = real(hypot(u_b, v_b), sp)
         sim%d_age(k) = sim%d_age(k) + 1
         if (sim%d_age(k) >= sim%d_max(k) .or. abs(sim%d_lat(k)) > 82.0_dp) then
           call rng_uniform64(sim%rng, u1)
@@ -1999,6 +2069,9 @@ contains
           sim%d_lat(k) = asin(max(-0.95_dp, min(0.95_dp, 2.0_dp * u2 - 1.0_dp))) * RAD2DEG
           sim%d_plon(k) = sim%d_lon(k)
           sim%d_plat(k) = sim%d_lat(k)
+          sim%d_tlon(:, k) = sim%d_lon(k)
+          sim%d_tlat(:, k) = sim%d_lat(k)
+          sim%d_spd(k) = 12.0_sp
           sim%d_age(k) = 0
         end if
       end do
@@ -2008,30 +2081,28 @@ contains
   !> Render the 3D Spinning Earth Globe or 2D Equirectangular World Map into an
   !> RGB byte image rgb(3, out_w, out_h) in [0, 255].
   subroutine earth_render_rgb(sim, lut, disp_profile, rgb, out_w, out_h, pixel_aspect)
-    type(earth_sim_t), intent(in) :: sim
+    type(earth_sim_t), intent(inout) :: sim
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: disp_profile, out_w, out_h
     integer, intent(out) :: rgb(3, out_w, out_h)
     real(dp), intent(in), optional :: pixel_aspect
     real(dp) :: pasp, cx, cy, rad, inv_rad, xn, yn, r2, z, rho, cov, aa_rim, zoom_v
     real(dp) :: phi0, lam0, sp0, cp0, cl0, sl0, lat_r, lon_r, lat_d, lon_d, clat, slat, denom_l
-    real(dp) :: fi, fj, limb, sun_dot, sun_day, twi, shade, wf, gl_val, scan_f, sun_lon_r
+    real(dp) :: fi, fj, limb, sun_dot, sun_day, twi, shade, wf, gl_val, scan_f, sun_lon_r, sun_lat_r
     real(dp) :: sun_ux, sun_uy, sun_uz, inv_clat, hd_cphi, hd_ux, hd_uy, hd_uz, shelf_v
     real(dp) :: view_ux, view_uy, view_uz, half_ux, half_uy, half_uz, h_norm, ndoth
     real(dp) :: ux_l, uy_l, ex_l, ey_l, ez_l, den_l, sd_l, sday_l, twi_l, w_day
-    real(dp) :: sh_lon_s, sh_lat_s, sh_di, sh_dj, city_n, city_f, city_w, night_k
+    real(dp) :: sh_lon_s, sh_lat_s, sh_di, sh_dj, city_n, city_f, city_w, night_k, city_pop, lic_v
     real(dp) :: map_lon0, map_lat1, map_lon_sp, map_lat_sp, dlon_m
     real(dp) :: ex, ey, ez, dis_ux(MAX_DISASTERS), dis_uy(MAX_DISASTERS), dis_uz(MAX_DISASTERS)
-    integer :: px, py, ii, jj, kidx, base_rgb(3), w_rgb(3), acc_rgb(3), out_c(3), sp_c(3), k
-    integer :: x0, y0, x1, y1, s, nsteps, dx, dy, max_jump2, dr_rad, ox, oy
+    integer :: px, py, ii, jj, kidx, base_rgb(3), w_rgb(3), acc_rgb(3), out_c(3), sp_c(3), k, seg
+    integer :: x0, y0, x1, y1, s, nsteps, dx, dy, max_jump2, dr_rad, ox, oy, rcol(3)
     integer :: r1_x, r1_y, r1d_x, r1d_y, r2_x, r2_y, r2d_x, r2d_y, h1, h2
     integer :: p_p1, p_m1, q_p1, q_m1, p_p1d, p_m1d, q_p1d, q_m1d
     integer :: p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d
-    real(dp) :: sx, sy, c_lon, c_lat, s_lon, s_lat, vx, vy, vz, d_vis, x_p, y_p, d_r2
+    real(dp) :: sx, sy, c_lon, c_lat, s_lon, s_lat, vx, vy, vz, d_vis, x_p, y_p, d_r2, seg_w
     real(dp) :: elev_v, gx_h, gy_h, hill_s, cl_v, cl_sh, cl_a, jet_a, sun_e, sun_n, glint
-    logical :: on_land, on_coast, on_grid, hi_res, draw_globe, map_wraps
-    logical, allocatable :: h_land(:, :)
-    real(sp), allocatable :: h_elev(:, :)
+    logical :: on_land, on_coast, on_grid, hi_res, draw_globe, map_wraps, cache_hit
     integer :: star_h, st_x, st_y, st_cls, cam_sx, cam_sy
 
     pasp = 1.0_dp
@@ -2040,9 +2111,10 @@ contains
     hi_res = (out_w > sim%nlon .or. zoom_v > 1.20_dp)
     acc_rgb = lut%rgb(:, 220)
     sun_lon_r = sim%sun_lon_deg * DEG2RAD
-    sun_ux = cos(sun_lon_r) * 0.9178_dp
-    sun_uy = sin(sun_lon_r) * 0.9178_dp
-    sun_uz = 0.3971_dp
+    sun_lat_r = max(-23.5_dp, min(23.5_dp, sim%sun_lat_deg)) * DEG2RAD
+    sun_ux = cos(sun_lat_r) * cos(sun_lon_r)
+    sun_uy = cos(sun_lat_r) * sin(sun_lon_r)
+    sun_uz = sin(sun_lat_r)
     sh_lon_s = 0.95_dp * real(sim%nlon, dp) / 180.0_dp
     sh_lat_s = 0.95_dp * real(sim%nlat, dp) / 90.0_dp
     cam_sx = nint(sim%cam_lon_deg * 2.0_dp)
@@ -2095,84 +2167,101 @@ contains
       end if
       aa_rim = (1.0_dp + 1.5_dp * inv_rad)**2
 
-      ! 2-pass parallel HiDPI landmask & shelf-cached elevation (crisp 1px shores + 3D relief).
+      ! 2-pass parallel HiDPI landmask & shelf-cached elevation (reused when viewport unchanged).
       if (hi_res) then
-        allocate(h_land(out_w, out_h), h_elev(out_w, out_h))
-        do concurrent (py = 1:out_h, px = 1:out_w) &
-             local(yn, xn, r2, z, lat_r, denom_l, lon_r, lon_d, lat_d)
-          yn = (cy - real(py, dp)) * inv_rad
-          xn = (real(px, dp) - cx) * pasp * inv_rad
-          r2 = xn * xn + yn * yn
-          if (r2 > aa_rim) then
-            h_land(px, py) = .false.
-          else
-            z = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, r2)))
-            lat_r = asin(max(-1.0_dp, min(1.0_dp, z * sp0 + yn * cp0)))
-            denom_l = z * cp0 - yn * sp0
-            if (abs(xn) + abs(denom_l) > 1.0e-12_dp) then
-              lon_r = lam0 + atan2(xn, denom_l)
-            else
-              lon_r = lam0
-            end if
-            lon_d = wrap_lon(lon_r * RAD2DEG)
-            lat_d = lat_r * RAD2DEG
-            h_land(px, py) = earth_is_land_deg(lon_d, lat_d)
-          end if
-        end do
-
-        r1_x  = max(1, nint(1.4_dp * DEG2RAD * rad / pasp))
-        r1_y  = max(1, nint(1.4_dp * DEG2RAD * rad))
-        r1d_x = max(1, nint(1.0_dp * DEG2RAD * rad / pasp))
-        r1d_y = max(1, nint(1.0_dp * DEG2RAD * rad))
-        r2_x  = max(2, nint(3.8_dp * DEG2RAD * rad / pasp))
-        r2_y  = max(2, nint(3.6_dp * DEG2RAD * rad))
-        r2d_x = max(2, nint(2.7_dp * DEG2RAD * rad / pasp))
-        r2d_y = max(2, nint(2.5_dp * DEG2RAD * rad))
-
-        do concurrent (py = 1:out_h, px = 1:out_w) &
-             local(yn, xn, r2, z, lat_r, denom_l, lon_r, lon_d, lat_d, shelf_v, h1, h2, &
-                   p_p1, p_m1, q_p1, q_m1, p_p1d, p_m1d, q_p1d, q_m1d, &
-                   p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d)
-          yn = (cy - real(py, dp)) * inv_rad
-          xn = (real(px, dp) - cx) * pasp * inv_rad
-          r2 = xn * xn + yn * yn
-          if (r2 > aa_rim) then
-            h_elev(px, py) = -3000.0_sp
-          else
-            z = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, r2)))
-            lat_r = asin(max(-1.0_dp, min(1.0_dp, z * sp0 + yn * cp0)))
-            denom_l = z * cp0 - yn * sp0
-            if (abs(xn) + abs(denom_l) > 1.0e-12_dp) then
-              lon_r = lam0 + atan2(xn, denom_l)
-            else
-              lon_r = lam0
-            end if
-            lon_d = wrap_lon(lon_r * RAD2DEG)
-            lat_d = lat_r * RAD2DEG
-            if (h_land(px, py)) then
-              h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .true.), sp)
-            else
-              p_p1  = min(out_w, px + r1_x);  p_m1  = max(1, px - r1_x)
-              q_p1  = min(out_h, py + r1_y);  q_m1  = max(1, py - r1_y)
-              p_p1d = min(out_w, px + r1d_x); p_m1d = max(1, px - r1d_x)
-              q_p1d = min(out_h, py + r1d_y); q_m1d = max(1, py - r1d_y)
-              p_p2  = min(out_w, px + r2_x);  p_m2  = max(1, px - r2_x)
-              q_p2  = min(out_h, py + r2_y);  q_m2  = max(1, py - r2_y)
-              p_p2d = min(out_w, px + r2d_x); p_m2d = max(1, px - r2d_x)
-              q_p2d = min(out_h, py + r2d_y); q_m2d = max(1, py - r2d_y)
-              h1 = merge(1, 0, h_land(p_p1, py))    + merge(1, 0, h_land(p_m1, py)) + &
-                   merge(1, 0, h_land(px, q_p1))    + merge(1, 0, h_land(px, q_m1)) + &
-                   merge(1, 0, h_land(p_p1d, q_p1d)) + merge(1, 0, h_land(p_m1d, q_p1d)) + &
-                   merge(1, 0, h_land(p_p1d, q_m1d)) + merge(1, 0, h_land(p_m1d, q_m1d))
-              h2 = merge(1, 0, h_land(p_p2, py))    + merge(1, 0, h_land(p_m2, py)) + &
-                   merge(1, 0, h_land(px, q_p2))    + merge(1, 0, h_land(px, q_m2)) + &
-                   merge(1, 0, h_land(p_p2d, q_p2d)) + merge(1, 0, h_land(p_m2d, q_p2d)) + &
-                   merge(1, 0, h_land(p_p2d, q_m2d)) + merge(1, 0, h_land(p_m2d, q_m2d))
-              shelf_v = min(1.0_dp, 0.14_dp * real(h1, dp) + 0.06_dp * real(h2, dp))
-              h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .false., shelf_in=shelf_v), sp)
+        cache_hit = sim%hc_valid .and. sim%hc_proj == EARTH_PROJ_GLOBE .and. &
+             sim%hc_w == out_w .and. sim%hc_h == out_h .and. &
+             abs(sim%hc_lon - sim%cam_lon_deg) < 1.0e-6_dp .and. &
+             abs(sim%hc_lat - sim%cam_lat_deg) < 1.0e-6_dp .and. &
+             abs(sim%hc_zoom - zoom_v) < 1.0e-6_dp .and. &
+             abs(sim%hc_pasp - pasp) < 1.0e-6_dp
+        if (.not. cache_hit) then
+          if (allocated(sim%hc_land)) then
+            if (size(sim%hc_land, 1) /= out_w .or. size(sim%hc_land, 2) /= out_h) then
+              deallocate(sim%hc_land, sim%hc_elev)
             end if
           end if
-        end do
+          if (.not. allocated(sim%hc_land)) allocate(sim%hc_land(out_w, out_h), sim%hc_elev(out_w, out_h))
+          do concurrent (py = 1:out_h, px = 1:out_w) &
+               local(yn, xn, r2, z, lat_r, denom_l, lon_r, lon_d, lat_d)
+            yn = (cy - real(py, dp)) * inv_rad
+            xn = (real(px, dp) - cx) * pasp * inv_rad
+            r2 = xn * xn + yn * yn
+            if (r2 > aa_rim) then
+              sim%hc_land(px, py) = .false.
+            else
+              z = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, r2)))
+              lat_r = asin(max(-1.0_dp, min(1.0_dp, z * sp0 + yn * cp0)))
+              denom_l = z * cp0 - yn * sp0
+              if (abs(xn) + abs(denom_l) > 1.0e-12_dp) then
+                lon_r = lam0 + atan2(xn, denom_l)
+              else
+                lon_r = lam0
+              end if
+              lon_d = wrap_lon(lon_r * RAD2DEG)
+              lat_d = lat_r * RAD2DEG
+              sim%hc_land(px, py) = earth_is_land_deg(lon_d, lat_d)
+            end if
+          end do
+
+          r1_x  = max(1, nint(1.4_dp * DEG2RAD * rad / pasp))
+          r1_y  = max(1, nint(1.4_dp * DEG2RAD * rad))
+          r1d_x = max(1, nint(1.0_dp * DEG2RAD * rad / pasp))
+          r1d_y = max(1, nint(1.0_dp * DEG2RAD * rad))
+          r2_x  = max(2, nint(3.8_dp * DEG2RAD * rad / pasp))
+          r2_y  = max(2, nint(3.6_dp * DEG2RAD * rad))
+          r2d_x = max(2, nint(2.7_dp * DEG2RAD * rad / pasp))
+          r2d_y = max(2, nint(2.5_dp * DEG2RAD * rad))
+
+          do concurrent (py = 1:out_h, px = 1:out_w) &
+               local(yn, xn, r2, z, lat_r, denom_l, lon_r, lon_d, lat_d, shelf_v, h1, h2, &
+                     p_p1, p_m1, q_p1, q_m1, p_p1d, p_m1d, q_p1d, q_m1d, &
+                     p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d)
+            yn = (cy - real(py, dp)) * inv_rad
+            xn = (real(px, dp) - cx) * pasp * inv_rad
+            r2 = xn * xn + yn * yn
+            if (r2 > aa_rim) then
+              sim%hc_elev(px, py) = -3000.0_sp
+            else
+              z = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, r2)))
+              lat_r = asin(max(-1.0_dp, min(1.0_dp, z * sp0 + yn * cp0)))
+              denom_l = z * cp0 - yn * sp0
+              if (abs(xn) + abs(denom_l) > 1.0e-12_dp) then
+                lon_r = lam0 + atan2(xn, denom_l)
+              else
+                lon_r = lam0
+              end if
+              lon_d = wrap_lon(lon_r * RAD2DEG)
+              lat_d = lat_r * RAD2DEG
+              if (sim%hc_land(px, py)) then
+                sim%hc_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .true.), sp)
+              else
+                p_p1  = min(out_w, px + r1_x);  p_m1  = max(1, px - r1_x)
+                q_p1  = min(out_h, py + r1_y);  q_m1  = max(1, py - r1_y)
+                p_p1d = min(out_w, px + r1d_x); p_m1d = max(1, px - r1d_x)
+                q_p1d = min(out_h, py + r1d_y); q_m1d = max(1, py - r1d_y)
+                p_p2  = min(out_w, px + r2_x);  p_m2  = max(1, px - r2_x)
+                q_p2  = min(out_h, py + r2_y);  q_m2  = max(1, py - r2_y)
+                p_p2d = min(out_w, px + r2d_x); p_m2d = max(1, px - r2d_x)
+                q_p2d = min(out_h, py + r2d_y); q_m2d = max(1, py - r2d_y)
+                h1 = merge(1, 0, sim%hc_land(p_p1, py))    + merge(1, 0, sim%hc_land(p_m1, py)) + &
+                     merge(1, 0, sim%hc_land(px, q_p1))    + merge(1, 0, sim%hc_land(px, q_m1)) + &
+                     merge(1, 0, sim%hc_land(p_p1d, q_p1d)) + merge(1, 0, sim%hc_land(p_m1d, q_p1d)) + &
+                     merge(1, 0, sim%hc_land(p_p1d, q_m1d)) + merge(1, 0, sim%hc_land(p_m1d, q_m1d))
+                h2 = merge(1, 0, sim%hc_land(p_p2, py))    + merge(1, 0, sim%hc_land(p_m2, py)) + &
+                     merge(1, 0, sim%hc_land(px, q_p2))    + merge(1, 0, sim%hc_land(px, q_m2)) + &
+                     merge(1, 0, sim%hc_land(p_p2d, q_p2d)) + merge(1, 0, sim%hc_land(p_m2d, q_p2d)) + &
+                     merge(1, 0, sim%hc_land(p_p2d, q_m2d)) + merge(1, 0, sim%hc_land(p_m2d, q_m2d))
+                shelf_v = min(1.0_dp, 0.14_dp * real(h1, dp) + 0.06_dp * real(h2, dp))
+                sim%hc_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .false., shelf_in=shelf_v), sp)
+              end if
+            end if
+          end do
+          sim%hc_valid = .true.; sim%hc_proj = EARTH_PROJ_GLOBE
+          sim%hc_w = out_w; sim%hc_h = out_h
+          sim%hc_lon = sim%cam_lon_deg; sim%hc_lat = sim%cam_lat_deg
+          sim%hc_zoom = zoom_v; sim%hc_pasp = pasp
+        end if
       end if
 
       do concurrent (py = 1:out_h, px = 1:out_w) &
@@ -2182,7 +2271,7 @@ contains
                  ex, ey, ez, fi, fj, ii, jj, on_land, on_coast, on_grid, elev_v, base_rgb, &
                  gx_h, gy_h, wf, kidx, w_rgb, sun_dot, sun_day, twi, sun_e, sun_n, &
                  hill_s, shade, out_c, cl_v, cl_sh, cl_a, gl_val, jet_a, glint, ndoth, &
-                 sh_di, sh_dj, city_n, city_f, city_w, night_k)
+                 sh_di, sh_dj, city_n, city_f, city_w, night_k, city_pop, lic_v)
         yn = (cy - real(py, dp)) * inv_rad
         scan_f = 1.0_dp
         if (disp_profile == DISPLAY_CRT .and. mod(py, 2) == 0) scan_f = 0.86_dp
@@ -2282,19 +2371,22 @@ contains
           jj = max(1, min(sim%nlat, nint(fj)))
 
           if (hi_res) then
-            on_land = h_land(px, py)
+            on_land = sim%hc_land(px, py)
             on_coast = on_land .and. ( &
-                 (.not. h_land(max(1, px - 1), py)) .or. (.not. h_land(min(out_w, px + 1), py)) .or. &
-                 (.not. h_land(px, max(1, py - 1))) .or. (.not. h_land(px, min(out_h, py + 1))) )
-            elev_v = real(h_elev(px, py), dp)
+                 (.not. sim%hc_land(max(1, px - 1), py)) .or. (.not. sim%hc_land(min(out_w, px + 1), py)) .or. &
+                 (.not. sim%hc_land(px, max(1, py - 1))) .or. (.not. sim%hc_land(px, min(out_h, py + 1))) )
+            elev_v = real(sim%hc_elev(px, py), dp)
             call earth_surface_rgb(lon_d, lat_d, on_land, elev_v, base_rgb)
             if (on_land) then
-              gx_h = real(max(0.0_sp, h_elev(min(out_w, px + 1), py)) - &
-                          max(0.0_sp, h_elev(max(1, px - 1), py)), dp)
-              gy_h = real(max(0.0_sp, h_elev(px, max(1, py - 1))) - &
-                          max(0.0_sp, h_elev(px, min(out_h, py + 1))), dp)
+              gx_h = real(max(0.0_sp, sim%hc_elev(min(out_w, px + 1), py)) - &
+                          max(0.0_sp, sim%hc_elev(max(1, px - 1), py)), dp)
+              gy_h = real(max(0.0_sp, sim%hc_elev(px, max(1, py - 1))) - &
+                          max(0.0_sp, sim%hc_elev(px, min(out_h, py + 1))), dp)
             else
-              gx_h = 0.0_dp; gy_h = 0.0_dp
+              gx_h = real(min(0.0_sp, sim%hc_elev(min(out_w, px + 1), py)) - &
+                          min(0.0_sp, sim%hc_elev(max(1, px - 1), py)), dp)
+              gy_h = real(min(0.0_sp, sim%hc_elev(px, max(1, py - 1))) - &
+                          min(0.0_sp, sim%hc_elev(px, min(out_h, py + 1))), dp)
             end if
           else
             on_land  = sim%land(ii, jj)
@@ -2332,6 +2424,10 @@ contains
           hill_s  = 1.0_dp
           if (on_land) then
             hill_s = max(0.62_dp, min(1.34_dp, 1.0_dp - (gx_h * sun_e + gy_h * sun_n) * 0.00048_dp))
+          else
+            hill_s = 1.0_dp - (gx_h * sun_e + gy_h * sun_n) * 0.00010_dp * &
+                     smoothstep_dp(-2400.0_dp, -3600.0_dp, elev_v)
+            hill_s = max(0.90_dp, min(1.12_dp, hill_s))
           end if
           shade = (0.24_dp + 0.88_dp * sun_day) * (0.78_dp + 0.24_dp * sqrt(max(0.0_dp, z))) * hill_s
 
@@ -2399,26 +2495,46 @@ contains
             out_c(3) = min(255, nint(out_c(3) * (1.0_dp - gl_val) + w_rgb(3) * shade * gl_val))
           end if
 
-          ! Organic FBM lowland/coastal nightside city-light clusters occluded by clouds.
+          ! Optional spherical cos(lat)-aware wind LIC texture overlay (--lic / live 'f').
+          if (sim%show_lic .and. sim%layer /= EARTH_LAYER_DATA) then
+            lic_v = earth_wind_lic(sim, lon_d, lat_d)
+            if (lic_v > 0.01_dp) then
+              out_c(1) = min(255, out_c(1) + nint(lic_v * (68.0_dp + 44.0_dp * wf)))
+              out_c(2) = min(255, out_c(2) + nint(lic_v * (98.0_dp + 38.0_dp * wf)))
+              out_c(3) = min(255, out_c(3) + nint(lic_v * (112.0_dp + 24.0_dp * wf)))
+            end if
+          end if
+
+          ! Realistic population-corridor nightside city lights occluded by clouds.
           if (sim%layer /= EARTH_LAYER_DATA .and. on_land .and. sun_day < 0.26_dp .and. &
-              abs(lat_d) < 60.0_dp .and. elev_v < 950.0_dp) then
-            city_n = fbm3_dp(ex * 28.0_dp + 3.1_dp, ey * 28.0_dp - 1.7_dp, ez * 28.0_dp + 0.8_dp, 3)
-            if (city_n > 0.52_dp) then
+              abs(lat_d) < 62.0_dp .and. elev_v < 1100.0_dp) then
+            city_pop = earth_city_density(lon_d, lat_d)
+            if (city_pop > 0.04_dp) then
+              city_n = fbm3_dp(ex * 30.0_dp + 3.1_dp, ey * 30.0_dp - 1.7_dp, ez * 30.0_dp + 0.8_dp, 3)
               city_f = fbm3_dp(ex * 96.0_dp - 0.5_dp, ey * 96.0_dp + 2.4_dp, ez * 96.0_dp - 1.9_dp, 2)
               night_k = (1.0_dp - sun_day / 0.26_dp) * (1.0_dp - cl_a)**2
-              city_w = smoothstep_dp(0.52_dp, 0.78_dp, city_n) * smoothstep_dp(0.46_dp, 0.80_dp, city_f) * &
-                       (1.0_dp - 0.55_dp * smoothstep_dp(200.0_dp, 950.0_dp, elev_v)) * &
-                       (1.0_dp - 0.50_dp * smoothstep_dp(44.0_dp, 60.0_dp, abs(lat_d))) * night_k
+              city_w = min(1.0_dp, city_pop * (0.35_dp + 1.15_dp * smoothstep_dp(0.36_dp, 0.78_dp, city_n)) * &
+                       (0.45_dp + 0.85_dp * smoothstep_dp(0.42_dp, 0.82_dp, city_f))) * &
+                       (1.0_dp - 0.50_dp * smoothstep_dp(250.0_dp, 1100.0_dp, elev_v)) * night_k
               if (city_w > 0.01_dp) then
-                out_c(1) = min(255, out_c(1) + nint(185.0_dp * city_w))
-                out_c(2) = min(255, out_c(2) + nint(132.0_dp * city_w))
-                out_c(3) = min(255, out_c(3) + nint(48.0_dp * city_w))
+                out_c(1) = min(255, out_c(1) + nint(215.0_dp * city_w))
+                out_c(2) = min(255, out_c(2) + nint(156.0_dp * city_w))
+                out_c(3) = min(255, out_c(3) + nint( 62.0_dp * city_w))
               end if
             end if
           end if
 
           ! Faint ocean-only graticule (never clutters continents; no wireframe coastline outline!).
-          if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
+          if (sim%show_lic .and. sim%layer /= EARTH_LAYER_DATA) then
+          lic_v = earth_wind_lic(sim, lon_d, lat_d)
+          if (lic_v > 0.01_dp) then
+            out_c(1) = min(255, out_c(1) + nint(lic_v * (68.0_dp + 44.0_dp * wf)))
+            out_c(2) = min(255, out_c(2) + nint(lic_v * (98.0_dp + 38.0_dp * wf)))
+            out_c(3) = min(255, out_c(3) + nint(lic_v * (112.0_dp + 24.0_dp * wf)))
+          end if
+        end if
+
+        if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
 
           ! Day-weighted sapphire Rayleigh rim + subtle warm amber-coral twilight horizon.
           limb = (1.0_dp - z) * (1.0_dp - z) * (1.0_dp - z)
@@ -2464,8 +2580,6 @@ contains
           rgb(:, px, py) = max(0, min(255, nint(real(out_c, dp) * scan_f)))
         end if
       end do
-      if (allocated(h_land)) deallocate(h_land)
-      if (allocated(h_elev)) deallocate(h_elev)
 
       ! Project Saffir-Simpson color-coded NOAA HURDAT2 Best Track curve onto globe.
       if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
@@ -2475,47 +2589,49 @@ contains
         call render_events_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
       end if
 
-      ! Project luminous resolution-scaled wind-stream drifters onto front hemisphere.
+      ! Project 960 curved 5-point wind-speed-colored ribbons onto front hemisphere.
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         max_jump2 = max(900, int((0.18_dp * rad)**2))
         dr_rad = merge(1, 0, out_h >= 900)
         do k = 1, N_DRIFTERS
-          c_lat = sim%d_lat(k) * DEG2RAD
-          c_lon = sim%d_lon(k) * DEG2RAD - lam0
-          d_vis = sp0 * sin(c_lat) + cp0 * cos(c_lat) * cos(c_lon)
-          if (d_vis <= 0.06_dp) cycle
-          x_p = cos(c_lat) * sin(c_lon)
-          y_p = cp0 * sin(c_lat) - sp0 * cos(c_lat) * cos(c_lon)
-          x1 = nint(cx + x_p * rad / pasp)
-          y1 = nint(cy - y_p * rad)
-
-          s_lat = sim%d_plat(k) * DEG2RAD
-          s_lon = sim%d_plon(k) * DEG2RAD - lam0
-          vx = cos(s_lat) * sin(s_lon)
-          vy = cp0 * sin(s_lat) - sp0 * cos(s_lat) * cos(s_lon)
-          x0 = nint(cx + (x_p - 2.6_dp * (x_p - vx)) * rad / pasp)
-          y0 = nint(cy - (y_p - 2.6_dp * (y_p - vy)) * rad)
-
-          dx = x1 - x0
-          dy = y1 - y0
-          if (dx * dx + dy * dy > max_jump2) then
-            x0 = x1; y0 = y1; dx = 0; dy = 0
-          end if
-          nsteps = max(1, max(abs(dx), abs(dy)))
-          do s = 0, nsteps
-            px = x0 + (dx * s) / nsteps
-            py = y0 + (dy * s) / nsteps
-            d_r2 = ((real(px, dp) - cx) * pasp * inv_rad)**2 + ((cy - real(py, dp)) * inv_rad)**2
-            if (d_r2 > 0.995_dp) cycle
-            vz = 0.42_dp + 0.58_dp * real(s, dp) / real(nsteps, dp)
-            do oy = -dr_rad, dr_rad
-              do ox = -dr_rad, dr_rad
-                if (px + ox >= 1 .and. px + ox <= out_w .and. py + oy >= 1 .and. py + oy <= out_h) then
-                  gl_val = merge(0.65_dp, 0.24_dp, ox == 0 .and. oy == 0)
-                  rgb(1, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(1, px + ox, py + oy) + gl_val * vz * 255.0_dp))
-                  rgb(2, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(2, px + ox, py + oy) + gl_val * vz * 252.0_dp))
-                  rgb(3, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(3, px + ox, py + oy) + gl_val * vz * 238.0_dp))
-                end if
+          call earth_ribbon_rgb(real(sim%d_spd(k), dp), rcol)
+          do seg = 1, DRIFTER_TRAIL - 1
+            c_lat = sim%d_tlat(seg, k) * DEG2RAD
+            c_lon = sim%d_tlon(seg, k) * DEG2RAD - lam0
+            d_vis = sp0 * sin(c_lat) + cp0 * cos(c_lat) * cos(c_lon)
+            if (d_vis <= 0.06_dp) cycle
+            s_lat = sim%d_tlat(seg + 1, k) * DEG2RAD
+            s_lon = sim%d_tlon(seg + 1, k) * DEG2RAD - lam0
+            if (sp0 * sin(s_lat) + cp0 * cos(s_lat) * cos(s_lon) <= 0.04_dp) cycle
+            x_p = cos(c_lat) * sin(c_lon)
+            y_p = cp0 * sin(c_lat) - sp0 * cos(c_lat) * cos(c_lon)
+            vx  = cos(s_lat) * sin(s_lon)
+            vy  = cp0 * sin(s_lat) - sp0 * cos(s_lat) * cos(s_lon)
+            x1 = nint(cx + x_p * rad / pasp)
+            y1 = nint(cy - y_p * rad)
+            x0 = nint(cx + vx  * rad / pasp)
+            y0 = nint(cy - vy  * rad)
+            dx = x1 - x0
+            dy = y1 - y0
+            if (dx * dx + dy * dy > max_jump2) cycle
+            if (dx == 0 .and. dy == 0 .and. seg > 1) cycle
+            seg_w = real(DRIFTER_TRAIL - seg, dp) / real(DRIFTER_TRAIL - 1, dp)
+            nsteps = max(1, max(abs(dx), abs(dy)))
+            do s = 0, nsteps
+              px = x0 + (dx * s) / nsteps
+              py = y0 + (dy * s) / nsteps
+              d_r2 = ((real(px, dp) - cx) * pasp * inv_rad)**2 + ((cy - real(py, dp)) * inv_rad)**2
+              if (d_r2 > 0.995_dp) cycle
+              vz = (0.30_dp + 0.70_dp * seg_w) * (0.65_dp + 0.35_dp * real(s, dp) / real(nsteps, dp))
+              do oy = -dr_rad, dr_rad
+                do ox = -dr_rad, dr_rad
+                  if (px + ox >= 1 .and. px + ox <= out_w .and. py + oy >= 1 .and. py + oy <= out_h) then
+                    gl_val = merge(0.68_dp * vz, 0.22_dp * vz, ox == 0 .and. oy == 0)
+                    rgb(1, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(1, px + ox, py + oy) + gl_val * rcol(1)))
+                    rgb(2, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(2, px + ox, py + oy) + gl_val * rcol(2)))
+                    rgb(3, px + ox, py + oy) = min(255, nint((1.0_dp - gl_val) * rgb(3, px + ox, py + oy) + gl_val * rcol(3)))
+                  end if
+                end do
               end do
             end do
           end do
@@ -2539,65 +2655,81 @@ contains
       call map_view_bounds(sim, map_lon0, map_lat1, map_lon_sp, map_lat_sp)
       map_wraps = (map_lon_sp >= 359.5_dp)
       if (hi_res) then
-        allocate(h_land(out_w, out_h), h_elev(out_w, out_h))
-        do concurrent (py = 1:out_h, px = 1:out_w) local(lat_d, lon_d)
-          lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
-          lon_d = wrap_lon(map_lon0 + (real(px, dp) - 0.5_dp) * map_lon_sp / real(out_w, dp))
-          h_land(px, py) = earth_is_land_deg(lon_d, lat_d)
-        end do
-
-        r1_x  = max(1, nint(1.4_dp * real(out_w, dp) / map_lon_sp))
-        r1_y  = max(1, nint(1.4_dp * real(out_h, dp) / map_lat_sp))
-        r1d_x = max(1, nint(1.0_dp * real(out_w, dp) / map_lon_sp))
-        r1d_y = max(1, nint(1.0_dp * real(out_h, dp) / map_lat_sp))
-        r2_x  = max(2, nint(3.8_dp * real(out_w, dp) / map_lon_sp))
-        r2_y  = max(2, nint(3.6_dp * real(out_h, dp) / map_lat_sp))
-        r2d_x = max(2, nint(2.7_dp * real(out_w, dp) / map_lon_sp))
-        r2d_y = max(2, nint(2.5_dp * real(out_h, dp) / map_lat_sp))
-
-        do concurrent (py = 1:out_h, px = 1:out_w) &
-             local(lat_d, lon_d, shelf_v, h1, h2, &
-                   p_p1, p_m1, q_p1, q_m1, p_p1d, p_m1d, q_p1d, q_m1d, &
-                   p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d)
-          lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
-          lon_d = wrap_lon(map_lon0 + (real(px, dp) - 0.5_dp) * map_lon_sp / real(out_w, dp))
-          if (h_land(px, py)) then
-            h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .true.), sp)
-          else
-            if (map_wraps) then
-              p_p1  = modulo(px + r1_x  - 1, out_w) + 1; p_m1  = modulo(px - r1_x  - 1, out_w) + 1
-              p_p1d = modulo(px + r1d_x - 1, out_w) + 1; p_m1d = modulo(px - r1d_x - 1, out_w) + 1
-              p_p2  = modulo(px + r2_x  - 1, out_w) + 1; p_m2  = modulo(px - r2_x  - 1, out_w) + 1
-              p_p2d = modulo(px + r2d_x - 1, out_w) + 1; p_m2d = modulo(px - r2d_x - 1, out_w) + 1
-            else
-              p_p1  = min(out_w, px + r1_x);  p_m1  = max(1, px - r1_x)
-              p_p1d = min(out_w, px + r1d_x); p_m1d = max(1, px - r1d_x)
-              p_p2  = min(out_w, px + r2_x);  p_m2  = max(1, px - r2_x)
-              p_p2d = min(out_w, px + r2d_x); p_m2d = max(1, px - r2d_x)
+        cache_hit = sim%hc_valid .and. sim%hc_proj == EARTH_PROJ_MAP .and. &
+             sim%hc_w == out_w .and. sim%hc_h == out_h .and. &
+             abs(sim%hc_lon - map_lon0) < 1.0e-6_dp .and. &
+             abs(sim%hc_lat - map_lat1) < 1.0e-6_dp .and. &
+             abs(sim%hc_zoom - zoom_v) < 1.0e-6_dp
+        if (.not. cache_hit) then
+          if (allocated(sim%hc_land)) then
+            if (size(sim%hc_land, 1) /= out_w .or. size(sim%hc_land, 2) /= out_h) then
+              deallocate(sim%hc_land, sim%hc_elev)
             end if
-            q_p1  = min(out_h, py + r1_y);  q_m1  = max(1, py - r1_y)
-            q_p1d = min(out_h, py + r1d_y); q_m1d = max(1, py - r1d_y)
-            q_p2  = min(out_h, py + r2_y);  q_m2  = max(1, py - r2_y)
-            q_p2d = min(out_h, py + r2d_y); q_m2d = max(1, py - r2d_y)
-            h1 = merge(1, 0, h_land(p_p1, py))    + merge(1, 0, h_land(p_m1, py)) + &
-                 merge(1, 0, h_land(px, q_p1))    + merge(1, 0, h_land(px, q_m1)) + &
-                 merge(1, 0, h_land(p_p1d, q_p1d)) + merge(1, 0, h_land(p_m1d, q_p1d)) + &
-                 merge(1, 0, h_land(p_p1d, q_m1d)) + merge(1, 0, h_land(p_m1d, q_m1d))
-            h2 = merge(1, 0, h_land(p_p2, py))    + merge(1, 0, h_land(p_m2, py)) + &
-                 merge(1, 0, h_land(px, q_p2))    + merge(1, 0, h_land(px, q_m2)) + &
-                 merge(1, 0, h_land(p_p2d, q_p2d)) + merge(1, 0, h_land(p_m2d, q_p2d)) + &
-                 merge(1, 0, h_land(p_p2d, q_m2d)) + merge(1, 0, h_land(p_m2d, q_m2d))
-            shelf_v = min(1.0_dp, 0.14_dp * real(h1, dp) + 0.06_dp * real(h2, dp))
-            h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .false., shelf_in=shelf_v), sp)
           end if
-        end do
+          if (.not. allocated(sim%hc_land)) allocate(sim%hc_land(out_w, out_h), sim%hc_elev(out_w, out_h))
+          do concurrent (py = 1:out_h, px = 1:out_w) local(lat_d, lon_d)
+            lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
+            lon_d = wrap_lon(map_lon0 + (real(px, dp) - 0.5_dp) * map_lon_sp / real(out_w, dp))
+            sim%hc_land(px, py) = earth_is_land_deg(lon_d, lat_d)
+          end do
+
+          r1_x  = max(1, nint(1.4_dp * real(out_w, dp) / map_lon_sp))
+          r1_y  = max(1, nint(1.4_dp * real(out_h, dp) / map_lat_sp))
+          r1d_x = max(1, nint(1.0_dp * real(out_w, dp) / map_lon_sp))
+          r1d_y = max(1, nint(1.0_dp * real(out_h, dp) / map_lat_sp))
+          r2_x  = max(2, nint(3.8_dp * real(out_w, dp) / map_lon_sp))
+          r2_y  = max(2, nint(3.6_dp * real(out_h, dp) / map_lat_sp))
+          r2d_x = max(2, nint(2.7_dp * real(out_w, dp) / map_lon_sp))
+          r2d_y = max(2, nint(2.5_dp * real(out_h, dp) / map_lat_sp))
+
+          do concurrent (py = 1:out_h, px = 1:out_w) &
+               local(lat_d, lon_d, shelf_v, h1, h2, &
+                     p_p1, p_m1, q_p1, q_m1, p_p1d, p_m1d, q_p1d, q_m1d, &
+                     p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d)
+            lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
+            lon_d = wrap_lon(map_lon0 + (real(px, dp) - 0.5_dp) * map_lon_sp / real(out_w, dp))
+            if (sim%hc_land(px, py)) then
+              sim%hc_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .true.), sp)
+            else
+              if (map_wraps) then
+                p_p1  = modulo(px + r1_x  - 1, out_w) + 1; p_m1  = modulo(px - r1_x  - 1, out_w) + 1
+                p_p1d = modulo(px + r1d_x - 1, out_w) + 1; p_m1d = modulo(px - r1d_x - 1, out_w) + 1
+                p_p2  = modulo(px + r2_x  - 1, out_w) + 1; p_m2  = modulo(px - r2_x  - 1, out_w) + 1
+                p_p2d = modulo(px + r2d_x - 1, out_w) + 1; p_m2d = modulo(px - r2d_x - 1, out_w) + 1
+              else
+                p_p1  = min(out_w, px + r1_x);  p_m1  = max(1, px - r1_x)
+                p_p1d = min(out_w, px + r1d_x); p_m1d = max(1, px - r1d_x)
+                p_p2  = min(out_w, px + r2_x);  p_m2  = max(1, px - r2_x)
+                p_p2d = min(out_w, px + r2d_x); p_m2d = max(1, px - r2d_x)
+              end if
+              q_p1  = min(out_h, py + r1_y);  q_m1  = max(1, py - r1_y)
+              q_p1d = min(out_h, py + r1d_y); q_m1d = max(1, py - r1d_y)
+              q_p2  = min(out_h, py + r2_y);  q_m2  = max(1, py - r2_y)
+              q_p2d = min(out_h, py + r2d_y); q_m2d = max(1, py - r2d_y)
+              h1 = merge(1, 0, sim%hc_land(p_p1, py))    + merge(1, 0, sim%hc_land(p_m1, py)) + &
+                   merge(1, 0, sim%hc_land(px, q_p1))    + merge(1, 0, sim%hc_land(px, q_m1)) + &
+                   merge(1, 0, sim%hc_land(p_p1d, q_p1d)) + merge(1, 0, sim%hc_land(p_m1d, q_p1d)) + &
+                   merge(1, 0, sim%hc_land(p_p1d, q_m1d)) + merge(1, 0, sim%hc_land(p_m1d, q_m1d))
+              h2 = merge(1, 0, sim%hc_land(p_p2, py))    + merge(1, 0, sim%hc_land(p_m2, py)) + &
+                   merge(1, 0, sim%hc_land(px, q_p2))    + merge(1, 0, sim%hc_land(px, q_m2)) + &
+                   merge(1, 0, sim%hc_land(p_p2d, q_p2d)) + merge(1, 0, sim%hc_land(p_m2d, q_p2d)) + &
+                   merge(1, 0, sim%hc_land(p_p2d, q_m2d)) + merge(1, 0, sim%hc_land(p_m2d, q_m2d))
+              shelf_v = min(1.0_dp, 0.14_dp * real(h1, dp) + 0.06_dp * real(h2, dp))
+              sim%hc_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .false., shelf_in=shelf_v), sp)
+            end if
+          end do
+          sim%hc_valid = .true.; sim%hc_proj = EARTH_PROJ_MAP
+          sim%hc_w = out_w; sim%hc_h = out_h
+          sim%hc_lon = map_lon0; sim%hc_lat = map_lat1
+          sim%hc_zoom = zoom_v; sim%hc_pasp = pasp
+        end if
       end if
 
       do concurrent (py = 1:out_h, px = 1:out_w) &
            local(lat_d, lat_r, clat, slat, inv_clat, fj, jj, scan_f, lon_d, lon_r, ex, ey, ez, &
                  fi, ii, p_m1, p_p1, on_land, on_coast, on_grid, elev_v, base_rgb, gx_h, gy_h, &
                  wf, kidx, w_rgb, sun_dot, sun_day, twi, sun_e, sun_n, sh_di, sh_dj, &
-                 hill_s, shade, out_c, cl_v, cl_sh, cl_a, gl_val, jet_a)
+                 hill_s, shade, out_c, cl_v, cl_sh, cl_a, gl_val, jet_a, lic_v)
         lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
         lat_r = lat_d * DEG2RAD
         clat = cos(lat_r)
@@ -2620,21 +2752,24 @@ contains
             p_m1 = max(1, px - 1)
             p_p1 = min(out_w, px + 1)
           end if
-          on_land = h_land(px, py)
+          on_land = sim%hc_land(px, py)
           on_coast = on_land .and. ( &
-               (.not. h_land(p_m1, py)) .or. &
-               (.not. h_land(p_p1, py)) .or. &
-               (.not. h_land(px, max(1, py - 1))) .or. &
-               (.not. h_land(px, min(out_h, py + 1))) )
-          elev_v = real(h_elev(px, py), dp)
+               (.not. sim%hc_land(p_m1, py)) .or. &
+               (.not. sim%hc_land(p_p1, py)) .or. &
+               (.not. sim%hc_land(px, max(1, py - 1))) .or. &
+               (.not. sim%hc_land(px, min(out_h, py + 1))) )
+          elev_v = real(sim%hc_elev(px, py), dp)
           call earth_surface_rgb(lon_d, lat_d, on_land, elev_v, base_rgb)
           if (on_land) then
-            gx_h = real(max(0.0_sp, h_elev(p_p1, py)) - &
-                        max(0.0_sp, h_elev(p_m1, py)), dp)
-            gy_h = real(max(0.0_sp, h_elev(px, max(1, py - 1))) - &
-                        max(0.0_sp, h_elev(px, min(out_h, py + 1))), dp)
+            gx_h = real(max(0.0_sp, sim%hc_elev(p_p1, py)) - &
+                        max(0.0_sp, sim%hc_elev(p_m1, py)), dp)
+            gy_h = real(max(0.0_sp, sim%hc_elev(px, max(1, py - 1))) - &
+                        max(0.0_sp, sim%hc_elev(px, min(out_h, py + 1))), dp)
           else
-            gx_h = 0.0_dp; gy_h = 0.0_dp
+            gx_h = real(min(0.0_sp, sim%hc_elev(p_p1, py)) - &
+                        min(0.0_sp, sim%hc_elev(p_m1, py)), dp)
+            gy_h = real(min(0.0_sp, sim%hc_elev(px, max(1, py - 1))) - &
+                        min(0.0_sp, sim%hc_elev(px, min(out_h, py + 1))), dp)
           end if
         else
           on_land  = sim%land(ii, jj)
@@ -2669,6 +2804,10 @@ contains
         hill_s  = 1.0_dp
         if (on_land) then
           hill_s = max(0.66_dp, min(1.30_dp, 1.0_dp - (gx_h * 0.72_dp - gy_h * 0.68_dp) * 0.00042_dp))
+        else
+          hill_s = 1.0_dp - (gx_h * 0.72_dp - gy_h * 0.68_dp) * 0.00010_dp * &
+                   smoothstep_dp(-2400.0_dp, -3600.0_dp, elev_v)
+          hill_s = max(0.90_dp, min(1.12_dp, hill_s))
         end if
         shade = (0.58_dp + 0.48_dp * sun_day) * hill_s
 
@@ -2715,6 +2854,15 @@ contains
           out_c(3) = min(255, nint(out_c(3) * (1.0_dp - gl_val) + w_rgb(3) * shade * gl_val))
         end if
 
+        if (sim%show_lic .and. sim%layer /= EARTH_LAYER_DATA) then
+          lic_v = earth_wind_lic(sim, lon_d, lat_d)
+          if (lic_v > 0.01_dp) then
+            out_c(1) = min(255, out_c(1) + nint(lic_v * (68.0_dp + 44.0_dp * wf)))
+            out_c(2) = min(255, out_c(2) + nint(lic_v * (98.0_dp + 38.0_dp * wf)))
+            out_c(3) = min(255, out_c(3) + nint(lic_v * (112.0_dp + 24.0_dp * wf)))
+          end if
+        end if
+
         if (on_grid .and. (.not. on_land)) out_c = min(255, out_c + [6, 10, 16])
         if (sim%layer == EARTH_LAYER_DATA .and. sim%has_ext_data) then
           call dataset_pixel(w_rgb, sim%ext_covered(ii, jj), on_coast, on_grid, px, py, out_c)
@@ -2750,8 +2898,6 @@ contains
         end if
         rgb(:, px, py) = max(0, min(255, nint(real(out_c, dp) * scan_f)))
       end do
-      if (allocated(h_land)) deallocate(h_land)
-      if (allocated(h_elev)) deallocate(h_elev)
 
       if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
         call render_hurdat_track_map(sim, rgb, out_w, out_h)
@@ -2762,29 +2908,33 @@ contains
 
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
         do k = 1, N_DRIFTERS
-          dlon_m = modulo(sim%d_lon(k) - map_lon0, 360.0_dp)
-          if (dlon_m > map_lon_sp .or. sim%d_lat(k) > map_lat1 .or. &
-              sim%d_lat(k) < map_lat1 - map_lat_sp) cycle
-          sx = dlon_m / map_lon_sp * real(out_w, dp)
-          sy = (map_lat1 - sim%d_lat(k)) / map_lat_sp * real(out_h, dp)
-          x1 = max(1, min(out_w, nint(sx)))
-          y1 = max(1, min(out_h, nint(sy)))
-          x0 = max(1, min(out_w, nint(modulo(sim%d_plon(k) - map_lon0, 360.0_dp) / map_lon_sp * real(out_w, dp))))
-          y0 = max(1, min(out_h, nint((map_lat1 - sim%d_plat(k)) / map_lat_sp * real(out_h, dp))))
-          dx = x1 - x0
-          dy = y1 - y0
-          if (abs(dx) > out_w / 4) then
-            x0 = x1; y0 = y1; dx = 0; dy = 0
-          end if
-          nsteps = max(1, max(abs(dx), abs(dy)))
-          do s = 0, nsteps
-            px = x0 + (dx * s) / nsteps
-            py = y0 + (dy * s) / nsteps
-            if (px >= 1 .and. px <= out_w .and. py >= 1 .and. py <= out_h) then
-              rgb(1, px, py) = min(255, nint(0.35_dp * rgb(1, px, py) + 0.65_dp * 255.0_dp))
-              rgb(2, px, py) = min(255, nint(0.35_dp * rgb(2, px, py) + 0.65_dp * 250.0_dp))
-              rgb(3, px, py) = min(255, nint(0.35_dp * rgb(3, px, py) + 0.65_dp * 235.0_dp))
-            end if
+          call earth_ribbon_rgb(real(sim%d_spd(k), dp), rcol)
+          do seg = 1, DRIFTER_TRAIL - 1
+            dlon_m = modulo(sim%d_tlon(seg, k) - map_lon0, 360.0_dp)
+            if (dlon_m > map_lon_sp .or. sim%d_tlat(seg, k) > map_lat1 .or. &
+                sim%d_tlat(seg, k) < map_lat1 - map_lat_sp) cycle
+            sx = dlon_m / map_lon_sp * real(out_w, dp)
+            sy = (map_lat1 - sim%d_tlat(seg, k)) / map_lat_sp * real(out_h, dp)
+            x1 = max(1, min(out_w, nint(sx)))
+            y1 = max(1, min(out_h, nint(sy)))
+            x0 = max(1, min(out_w, nint(modulo(sim%d_tlon(seg + 1, k) - map_lon0, 360.0_dp) / map_lon_sp * real(out_w, dp))))
+            y0 = max(1, min(out_h, nint((map_lat1 - sim%d_tlat(seg + 1, k)) / map_lat_sp * real(out_h, dp))))
+            dx = x1 - x0
+            dy = y1 - y0
+            if (abs(dx) > out_w / 4) cycle
+            if (dx == 0 .and. dy == 0 .and. seg > 1) cycle
+            seg_w = real(DRIFTER_TRAIL - seg, dp) / real(DRIFTER_TRAIL - 1, dp)
+            nsteps = max(1, max(abs(dx), abs(dy)))
+            do s = 0, nsteps
+              px = x0 + (dx * s) / nsteps
+              py = y0 + (dy * s) / nsteps
+              if (px >= 1 .and. px <= out_w .and. py >= 1 .and. py <= out_h) then
+                gl_val = 0.68_dp * (0.30_dp + 0.70_dp * seg_w) * (0.65_dp + 0.35_dp * real(s, dp) / real(nsteps, dp))
+                rgb(1, px, py) = min(255, nint((1.0_dp - gl_val) * rgb(1, px, py) + gl_val * rcol(1)))
+                rgb(2, px, py) = min(255, nint((1.0_dp - gl_val) * rgb(2, px, py) + gl_val * rcol(2)))
+                rgb(3, px, py) = min(255, nint((1.0_dp - gl_val) * rgb(3, px, py) + gl_val * rcol(3)))
+              end if
+            end do
           end do
         end do
       end if
@@ -3858,5 +4008,207 @@ contains
       end do
     end do
   end subroutine barotropic_sphere_rhs
+
+  !> Spencer (1971) astronomical sub-solar longitude & declination [degrees] from UTC timestamp.
+  !> Accurate to < 0.01 deg for declination and < 0.25 deg for sub-solar longitude (Equation of Time).
+  pure subroutine earth_solar_from_utc(year, month, day, hour, minute, second, subsolar_lon, subsolar_lat)
+    integer, intent(in) :: year, month, day, hour, minute, second
+    real(dp), intent(out) :: subsolar_lon, subsolar_lat
+    integer, parameter :: MDAYS(12) = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    integer :: m, doy, m_cl, d_cl
+    logical :: is_leap
+    real(dp) :: utc_hr, gamma, decl_rad, eot_min
+
+    is_leap = (mod(year, 4) == 0 .and. (mod(year, 100) /= 0 .or. mod(year, 400) == 0))
+    m_cl = max(1, min(12, month))
+    d_cl = max(1, min(31, day))
+    doy = d_cl
+    do m = 1, m_cl - 1
+      doy = doy + MDAYS(m)
+      if (m == 2 .and. is_leap) doy = doy + 1
+    end do
+    utc_hr = real(max(0, min(23, hour)), dp) + real(max(0, min(59, minute)), dp) / 60.0_dp + &
+             real(max(0, min(59, second)), dp) / 3600.0_dp
+    gamma = (2.0_dp * PI_DP / merge(366.0_dp, 365.0_dp, is_leap)) * (real(doy - 1, dp) + (utc_hr - 12.0_dp) / 24.0_dp)
+    decl_rad = 0.006918_dp - 0.399912_dp * cos(gamma) + 0.070257_dp * sin(gamma) &
+               - 0.006758_dp * cos(2.0_dp * gamma) + 0.000907_dp * sin(2.0_dp * gamma) &
+               - 0.002697_dp * cos(3.0_dp * gamma) + 0.00148_dp * sin(3.0_dp * gamma)
+    eot_min = 229.18_dp * (0.000075_dp + 0.001868_dp * cos(gamma) - 0.032077_dp * sin(gamma) &
+              - 0.014615_dp * cos(2.0_dp * gamma) - 0.040849_dp * sin(2.0_dp * gamma))
+    subsolar_lat = max(-23.45_dp, min(23.45_dp, decl_rad * RAD2DEG))
+    subsolar_lon = wrap_lon(180.0_dp - 15.0_dp * (utc_hr + eot_min / 60.0_dp))
+  end subroutine earth_solar_from_utc
+
+  !> Parse ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`, `YYYY-MM-DDTHH:MMZ`, or `YYYY-MM-DD`).
+  pure subroutine earth_parse_utc(iso_str, year, month, day, hour, minute, second, ok)
+    character(len=*), intent(in) :: iso_str
+    integer, intent(out) :: year, month, day, hour, minute, second
+    logical, intent(out) :: ok
+    character(len=32) :: s
+    integer :: n, ios
+
+    year = 2026; month = 6; day = 21; hour = 12; minute = 0; second = 0
+    ok = .false.
+    s = adjustl(iso_str)
+    n = len_trim(s)
+    if (n < 10) return
+    if (s(5:5) /= '-' .or. s(8:8) /= '-') return
+    read(s(1:4), *, iostat=ios) year; if (ios /= 0) return
+    read(s(6:7), *, iostat=ios) month; if (ios /= 0) return
+    read(s(9:10), *, iostat=ios) day; if (ios /= 0) return
+    if (year < 1900 .or. year > 2200 .or. month < 1 .or. month > 12 .or. day < 1 .or. day > 31) return
+    if (n >= 16) then
+      if (s(11:11) /= 'T' .and. s(11:11) /= 't' .and. s(11:11) /= ' ') return
+      if (s(14:14) /= ':') return
+      read(s(12:13), *, iostat=ios) hour; if (ios /= 0) return
+      read(s(15:16), *, iostat=ios) minute; if (ios /= 0) return
+      if (n >= 19 .and. s(17:17) == ':') then
+        read(s(18:19), *, iostat=ios) second; if (ios /= 0) return
+      end if
+      if (hour < 0 .or. hour > 23 .or. minute < 0 .or. minute > 59 .or. second < 0 .or. second > 59) return
+    else if (n == 10) then
+      hour = 12; minute = 0; second = 0
+    else
+      return
+    end if
+    ok = .true.
+  end subroutine earth_parse_utc
+
+  !> Pin Earth solar terminator to exact UTC astronomical sub-solar position.
+  subroutine earth_set_utc(sim, iso_str, st)
+    type(earth_sim_t), intent(inout) :: sim
+    character(len=*), intent(in) :: iso_str
+    type(status_t), intent(out) :: st
+    integer :: yr, mo, dy, hr, mn, sc
+    logical :: ok
+
+    call earth_parse_utc(iso_str, yr, mo, dy, hr, mn, sc, ok)
+    if (.not. ok) then
+      st = status_fail(STAT_INVALID_ARG, 'earth: invalid --utc timestamp (expected YYYY-MM-DDTHH:MM:SSZ)')
+      return
+    end if
+    call earth_solar_from_utc(yr, mo, dy, hr, mn, sc, sim%sun_lon_deg, sim%sun_lat_deg)
+    sim%use_utc_sun = .true.
+    write(sim%utc_label, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
+         yr, '-', mo, '-', dy, 'T', hr, ':', mn, 'Z'
+    st = status_ok()
+  end subroutine earth_set_utc
+
+  !> Set and safely clamp Earth camera longitude, latitude, and zoom factor.
+  pure subroutine earth_set_camera(sim, lon_deg, lat_deg, zoom_factor)
+    type(earth_sim_t), intent(inout) :: sim
+    real(dp), intent(in), optional :: lon_deg, lat_deg, zoom_factor
+
+    if (present(lon_deg)) then
+      if (ieee_is_finite(lon_deg)) sim%cam_lon_deg = wrap_lon(lon_deg)
+    end if
+    if (present(lat_deg)) then
+      if (ieee_is_finite(lat_deg)) sim%cam_lat_deg = max(-89.5_dp, min(89.5_dp, lat_deg))
+    end if
+    if (present(zoom_factor)) then
+      if (ieee_is_finite(zoom_factor)) sim%cam_zoom = max(0.6_dp, min(3.5_dp, zoom_factor))
+    end if
+  end subroutine earth_set_camera
+
+  !> Geographically realistic global human population-corridor night-light density in [0, 1].
+  pure real(dp) function earth_city_density(lon, lat) result(d)
+    real(dp), intent(in) :: lon, lat
+
+    d = 0.08_dp * exp(-((lat - 28.0_dp) / 30.0_dp)**2)
+    ! US Northeast Corridor, Midwest/Great Lakes, West Coast, Gulf/Florida, Mexico City.
+    if (lon >= -130.0_dp .and. lon <= -60.0_dp .and. lat >= 14.0_dp .and. lat <= 52.0_dp) then
+      d = max(d, 0.96_dp * exp(-(((lon + 75.5_dp) / 5.5_dp)**2 + ((lat - 40.5_dp) / 3.8_dp)**2)))
+      d = max(d, 0.78_dp * exp(-(((lon + 86.0_dp) / 8.0_dp)**2 + ((lat - 41.0_dp) / 4.5_dp)**2)))
+      d = max(d, 0.86_dp * exp(-(((lon + 120.5_dp) / 3.5_dp)**2 + ((lat - 37.5_dp) / 6.8_dp)**2)))
+      d = max(d, 0.72_dp * exp(-(((lon + 95.0_dp) / 7.5_dp)**2 + ((lat - 29.5_dp) / 4.2_dp)**2)))
+      d = max(d, 0.76_dp * exp(-(((lon + 81.5_dp) / 3.5_dp)**2 + ((lat - 27.5_dp) / 3.8_dp)**2)))
+      d = max(d, 0.84_dp * exp(-(((lon + 99.1_dp) / 3.5_dp)**2 + ((lat - 19.4_dp) / 2.6_dp)**2)))
+    end if
+    ! Western & Central Europe, Italy/Po Valley, Iberia, UK, Moscow.
+    if (lon >= -11.0_dp .and. lon <= 48.0_dp .and. lat >= 35.0_dp .and. lat <= 62.0_dp) then
+      d = max(d, 0.96_dp * exp(-(((lon - 4.5_dp) / 7.5_dp)**2 + ((lat - 50.5_dp) / 4.2_dp)**2)))
+      d = max(d, 0.86_dp * exp(-(((lon - 12.0_dp) / 5.5_dp)**2 + ((lat - 44.5_dp) / 3.8_dp)**2)))
+      d = max(d, 0.72_dp * exp(-(((lon + 3.5_dp) / 5.0_dp)**2 + ((lat - 40.2_dp) / 3.2_dp)**2)))
+      d = max(d, 0.76_dp * exp(-(((lon - 21.0_dp) / 7.0_dp)**2 + ((lat - 50.5_dp) / 4.5_dp)**2)))
+      d = max(d, 0.84_dp * exp(-(((lon - 37.6_dp) / 4.8_dp)**2 + ((lat - 55.7_dp) / 3.2_dp)**2)))
+    end if
+    ! Nile Delta & River Valley (Cairo -> Aswan), Levant, Persian Gulf, Lagos, Johannesburg.
+    if (lon >= -8.0_dp .and. lon <= 60.0_dp .and. lat >= -32.0_dp .and. lat <= 36.0_dp) then
+      d = max(d, 0.96_dp * exp(-(((lon - 31.3_dp) / 2.2_dp)**2 + ((lat - 30.2_dp) / 2.2_dp)**2)))
+      d = max(d, 0.82_dp * ridge_m(lon, lat, 31.2_dp, 30.0_dp, 32.8_dp, 24.0_dp, 1.3_dp, 1.0_dp))
+      d = max(d, 0.74_dp * exp(-(((lon - 51.5_dp) / 6.0_dp)**2 + ((lat - 25.5_dp) / 3.2_dp)**2)))
+      d = max(d, 0.72_dp * exp(-(((lon - 3.5_dp) / 4.0_dp)**2 + ((lat - 6.8_dp) / 2.8_dp)**2)))
+      d = max(d, 0.76_dp * exp(-(((lon - 28.0_dp) / 3.5_dp)**2 + ((lat + 26.2_dp) / 2.8_dp)**2)))
+    end if
+    ! India (Indo-Gangetic Plain, Mumbai, Bengaluru), East China, Korea, Japan, Java.
+    if (lon >= 68.0_dp .and. lon <= 146.0_dp .and. lat >= -10.0_dp .and. lat <= 45.0_dp) then
+      d = max(d, 0.94_dp * exp(-(((lon - 79.0_dp) / 7.5_dp)**2 + ((lat - 26.5_dp) / 4.5_dp)**2)))
+      d = max(d, 0.84_dp * exp(-(((lon - 75.5_dp) / 5.0_dp)**2 + ((lat - 16.5_dp) / 5.5_dp)**2)))
+      d = max(d, 0.96_dp * exp(-(((lon - 118.5_dp) / 6.5_dp)**2 + ((lat - 33.5_dp) / 6.5_dp)**2)))
+      d = max(d, 0.90_dp * exp(-(((lon - 113.5_dp) / 4.5_dp)**2 + ((lat - 23.0_dp) / 3.5_dp)**2)))
+      d = max(d, 0.95_dp * exp(-(((lon - 137.5_dp) / 4.2_dp)**2 + ((lat - 35.8_dp) / 3.2_dp)**2)))
+      d = max(d, 0.86_dp * exp(-(((lon - 127.5_dp) / 2.5_dp)**2 + ((lat - 36.8_dp) / 2.4_dp)**2)))
+      d = max(d, 0.82_dp * exp(-(((lon - 110.0_dp) / 4.5_dp)**2 + ((lat + 7.2_dp) / 1.8_dp)**2)))
+    end if
+    ! South America (Sao Paulo/Rio, Buenos Aires) & Australia (Sydney/Melbourne).
+    if (lon >= -68.0_dp .and. lon <= -38.0_dp .and. lat >= -40.0_dp .and. lat <= -14.0_dp) then
+      d = max(d, 0.88_dp * exp(-(((lon + 45.5_dp) / 4.5_dp)**2 + ((lat + 23.2_dp) / 3.4_dp)**2)))
+      d = max(d, 0.82_dp * exp(-(((lon + 58.4_dp) / 3.5_dp)**2 + ((lat + 34.6_dp) / 2.6_dp)**2)))
+    end if
+    if (lon >= 140.0_dp .and. lon <= 155.0_dp .and. lat >= -40.0_dp .and. lat <= -25.0_dp) then
+      d = max(d, 0.78_dp * exp(-(((lon - 149.5_dp) / 4.0_dp)**2 + ((lat + 35.5_dp) / 3.6_dp)**2)))
+    end if
+  end function earth_city_density
+
+  !> Spherical cos(lat)-aware Line Integral Convolution (LIC) wind texture sample in [0, 1].
+  pure real(dp) function earth_wind_lic(sim, lon_in, lat_in) result(val)
+    type(earth_sim_t), intent(in) :: sim
+    real(dp), intent(in) :: lon_in, lat_in
+    real(dp) :: lon_p, lat_p, u_v, v_v, spd, cl, acc, wsum, w, ex, ey, ez, ds_deg, ph
+    integer :: dir, stp
+
+    acc = 0.0_dp; wsum = 0.0_dp
+    ds_deg = 0.72_dp
+    ph = real(sim%step_count, dp) * 0.22_dp
+    do dir = -1, 1, 2
+      lon_p = lon_in; lat_p = lat_in
+      do stp = 0, 5
+        if (dir == 1 .and. stp == 0) cycle
+        cl = cos(lat_p * DEG2RAD)
+        ex = cl * cos(lon_p * DEG2RAD)
+        ey = cl * sin(lon_p * DEG2RAD)
+        ez = sin(lat_p * DEG2RAD)
+        w = 1.0_dp - real(stp, dp) / 6.0_dp
+        acc = acc + w * vnoise3_dp(ex * 54.0_dp + ph * 0.15_dp, ey * 54.0_dp - ph * 0.10_dp, ez * 54.0_dp)
+        wsum = wsum + w
+        call sample_wind_deg(sim, lon_p, lat_p, u_v, v_v)
+        spd = hypot(u_v, v_v)
+        if (spd < 0.5_dp) exit
+        lon_p = wrap_lon(lon_p + real(dir, dp) * ds_deg * (u_v / spd) / max(0.22_dp, cl))
+        lat_p = max(-86.0_dp, min(86.0_dp, lat_p + real(dir, dp) * ds_deg * (v_v / spd)))
+      end do
+    end do
+    val = max(0.0_dp, min(1.0_dp, (acc / max(1.0e-6_dp, wsum) - 0.44_dp) * 2.2_dp))
+  end function earth_wind_lic
+
+  !> Wind-speed color ramp for curved spherical drifter ribbons (seafoam -> ice-cyan -> gold-white).
+  pure subroutine earth_ribbon_rgb(spd_ms, rgb)
+    real(dp), intent(in) :: spd_ms
+    integer, intent(out) :: rgb(3)
+    real(dp) :: t
+
+    t = max(0.0_dp, min(1.0_dp, (spd_ms - 8.0_dp) / 48.0_dp))
+    if (t < 0.5_dp) then
+      t = t * 2.0_dp
+      rgb(1) = nint(156.0_dp + 38.0_dp * t)
+      rgb(2) = nint(238.0_dp + 12.0_dp * t)
+      rgb(3) = nint(228.0_dp + 27.0_dp * t)
+    else
+      t = (t - 0.5_dp) * 2.0_dp
+      rgb(1) = nint(194.0_dp + 61.0_dp * t)
+      rgb(2) = nint(250.0_dp -  6.0_dp * t)
+      rgb(3) = nint(255.0_dp - 65.0_dp * t)
+    end if
+  end subroutine earth_ribbon_rgb
 
 end module swirltran_earth

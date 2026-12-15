@@ -20,7 +20,7 @@ program swirltran_main
        display_profile_name, tonemap_optical
   use swirltran_png, only: is_safe_png_path, write_rgb_png, write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, write_bench_card_png, &
-       write_quad_showcase_png, write_earth_showcase_png, &
+       write_quad_showcase_png, write_quad_rgb_showcase_png, write_earth_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
@@ -60,9 +60,11 @@ program swirltran_main
        lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, &
        lava_display_field, lava_render_rgb, lava_checksum
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_PRESET_VORTEX_RINGS, &
-       FLUID3D_PRESET_PLUME, fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
+       FLUID3D_PRESET_PLUME, FLUID3D_PRESET_TAYLOR_GREEN, &
+       fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
-       fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, &
+       fluid3d_init_taylor_green, fluid3d_step, fluid3d_pulse, fluid3d_orbit, &
+       fluid3d_zoom, fluid3d_set_cutaway, fluid3d_diagnostics, &
        fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb, &
        lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp, lbm3d_bench_step_aa_sp, W19
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
@@ -106,7 +108,8 @@ program swirltran_main
        earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
        earth_read_events_nml, earth_attach_events, earth_events_subtitle, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
-       earth_screen_to_latlon, earth_probe_point, earth_format_probe, earth_render_rgb
+       earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
+       earth_set_utc, earth_set_camera, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -201,7 +204,10 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
-  character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg
+  character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg, quad_mode_arg
+  character(len=32) :: earth_utc_arg
+  logical :: earth_lon_set, earth_lat_set, earth_zoom_set
+  real(dp) :: earth_lon_val, earth_lat_val, earth_zoom_val
   character(len=256) :: earth_data_path, earth_events_path
   character(len=:), allocatable :: examples
   logical :: size_set, seconds_set, interactive_on, art_mode
@@ -313,10 +319,14 @@ program swirltran_main
   swirlmark_compare_cpu = .false.
   swirlmark_no_compare = .false.
   run_quad = .false.
+  quad_mode_arg = 'flagship'
   run_earth = .false.
   earth_proj_arg = 'globe'
   earth_layer_arg = 'wind'
   earth_disaster_arg = ''
+  earth_utc_arg = ''
+  earth_lon_set = .false.; earth_lat_set = .false.; earth_zoom_set = .false.
+  earth_lon_val = -44.0_dp; earth_lat_val = 20.0_dp; earth_zoom_val = 1.0_dp
   earth_data_path = ''
   earth_events_path = ''
   cinema_mode = .false.
@@ -454,6 +464,7 @@ program swirltran_main
     select case (trim(scfg%mode))
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
           'shallow-water', 'swe', 'tsunami', 'runup', 'shoreline', 'lava', '3d', 'vortex3d', 'cube', 'plume3d', &
+          'tg3d', 'taylor3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
@@ -827,11 +838,14 @@ program swirltran_main
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path))
       stop
     else if (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
-             trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d') then
+             trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d' .or. &
+             trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d') then
       call run_3d_preset(mode, merge(theme_id, THEME_ICE, theme_set), nx, ny, fps, seconds, &
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path), &
-           trim(preset_name) == 'plume3d')
+           merge(FLUID3D_PRESET_PLUME, merge(FLUID3D_PRESET_TAYLOR_GREEN, FLUID3D_PRESET_VORTEX_RINGS, &
+                 trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d'), &
+                 trim(preset_name) == 'plume3d'))
       stop
     else if (trim(preset_name) == 'euler' .or. trim(preset_name) == 'shock' .or. &
              trim(preset_name) == 'mach' .or. trim(preset_name) == 'schlieren' .or. &
@@ -1702,7 +1716,70 @@ contains
         swirlmark_no_compare = .true.
       case ('--quad', '--showcase')
         run_quad = .true.
+      case ('--quad-mode')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--quad-mode requires flagship|classic'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, quad_mode_arg)
+        quad_mode_arg = to_lower_str(trim(quad_mode_arg))
+        if (trim(quad_mode_arg) /= 'flagship' .and. trim(quad_mode_arg) /= 'classic') then
+          write(error_unit, '(a)') '--quad-mode requires flagship or classic'
+          parsed_ok = .false.; return
+        end if
+        run_quad = .true.
       case ('--earth', '--weather', '--globe')
+        run_earth = .true.
+      case ('--utc')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--utc requires YYYY-MM-DDTHH:MM:SSZ'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_utc_arg)
+        run_earth = .true.
+      case ('--lon')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--lon requires a finite longitude in degrees (-180..180)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, earth_lon_val, ok_num)
+        if (.not. ok_num .or. abs(earth_lon_val) > 360.0_dp) then
+          write(error_unit, '(a)') '--lon must be a finite number in [-360, 360]'
+          parsed_ok = .false.; return
+        end if
+        earth_lon_set = .true.
+        run_earth = .true.
+      case ('--lat')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--lat requires a finite latitude in degrees (-89.5..89.5)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, earth_lat_val, ok_num)
+        if (.not. ok_num .or. abs(earth_lat_val) > 90.0_dp) then
+          write(error_unit, '(a)') '--lat must be a finite number in [-90, 90]'
+          parsed_ok = .false.; return
+        end if
+        earth_lat_set = .true.
+        run_earth = .true.
+      case ('--zoom')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--zoom requires a positive zoom factor (0.6..3.5)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, earth_zoom_val, ok_num)
+        if (.not. ok_num .or. earth_zoom_val < 0.6_dp .or. earth_zoom_val > 3.5_dp) then
+          write(error_unit, '(a)') '--zoom must be in [0.6, 3.5]'
+          parsed_ok = .false.; return
+        end if
+        earth_zoom_set = .true.
         run_earth = .true.
       case ('--proj', '--projection')
         i = i + 1
@@ -2241,6 +2318,7 @@ contains
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
           'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
           'runup', 'shoreline', 'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d', &
+          'tg3d', 'taylor3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       preset_name = trim(low)
@@ -4490,12 +4568,12 @@ contains
     call lava_destroy(sim)
   end subroutine run_lava_preset
 
-  !> Run Wave 34 3D D3Q19 volumetric fluid solver & raymarcher (3d / vortex3d / plume3d).
+  !> Run Wave 34/45 3D D3Q19 volumetric fluid solver & raymarcher v2 (3d / vortex3d / plume3d / tg3d).
   subroutine run_3d_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
-       live_keys, hyst, decay, cap_path, apng_out, is_plume)
-    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
-    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, is_plume
+       live_keys, hyst, decay, cap_path, apng_out, preset_kind)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst, preset_kind
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path, apng_out
     type(fluid3d_sim_t) :: sim
@@ -4510,10 +4588,13 @@ contains
     integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :), rgb_apng(:, :, :)
     real(sp) :: m_gx, m_gy, prev_gx, prev_gy
     character(len=200) :: hud
+    character(len=20) :: p_title
+    character(len=4) :: cut_lbl
     integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, n3d, sub, shot_w, shot_h, apng_w, apng_h
+    integer :: xkey, mwheel
     integer(i64) :: c_rate, c_run0, c_run1, c_target, fseed
-    real(dp) :: target_dt_s
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev, mode_plume
+    real(dp) :: target_dt_s, tau_3d
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4526,7 +4607,6 @@ contains
     fseed = merge(int(seed_val, i64), 2026_i64, seed_set)
     has_prev = .false.
     prev_gx = 0.5_sp; prev_gy = 0.5_sp
-    mode_plume = is_plume
 
     ! Scale 3D lattice smoothly from Potato PC (--scale tiny -> 24^3) to HiDPI (40^3).
     if (w <= 80) then
@@ -4537,14 +4617,20 @@ contains
       n3d = 32
     end if
 
-    call fluid3d_init(sim, n3d, n3d, n3d, 0.62_dp, FLUID3D_BC_PERIODIC, rst)
+    tau_3d = merge(0.512_dp, 0.62_dp, preset_kind == FLUID3D_PRESET_TAYLOR_GREEN)
+    call fluid3d_init(sim, n3d, n3d, n3d, tau_3d, FLUID3D_BC_PERIODIC, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    if (mode_plume) then
+    if (preset_kind == FLUID3D_PRESET_PLUME) then
       call fluid3d_init_plume(sim, fseed)
+      p_title = '3D Thermal Plume'
+    else if (preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) then
+      call fluid3d_init_taylor_green(sim, 0.095_dp)
+      p_title = '3D Taylor-Green'
     else
       call fluid3d_init_vortex_rings(sim, fseed)
+      p_title = '3D Vortex Rings'
     end if
 
     allocate(disp(w, h))
@@ -4595,8 +4681,43 @@ contains
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
            mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn, &
-           orbit_toggle=sim%auto_orbit)
+           orbit_toggle=sim%auto_orbit, extra_key=xkey, mouse_wheel=mwheel)
       if (quit_now) exit
+      if (mwheel > 0) then
+        call fluid3d_zoom(sim, 0.90_sp)
+      else if (mwheel < 0) then
+        call fluid3d_zoom(sim, 1.11_sp)
+      end if
+      if (xkey == iachar('x')) then
+        call fluid3d_set_cutaway(sim, mod(sim%cut_axis + 1, 4))
+        select case (sim%cut_axis)
+        case (1); solo_toast = 'cutaway: X slice ([/] move)'
+        case (2); solo_toast = 'cutaway: Y slice ([/] move)'
+        case (3); solo_toast = 'cutaway: Z slice ([/] move)'
+        case default; solo_toast = 'cutaway: off'
+        end select
+        solo_toast_frames = 55
+      else if (xkey == iachar('[')) then
+        call fluid3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos - 0.10_sp)
+      else if (xkey == iachar(']')) then
+        call fluid3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos + 0.10_sp)
+      else if (xkey == iachar('b')) then
+        sim%show_box = .not. sim%show_box
+        solo_toast = merge('wireframe: on ', 'wireframe: off', sim%show_box)
+        solo_toast_frames = 45
+      else if (xkey == iachar('=')) then
+        call fluid3d_zoom(sim, 0.88_sp)
+      else if (xkey == iachar('-') .or. xkey == iachar('_')) then
+        call fluid3d_zoom(sim, 1.14_sp)
+      else if (xkey == KEY_LEFT) then
+        sim%auto_orbit = .false.; call fluid3d_orbit(sim, -0.14_sp, 0.0_sp)
+      else if (xkey == KEY_RIGHT) then
+        sim%auto_orbit = .false.; call fluid3d_orbit(sim,  0.14_sp, 0.0_sp)
+      else if (xkey == KEY_UP) then
+        sim%auto_orbit = .false.; call fluid3d_orbit(sim, 0.0_sp,  0.10_sp)
+      else if (xkey == KEY_DOWN) then
+        sim%auto_orbit = .false.; call fluid3d_orbit(sim, 0.0_sp, -0.10_sp)
+      end if
       if (m_hit) then
         sim%auto_orbit = .false.
         if (has_prev) then
@@ -4636,17 +4757,22 @@ contains
           hud = ''
           if (cur_hud) then
             call fluid3d_diagnostics(sim, dg)
-            write(hud, '(a,i0,a,es8.1,a,i0)') &
-                 ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, '  step=', steps_done
+            select case (sim%cut_axis)
+            case (1); cut_lbl = 'X   '
+            case (2); cut_lbl = 'Y   '
+            case (3); cut_lbl = 'Z   '
+            case default; cut_lbl = 'off '
+            end select
+            write(hud, '(a,i0,a,es8.1,a,a,a,i0,a)') &
+                 ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, '  cut=', trim(cut_lbl), &
+                 '  step=', steps_done, '  x:slice [/]:move =/-:zoom b:box'
           end if
           if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
-            call write_modern_frame(r, disp, output_unit, &
-                 merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
+            call write_modern_frame(r, disp, output_unit, trim(p_title), &
                  trim(hud), cur_tid, cur_hud, paused, .false., rst)
           else
             call fluid3d_render_rgb(sim, r%plut, display_prof, rgb_live, w, h)
-            call write_modern_rgb_frame(r, rgb_live, output_unit, &
-                 merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
+            call write_modern_rgb_frame(r, rgb_live, output_unit, trim(p_title), &
                  trim(hud), cur_tid, cur_hud, paused, .false., rst)
           end if
           if (.not. status_is_ok(rst)) exit
@@ -4669,8 +4795,7 @@ contains
       allocate(rgb_shot(3, shot_w, shot_h))
       call fluid3d_render_rgb(sim, lut, display_prof, rgb_shot, shot_w, shot_h)
       call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
-           description=merge('swirltran 3D D3Q19 Thermal Plume (Volumetric Raymarch)', &
-                             'swirltran 3D D3Q19 Vortex Rings (Volumetric Raymarch) ', mode_plume))
+           description='swirltran 3D D3Q19 ' // trim(p_title) // ' (Volumetric Raymarch v2)')
       deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
@@ -4690,13 +4815,19 @@ contains
     call finish_scene_gif()
     if (is_headless .or. print_stats) then
       call fluid3d_diagnostics(sim, dg)
-      srec%scenario = merge('preset_plume3d ', 'preset_vortex3d', mode_plume)
+      if (preset_kind == FLUID3D_PRESET_PLUME) then
+        srec%scenario = 'preset_plume3d'
+      else if (preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) then
+        srec%scenario = 'preset_taylor3d'
+      else
+        srec%scenario = 'preset_vortex3d'
+      end if
       srec%advection = 'd3q19_bgk_raymarch'
       srec%pressure = 'none_lbm'
       srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
       srec%max_div_sf = 0.0_dp
       srec%ke = dg%ke
-      srec%enstrophy = 0.0_dp
+      srec%enstrophy = dg%enstrophy
       srec%nu_phys = (sim%tau - 0.5_dp) / 3.0_dp
       srec%checksum = fluid3d_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
@@ -7935,27 +8066,36 @@ contains
     integer, intent(in) :: color_mode, req_w, req_h, target_fps, dur_sec, nframes_opt
     logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
     character(len=*), intent(in) :: cap_path
-    integer :: pw, ph, nsteps, f, i, j, col_c, total_w, total_h
+    integer :: pw, ph, nsteps, f, i, j, total_w, total_h, sub
     integer :: idx_t, div_col(3)
     type(jupiter_sim_t) :: jup
     type(gyre_sim_t) :: gyr
     type(rt_sim_t) :: rts
     type(kh_sim_t) :: khs
     type(particle_cloud_t) :: pc_j, pc_g
+    type(earth_sim_t) :: q_earth
+    type(fluid3d_sim_t) :: q_3d
+    type(euler_sim_t) :: q_euler
+    type(mhd_sim_t) :: q_mhd
     type(palette_lut_t) :: lut1, lut2, lut3, lut4
     type(renderer_t) :: qrend
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(status_t) :: rst, tty_st
     real(sp), allocatable :: f1(:, :), f2(:, :), f3(:, :), f4(:, :)
-    integer, allocatable :: qrgb(:, :, :)
+    integer, allocatable :: qrgb(:, :, :), pr1(:, :, :), pr2(:, :, :), pr3(:, :, :), pr4(:, :, :)
     character(len=128) :: footer_s
     character(len=16) :: mcups_s
     integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
-    real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s, h_j, dt_j, nu4_j
+    real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s
     real(sp) :: write_ms
     logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin, tfound, skip_render
+    logical :: is_flagship, flagship_init, classic_init
     integer :: q_hud_awake, term_c, term_r
+
+    is_flagship = (trim(to_lower_str(quad_mode_arg)) /= 'classic')
+    flagship_init = .false.
+    classic_init = .false.
 
     ! Per-panel resolution (auto-fitted to live terminal width/height without wrapping).
     pw = max(32, min(160, (req_w / 2) - mod(req_w / 2, 2)))
@@ -7971,58 +8111,33 @@ contains
       pw = 160; ph = 96
     end if
 
-    h_j = 6.283185307179586_dp / real(ph, dp)
-    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
-    nu4_j = 0.9375_dp * h_j**4
-    call jupiter_init(jup, pw, ph, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, rst)
-    if (status_is_ok(rst)) call jupiter_init_great_red_spot(jup, 42_i64)
-    if (status_is_ok(rst)) call gyre_init(gyr, pw, ph, 1.0_dp, 22.0_dp, 0.35_dp, 1.5e-4_dp, &
-         1.0_dp, 0.004_dp, rst)
-    if (status_is_ok(rst)) call gyre_init_double_gyre(gyr)
-    if (status_is_ok(rst)) call rt_init(rts, pw, ph, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, rst)
-    if (status_is_ok(rst)) call rt_init_multimode(rts)
-    if (status_is_ok(rst)) call kh_init(khs, pw, ph, 0.04_dp, 0.008_sp, rst, &
-         nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
-    if (status_is_ok(rst)) call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-
-    call particles_init(pc_j, 140, pw, ph, 99_i64, max_age=200)
-    call particles_init(pc_g, 140, pw, ph, 177_i64, max_age=200)
     call palette_init(lut1, THEME_AMBER, rst)
     call palette_init(lut2, THEME_THERMAL, rst)
     call palette_init(lut3, THEME_P31, rst)
     call palette_init(lut4, THEME_ICE, rst)
     allocate(f1(pw, ph), f2(pw, ph), f3(pw, ph), f4(pw, ph))
+    allocate(pr1(3, pw, ph), pr2(3, pw, ph), pr3(3, pw, ph), pr4(3, pw, ph))
 
-    ! Warm up all 4 solvers to rich physical structure.
-    do f = 1, 90
-      call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
-      call gyre_step(gyr)
-      if (f > 20) call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-      call rt_step(rts)
-      call kh_step(khs)
-    end do
-    do f = 1, 70
-      call gyre_step(gyr); call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-      call kh_step(khs)
-      call rt_step(rts)
-    end do
-
-    call jupiter_display_field(jup, f1, signed_mode=.false.)
-    call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
-    call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
-    call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
-    call rt_display_field(rts, f3)
-    call kh_display_field(khs, f4)
+    if (is_flagship) then
+      call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, len_trim(cap_path) > 0, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      flagship_init = .true.
+    else
+      call init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      classic_init = .true.
+    end if
 
     is_cont = (.not. is_headless) .and. (.not. seconds_set) .and. (nframes_opt <= 0) .and. &
               (len_trim(cap_path) == 0) .and. (color_mode /= MODE_PLAIN)
     if (nframes_opt > 0) then
       nsteps = nframes_opt
     else if (len_trim(cap_path) > 0 .or. is_headless) then
-      nsteps = 15
+      nsteps = merge(6, 15, is_flagship)
     else
       nsteps = max(1, target_fps * dur_sec)
     end if
@@ -8033,10 +8148,9 @@ contains
       if (is_cont .and. (.not. tty%raw_active)) is_cont = .false.
     end if
 
-    ! Diffed, zero-allocation RGB half-block renderer for the 2x2 Quad Wall.
+    ! Diffed, zero-allocation RGB half-block (or inline --gfx) renderer for the 2x2 Quad Wall.
     total_w = 2 * pw + 1
     total_h = 2 * ph + 2
-    col_c = total_w
     allocate(qrgb(3, total_w, total_h))
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call renderer_init(qrend, total_w, total_h, color_mode, THEME_AMBER, rst, &
@@ -8073,6 +8187,15 @@ contains
             paused = .not. paused
           else if (ev%key_code == iachar('.')) then
             paused = .true.; do_step = .true.
+          else if (ev%key_code == iachar('m') .or. ev%key_code == iachar('M')) then
+            is_flagship = .not. is_flagship
+            if (is_flagship .and. (.not. flagship_init)) then
+              call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, .false., rst)
+              if (status_is_ok(rst)) flagship_init = .true.
+            else if ((.not. is_flagship) .and. (.not. classic_init)) then
+              call init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
+              if (status_is_ok(rst)) classic_init = .true.
+            end if
           else if (ev%key_code == iachar('h') .or. ev%key_code == iachar('H')) then
             if (q_hud_auto) then
               q_hud_auto = .false.; q_hud_pin = .true.
@@ -8082,59 +8205,94 @@ contains
               q_hud_auto = .true.; q_hud_awake = max(60, 4 * target_fps)
             end if
           else if (ev%key_code == iachar('s') .or. ev%key_code == iachar('S')) then
-            call write_quad_showcase_png('quad_snap.png', pw, ph, f1, f2, f3, f4, &
-                 THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
-                 'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
-                 'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
-                 'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
-                 'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
-                 '4 live PDEs ~ 4 OKLab palettes ~ multi-solver telemetry', rst)
+            if (is_flagship) then
+              call save_flagship_quad_png('quad_snap.png', q_earth, q_3d, q_euler, q_mhd, &
+                   lut2, lut4, '4 live 24-bit engines ~ Earth + 3D + Euler + MHD', rst)
+            else
+              call write_quad_showcase_png('quad_snap.png', pw, ph, f1, f2, f3, f4, &
+                   THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
+                   'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
+                   'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
+                   'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
+                   'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
+                   '4 live PDEs ~ 4 OKLab palettes ~ multi-solver telemetry', rst)
+            end if
           else if (ev%key_code == iachar('r') .or. ev%key_code == iachar('R')) then
-            call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
-            call gyre_init_double_gyre(gyr)
-            call rt_init_multimode(rts)
-            call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+            if (is_flagship) then
+              call destroy_flagship_quad(q_earth, q_3d, q_euler, q_mhd)
+              call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, .false., rst)
+            else
+              call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
+              call gyre_init_double_gyre(gyr)
+              call rt_init_multimode(rts)
+              call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+            end if
           end if
         end do
       end if
 
       if ((.not. paused) .or. do_step) then
         f = f + 1
-        call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
-        call gyre_step(gyr);    call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-        call rt_step(rts)
-        call kh_step(khs)
-        if (mod(f, 220) == 0) then
-          call rt_init_multimode(rts)
-          call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+        if (is_flagship) then
+          call earth_step(q_earth)
+          call fluid3d_step(q_3d)
+          do sub = 1, 2
+            call euler_step(q_euler, 0.016_dp)
+            call mhd_step(q_mhd, 0.012_dp)
+          end do
+        else
+          call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
+          call gyre_step(gyr);    call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+          call rt_step(rts)
+          call kh_step(khs)
+          if (mod(f, 220) == 0) then
+            call rt_init_multimode(rts)
+            call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
+          end if
+          call jupiter_display_field(jup, f1, signed_mode=.false.)
+          call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
+          call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
+          call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
+          call rt_display_field(rts, f3)
+          call kh_display_field(khs, f4)
         end if
-        call jupiter_display_field(jup, f1, signed_mode=.false.)
-        call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
-        call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
-        call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
-        call rt_display_field(rts, f3)
-        call kh_display_field(khs, f4)
       end if
 
       if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
         if (skip_render .and. (.not. paused)) then
           skip_render = .false.
         else
-          ! Composite all 4 independent OKLab PDE panels into one RGB canvas.
-          do j = 1, ph
-            do i = 1, pw
-              idx_t = quantize_level(f1(i, j))
-              qrgb(:, i, j) = lut1%rgb(:, idx_t)
-              idx_t = quantize_level(f2(i, j))
-              qrgb(:, pw + 1 + i, j) = lut2%rgb(:, idx_t)
-              idx_t = quantize_level(f3(i, j))
-              qrgb(:, i, ph + 2 + j) = lut3%rgb(:, idx_t)
-              idx_t = quantize_level(f4(i, j))
-              qrgb(:, pw + 1 + i, ph + 2 + j) = lut4%rgb(:, idx_t)
+          if (is_flagship) then
+            call earth_render_rgb(q_earth, lut2, display_prof, pr1, pw, ph, 1.0_dp)
+            call fluid3d_render_rgb(q_3d, lut4, display_prof, pr2, pw, ph)
+            call euler_render_rgb(q_euler, lut2, display_prof, pr3, pw, ph)
+            call mhd_render_rgb(q_mhd, lut4, display_prof, pr4, pw, ph)
+            do j = 1, ph
+              do i = 1, pw
+                qrgb(:, i, j) = pr1(:, i, j)
+                qrgb(:, pw + 1 + i, j) = pr2(:, i, j)
+                qrgb(:, i, ph + 2 + j) = pr3(:, i, j)
+                qrgb(:, pw + 1 + i, ph + 2 + j) = pr4(:, i, j)
+              end do
+              qrgb(:, pw + 1, j) = div_col
+              qrgb(:, pw + 1, ph + 2 + j) = div_col
             end do
-            qrgb(:, pw + 1, j) = div_col
-            qrgb(:, pw + 1, ph + 2 + j) = div_col
-          end do
+          else
+            do j = 1, ph
+              do i = 1, pw
+                idx_t = quantize_level(f1(i, j))
+                qrgb(:, i, j) = lut1%rgb(:, idx_t)
+                idx_t = quantize_level(f2(i, j))
+                qrgb(:, pw + 1 + i, j) = lut2%rgb(:, idx_t)
+                idx_t = quantize_level(f3(i, j))
+                qrgb(:, i, ph + 2 + j) = lut3%rgb(:, idx_t)
+                idx_t = quantize_level(f4(i, j))
+                qrgb(:, pw + 1 + i, ph + 2 + j) = lut4%rgb(:, idx_t)
+              end do
+              qrgb(:, pw + 1, j) = div_col
+              qrgb(:, pw + 1, ph + 2 + j) = div_col
+            end do
+          end if
           do i = 1, total_w
             qrgb(:, i, ph + 1) = div_col
             qrgb(:, i, ph + 2) = [10, 12, 18]
@@ -8145,14 +8303,23 @@ contains
           fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
           if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
           if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
-            write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD [JUP|GYRE|RT|KH] (', pw, 'x', ph, &
-                 ' x4) ', fps_now, 'fps  h:HUD Space:pause r:reset s:snap q:quit'
+            if (is_flagship) then
+              write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD FLAGSHIP [EARTH|3D|EULER|MHD] (', pw, 'x', ph, &
+                   ' x4) ', fps_now, 'fps  m:classic h:HUD Space:pause r:reset s:snap q:quit'
+            else
+              write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD CLASSIC [JUP|GYRE|RT|KH] (', pw, 'x', ph, &
+                   ' x4) ', fps_now, 'fps  m:flagship h:HUD Space:pause r:reset s:snap q:quit'
+            end if
           else
             footer_s = ''
           end if
-          call renderer_build_rgb_frame(qrend, qrgb, trim(footer_s), rst)
           call system_clock(c_w0)
-          if (status_is_ok(rst)) call renderer_write_frame(qrend, output_unit, rst)
+          if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+            call write_rgb_gfx_frame(qrgb, total_w, total_h, color_mode, sync_on, rst)
+          else
+            call renderer_build_rgb_frame(qrend, qrgb, trim(footer_s), rst)
+            if (status_is_ok(rst)) call renderer_write_frame(qrend, output_unit, rst)
+          end if
           call system_clock(c_w1)
           write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
           call renderer_adapt_bandwidth(qrend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
@@ -8160,7 +8327,7 @@ contains
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
       end if
     end do
-    deallocate(qrgb)
+    deallocate(qrgb, pr1, pr2, pr3, pr4)
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call renderer_destroy(qrend)
       call tty_restore(tty, output_unit)
@@ -8171,16 +8338,21 @@ contains
     mcups_est = (4.0_dp * real(pw * ph, dp) * real(max(1, f), dp) * 1.0e-6_dp) / elapsed_s
 
     if (len_trim(cap_path) > 0) then
-      write(mcups_s, '(f6.1)') mcups_est
-      write(footer_s, '(a,i0,a,i0,a,a,a)') '4 concurrent PDEs (', pw, 'x', ph, &
-           ' x4) ~ 4 OKLab palettes ~ ', trim(adjustl(mcups_s)), ' M cells/s'
-      call write_quad_showcase_png(trim(cap_path), pw, ph, f1, f2, f3, f4, &
-           THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
-           'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
-           'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
-           'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
-           'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
-           trim(footer_s), rst)
+      if (is_flagship) then
+        call save_flagship_quad_png(trim(cap_path), q_earth, q_3d, q_euler, q_mhd, lut2, lut4, &
+             '4 live 24-bit multi-material engines ~ Earth + 3D LBM + Euler + Flux-CT MHD', rst)
+      else
+        write(mcups_s, '(f6.1)') mcups_est
+        write(footer_s, '(a,i0,a,i0,a,a,a)') '4 concurrent PDEs (', pw, 'x', ph, &
+             ' x4) ~ 4 OKLab palettes ~ ', trim(adjustl(mcups_s)), ' M cells/s'
+        call write_quad_showcase_png(trim(cap_path), pw, ph, f1, f2, f3, f4, &
+             THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
+             'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
+             'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
+             'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
+             'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
+             trim(footer_s), rst)
+      end if
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
@@ -8188,16 +8360,151 @@ contains
     end if
 
     if (is_headless .or. color_mode == MODE_PLAIN) then
-      write(output_unit, '(a,i0,a,i0,a,i0,a,f6.2,a)') &
-           'quad 4-PDE wall: ', pw, 'x', ph, ' x4 solvers  steps=', f, &
-           '  combined=', mcups_est, ' M cells/s'
+      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,f6.2,a)') &
+           'quad ', merge('flagship 4-engine RGB', 'classic 4-PDE        ', is_flagship), &
+           ' wall: ', pw, 'x', ph, ' x4  steps=', f, '  combined=', mcups_est, ' M cells/s'
     end if
 
     deallocate(f1, f2, f3, f4)
-    call particles_destroy(pc_j); call particles_destroy(pc_g)
-    call jupiter_destroy(jup); call gyre_destroy(gyr)
-    call rt_destroy(rts); call kh_destroy(khs)
+    if (flagship_init) call destroy_flagship_quad(q_earth, q_3d, q_euler, q_mhd)
+    if (classic_init) then
+      call particles_destroy(pc_j); call particles_destroy(pc_g)
+      call jupiter_destroy(jup); call gyre_destroy(gyr)
+      call rt_destroy(rts); call kh_destroy(khs)
+    end if
   end subroutine run_quad_mode
+
+  subroutine init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
+    type(jupiter_sim_t), intent(out) :: jup
+    type(gyre_sim_t), intent(out) :: gyr
+    type(rt_sim_t), intent(out) :: rts
+    type(kh_sim_t), intent(out) :: khs
+    type(particle_cloud_t), intent(out) :: pc_j, pc_g
+    integer, intent(in) :: pw, ph
+    real(sp), intent(out) :: f1(pw, ph), f2(pw, ph), f3(pw, ph), f4(pw, ph)
+    type(status_t), intent(out) :: rst
+    real(dp) :: h_j, dt_j, nu4_j
+    integer :: f
+
+    h_j = 6.283185307179586_dp / real(ph, dp)
+    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
+    nu4_j = 0.9375_dp * h_j**4
+    call jupiter_init(jup, pw, ph, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, rst)
+    if (status_is_ok(rst)) call jupiter_init_great_red_spot(jup, 42_i64)
+    if (status_is_ok(rst)) call gyre_init(gyr, pw, ph, 1.0_dp, 22.0_dp, 0.35_dp, 1.5e-4_dp, &
+         1.0_dp, 0.004_dp, rst)
+    if (status_is_ok(rst)) call gyre_init_double_gyre(gyr)
+    if (status_is_ok(rst)) call rt_init(rts, pw, ph, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, rst)
+    if (status_is_ok(rst)) call rt_init_multimode(rts)
+    if (status_is_ok(rst)) call kh_init(khs, pw, ph, 0.04_dp, 0.008_sp, rst, &
+         nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
+    if (status_is_ok(rst)) call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
+    if (.not. status_is_ok(rst)) return
+    call particles_init(pc_j, 140, pw, ph, 99_i64, max_age=200)
+    call particles_init(pc_g, 140, pw, ph, 177_i64, max_age=200)
+    do f = 1, 90
+      call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
+      call gyre_step(gyr)
+      if (f > 20) call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+      call rt_step(rts); call kh_step(khs)
+    end do
+    do f = 1, 70
+      call gyre_step(gyr); call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
+      call kh_step(khs); call rt_step(rts)
+    end do
+    call jupiter_display_field(jup, f1, signed_mode=.false.)
+    call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
+    call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
+    call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
+    call rt_display_field(rts, f3)
+    call kh_display_field(khs, f4)
+  end subroutine init_classic_quad
+
+  subroutine init_flagship_quad(qe, q3, qeu, qm, hi_warm, rst)
+    type(earth_sim_t), intent(out) :: qe
+    type(fluid3d_sim_t), intent(out) :: q3
+    type(euler_sim_t), intent(out) :: qeu
+    type(mhd_sim_t), intent(out) :: qm
+    logical, intent(in) :: hi_warm
+    type(status_t), intent(out) :: rst
+    integer :: s, nw_e, nw_m, nw_3, n3d_q, enx, eny, mnx, mny
+
+    n3d_q = merge(36, 24, hi_warm)
+    enx = merge(160, 96, hi_warm); eny = merge(84, 54, hi_warm)
+    mnx = merge(128, 72, hi_warm); mny = merge(128, 72, hi_warm)
+
+    call earth_init(qe, 288, 144, 2026_i64, rst)
+    if (.not. status_is_ok(rst)) return
+    call earth_set_utc(qe, '2026-06-21T19:00:00Z', rst)
+    call earth_set_camera(qe, lon_deg=-30.0_dp, lat_deg=22.0_dp, zoom_factor=1.08_dp)
+
+    call fluid3d_init(q3, n3d_q, n3d_q, n3d_q, 0.62_dp, FLUID3D_BC_PERIODIC, rst)
+    if (.not. status_is_ok(rst)) return
+    call fluid3d_init_vortex_rings(q3, 2026_i64)
+    q3%cam_yaw = 0.72_sp; q3%cam_pitch = 0.36_sp; q3%cam_dist = 3.15_sp
+
+    call euler_init(qeu, enx, eny, 2.2_dp, 1.15_dp, 1.4_dp, &
+         EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, rst)
+    if (.not. status_is_ok(rst)) return
+    call euler_init_bow_shock(qeu, 3.0_dp)
+
+    call mhd_init(qm, mnx, mny, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, &
+         MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
+    if (.not. status_is_ok(rst)) return
+    call mhd_init_orszag_tang(qm)
+
+    nw_3 = merge(22, 8, hi_warm)
+    nw_e = merge(22, 8, hi_warm)
+    nw_m = merge(24, 8, hi_warm)
+    do s = 1, 6
+      call earth_step(qe)
+    end do
+    do s = 1, nw_3
+      call fluid3d_step(q3)
+    end do
+    do s = 1, nw_e
+      call euler_step(qeu, 0.020_dp)
+    end do
+    do s = 1, nw_m
+      call mhd_step(qm, 0.015_dp)
+    end do
+  end subroutine init_flagship_quad
+
+  subroutine destroy_flagship_quad(qe, q3, qeu, qm)
+    type(earth_sim_t), intent(inout) :: qe
+    type(fluid3d_sim_t), intent(inout) :: q3
+    type(euler_sim_t), intent(inout) :: qeu
+    type(mhd_sim_t), intent(inout) :: qm
+    call earth_destroy(qe)
+    call fluid3d_destroy(q3)
+    call euler_destroy(qeu)
+    call mhd_destroy(qm)
+  end subroutine destroy_flagship_quad
+
+  subroutine save_flagship_quad_png(path, qe, q3, qeu, qm, lut_w, lut_c, footer_txt, rst)
+    character(len=*), intent(in) :: path, footer_txt
+    type(earth_sim_t), intent(inout) :: qe
+    type(fluid3d_sim_t), intent(in) :: q3
+    type(euler_sim_t), intent(in) :: qeu
+    type(mhd_sim_t), intent(in) :: qm
+    type(palette_lut_t), intent(in) :: lut_w, lut_c
+    type(status_t), intent(out) :: rst
+    integer, parameter :: PW = 528, PH = 276
+    integer, allocatable :: r1(:, :, :), r2(:, :, :), r3(:, :, :), r4(:, :, :)
+
+    allocate(r1(3, PW, PH), r2(3, PW, PH), r3(3, PW, PH), r4(3, PW, PH))
+    call earth_render_rgb(qe, lut_w, display_prof, r1, PW, PH, 1.0_dp)
+    call fluid3d_render_rgb(q3, lut_c, display_prof, r2, PW, PH)
+    call euler_render_rgb(qeu, lut_w, display_prof, r3, PW, PH)
+    call mhd_render_rgb(qm, lut_c, display_prof, r4, PW, PH)
+    call write_quad_rgb_showcase_png(path, r1, PW, PH, r2, PW, PH, r3, PW, PH, r4, PW, PH, &
+         'Blue Marble Earth Globe', 'Rossby-Haurwitz ~ UTC Terminator', &
+         '3D Colliding Vortex Rings', 'D3Q19 LBM ~ Tetrahedral Raymarch', &
+         'Mach-3 Cylinder Bow Shock', 'SSP-RK2 MUSCL-HLLC ~ Schlieren', &
+         'Orszag-Tang 2D MHD Plasma', 'Flux-CT div(B)=0 ~ Magnetic LIC', &
+         footer_txt, rst)
+    deallocate(r1, r2, r3, r4)
+  end subroutine save_flagship_quad_png
 
   !> Run Global Weather Viewer (`swirltran earth` / `weather` / `globe`):
   !> 3D Orthographic Spinning Earth + 2D Equirectangular World Map with exact
@@ -8255,6 +8562,22 @@ contains
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
+    if (len_trim(earth_utc_arg) > 0) then
+      call earth_set_utc(sim, trim(earth_utc_arg), rst)
+      if (.not. status_is_ok(rst)) then
+        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 2
+      end if
+    end if
+    if (earth_lon_set) then
+      call earth_set_camera(sim, lon_deg=earth_lon_val)
+      sim%auto_spin = .false.
+    end if
+    if (earth_lat_set) then
+      call earth_set_camera(sim, lat_deg=earth_lat_val)
+      sim%auto_spin = .false.
+    end if
+    if (earth_zoom_set) call earth_set_camera(sim, zoom_factor=earth_zoom_val)
+    if (lic_on) sim%show_lic = .true.
 
     p_low = to_lower_str(trim(proj_arg))
     if (trim(p_low) == 'map' .or. trim(p_low) == 'flat' .or. trim(p_low) == '2d') then
@@ -8496,6 +8819,10 @@ contains
               sim%show_grid = .not. sim%show_grid
             else if (kc == iachar('a')) then
               sim%auto_spin = .not. sim%auto_spin
+            else if (kc == iachar('f')) then
+              sim%show_lic = .not. sim%show_lic
+            else if (kc == iachar('u')) then
+              sim%use_utc_sun = .not. sim%use_utc_sun
             else if (kc >= iachar('1') .and. kc <= iachar('6')) then
               dk = kc - iachar('0')
               call earth_trigger_disaster(sim, dk, sim%cam_lon_deg, sim%cam_lat_deg)
@@ -9276,7 +9603,8 @@ contains
   !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
        cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
-       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette, orbit_toggle, view_next)
+       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette, orbit_toggle, view_next, &
+       extra_key, mouse_wheel)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
@@ -9286,7 +9614,7 @@ contains
     logical, intent(out), optional :: pulse_req, mouse_hit, view_next
     integer, intent(in), optional :: w_grid, h_grid
     real(sp), intent(out), optional :: mouse_gx, mouse_gy
-    integer, intent(out), optional :: mouse_btn
+    integer, intent(out), optional :: mouse_btn, extra_key, mouse_wheel
     logical, intent(inout), optional :: part_toggle
     logical, intent(in), optional :: allow_palette
     logical, intent(inout), optional :: orbit_toggle
@@ -9305,6 +9633,8 @@ contains
     if (present(mouse_gx)) mouse_gx = 0.5_sp
     if (present(mouse_gy)) mouse_gy = 0.5_sp
     if (present(mouse_btn)) mouse_btn = 0
+    if (present(extra_key)) extra_key = 0
+    if (present(mouse_wheel)) mouse_wheel = 0
     if (.not. (live_keys .and. (.not. is_headless) .and. tty%raw_active)) return
 
     wg = 160; hg = 96
@@ -9320,7 +9650,9 @@ contains
         exit
       else if (ev%kind == EV_MOUSE) then
         solo_hud_awake = max(60, 4 * fps)
-        if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
+        if (ev%mouse_press .and. (ev%mouse_btn == 64 .or. ev%mouse_btn == 65)) then
+          if (present(mouse_wheel)) mouse_wheel = merge(1, -1, ev%mouse_btn == 64)
+        else if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
             iand(ev%mouse_btn, 3) /= 3) then
           if (solo_pstate%open) then
             if (iand(ev%mouse_btn, 32) == 0) then
@@ -9415,6 +9747,8 @@ contains
             solo_toast = merge('auto-orbit: on ', 'auto-orbit: off', orbit_toggle)
             solo_toast_frames = 45
           end if
+        else if (present(extra_key)) then
+          extra_key = key_code
         end if
       end if
     end if

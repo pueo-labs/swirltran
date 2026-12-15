@@ -28,6 +28,7 @@ program check_earth
        earth_events_subtitle, earth_step_barotropic, MAX_GEO_EVENTS, earth_event_t, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
+       earth_solar_from_utc, earth_parse_utc, earth_set_utc, earth_set_camera, &
        earth_render_rgb, earth_render_scalar
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_storm_t, hurdat_read_file, &
        hurdat_find_storm, hurdat_destroy
@@ -544,6 +545,62 @@ program check_earth
     lum_w = sum(sh_rgb(:, px_w, py_eq))
     lum_e = sum(sh_rgb(:, px_e, py_eq))
     call expect(lum_w < lum_e, 'cloud drop shadow falls away from east sun (west darker than east)')
+  end block
+
+  ! 12. Wave 45: Spencer (1971) UTC solar position, camera clamp, bathymetry, wind LIC & HiDPI cache.
+  block
+    real(dp) :: slon, slat, e_mar, e_atl_ridge, e_atl_basin
+    integer :: lic_rgb(3, 140, 70), base_rgb_m(3, 140, 70), hi_a(3, 300, 150), hi_b(3, 300, 150)
+    integer :: yr, mo, dy, hr, mn, sc_i
+    logical :: ok_u
+
+    call earth_solar_from_utc(2026, 6, 21, 12, 0, 0, slon, slat)
+    call expect(abs(slat - 23.4_dp) < 0.3_dp .and. abs(slon) < 2.0_dp, &
+         'UTC June solstice 12:00Z gives +23.4 deg declination and ~0 deg solar noon')
+    call earth_solar_from_utc(2026, 12, 21, 12, 0, 0, slon, slat)
+    call expect(abs(slat + 23.4_dp) < 0.3_dp .and. abs(slon) < 2.0_dp, &
+         'UTC Dec solstice 12:00Z gives -23.4 deg declination and ~0 deg solar noon')
+    call earth_solar_from_utc(2026, 3, 20, 18, 0, 0, slon, slat)
+    call expect(abs(slat) < 1.5_dp .and. abs(slon + 90.0_dp) < 3.0_dp, &
+         'UTC March equinox 18:00Z gives ~0 deg declination and ~-90 deg sub-solar lon')
+
+    call earth_parse_utc('2026-06-21T15:30:00Z', yr, mo, dy, hr, mn, sc_i, ok_u)
+    call expect(ok_u .and. yr == 2026 .and. mo == 6 .and. dy == 21 .and. hr == 15 .and. mn == 30, &
+         'earth_parse_utc parses ISO-8601 timestamp')
+    call earth_set_utc(sim, '2026-06-21T15:30:00Z', st)
+    call expect(status_is_ok(st) .and. sim%use_utc_sun .and. abs(sim%sun_lat_deg - 23.4_dp) < 0.3_dp, &
+         'earth_set_utc pins solar position from valid UTC')
+    call earth_set_utc(sim, 'not-a-timestamp', st)
+    call expect(.not. status_is_ok(st), 'earth_set_utc rejects malformed UTC timestamp')
+
+    call earth_set_camera(sim, lon_deg=200.0_dp, lat_deg=95.0_dp, zoom_factor=9.0_dp)
+    call expect(abs(sim%cam_lon_deg + 160.0_dp) < 1.0e-9_dp .and. &
+                abs(sim%cam_lat_deg - 89.5_dp) < 1.0e-9_dp .and. &
+                abs(sim%cam_zoom - 3.5_dp) < 1.0e-9_dp, &
+         'earth_set_camera wraps lon and clamps lat/zoom safely')
+    call earth_set_camera(sim, lon_deg=-40.0_dp, lat_deg=20.0_dp, zoom_factor=1.0_dp)
+
+    e_mar = earth_elevation_m(144.8_dp, 18.0_dp, .false., shelf_in=0.0_dp)
+    e_atl_ridge = earth_elevation_m(-30.0_dp, 38.0_dp, .false., shelf_in=0.0_dp)
+    e_atl_basin = earth_elevation_m(-50.0_dp, 28.0_dp, .false., shelf_in=0.0_dp)
+    call expect(e_mar < -6000.0_dp .and. e_atl_ridge > e_atl_basin + 500.0_dp, &
+         'ocean bathymetry models Mariana Trench (< -6000 m) and Mid-Atlantic Ridge relief')
+
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%layer = EARTH_LAYER_WIND
+    sim%show_drifters = .true.
+    sim%show_lic = .false.
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, base_rgb_m, 140, 70, 1.0_dp)
+    sim%show_lic = .true.
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, lic_rgb, 140, 70, 1.0_dp)
+    call expect(any(lic_rgb /= base_rgb_m) .and. minval(lic_rgb) >= 0 .and. maxval(lic_rgb) <= 255, &
+         'spherical wind LIC modifies Earth Globe RGB cleanly within [0, 255]')
+    sim%proj = EARTH_PROJ_MAP
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, hi_a, 300, 150, 1.0_dp)
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, hi_b, 300, 150, 1.0_dp)
+    call expect(sim%hc_valid .and. all(hi_a == hi_b), &
+         'cached HiDPI map terrain produces identical RGB on repeat frame')
+    sim%show_lic = .false.
   end block
 
   deallocate(rgb, sc, ext_g)

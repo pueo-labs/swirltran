@@ -21,7 +21,7 @@ module swirltran_png
   public :: encode_rgb_png_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
   public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png, &
-            write_earth_showcase_png
+            write_quad_rgb_showcase_png, write_earth_showcase_png
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish, verify_png_file
 
@@ -1989,6 +1989,85 @@ contains
     deallocate(img)
   end subroutine write_quad_showcase_png
 
+  !> Wave 45 Flagship 24-Bit Multi-Material 2x2 RGB Command Wall PNG (1120x688)
+  !> compositing 4 live RGB physics viewports with rounded SDF glass frames and telemetry.
+  subroutine write_quad_rgb_showcase_png(path, rgb1, w1, h1, rgb2, w2, h2, rgb3, w3, h3, &
+       rgb4, w4, h4, lbl1, eq1, lbl2, eq2, lbl3, eq3, lbl4, eq4, footer_txt, st)
+    character(len=*), intent(in) :: path, lbl1, eq1, lbl2, eq2, lbl3, eq3, lbl4, eq4, footer_txt
+    integer, intent(in) :: w1, h1, w2, h2, w3, h3, w4, h4
+    integer, intent(in) :: rgb1(3, w1, h1), rgb2(3, w2, h2), rgb3(3, w3, h3), rgb4(3, w4, h4)
+    type(status_t), intent(out) :: st
+    integer, parameter :: IMG_W = 1120, IMG_H = 688, PW = 528, PH = 276
+    integer, allocatable :: img(:, :, :)
+    integer :: x, y
+    real(sp) :: dx_n, dy_n, glow_bg, adv_x, tw
+    integer :: bg0(3), acc(3), acc_hi(3), glow_c(3), mid(3), txt_hi(3), txt_dim(3), div_c(3)
+
+    st = status_ok()
+    if (w1 < 8 .or. h1 < 8 .or. w2 < 8 .or. h2 < 8 .or. &
+        w3 < 8 .or. h3 < 8 .or. w4 < 8 .or. h4 < 8) then
+      st = status_fail(STAT_INVALID_ARG, 'write_quad_rgb_showcase_png: panel too small')
+      return
+    end if
+
+    bg0     = [  7,   9,  14]
+    acc     = [246, 178,  66]
+    acc_hi  = [255, 214, 130]
+    glow_c  = [232, 134,  34]
+    mid     = [194, 140,  72]
+    txt_hi  = [238, 241, 248]
+    txt_dim = [148, 156, 174]
+    div_c   = [ 40,  45,  58]
+
+    allocate(img(3, IMG_W, IMG_H))
+    do y = 1, IMG_H
+      dy_n = real(y, sp) / real(IMG_H, sp) - 0.10_sp
+      do x = 1, IMG_W
+        dx_n = real(x, sp) / real(IMG_W, sp) - 0.50_sp
+        glow_bg = exp(-5.0_sp * (dx_n * dx_n * 1.4_sp + dy_n * dy_n * 3.0_sp))
+        img(1, x, y) = min(255, bg0(1) + nint(24.0_sp * glow_bg))
+        img(2, x, y) = min(255, bg0(2) + nint(18.0_sp * glow_bg))
+        img(3, x, y) = min(255, bg0(3) + nint(14.0_sp * glow_bg))
+      end do
+    end do
+
+    ! Header bar.
+    call draw_glow_dot(img, IMG_W, IMG_H, 32.0_sp, 35.0_sp, 4.4_sp, 13.0_sp, acc_hi, glow_c)
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp, 28.0_sp, 14.5_sp, 0.090_sp, 'swirltran', txt_hi, adv_x)
+    call draw_sdf_text(img, IMG_W, IMG_H, 48.0_sp + adv_x + 10.0_sp, 28.0_sp, 14.5_sp, 0.070_sp, &
+         'flagship 24-bit command wall', acc, adv_x)
+
+    tw = measure_sdf_text('EARTH ~ 3D VORTEX ~ MACH-3 EULER ~ 2D MHD', 10.0_sp)
+    call draw_sdf_rrect(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 22.0_sp, 22.0_sp, &
+         tw + 22.0_sp, 24.0_sp, 6.0_sp, [18, 22, 32], 0.92_sp, mid, 0.55_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw - 11.0_sp, 29.0_sp, &
+         10.0_sp, 0.072_sp, 'EARTH ~ 3D VORTEX ~ MACH-3 EULER ~ 2D MHD', acc_hi, adv_x)
+
+    ! 4 simultaneously evolved 24-bit RGB engines in 2x2 rounded glass frames.
+    call draw_quad_rgb_panel(img, IMG_W, IMG_H,  24,  66, PW, PH, rgb1, w1, h1, &
+         [76, 178, 246], [164, 224, 255], [58, 126, 184], lbl1, eq1)
+    call draw_quad_rgb_panel(img, IMG_W, IMG_H, 568,  66, PW, PH, rgb2, w2, h2, &
+         [246, 178, 66], [255, 222, 138], [174, 124, 54], lbl2, eq2)
+    call draw_quad_rgb_panel(img, IMG_W, IMG_H,  24, 358, PW, PH, rgb3, w3, h3, &
+         [124, 218, 206], [198, 246, 240], [74, 146, 142], lbl3, eq3)
+    call draw_quad_rgb_panel(img, IMG_W, IMG_H, 568, 358, PW, PH, rgb4, w4, h4, &
+         [236, 114, 198], [255, 190, 232], [156, 78, 146], lbl4, eq4)
+
+    ! Sleek bottom telemetry strip.
+    do x = 24, IMG_W - 24
+      call blend_pixel(img, IMG_W, IMG_H, x, IMG_H - 38, div_c, 0.85_sp)
+    end do
+    call draw_glow_dot(img, IMG_W, IMG_H, 32.0_sp, real(IMG_H - 19, sp), 3.4_sp, 9.0_sp, acc_hi, glow_c)
+    call draw_sdf_text(img, IMG_W, IMG_H, 46.0_sp, real(IMG_H - 24, sp), 10.2_sp, 0.070_sp, &
+         trim(footer_txt), txt_dim, adv_x)
+    tw = measure_sdf_text('swirltran quad ~ swirltran studio', 10.2_sp)
+    call draw_sdf_text(img, IMG_W, IMG_H, real(IMG_W - 24, sp) - tw, real(IMG_H - 24, sp), &
+         10.2_sp, 0.076_sp, 'swirltran quad ~ swirltran studio', mid, adv_x)
+
+    call write_rgb_png(path, img, IMG_W, IMG_H, st)
+    deallocate(img)
+  end subroutine write_quad_rgb_showcase_png
+
   !> Render a pure-Fortran Global Weather Earth Showcase PNG (supports HiDPI & 4K UHD)
   !> with a translucent obsidian SDF corner telemetry card over the rendered RGB globe/map.
   subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st, scale_lut)
@@ -2136,6 +2215,69 @@ contains
            real(y0 + ph - 27, sp), 9.6_sp, 0.068_sp, trim(eq), acc_hi, adv_x)
     end if
   end subroutine draw_quad_panel
+
+  subroutine draw_quad_rgb_panel(img, img_w, img_h, x0, y0, pw, ph, src_rgb, sw, sh, &
+       acc, acc_hi, bd_c, lbl, eq)
+    integer, intent(in) :: img_w, img_h, x0, y0, pw, ph, sw, sh
+    integer, intent(inout) :: img(3, img_w, img_h)
+    integer, intent(in) :: src_rgb(3, sw, sh), acc(3), acc_hi(3), bd_c(3)
+    character(len=*), intent(in) :: lbl, eq
+    integer :: lx, ly, px, py, ix0, iy0, ix1, iy1, rgb(3), c
+    real(sp) :: fx, fy, tx, ty, v00, v10, v01, v11, d, cov_in, cov_bd, tw, adv_x
+
+    do ly = 0, ph - 1
+      py = y0 + ly
+      fy = 1.0_sp + real(ly, sp) * real(sh - 1, sp) / real(max(1, ph - 1), sp)
+      iy0 = max(1, min(sh, int(fy)))
+      iy1 = min(sh, iy0 + 1)
+      ty = fy - real(iy0, sp)
+      do lx = 0, pw - 1
+        px = x0 + lx
+        d = sdf_rrect(real(px, sp), real(py, sp), real(x0, sp), real(y0, sp), &
+                      real(pw, sp), real(ph, sp), 10.0_sp)
+        cov_in = max(0.0_sp, min(1.0_sp, 0.5_sp - d))
+        if (cov_in > 0.001_sp) then
+          if (sw == pw .and. sh == ph) then
+            rgb = src_rgb(:, lx + 1, ly + 1)
+          else
+            fx = 1.0_sp + real(lx, sp) * real(sw - 1, sp) / real(max(1, pw - 1), sp)
+            ix0 = max(1, min(sw, int(fx)))
+            ix1 = min(sw, ix0 + 1)
+            tx = fx - real(ix0, sp)
+            do c = 1, 3
+              v00 = real(src_rgb(c, ix0, iy0), sp); v10 = real(src_rgb(c, ix1, iy0), sp)
+              v01 = real(src_rgb(c, ix0, iy1), sp); v11 = real(src_rgb(c, ix1, iy1), sp)
+              rgb(c) = max(0, min(255, nint((1.0_sp - tx) * (1.0_sp - ty) * v00 + &
+                   tx * (1.0_sp - ty) * v10 + (1.0_sp - tx) * ty * v01 + tx * ty * v11)))
+            end do
+          end if
+          call blend_pixel(img, img_w, img_h, px, py, rgb, cov_in)
+        end if
+        cov_bd = max(0.0_sp, min(1.0_sp, 1.15_sp - abs(d + 0.4_sp)))
+        if (cov_bd > 0.001_sp) then
+          call blend_pixel(img, img_w, img_h, px, py, bd_c, cov_bd * 0.82_sp)
+        end if
+      end do
+    end do
+
+    ! Top-left frosted title pill.
+    tw = measure_sdf_text(trim(lbl), 11.0_sp)
+    call draw_sdf_rrect(img, img_w, img_h, real(x0 + 12, sp), real(y0 + 12, sp), &
+         tw + 32.0_sp, 24.0_sp, 6.0_sp, [9, 11, 17], 0.84_sp, bd_c, 0.65_sp)
+    call draw_glow_dot(img, img_w, img_h, real(x0 + 23, sp), real(y0 + 24, sp), &
+         3.2_sp, 8.5_sp, acc_hi, acc)
+    call draw_sdf_text(img, img_w, img_h, real(x0 + 34, sp), real(y0 + 18, sp), &
+         11.0_sp, 0.084_sp, trim(lbl), [240, 243, 250], adv_x)
+
+    ! Bottom-right frosted PDE equation pill.
+    if (len_trim(eq) > 0) then
+      tw = measure_sdf_text(trim(eq), 9.6_sp)
+      call draw_sdf_rrect(img, img_w, img_h, real(x0 + pw - 12, sp) - tw - 16.0_sp, &
+           real(y0 + ph - 32, sp), tw + 16.0_sp, 20.0_sp, 5.0_sp, [9, 11, 17], 0.80_sp, bd_c, 0.45_sp)
+      call draw_sdf_text(img, img_w, img_h, real(x0 + pw - 12, sp) - tw - 8.0_sp, &
+           real(y0 + ph - 27, sp), 9.6_sp, 0.068_sp, trim(eq), acc_hi, adv_x)
+    end if
+  end subroutine draw_quad_rgb_panel
 
   pure real(sp) function catmull_rom_sp(p0, p1, p2, p3, t) result(v)
     real(sp), intent(in) :: p0, p1, p2, p3, t
