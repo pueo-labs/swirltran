@@ -20,10 +20,11 @@ program check_euler
   use swirltran_euler, only: EULER_BC_OUTFLOW, EULER_BC_WALL, EULER_BC_PERIODIC, &
        EULER_BC_SUPERSONIC_IN, EULER_PRESET_BOW_SHOCK, EULER_PRESET_SHOCK_BUBBLE, &
        EULER_PRESET_RIEMANN_2D, EULER_PRESET_SEDOV, EULER_PRESET_SOD, &
+       EULER_PRESET_SHU_OSHER, EULER_RECON_WENO5Z, &
        EULER_VIEW_SCHLIEREN, EULER_VIEW_DENSITY, EULER_VIEW_MACH, EULER_VIEW_PRESSURE, &
-       euler_sim_t, euler_diag_t, euler_init, euler_destroy, &
+       euler_sim_t, euler_diag_t, euler_init, euler_destroy, euler_set_order, &
        euler_init_bow_shock, euler_init_shock_bubble, euler_init_riemann_2d, &
-       euler_init_sedov, euler_init_sod, euler_init_shu_vortex, euler_init_preset, &
+       euler_init_sedov, euler_init_sod, euler_init_shu_vortex, euler_init_shu_osher, euler_init_preset, &
        euler_step, euler_step_cfl, euler_pulse, euler_stir, &
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum, &
        euler_sod_exact, euler_shu_vortex_exact, &
@@ -362,6 +363,85 @@ contains
       call expect(diff_e == 0.0_sp .and. minval(ud(1:48, 1, 1:48)) > 0.1_sp, &
            'Wave 44 flat-array Euler bench do_concurrent matches explicit_loop bit-for-bit (0.00E+00)')
       deallocate(ul, ud, u1e, we, sxe, sye)
+    end block
+
+    ! 6. Wave 47: 5th-order WENO5-Z + SSP-RK3 on Shu (1998) Vortex & Shu-Osher (1989) Shock-Entropy.
+    block
+      type(euler_sim_t) :: sw, sm
+      type(euler_diag_t) :: dw0, dw1
+      integer :: n_arr(2), ig, ii, jj, n_peaks, sub_k
+      real(dp) :: err_w(2), ord_w, xc, yc, r_ex, u_ex, v_ex, p_ex, s_err, s_ref, de_w, amp_w, amp_m, dt_s
+
+      n_arr = [40, 80]
+      do ig = 1, 2
+        call euler_init(sw, n_arr(ig), n_arr(ig), 10.0_dp, 10.0_dp, 1.4_dp, &
+             EULER_BC_PERIODIC, EULER_BC_PERIODIC, st)
+        call euler_set_order(sw, 5)
+        call expect(sw%recon_kind == EULER_RECON_WENO5Z, 'euler_set_order(5) selects WENO5-Z')
+        sw%cfl = 0.15_dp
+        call euler_init_shu_vortex(sw, 5.0_dp)
+        call euler_diagnostics(sw, dw0)
+        do sub_k = 1, 500
+          if (sw%sim_time >= 1.0_dp - 1.0e-12_dp) exit
+          call euler_step_cfl(sw, dt_s, 1.0_dp - sw%sim_time)
+        end do
+        call euler_diagnostics(sw, dw1)
+        de_w = abs(dw1%energy - dw0%energy) / max(1.0e-12_dp, abs(dw0%energy))
+        s_err = 0.0_dp; s_ref = 0.0_dp
+        do jj = 1, n_arr(ig)
+          yc = (real(jj, dp) - 0.5_dp) * sw%dy
+          do ii = 1, n_arr(ig)
+            xc = (real(ii, dp) - 0.5_dp) * sw%dx
+            call euler_shu_vortex_exact(xc, yc, sw%sim_time, 10.0_dp, 10.0_dp, 1.4_dp, 5.0_dp, r_ex, u_ex, v_ex, p_ex)
+            s_err = s_err + (sw%rho(ii, jj) - r_ex)**2
+            s_ref = s_ref + r_ex**2
+          end do
+        end do
+        err_w(ig) = sqrt(s_err / max(1.0e-30_dp, s_ref))
+        call expect(de_w < 1.0e-13_dp .and. dw1%floor_repairs == 0, 'WENO5-Z Shu vortex conserves energy (<1e-13)')
+        call euler_destroy(sw)
+      end do
+      ord_w = log(err_w(1) / max(1.0e-30_dp, err_w(2))) / log(2.0_dp)
+      write(output_unit, '(a,es10.3,a,es10.3,a,f5.2)') &
+           '[WENO5-Z Shu Vortex t=1.0] L2(40)=', err_w(1), ' L2(80)=', err_w(2), ' p=', ord_w
+      call expect(ord_w >= 4.2_dp .and. err_w(2) < 8.0e-5_dp, &
+           'Wave 47 WENO5-Z + SSP-RK3 achieves high-order (>=4.2) convergence on Shu vortex')
+
+      ! Shu-Osher (1989) Mach-3 shock-entropy wave interaction: integrate fully to t = 1.8.
+      call euler_init(sw, 300, 4, 10.0_dp, 0.2_dp, 1.4_dp, EULER_BC_OUTFLOW, EULER_BC_PERIODIC, st)
+      call euler_set_order(sw, 5)
+      call euler_init_preset(sw, euler_preset_from_name('shuosher'))
+      call expect(euler_preset_from_name('shuosher') == EULER_PRESET_SHU_OSHER .and. &
+                  len_trim(euler_preset_name(EULER_PRESET_SHU_OSHER)) > 0, 'shuosher preset name & parser work')
+      sw%cfl = 0.35_dp
+      do sub_k = 1, 3000
+        if (sw%sim_time >= 1.8_dp - 1.0e-12_dp) exit
+        call euler_step_cfl(sw, dt_s, 1.8_dp - sw%sim_time)
+      end do
+      call euler_diagnostics(sw, dw1)
+
+      call euler_init(sm, 300, 4, 10.0_dp, 0.2_dp, 1.4_dp, EULER_BC_OUTFLOW, EULER_BC_PERIODIC, st)
+      call euler_init_shu_osher(sm)
+      sm%cfl = 0.35_dp
+      do sub_k = 1, 3000
+        if (sm%sim_time >= 1.8_dp - 1.0e-12_dp) exit
+        call euler_step_cfl(sm, dt_s, 1.8_dp - sm%sim_time)
+      end do
+
+      ! Measure post-shock entropy-wave peak-to-trough variation in x in [0.0, 2.35] (cells 150..220).
+      n_peaks = 0
+      do ii = 151, 219
+        if (sw%rho(ii, 2) > sw%rho(ii - 1, 2) .and. sw%rho(ii, 2) > sw%rho(ii + 1, 2)) n_peaks = n_peaks + 1
+      end do
+      amp_w = maxval(sw%rho(150:220, 2)) - minval(sw%rho(150:220, 2))
+      amp_m = maxval(sm%rho(150:220, 2)) - minval(sm%rho(150:220, 2))
+      write(output_unit, '(a,i0,a,f6.3,a,f6.3,a,i0)') &
+           '[Shu-Osher 300x4 t=1.8] WENO5-Z peaks=', n_peaks, ' amp(WENO5Z)=', amp_w, &
+           ' amp(MUSCL)=', amp_m, ' repairs=', dw1%floor_repairs
+      call expect(dw1%floor_repairs == 0 .and. dw1%min_rho > 0.5_dp .and. n_peaks >= 3 .and. amp_w > amp_m, &
+           'Wave 47 WENO5-Z resolves Shu-Osher post-shock acoustic-entropy waves sharper than MUSCL')
+      call euler_destroy(sw)
+      call euler_destroy(sm)
     end block
 
     call euler_destroy(sim)

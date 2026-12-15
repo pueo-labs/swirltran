@@ -27,12 +27,13 @@ module swirltran_euler
 
   public :: EULER_BC_OUTFLOW, EULER_BC_WALL, EULER_BC_PERIODIC, EULER_BC_SUPERSONIC_IN
   public :: EULER_PRESET_BOW_SHOCK, EULER_PRESET_SHOCK_BUBBLE, EULER_PRESET_RIEMANN_2D, &
-            EULER_PRESET_SEDOV, EULER_PRESET_SOD
+            EULER_PRESET_SEDOV, EULER_PRESET_SOD, EULER_PRESET_SHU_OSHER
+  public :: EULER_RECON_MUSCL, EULER_RECON_WENO5Z
   public :: EULER_VIEW_SCHLIEREN, EULER_VIEW_DENSITY, EULER_VIEW_MACH, EULER_VIEW_PRESSURE
   public :: euler_sim_t, euler_diag_t
-  public :: euler_init, euler_destroy
+  public :: euler_init, euler_destroy, euler_set_order
   public :: euler_init_bow_shock, euler_init_shock_bubble, euler_init_riemann_2d, &
-            euler_init_sedov, euler_init_sod, euler_init_shu_vortex, euler_init_preset
+            euler_init_sedov, euler_init_sod, euler_init_shu_vortex, euler_init_shu_osher, euler_init_preset
   public :: euler_step, euler_step_cfl, euler_pulse, euler_stir
   public :: euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
   public :: euler_sod_exact, euler_shu_vortex_exact
@@ -49,6 +50,10 @@ module swirltran_euler
   integer, parameter :: EULER_PRESET_RIEMANN_2D   = 3
   integer, parameter :: EULER_PRESET_SEDOV        = 4
   integer, parameter :: EULER_PRESET_SOD          = 5
+  integer, parameter :: EULER_PRESET_SHU_OSHER    = 6
+
+  integer, parameter :: EULER_RECON_MUSCL  = 1
+  integer, parameter :: EULER_RECON_WENO5Z = 2
 
   integer, parameter :: EULER_VIEW_SCHLIEREN = 1
   integer, parameter :: EULER_VIEW_DENSITY   = 2
@@ -72,6 +77,7 @@ module swirltran_euler
     integer :: bc_x = EULER_BC_OUTFLOW
     integer :: bc_y = EULER_BC_WALL
     integer :: preset_kind = EULER_PRESET_BOW_SHOCK
+    integer :: recon_kind = EULER_RECON_MUSCL
     integer :: view_mode = EULER_VIEW_SCHLIEREN
     integer :: step_count = 0
     integer :: substeps_total = 0
@@ -203,6 +209,274 @@ contains
     sim%vis_gmax = 1.0e-12_dp
     sim%nx = 0; sim%ny = 0
   end subroutine euler_destroy
+
+  !> Select spatial/temporal accuracy order: 5 = WENO5-Z + SSP-RK3, otherwise 2 = MUSCL + SSP-RK2.
+  pure subroutine euler_set_order(sim, order)
+    type(euler_sim_t), intent(inout) :: sim
+    integer, intent(in) :: order
+    if (order >= 5) then
+      sim%recon_kind = EULER_RECON_WENO5Z
+    else
+      sim%recon_kind = EULER_RECON_MUSCL
+    end if
+  end subroutine euler_set_order
+
+  !> Borges-Carmona-Costa-Don (2008) 5th-order WENO-Z left-biased interface reconstruction.
+  pure real(dp) function weno5z_plus(v0, v1, v2, v3, v4) result(vh)
+    real(dp), intent(in) :: v0, v1, v2, v3, v4
+    real(dp), parameter :: C13_12 = 13.0_dp / 12.0_dp
+    real(dp), parameter :: EPS_Z  = 1.0e-40_dp
+    real(dp) :: b0, b1, b2, tau5, a0, a1, a2, q0, q1, q2, inv_a
+
+    b0 = C13_12 * (v0 - 2.0_dp * v1 + v2)**2 + 0.25_dp * (v0 - 4.0_dp * v1 + 3.0_dp * v2)**2
+    b1 = C13_12 * (v1 - 2.0_dp * v2 + v3)**2 + 0.25_dp * (v1 - v3)**2
+    b2 = C13_12 * (v2 - 2.0_dp * v3 + v4)**2 + 0.25_dp * (3.0_dp * v2 - 4.0_dp * v3 + v4)**2
+    tau5 = abs(b0 - b2)
+    a0 = 0.1_dp * (1.0_dp + (tau5 / (b0 + EPS_Z))**2)
+    a1 = 0.6_dp * (1.0_dp + (tau5 / (b1 + EPS_Z))**2)
+    a2 = 0.3_dp * (1.0_dp + (tau5 / (b2 + EPS_Z))**2)
+    q0 = ( 2.0_dp * v0 - 7.0_dp * v1 + 11.0_dp * v2) / 6.0_dp
+    q1 = (         -v1 + 5.0_dp * v2 +  2.0_dp * v3) / 6.0_dp
+    q2 = ( 2.0_dp * v2 + 5.0_dp * v3 -           v4) / 6.0_dp
+    inv_a = 1.0_dp / max(EPS_Z, a0 + a1 + a2)
+    vh = (a0 * q0 + a1 * q1 + a2 * q2) * inv_a
+  end function weno5z_plus
+
+  pure subroutine fetch_ghost_x(sim, rho_i, mx_i, my_i, en_i, ir, j, r_o, mx_o, my_o, en_o, m_o)
+    type(euler_sim_t), intent(in) :: sim
+    real(dp), intent(in) :: rho_i(sim%nx, sim%ny), mx_i(sim%nx, sim%ny)
+    real(dp), intent(in) :: my_i(sim%nx, sim%ny), en_i(sim%nx, sim%ny)
+    integer, intent(in) :: ir, j
+    real(dp), intent(out) :: r_o, mx_o, my_o, en_o
+    integer, intent(out) :: m_o
+    integer :: ic, nx
+
+    nx = sim%nx
+    if (ir >= 1 .and. ir <= nx) then
+      r_o = rho_i(ir, j); mx_o = mx_i(ir, j); my_o = my_i(ir, j); en_o = en_i(ir, j)
+      m_o = sim%mask(ir, j)
+    else if (sim%bc_x == EULER_BC_PERIODIC) then
+      ic = modulo(ir - 1, nx) + 1
+      r_o = rho_i(ic, j); mx_o = mx_i(ic, j); my_o = my_i(ic, j); en_o = en_i(ic, j)
+      m_o = sim%mask(ic, j)
+    else if (ir < 1) then
+      if (sim%bc_x == EULER_BC_SUPERSONIC_IN) then
+        r_o = sim%in_rho; mx_o = sim%in_rho * sim%in_u; my_o = sim%in_rho * sim%in_v
+        en_o = total_energy(sim%in_rho, sim%in_u, sim%in_v, sim%in_p, sim%gamma)
+        m_o = 1
+      else if (sim%bc_x == EULER_BC_WALL) then
+        ic = max(1, min(nx, 1 - ir))
+        r_o = rho_i(ic, j); mx_o = -mx_i(ic, j); my_o = my_i(ic, j); en_o = en_i(ic, j)
+        m_o = sim%mask(ic, j)
+      else
+        r_o = rho_i(1, j); mx_o = mx_i(1, j); my_o = my_i(1, j); en_o = en_i(1, j)
+        m_o = sim%mask(1, j)
+      end if
+    else
+      if (sim%bc_x == EULER_BC_WALL) then
+        ic = max(1, min(nx, 2 * nx + 1 - ir))
+        r_o = rho_i(ic, j); mx_o = -mx_i(ic, j); my_o = my_i(ic, j); en_o = en_i(ic, j)
+        m_o = sim%mask(ic, j)
+      else
+        r_o = rho_i(nx, j); mx_o = mx_i(nx, j); my_o = my_i(nx, j); en_o = en_i(nx, j)
+        m_o = sim%mask(nx, j)
+      end if
+    end if
+  end subroutine fetch_ghost_x
+
+  pure subroutine fetch_ghost_y(sim, rho_i, mx_i, my_i, en_i, i, jr, r_o, mx_o, my_o, en_o, m_o)
+    type(euler_sim_t), intent(in) :: sim
+    real(dp), intent(in) :: rho_i(sim%nx, sim%ny), mx_i(sim%nx, sim%ny)
+    real(dp), intent(in) :: my_i(sim%nx, sim%ny), en_i(sim%nx, sim%ny)
+    integer, intent(in) :: i, jr
+    real(dp), intent(out) :: r_o, mx_o, my_o, en_o
+    integer, intent(out) :: m_o
+    integer :: jc, ny
+
+    ny = sim%ny
+    if (jr >= 1 .and. jr <= ny) then
+      r_o = rho_i(i, jr); mx_o = mx_i(i, jr); my_o = my_i(i, jr); en_o = en_i(i, jr)
+      m_o = sim%mask(i, jr)
+    else if (sim%bc_y == EULER_BC_PERIODIC) then
+      jc = modulo(jr - 1, ny) + 1
+      r_o = rho_i(i, jc); mx_o = mx_i(i, jc); my_o = my_i(i, jc); en_o = en_i(i, jc)
+      m_o = sim%mask(i, jc)
+    else if (jr < 1) then
+      if (sim%bc_y == EULER_BC_WALL) then
+        jc = max(1, min(ny, 1 - jr))
+        r_o = rho_i(i, jc); mx_o = mx_i(i, jc); my_o = -my_i(i, jc); en_o = en_i(i, jc)
+        m_o = sim%mask(i, jc)
+      else
+        r_o = rho_i(i, 1); mx_o = mx_i(i, 1); my_o = my_i(i, 1); en_o = en_i(i, 1)
+        m_o = sim%mask(i, 1)
+      end if
+    else
+      if (sim%bc_y == EULER_BC_WALL) then
+        jc = max(1, min(ny, 2 * ny + 1 - jr))
+        r_o = rho_i(i, jc); mx_o = mx_i(i, jc); my_o = -my_i(i, jc); en_o = en_i(i, jc)
+        m_o = sim%mask(i, jc)
+      else
+        r_o = rho_i(i, ny); mx_o = mx_i(i, ny); my_o = my_i(i, ny); en_o = en_i(i, ny)
+        m_o = sim%mask(i, ny)
+      end if
+    end if
+  end subroutine fetch_ghost_y
+
+  !> Strictly conservative 5th-order FD WENO5-Z RHS with global Lax-Friedrichs splitting
+  !> and exact mirror HLLC fallback adjacent to solid mask cells.
+  pure subroutine euler_rhs_weno5z(sim, rho_i, mx_i, my_i, en_i, fr_o, fmx_o, fmy_o, fen_o)
+    type(euler_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: rho_i(sim%nx, sim%ny), mx_i(sim%nx, sim%ny)
+    real(dp), intent(in) :: my_i(sim%nx, sim%ny), en_i(sim%nx, sim%ny)
+    real(dp), intent(out) :: fr_o(sim%nx, sim%ny), fmx_o(sim%nx, sim%ny)
+    real(dp), intent(out) :: fmy_o(sim%nx, sim%ny), fen_o(sim%nx, sim%ny)
+    integer :: nx, ny, i, j, m, ms(6)
+    real(dp) :: gam, gm1, inv_dx, inv_dy, ax, ay, r_c, u_c, v_c, p_c, cs_c
+    real(dp) :: rs(6), mxs(6), mys(6), ens(6), fp(4, 6), fm(4, 6), fl(4)
+    real(dp) :: rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e
+
+    nx = sim%nx; ny = sim%ny
+    gam = sim%gamma; gm1 = gam - 1.0_dp
+    inv_dx = 1.0_dp / sim%dx; inv_dy = 1.0_dp / sim%dy
+
+    ax = 1.0e-6_dp; ay = 1.0e-6_dp
+    do j = 1, ny
+      do i = 1, nx
+        if (sim%mask(i, j) == 0) cycle
+        r_c = max(EULER_RHO_MIN, rho_i(i, j))
+        u_c = mx_i(i, j) / r_c; v_c = my_i(i, j) / r_c
+        p_c = max(EULER_P_MIN, gm1 * (en_i(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+        cs_c = sqrt(gam * p_c / r_c)
+        ax = max(ax, abs(u_c) + cs_c)
+        ay = max(ay, abs(v_c) + cs_c)
+      end do
+    end do
+    if (sim%bc_x == EULER_BC_SUPERSONIC_IN) then
+      cs_c = sqrt(gam * sim%in_p / max(EULER_RHO_MIN, sim%in_rho))
+      ax = max(ax, abs(sim%in_u) + cs_c)
+    end if
+    ax = 1.05_dp * ax; ay = 1.05_dp * ay
+
+    do concurrent (j = 1:ny, i = 1:nx)
+      fr_o(i, j) = 0.0_dp; fmx_o(i, j) = 0.0_dp; fmy_o(i, j) = 0.0_dp; fen_o(i, j) = 0.0_dp
+    end do
+
+    ! X-direction WENO5-Z faces i = 0..nx (face i+1/2 between cell i and i+1).
+    do concurrent (j = 1:ny) local(i, m, ms, rs, mxs, mys, ens, fp, fm, fl, &
+         r_c, u_c, v_c, p_c, rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e)
+      do i = 0, nx
+        do m = 1, 6
+          call fetch_ghost_x(sim, rho_i, mx_i, my_i, en_i, i + m - 3, j, &
+               rs(m), mxs(m), mys(m), ens(m), ms(m))
+        end do
+        if (ms(3) == 0 .and. ms(4) == 0) cycle
+        if (all(ms == 1)) then
+          do m = 1, 6
+            r_c = max(EULER_RHO_MIN, rs(m))
+            u_c = mxs(m) / r_c; v_c = mys(m) / r_c
+            p_c = max(EULER_P_MIN, gm1 * (ens(m) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+            fp(1, m) = 0.5_dp * (mxs(m) + ax * rs(m))
+            fp(2, m) = 0.5_dp * (mxs(m) * u_c + p_c + ax * mxs(m))
+            fp(3, m) = 0.5_dp * (mys(m) * u_c + ax * mys(m))
+            fp(4, m) = 0.5_dp * ((ens(m) + p_c) * u_c + ax * ens(m))
+            fm(1, m) = 0.5_dp * (mxs(m) - ax * rs(m))
+            fm(2, m) = 0.5_dp * (mxs(m) * u_c + p_c - ax * mxs(m))
+            fm(3, m) = 0.5_dp * (mys(m) * u_c - ax * mys(m))
+            fm(4, m) = 0.5_dp * ((ens(m) + p_c) * u_c - ax * ens(m))
+          end do
+          do m = 1, 4
+            fl(m) = weno5z_plus(fp(m, 1), fp(m, 2), fp(m, 3), fp(m, 4), fp(m, 5)) + &
+                    weno5z_plus(fm(m, 6), fm(m, 5), fm(m, 4), fm(m, 3), fm(m, 2))
+          end do
+          fl_r = fl(1); fl_mx = fl(2); fl_my = fl(3); fl_e = fl(4)
+        else if (ms(3) == 1 .and. ms(4) == 1) then
+          rL = max(EULER_RHO_MIN, rs(3)); uL = mxs(3) / rL; vL = mys(3) / rL
+          pL = max(EULER_P_MIN, gm1 * (ens(3) - 0.5_dp * rL * (uL * uL + vL * vL)))
+          rR = max(EULER_RHO_MIN, rs(4)); uR = mxs(4) / rR; vR = mys(4) / rR
+          pR = max(EULER_P_MIN, gm1 * (ens(4) - 0.5_dp * rR * (uR * uR + vR * vR)))
+          call hllc_flux_1d(rL, uL, vL, pL, rR, uR, vR, pR, gam, fl_r, fl_mx, fl_my, fl_e)
+        else if (ms(3) == 1) then
+          rL = max(EULER_RHO_MIN, rs(3)); uL = mxs(3) / rL; vL = mys(3) / rL
+          pL = max(EULER_P_MIN, gm1 * (ens(3) - 0.5_dp * rL * (uL * uL + vL * vL)))
+          call hllc_flux_1d(rL, uL, vL, pL, rL, -uL, vL, pL, gam, fl_r, fl_mx, fl_my, fl_e)
+        else
+          rR = max(EULER_RHO_MIN, rs(4)); uR = mxs(4) / rR; vR = mys(4) / rR
+          pR = max(EULER_P_MIN, gm1 * (ens(4) - 0.5_dp * rR * (uR * uR + vR * vR)))
+          call hllc_flux_1d(rR, -uR, vR, pR, rR, uR, vR, pR, gam, fl_r, fl_mx, fl_my, fl_e)
+        end if
+        if (i >= 1 .and. ms(3) == 1) then
+          fr_o(i, j)  = fr_o(i, j)  - inv_dx * fl_r
+          fmx_o(i, j) = fmx_o(i, j) - inv_dx * fl_mx
+          fmy_o(i, j) = fmy_o(i, j) - inv_dx * fl_my
+          fen_o(i, j) = fen_o(i, j) - inv_dx * fl_e
+        end if
+        if (i + 1 <= nx .and. ms(4) == 1) then
+          fr_o(i + 1, j)  = fr_o(i + 1, j)  + inv_dx * fl_r
+          fmx_o(i + 1, j) = fmx_o(i + 1, j) + inv_dx * fl_mx
+          fmy_o(i + 1, j) = fmy_o(i + 1, j) + inv_dx * fl_my
+          fen_o(i + 1, j) = fen_o(i + 1, j) + inv_dx * fl_e
+        end if
+      end do
+    end do
+
+    ! Y-direction WENO5-Z faces j = 0..ny (face j+1/2 between cell j and j+1).
+    do concurrent (i = 1:nx) local(j, m, ms, rs, mxs, mys, ens, fp, fm, fl, &
+         r_c, u_c, v_c, p_c, rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e)
+      do j = 0, ny
+        do m = 1, 6
+          call fetch_ghost_y(sim, rho_i, mx_i, my_i, en_i, i, j + m - 3, &
+               rs(m), mxs(m), mys(m), ens(m), ms(m))
+        end do
+        if (ms(3) == 0 .and. ms(4) == 0) cycle
+        if (all(ms == 1)) then
+          do m = 1, 6
+            r_c = max(EULER_RHO_MIN, rs(m))
+            u_c = mxs(m) / r_c; v_c = mys(m) / r_c
+            p_c = max(EULER_P_MIN, gm1 * (ens(m) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+            fp(1, m) = 0.5_dp * (mys(m) + ay * rs(m))
+            fp(2, m) = 0.5_dp * (mxs(m) * v_c + ay * mxs(m))
+            fp(3, m) = 0.5_dp * (mys(m) * v_c + p_c + ay * mys(m))
+            fp(4, m) = 0.5_dp * ((ens(m) + p_c) * v_c + ay * ens(m))
+            fm(1, m) = 0.5_dp * (mys(m) - ay * rs(m))
+            fm(2, m) = 0.5_dp * (mxs(m) * v_c - ay * mxs(m))
+            fm(3, m) = 0.5_dp * (mys(m) * v_c + p_c - ay * mys(m))
+            fm(4, m) = 0.5_dp * ((ens(m) + p_c) * v_c - ay * ens(m))
+          end do
+          do m = 1, 4
+            fl(m) = weno5z_plus(fp(m, 1), fp(m, 2), fp(m, 3), fp(m, 4), fp(m, 5)) + &
+                    weno5z_plus(fm(m, 6), fm(m, 5), fm(m, 4), fm(m, 3), fm(m, 2))
+          end do
+          fl_r = fl(1); fl_mx = fl(2); fl_my = fl(3); fl_e = fl(4)
+        else if (ms(3) == 1 .and. ms(4) == 1) then
+          rL = max(EULER_RHO_MIN, rs(3)); uL = mxs(3) / rL; vL = mys(3) / rL
+          pL = max(EULER_P_MIN, gm1 * (ens(3) - 0.5_dp * rL * (uL * uL + vL * vL)))
+          rR = max(EULER_RHO_MIN, rs(4)); uR = mxs(4) / rR; vR = mys(4) / rR
+          pR = max(EULER_P_MIN, gm1 * (ens(4) - 0.5_dp * rR * (uR * uR + vR * vR)))
+          call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+        else if (ms(3) == 1) then
+          rL = max(EULER_RHO_MIN, rs(3)); uL = mxs(3) / rL; vL = mys(3) / rL
+          pL = max(EULER_P_MIN, gm1 * (ens(3) - 0.5_dp * rL * (uL * uL + vL * vL)))
+          call hllc_flux_1d(rL, vL, uL, pL, rL, -vL, uL, pL, gam, fl_r, fl_my, fl_mx, fl_e)
+        else
+          rR = max(EULER_RHO_MIN, rs(4)); uR = mxs(4) / rR; vR = mys(4) / rR
+          pR = max(EULER_P_MIN, gm1 * (ens(4) - 0.5_dp * rR * (uR * uR + vR * vR)))
+          call hllc_flux_1d(rR, -vR, uR, pR, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+        end if
+        if (j >= 1 .and. ms(3) == 1) then
+          fr_o(i, j)  = fr_o(i, j)  - inv_dy * fl_r
+          fmx_o(i, j) = fmx_o(i, j) - inv_dy * fl_mx
+          fmy_o(i, j) = fmy_o(i, j) - inv_dy * fl_my
+          fen_o(i, j) = fen_o(i, j) - inv_dy * fl_e
+        end if
+        if (j + 1 <= ny .and. ms(4) == 1) then
+          fr_o(i, j + 1)  = fr_o(i, j + 1)  + inv_dy * fl_r
+          fmx_o(i, j + 1) = fmx_o(i, j + 1) + inv_dy * fl_mx
+          fmy_o(i, j + 1) = fmy_o(i, j + 1) + inv_dy * fl_my
+          fen_o(i, j + 1) = fen_o(i, j + 1) + inv_dy * fl_e
+        end if
+      end do
+    end do
+  end subroutine euler_rhs_weno5z
 
   pure real(dp) function minmod3(a, b, c) result(m)
     real(dp), intent(in) :: a, b, c
@@ -779,7 +1053,58 @@ contains
     sim%substeps_total = sim%substeps_total + 1
   end subroutine step_ssprk2
 
-  !> Advance one adaptive CFL SSP-RK2 substep (capped by dt_max if provided).
+  !> 3-stage Gottlieb-Shu SSP-RK3 time integration for 5th-order WENO5-Z (zero extra arrays).
+  pure subroutine step_ssprk3(sim, dt)
+    type(euler_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: dt
+    real(dp), parameter :: ONE_THIRD = 1.0_dp / 3.0_dp
+    real(dp), parameter :: TWO_THIRD = 2.0_dp / 3.0_dp
+    integer :: i, j
+
+    ! Stage 1: u1 = u + dt * L(u)
+    call euler_rhs_weno5z(sim, sim%rho, sim%mx, sim%my, sim%en, sim%fr, sim%fmx, sim%fmy, sim%fen)
+    do concurrent (j = 1:sim%ny, i = 1:sim%nx)
+      if (sim%mask(i, j) == 0) then
+        sim%rho1(i, j) = sim%rho(i, j); sim%mx1(i, j) = 0.0_dp
+        sim%my1(i, j) = 0.0_dp; sim%en1(i, j) = sim%en(i, j)
+      else
+        sim%rho1(i, j) = sim%rho(i, j) + dt * sim%fr(i, j)
+        sim%mx1(i, j)  = sim%mx(i, j)  + dt * sim%fmx(i, j)
+        sim%my1(i, j)  = sim%my(i, j)  + dt * sim%fmy(i, j)
+        sim%en1(i, j)  = sim%en(i, j)  + dt * sim%fen(i, j)
+      end if
+    end do
+    call enforce_positivity(sim, sim%rho1, sim%mx1, sim%my1, sim%en1)
+
+    ! Stage 2: u2 = 0.75 * u + 0.25 * (u1 + dt * L(u1)) stored in u1
+    call euler_rhs_weno5z(sim, sim%rho1, sim%mx1, sim%my1, sim%en1, sim%fr, sim%fmx, sim%fmy, sim%fen)
+    do concurrent (j = 1:sim%ny, i = 1:sim%nx)
+      if (sim%mask(i, j) /= 0) then
+        sim%rho1(i, j) = 0.75_dp * sim%rho(i, j) + 0.25_dp * (sim%rho1(i, j) + dt * sim%fr(i, j))
+        sim%mx1(i, j)  = 0.75_dp * sim%mx(i, j)  + 0.25_dp * (sim%mx1(i, j)  + dt * sim%fmx(i, j))
+        sim%my1(i, j)  = 0.75_dp * sim%my(i, j)  + 0.25_dp * (sim%my1(i, j)  + dt * sim%fmy(i, j))
+        sim%en1(i, j)  = 0.75_dp * sim%en(i, j)  + 0.25_dp * (sim%en1(i, j)  + dt * sim%fen(i, j))
+      end if
+    end do
+    call enforce_positivity(sim, sim%rho1, sim%mx1, sim%my1, sim%en1)
+
+    ! Stage 3: u^{n+1} = (1/3) * u + (2/3) * (u2 + dt * L(u2))
+    call euler_rhs_weno5z(sim, sim%rho1, sim%mx1, sim%my1, sim%en1, sim%fr, sim%fmx, sim%fmy, sim%fen)
+    do concurrent (j = 1:sim%ny, i = 1:sim%nx)
+      if (sim%mask(i, j) /= 0) then
+        sim%rho(i, j) = ONE_THIRD * sim%rho(i, j) + TWO_THIRD * (sim%rho1(i, j) + dt * sim%fr(i, j))
+        sim%mx(i, j)  = ONE_THIRD * sim%mx(i, j)  + TWO_THIRD * (sim%mx1(i, j)  + dt * sim%fmx(i, j))
+        sim%my(i, j)  = ONE_THIRD * sim%my(i, j)  + TWO_THIRD * (sim%my1(i, j)  + dt * sim%fmy(i, j))
+        sim%en(i, j)  = ONE_THIRD * sim%en(i, j)  + TWO_THIRD * (sim%en1(i, j)  + dt * sim%fen(i, j))
+      end if
+    end do
+    call enforce_positivity(sim, sim%rho, sim%mx, sim%my, sim%en)
+
+    sim%sim_time = sim%sim_time + dt
+    sim%substeps_total = sim%substeps_total + 1
+  end subroutine step_ssprk3
+
+  !> Advance one adaptive CFL substep (SSP-RK2 MUSCL or SSP-RK3 WENO5-Z).
   pure subroutine euler_step_cfl(sim, dt_used, dt_max)
     type(euler_sim_t), intent(inout) :: sim
     real(dp), intent(out) :: dt_used
@@ -807,7 +1132,11 @@ contains
     else
       dt_used = dt_cfl
     end if
-    call step_ssprk2(sim, dt_used)
+    if (sim%recon_kind == EULER_RECON_WENO5Z) then
+      call step_ssprk3(sim, dt_used)
+    else
+      call step_ssprk2(sim, dt_used)
+    end if
     sim%step_count = sim%step_count + 1
     call refresh_euler_vis_cache(sim)
   end subroutine euler_step_cfl
@@ -831,7 +1160,11 @@ contains
       else
         dt_sub = rem
       end if
-      call step_ssprk2(sim, dt_sub)
+      if (sim%recon_kind == EULER_RECON_WENO5Z) then
+        call step_ssprk3(sim, dt_sub)
+      else
+        call step_ssprk2(sim, dt_sub)
+      end if
       rem = rem - dt_sub
     end do
     sim%step_count = sim%step_count + 1
@@ -1051,6 +1384,38 @@ contains
     call refresh_euler_vis_cache(sim)
   end subroutine euler_init_sod
 
+  !> Preset 6: Shu-Osher (1989) Mach-3 Shock-Entropy Wave Interaction along x in [-5, 5].
+  pure subroutine euler_init_shu_osher(sim)
+    type(euler_sim_t), intent(inout) :: sim
+    real(dp) :: x_phys, rr, uu, pp
+    integer :: i, j
+
+    call reset_clock(sim)
+    sim%preset_kind = EULER_PRESET_SHU_OSHER
+    sim%bc_x = EULER_BC_OUTFLOW
+    sim%bc_y = EULER_BC_PERIODIC
+    sim%mask = 1
+    do j = 1, sim%ny
+      do i = 1, sim%nx
+        x_phys = -5.0_dp + 10.0_dp * (real(i, dp) - 0.5_dp) / real(sim%nx, dp)
+        if (x_phys < -4.0_dp) then
+          rr = 3.857143_dp
+          uu = 2.629369_dp
+          pp = 10.333333_dp
+        else
+          rr = 1.0_dp + 0.2_dp * sin(5.0_dp * x_phys)
+          uu = 0.0_dp
+          pp = 1.0_dp
+        end if
+        sim%rho(i, j) = rr
+        sim%mx(i, j) = rr * uu
+        sim%my(i, j) = 0.0_dp
+        sim%en(i, j) = total_energy(rr, uu, 0.0_dp, pp, sim%gamma)
+      end do
+    end do
+    call refresh_euler_vis_cache(sim)
+  end subroutine euler_init_shu_osher
+
   !> Analytical Verification Oracle: 2D Shu (1998) Isentropic Vortex on periodic [0, Lx] x [0, Ly].
   pure subroutine euler_init_shu_vortex(sim, beta_in)
     type(euler_sim_t), intent(inout) :: sim
@@ -1186,6 +1551,8 @@ contains
       call euler_init_sedov(sim)
     case (EULER_PRESET_SOD)
       call euler_init_sod(sim)
+    case (EULER_PRESET_SHU_OSHER)
+      call euler_init_shu_osher(sim)
     case default
       call euler_init_bow_shock(sim)
     end select
@@ -1214,6 +1581,8 @@ contains
       pid = EULER_PRESET_SEDOV
     case ('sod', 'tube', 'shock-tube')
       pid = EULER_PRESET_SOD
+    case ('shuosher', 'shu-osher', 'shock-entropy')
+      pid = EULER_PRESET_SHU_OSHER
     case default
       pid = EULER_PRESET_BOW_SHOCK
     end select
@@ -1227,6 +1596,7 @@ contains
     case (EULER_PRESET_RIEMANN_2D);   label = '2D 4-Quadrant Riemann'
     case (EULER_PRESET_SEDOV);        label = 'Sedov-Taylor Blast Wave'
     case (EULER_PRESET_SOD);          label = 'Sod 1D Shock Tube'
+    case (EULER_PRESET_SHU_OSHER);    label = 'Shu-Osher Shock-Entropy'
     case default;                     label = 'Mach-3 Cylinder Bow'
     end select
   end function euler_preset_name

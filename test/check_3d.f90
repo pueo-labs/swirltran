@@ -13,12 +13,14 @@ program check_3d
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_ICE, DISPLAY_OLED, DISPLAY_CRT, &
        DISPLAY_VECTOR, DISPLAY_LCD, palette_lut_t, palette_init
+  use swirltran_netcdf, only: vtk_write_volume_3d
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_BC_CHANNEL_Y, &
-       FLUID3D_PRESET_TAYLOR_GREEN, &
+       FLUID3D_PRESET_TAYLOR_GREEN, FLUID3D_VIEW_EMISSION, FLUID3D_VIEW_QCRIT, &
        CX19, CY19, CZ19, fluid3d_sim_t, fluid3d_diag_t, &
        fluid3d_init, fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
        fluid3d_init_taylor_green, fluid3d_init_shear_wave, fluid3d_init_poiseuille, fluid3d_step, &
        fluid3d_pulse, fluid3d_orbit, fluid3d_zoom, fluid3d_set_cutaway, &
+       fluid3d_set_les, fluid3d_set_view, &
        fluid3d_diagnostics, fluid3d_checksum, &
        fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
        lbm3d_eq_single, lbm3d_bench_step_sp, lbm3d_opt_ldx, lbm3d_opt_ldy, &
@@ -384,6 +386,60 @@ contains
       call expect(any(rgb_cut /= rgb_full) .and. minval(rgb_cut) >= 0 .and. maxval(rgb_cut) <= 255 .and. &
                   maxval(rgb_cut) > 60 .and. minval(sc_cut) >= 0.0_sp .and. maxval(sc_cut) <= 1.0_sp, &
            '3D cutaway slice plane renders distinct, bounded RGB and scalar cross-section')
+
+      ! 8. Wave 47: Q-criterion shaded isosurface view + 3D VTK volume export.
+      block
+        integer :: rgb_q(3, 64, 40), u_vtk, ios_v
+        character(len=*), parameter :: VTK3_PATH = 'build_test_vol3d.vtk'
+        character(len=128) :: vln
+        logical :: has_dim, has_vec
+        call fluid3d_set_cutaway(sim, 0, 0.0_sp)
+        call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
+        call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb_q, 64, 40)
+        call expect(any(rgb_q /= rgb_full) .and. maxval(rgb_q) > 40 .and. minval(rgb_q) >= 0, &
+             'Wave 47 Q-criterion isosurface view renders distinct bounded 3D vortex cores')
+        call fluid3d_set_view(sim, FLUID3D_VIEW_EMISSION)
+
+        call vtk_write_volume_3d(VTK3_PATH, sim%vis, sim%ux, sim%uy, sim%uz, 28, 28, 28, st)
+        call expect(status_is_ok(st), 'vtk_write_volume_3d exports 3D VTK volume ok')
+        has_dim = .false.; has_vec = .false.
+        open(newunit=u_vtk, file=VTK3_PATH, status='old', action='read', iostat=ios_v)
+        if (ios_v == 0) then
+          do
+            read(u_vtk, '(a)', iostat=ios_v) vln
+            if (ios_v /= 0) exit
+            if (index(vln, 'DIMENSIONS 28 28 28') > 0) has_dim = .true.
+            if (index(vln, 'VECTORS velocity float') > 0) has_vec = .true.
+          end do
+          close(u_vtk, status='delete')
+        end if
+        call expect(has_dim .and. has_vec, '3D VTK file contains DIMENSIONS and VECTORS velocity')
+      end block
+      call fluid3d_destroy(sim)
+
+      ! 9. Wave 47: High-Re Smagorinsky LES (tau0 = 0.501, Re > 1000) stays stable & stretches vorticity.
+      call fluid3d_init(sim, 28, 28, 28, 0.501_dp, FLUID3D_BC_PERIODIC, st)
+      call expect(status_is_ok(st), '3D high-Re LES init succeeds')
+      call fluid3d_set_les(sim, .true., 0.14_dp)
+      call fluid3d_init_taylor_green(sim, 0.105_dp)
+      call fluid3d_diagnostics(sim, dg0)
+      peak_ens = dg0%enstrophy
+      do s = 1, 240
+        call fluid3d_step(sim)
+        if (mod(s, 30) == 0) then
+          call fluid3d_diagnostics(sim, dg1)
+          peak_ens = max(peak_ens, dg1%enstrophy)
+        end if
+      end do
+      call fluid3d_diagnostics(sim, dg1)
+      write(output_unit, '(a,es10.3,a,es10.3,a,f6.2,a,es9.2)') &
+           '[3D Smagorinsky LES tau=0.501] enstrophy=', dg0%enstrophy, ' -> peak=', peak_ens, &
+           ' (', peak_ens / max(1.0e-30_dp, dg0%enstrophy), 'x) dM/M=', &
+           abs(dg1%mass - dg0%mass) / max(1.0e-30_dp, dg0%mass)
+      call expect(ieee_is_finite(dg1%ke) .and. dg1%max_u < 0.30_dp .and. &
+                  peak_ens > 1.35_dp * dg0%enstrophy .and. &
+                  abs(dg1%mass - dg0%mass) / dg0%mass < 1.0e-12_dp, &
+           'Wave 47 Smagorinsky LES stays finite, mass-conserving, and amplifies 3D enstrophy at tau=0.501')
       call fluid3d_destroy(sim)
     end block
   end subroutine test_raymarch_plume_and_bench_parity

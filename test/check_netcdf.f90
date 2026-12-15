@@ -11,6 +11,7 @@ program check_netcdf
   use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
        nc3_write_info, nc3_write_info_json, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
+       fseq_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   implicit none
 
@@ -499,6 +500,35 @@ contains
 
     open(newunit=u, file=RAW_F32, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
     open(newunit=u, file=RAW_U8, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+
+    ! Wave 47: Standard Fortran unformatted sequential binary (4-byte record markers per frame).
+    block
+      character(len=*), parameter :: FSEQ_F32 = 'build_test_fseq.bin'
+      real(real32) :: fr(6, 4)
+      integer :: ii, jj, tt
+      open(newunit=u, file=FSEQ_F32, form='unformatted', access='sequential', action='write', status='replace', iostat=ios)
+      do tt = 1, 3
+        do jj = 1, 4
+          do ii = 1, 6
+            fr(ii, jj) = real(tt * 100 + jj * 10 + ii, real32)
+          end do
+        end do
+        write(u) fr
+      end do
+      close(u)
+      call fseq_read_to_scene_pack(FSEQ_F32, 6, 4, 0, 'f32', .false., spk, prov, st)
+      call expect(status_is_ok(st) .and. spk%nx == 6 .and. spk%ny == 4 .and. spk%nt == 3, &
+           'fseq_read_to_scene_pack reads 3-frame Fortran sequential unformatted f32 file')
+      if (status_is_ok(st)) then
+        call expect(abs(spk%data(5, 3, 1, 2) - 235.0_sp) < 1.0e-5_sp, &
+             'fseq_read_to_scene_pack recovers exact column-major (i,j,t) values')
+        call scene_destroy(spk)
+      end if
+      ! Wrong shape must be rejected cleanly via record-marker mismatch.
+      call fseq_read_to_scene_pack(FSEQ_F32, 5, 4, 0, 'f32', .false., spk, prov, st)
+      call expect(.not. status_is_ok(st), 'fseq_read_to_scene_pack rejects mismatched record markers')
+      open(newunit=u, file=FSEQ_F32, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+    end block
   end subroutine test_raw_binary_streams
 
   subroutine test_npy_csv_asc_exports()

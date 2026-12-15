@@ -21,8 +21,8 @@ module swirltran_netcdf
   private
 
   public :: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, nc3_write_info_json
-  public :: vtk_read_to_scene_pack, vtk_write_scene_pack
-  public :: raw_read_to_scene_pack
+  public :: vtk_read_to_scene_pack, vtk_write_scene_pack, vtk_write_volume_3d
+  public :: raw_read_to_scene_pack, fseq_read_to_scene_pack
   public :: npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
 
   real(sp), parameter :: NC_NODATA = -9999.0_sp
@@ -1709,5 +1709,186 @@ contains
     close(u, iostat=cios)
     if (ios /= 0 .or. cios /= 0) st = status_fail(STAT_IO_ERROR, 'asc_write: I/O error')
   end subroutine asc_write_scene_pack
+
+  !> Write a 3D ParaView-compatible Legacy VTK STRUCTURED_POINTS volume (scalar + velocity vectors).
+  subroutine vtk_write_volume_3d(path, vis, ux, uy, uz, nx, ny, nz, st)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny, nz
+    real(sp), intent(in) :: vis(nx, ny, nz)
+    real(dp), intent(in) :: ux(nx, ny, nz), uy(nx, ny, nz), uz(nx, ny, nz)
+    type(status_t), intent(out) :: st
+    integer :: u, ios, cios, i, j, k
+
+    st = status_ok()
+    if ((.not. is_safe_file_path(path)) .or. nx < 2 .or. ny < 2 .or. nz < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'vtk_write_volume_3d: invalid dimensions or path'); return
+    end if
+    open(newunit=u, file=trim(path), status='replace', action='write', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'vtk_write_volume_3d: cannot open ' // trim(path)); return
+    end if
+    write(u, '(a)', iostat=ios) '# vtk DataFile Version 3.0'
+    write(u, '(a)', iostat=ios) 'swirltran 3D D3Q19 fluid volume (pure Fortran 2018)'
+    write(u, '(a)', iostat=ios) 'ASCII'
+    write(u, '(a)', iostat=ios) 'DATASET STRUCTURED_POINTS'
+    write(u, '(a,i0,1x,i0,1x,i0)', iostat=ios) 'DIMENSIONS ', nx, ny, nz
+    write(u, '(a)', iostat=ios) 'ORIGIN 0.0 0.0 0.0'
+    write(u, '(a)', iostat=ios) 'SPACING 1.0 1.0 1.0'
+    write(u, '(a,i0)', iostat=ios) 'POINT_DATA ', nx * ny * nz
+    write(u, '(a)', iostat=ios) 'SCALARS vis float 1'
+    write(u, '(a)', iostat=ios) 'LOOKUP_TABLE default'
+    do k = 1, nz
+      do j = 1, ny
+        do i = 1, nx
+          write(u, '(es14.6)', iostat=ios) vis(i, j, k)
+          if (ios /= 0) exit
+        end do
+        if (ios /= 0) exit
+      end do
+      if (ios /= 0) exit
+    end do
+    if (ios == 0) write(u, '(a)', iostat=ios) 'VECTORS velocity float'
+    do k = 1, nz
+      if (ios /= 0) exit
+      do j = 1, ny
+        do i = 1, nx
+          write(u, '(es13.5,1x,es13.5,1x,es13.5)', iostat=ios) &
+               real(ux(i, j, k), sp), real(uy(i, j, k), sp), real(uz(i, j, k), sp)
+          if (ios /= 0) exit
+        end do
+        if (ios /= 0) exit
+      end do
+    end do
+    close(u, iostat=cios)
+    if (ios /= 0 .or. cios /= 0) st = status_fail(STAT_IO_ERROR, 'vtk_write_volume_3d: I/O error')
+  end subroutine vtk_write_volume_3d
+
+  !> Read standard Fortran unformatted sequential binary records (4-byte markers per 2D frame).
+  subroutine fseq_read_to_scene_pack(path, nx, ny, nt_max, dtype_s, big_endian, spk, prov, st)
+    character(len=*), intent(in) :: path, dtype_s
+    integer, intent(in) :: nx, ny, nt_max
+    logical, intent(in) :: big_endian
+    type(scene_pack_t), intent(out) :: spk
+    type(scene_prov_t), intent(out) :: prov
+    type(status_t), intent(out) :: st
+    integer :: u, ios, cios, elem_b, nt, t, i, j
+    integer(i64) :: fsz, rec_b, expected_b, lead_m, trail_m
+    character(len=1) :: b4(4), b8(8)
+    real(real32) :: v32
+    real(real64) :: v64
+
+    st = status_ok()
+    call scene_prov_init_default(prov)
+    if ((.not. is_safe_file_path(path)) .or. nx < 2 .or. ny < 2 .or. &
+        nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM) then
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: invalid path or grid shape'); return
+    end if
+    select case (trim(dtype_s))
+    case ('f32', 'float32')
+      elem_b = 4
+    case ('f64', 'float64')
+      elem_b = 8
+    case default
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: --dtype must be f32 or f64'); return
+    end select
+
+    expected_b = int(nx, i64) * int(ny, i64) * int(elem_b, i64)
+    rec_b = expected_b + 8_i64
+    open(newunit=u, file=trim(path), access='stream', form='unformatted', action='read', status='old', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'fseq_read: cannot open ' // trim(path)); return
+    end if
+    inquire(unit=u, size=fsz)
+    if (fsz < rec_b) then
+      close(u, iostat=cios)
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: file smaller than one Fortran sequential record'); return
+    end if
+    nt = int(min(int(SCENE_MAX_FRAMES, i64), fsz / rec_b))
+    if (nt_max > 0) nt = min(nt, nt_max)
+    if (nt < 1 .or. int(nx, i64) * int(ny, i64) * int(nt, i64) > NC_MAX_ELEMS) then
+      close(u, iostat=cios)
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: frame count or element cap exceeded'); return
+    end if
+
+    call scene_init(spk, nx, ny, nt, 1, st)
+    if (.not. status_is_ok(st)) then; close(u, iostat=cios); return; end if
+    spk%scene_kind = 'model'
+    spk%scene_id = 'fortran_seq'
+    spk%title = 'Fortran Unformatted Sequential: ' // trim(path)
+    spk%source_desc = 'Local Fortran unformatted sequential binary'
+    spk%field_names(1) = 'fseq_field'
+    spk%field_units(1) = '1'
+    spk%nodata_value = NC_NODATA
+
+    do t = 1, nt
+      read(u, iostat=ios) b4
+      if (ios /= 0) exit
+      if (big_endian) then
+        lead_m = ior(ior(shiftl(int(iachar(b4(1)), i64), 24), shiftl(int(iachar(b4(2)), i64), 16)), &
+                     ior(shiftl(int(iachar(b4(3)), i64), 8), int(iachar(b4(4)), i64)))
+      else
+        lead_m = ior(ior(shiftl(int(iachar(b4(4)), i64), 24), shiftl(int(iachar(b4(3)), i64), 16)), &
+                     ior(shiftl(int(iachar(b4(2)), i64), 8), int(iachar(b4(1)), i64)))
+      end if
+      if (lead_m /= expected_b) then
+        ios = 1; exit
+      end if
+      do j = 1, ny
+        do i = 1, nx
+          if (elem_b == 4) then
+            read(u, iostat=ios) b4
+            if (ios /= 0) exit
+            if (big_endian) b4 = [b4(4), b4(3), b4(2), b4(1)]
+            v32 = transfer(b4, 0.0_real32)
+            if (ieee_is_finite(v32)) then
+              spk%data(i, j, 1, t) = real(v32, sp)
+            else
+              spk%data(i, j, 1, t) = NC_NODATA
+            end if
+          else
+            read(u, iostat=ios) b8
+            if (ios /= 0) exit
+            if (big_endian) b8 = [b8(8), b8(7), b8(6), b8(5), b8(4), b8(3), b8(2), b8(1)]
+            v64 = transfer(b8, 0.0_real64)
+            if (ieee_is_finite(v64) .and. abs(v64) < real(huge(0.0_sp), real64)) then
+              spk%data(i, j, 1, t) = real(v64, sp)
+            else
+              spk%data(i, j, 1, t) = NC_NODATA
+            end if
+          end if
+        end do
+        if (ios /= 0) exit
+      end do
+      if (ios /= 0) exit
+      read(u, iostat=ios) b4
+      if (ios /= 0) exit
+      if (big_endian) then
+        trail_m = ior(ior(shiftl(int(iachar(b4(1)), i64), 24), shiftl(int(iachar(b4(2)), i64), 16)), &
+                      ior(shiftl(int(iachar(b4(3)), i64), 8), int(iachar(b4(4)), i64)))
+      else
+        trail_m = ior(ior(shiftl(int(iachar(b4(4)), i64), 24), shiftl(int(iachar(b4(3)), i64), 16)), &
+                      ior(shiftl(int(iachar(b4(2)), i64), 8), int(iachar(b4(1)), i64)))
+      end if
+      if (trail_m /= lead_m) then
+        ios = 1; exit
+      end if
+    end do
+    close(u, iostat=cios)
+    if (ios /= 0) then
+      call scene_destroy(spk)
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: invalid or mismatched 4-byte Fortran record markers')
+      return
+    end if
+    spk%payload_checksum = scene_compute_checksum(spk)
+    call sha256_file(trim(path), prov%archive_sha256, st)
+    if (.not. status_is_ok(st)) then; call scene_destroy(spk); return; end if
+    prov%loaded = .true.
+    prov%product_id = 'FORTRAN_SEQ_UNFORMATTED'
+    prov%archive_object = trim(path)
+    prov%n_times = nt
+    do t = 1, nt
+      write(prov%valid_utc(t), '(a,i4.4)') 'FSEQ-FRAME-', t
+    end do
+  end subroutine fseq_read_to_scene_pack
 
 end module swirltran_netcdf

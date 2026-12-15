@@ -864,8 +864,8 @@ contains
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
       write(unit_no, '(a)') '  play / studio           16-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
-      write(unit_no, '(a)') '  3d / vortex3d / plume3d 3D D3Q19 fluid cube + Beer-Lambert volumetric raymarcher'
-      write(unit_no, '(a)') '  euler / shock / bubble  2D compressible Euler HLLC-MUSCL (bow shock, RM, blast, sod)'
+      write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
+      write(unit_no, '(a)') '  euler / shock / shuosher 2D compressible Euler (--order 2 MUSCL | --order 5 WENO5-Z)'
       write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
       write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
@@ -953,6 +953,8 @@ contains
       write(unit_no, '(a)') '  swirltran slice <path>            1D transect, --probe I,J|--probe-latlon LAT,LON,'
       write(unit_no, '(a)') '                                    --all-fields, or Hovmoller (--all-frames --screenshot)'
       write(unit_no, '(a)') '  swirltran spectrum <path> [--window hann]  2D radial power spectrum E(k) (5-smooth FFT)'
+      write(unit_no, '(a)') '  swirltran helmholtz <path> [--u-field 1 --v-field 2]  2D Helmholtz-Hodge split'
+      write(unit_no, '(a)') '  swirltran pod <path> [--modes 5] [--screenshot eof1.png]  Sirovich POD/EOF modes'
       write(unit_no, '(a)') '  swirltran open <file> --lic [--u-field U --v-field V]  Vector streamline LIC overlay'
       write(unit_no, '(a)') '  swirltran export <path> --format npy|csv|asc|vtk|nc --out FILE [--contract v1] [--force]'
       write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .nc, .vtk, .npy, .csv, or .asc to SWRLPK01'
@@ -960,7 +962,7 @@ contains
       write(unit_no, '(a)') '  swirltran buoy  /  solar          NOAA NDBC wave power / SWPC aurora indices'
       write(unit_no, '(a)') '  --var NAME --level N --field F --frame N        Select NetCDF var/level or pack field/frame'
       write(unit_no, '(a)') '  --vmin V --vmax V --log --watch   Lock scale, log10 transform, or live file watch'
-      write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 [--order c|f] [--endian le|be] [--skip-bytes N]'
+      write(unit_no, '(a)') '  --raw / --fortran-seq --shape WxH --dtype f32|f64 [--order c|f] [--endian le|be]'
       write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
@@ -981,6 +983,7 @@ contains
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
       write(unit_no, '(a)') '  slice | spectrum        1D spatial/temporal slices and 2D radial FFT spectrum E(k)'
+      write(unit_no, '(a)') '  helmholtz | pod         2D Helmholtz-Hodge decomposition and Sirovich Snapshot POD'
       write(unit_no, '(a)') '  export | import         Bidirectional .nc, .vtk, .npy, .csv, .asc, and SWRLPK01 I/O'
       write(unit_no, '(a)') '  hurdat2 | buoy | solar  Analyze bundled NOAA hurricane, buoy, or space weather'
       write(unit_no, '(a)') '  list | themes | help    Browse catalog, inspect OKLab ramps, or topic help'
@@ -1002,6 +1005,7 @@ contains
       call write_section_hdr(unit_no, color_mode, acc, 'Physics, Data & Verification Flags:')
       write(unit_no, '(a)') '  --demo / --preset / --scenario FILE.nml / --terrain FILE.asc'
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
+      write(unit_no, '(a)') '  --les / --qcrit / --export-vtk F / --order 2|5|c|f / --modes N / --fortran-seq'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --json / --csv / --contract v1 / --index-space / --force / --all-frames / --all-fields'
@@ -1054,12 +1058,13 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 54
+    integer, parameter :: N_CMDS = 58
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
-         '3d              ', 'vortex3d        ', 'plume3d         ', &
+         '3d              ', 'vortex3d        ', 'plume3d         ', 'tg3d            ', &
          'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
          'bubble          ', 'blast           ', 'riemann         ', 'sod             ', &
+         'shuosher        ', &
          'mhd             ', 'plasma          ', 'orszag          ', 'reconnection    ', &
          'briowu          ', 'alfven          ', &
          'quad            ', 'studio          ', 'jupiter         ', &
@@ -1069,7 +1074,7 @@ contains
          'shoreline       ', 'lbm             ', &
          'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
          'info            ', 'stats           ', 'diff            ', 'slice           ', &
-         'spectrum        ', 'export          ', &
+         'spectrum        ', 'helmholtz       ', 'pod             ', 'export          ', &
          'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
          'themes          ', 'help            ' ]
     character(len=32) :: low

@@ -685,6 +685,22 @@ jobs:
           run --verify-png quad.png
           run quad --quad-mode flagship --size 64x32 --frames 2 --color truecolor --no-alt --gfx sextant
           run tg3d --size 48x24 --frames 2 --headless --stats
+          run tg3d --les --qcrit --size 48x24 --frames 2 --headless --stats --screenshot tg3d_q.png --export-vtk tg3d_vol.vtk
+          run --verify-png tg3d_q.png
+          grep -q 'DATASET STRUCTURED_POINTS' tg3d_vol.vtk
+          run shuosher --order 5 --size 64x16 --frames 2 --headless --stats
+          run euler --order 5 --size 48x24 --frames 2 --headless --stats
+          run helmholtz scenarios/global_weather_sample --u-field 1 --v-field 2 --json
+          run helmholtz scenarios/global_weather_sample --csv
+          run pod scene --modes 3 --screenshot pod_eof1.png
+          run --verify-png pod_eof1.png
+          run pod scene --modes 3 --json
+          run pod scene --modes 3 --csv
+          python3 -c "import struct; d=struct.pack('<48f', *[float(i)*0.1 for i in range(48)]); open('fseq.bin','wb').write(struct.pack('<i',192)+d+struct.pack('<i',192)+struct.pack('<i',192)+d+struct.pack('<i',192))"
+          run info fseq.bin --fortran-seq --shape 8x6 --dtype f32
+          run stats fseq.bin --fortran-seq --shape 8x6 --dtype f32 --json
+          run pod fseq.bin --fortran-seq --shape 8x6 --dtype f32 --modes 2
+          run open fseq.bin --fortran-seq --shape 8x6 --dtype f32 --headless --frames 1
           run earth --utc 2026-06-21T16:30:00Z --lon -38 --lat 22 --zoom 1.2 --lic --headless --frames 2 --screenshot earth_v2.png
           run --verify-png earth_v2.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
@@ -792,7 +808,7 @@ jobs:
             disaster utc lon lat zoom quad-mode contract max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
-            window u-field v-field format shape dtype \
+            window u-field v-field format shape dtype modes export-vtk \
             order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
             frames hysteresis decay afterglow size; do
             rc=0

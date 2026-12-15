@@ -13,22 +13,25 @@
 module swirltran_analysis
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
-  use swirltran_status, only: status_t, status_ok, status_is_ok
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: bit_checksum_sp
   use swirltran_palette, only: THEME_THERMAL, THEME_ANOMALY, palette_lut_t, palette_init
   use swirltran_png, only: write_rgb_png
   use swirltran_scene, only: scene_pack_t, SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_is_nodata
-  use swirltran_fft, only: fft_rfft_2d_power
+  use swirltran_fft, only: fft_c2c_2d, fft_rfft_2d_power
   implicit none
   private
 
   public :: DATA_CONTRACT_SCHEMA
   public :: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE
   public :: field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t
+  public :: helmholtz_2d_t, pod_result_t
   public :: compute_field_stats, write_field_stats, write_field_stats_csv_row
   public :: compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png
   public :: compute_radial_spectrum, write_radial_spectrum
+  public :: compute_helmholtz_2d, write_helmholtz_2d
+  public :: compute_snapshot_pod, pod_destroy, write_pod_result, write_pod_mode_png
   public :: write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
   public :: is_iso_utc_timestamp, build_input_meta, evaluate_compare_contract
   public :: write_input_meta_json, write_stats_contract_json, write_diff_contract_json
@@ -132,6 +135,36 @@ module swirltran_analysis
     integer :: n_unknown = 0
     character(len=128) :: provenance_note = ''
   end type data_compare_eval_t
+
+  !> Result of spectral 2D Helmholtz-Hodge velocity decomposition u = u_rot + u_div + u_mean.
+  type :: helmholtz_2d_t
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: n_bins = 0
+    real(dp) :: ke_total = 0.0_dp
+    real(dp) :: ke_mean = 0.0_dp
+    real(dp) :: ke_rot = 0.0_dp
+    real(dp) :: ke_div = 0.0_dp
+    real(dp) :: rot_frac = 0.0_dp
+    real(dp) :: div_frac = 0.0_dp
+    real(dp) :: ortho_err = 0.0_dp
+    real(dp), allocatable :: e_rot(:)
+    real(dp), allocatable :: e_div(:)
+  end type helmholtz_2d_t
+
+  !> Result of Sirovich (1987) snapshot POD / EOF decomposition (pure-Fortran Jacobi eigensolver).
+  type :: pod_result_t
+    integer :: nx = 0
+    integer :: ny = 0
+    integer :: nt = 0
+    integer :: n_modes = 0
+    real(dp) :: total_var = 0.0_dp
+    real(dp), allocatable :: evals(:)        ! (nt) sorted descending
+    real(dp), allocatable :: energy_frac(:)  ! (nt)
+    real(dp), allocatable :: cum_frac(:)     ! (nt)
+    real(dp), allocatable :: modes(:, :, :)  ! (nx, ny, n_modes) orthonormal spatial EOFs
+    real(dp), allocatable :: pcs(:, :)       ! (nt, n_modes) temporal principal components
+  end type pod_result_t
 
 contains
 
@@ -1382,5 +1415,453 @@ contains
          ',"error":"', json_escape_ascii(art_err), '"}'
     write(unit_no, '(a,a,a)') ',"next_action":"', json_escape_ascii(next_action), '"}'
   end subroutine write_diff_contract_json
+
+  !> Spectral 2D Helmholtz-Hodge decomposition u = u_rot + u_div + u_mean via swirltran_fft.
+  subroutine compute_helmholtz_2d(u_in, v_in, nx, ny, nodata, hh, st, dx_in, dy_in, &
+       u_rot_out, v_rot_out, u_div_out, v_div_out)
+    integer, intent(in) :: nx, ny
+    real(sp), intent(in) :: u_in(nx, ny), v_in(nx, ny), nodata
+    type(helmholtz_2d_t), intent(out) :: hh
+    type(status_t), intent(out) :: st
+    real(dp), intent(in), optional :: dx_in, dy_in
+    real(dp), intent(out), optional :: u_rot_out(nx, ny), v_rot_out(nx, ny)
+    real(dp), intent(out), optional :: u_div_out(nx, ny), v_div_out(nx, ny)
+    real(dp), parameter :: TWO_PI = 6.2831853071795864769252867665590_dp
+    complex(dp), allocatable :: uh(:, :), vh(:, :), urh(:, :), vrh(:, :), udh(:, :), vdh(:, :)
+    integer :: i, j, nv_u, nv_v, kx, ky, kb
+    real(dp) :: dx, dy, lx, ly, u_mean, v_mean, kx_p, ky_p, k2, inv_n, inv_n2
+    real(dp) :: dot_rd, norm_fl, er_ij, ed_ij
+    complex(dp) :: kdotu
+
+    st = status_ok()
+    hh = helmholtz_2d_t()
+    if (nx < 4 .or. ny < 4) then
+      st = status_fail(STAT_INVALID_ARG, 'compute_helmholtz_2d: grid must be at least 4x4'); return
+    end if
+    dx = 1.0_dp; dy = 1.0_dp
+    if (present(dx_in)) then; if (dx_in > 0.0_dp) dx = dx_in; end if
+    if (present(dy_in)) then; if (dy_in > 0.0_dp) dy = dy_in; end if
+    lx = real(nx, dp) * dx; ly = real(ny, dp) * dy
+
+    u_mean = 0.0_dp; v_mean = 0.0_dp; nv_u = 0; nv_v = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (.not. scene_is_nodata(u_in(i, j), nodata)) then
+          u_mean = u_mean + real(u_in(i, j), dp); nv_u = nv_u + 1
+        end if
+        if (.not. scene_is_nodata(v_in(i, j), nodata)) then
+          v_mean = v_mean + real(v_in(i, j), dp); nv_v = nv_v + 1
+        end if
+      end do
+    end do
+    if (nv_u > 0) u_mean = u_mean / real(nv_u, dp)
+    if (nv_v > 0) v_mean = v_mean / real(nv_v, dp)
+
+    allocate(uh(nx, ny), vh(nx, ny), urh(nx, ny), vrh(nx, ny), udh(nx, ny), vdh(nx, ny))
+    do j = 1, ny
+      do i = 1, nx
+        if (scene_is_nodata(u_in(i, j), nodata)) then
+          uh(i, j) = (0.0_dp, 0.0_dp)
+        else
+          uh(i, j) = cmplx(real(u_in(i, j), dp) - u_mean, 0.0_dp, kind=dp)
+        end if
+        if (scene_is_nodata(v_in(i, j), nodata)) then
+          vh(i, j) = (0.0_dp, 0.0_dp)
+        else
+          vh(i, j) = cmplx(real(v_in(i, j), dp) - v_mean, 0.0_dp, kind=dp)
+        end if
+      end do
+    end do
+
+    call fft_c2c_2d(nx, ny, uh, .false., st)
+    if (.not. status_is_ok(st)) then; deallocate(uh, vh, urh, vrh, udh, vdh); return; end if
+    call fft_c2c_2d(nx, ny, vh, .false., st)
+    if (.not. status_is_ok(st)) then; deallocate(uh, vh, urh, vrh, udh, vdh); return; end if
+
+    hh%nx = nx; hh%ny = ny
+    hh%n_bins = max(1, min(nx, ny) / 2)
+    allocate(hh%e_rot(hh%n_bins), hh%e_div(hh%n_bins))
+    hh%e_rot = 0.0_dp; hh%e_div = 0.0_dp
+
+    inv_n2 = 1.0_dp / (real(nx, dp) * real(ny, dp))**2
+    do j = 1, ny
+      ky = merge(j - 1, j - 1 - ny, j - 1 <= ny / 2)
+      if (mod(ny, 2) == 0 .and. j - 1 == ny / 2) ky = 0
+      ky_p = TWO_PI * real(ky, dp) / ly
+      do i = 1, nx
+        kx = merge(i - 1, i - 1 - nx, i - 1 <= nx / 2)
+        if (mod(nx, 2) == 0 .and. i - 1 == nx / 2) kx = 0
+        kx_p = TWO_PI * real(kx, dp) / lx
+        k2 = kx_p * kx_p + ky_p * ky_p
+        if (k2 > 0.0_dp) then
+          kdotu = kx_p * uh(i, j) + ky_p * vh(i, j)
+          udh(i, j) = (kdotu / k2) * kx_p
+          vdh(i, j) = (kdotu / k2) * ky_p
+          urh(i, j) = uh(i, j) - udh(i, j)
+          vrh(i, j) = vh(i, j) - vdh(i, j)
+        else
+          udh(i, j) = (0.0_dp, 0.0_dp); vdh(i, j) = (0.0_dp, 0.0_dp)
+          urh(i, j) = (0.0_dp, 0.0_dp); vrh(i, j) = (0.0_dp, 0.0_dp)
+        end if
+        kb = nint(hypot(real(kx, dp), real(ky, dp)))
+        if (kb >= 1 .and. kb <= hh%n_bins) then
+          er_ij = 0.5_dp * (abs(urh(i, j))**2 + abs(vrh(i, j))**2) * inv_n2
+          ed_ij = 0.5_dp * (abs(udh(i, j))**2 + abs(vdh(i, j))**2) * inv_n2
+          hh%e_rot(kb) = hh%e_rot(kb) + er_ij
+          hh%e_div(kb) = hh%e_div(kb) + ed_ij
+        end if
+      end do
+    end do
+
+    call fft_c2c_2d(nx, ny, urh, .true., st)
+    if (status_is_ok(st)) call fft_c2c_2d(nx, ny, vrh, .true., st)
+    if (status_is_ok(st)) call fft_c2c_2d(nx, ny, udh, .true., st)
+    if (status_is_ok(st)) call fft_c2c_2d(nx, ny, vdh, .true., st)
+    if (.not. status_is_ok(st)) then; deallocate(uh, vh, urh, vrh, udh, vdh); return; end if
+
+    inv_n = 1.0_dp / real(nx * ny, dp)
+    hh%ke_mean = 0.5_dp * (u_mean * u_mean + v_mean * v_mean)
+    hh%ke_rot = 0.0_dp; hh%ke_div = 0.0_dp; dot_rd = 0.0_dp
+    do j = 1, ny
+      do i = 1, nx
+        hh%ke_rot = hh%ke_rot + 0.5_dp * (real(urh(i, j), dp)**2 + real(vrh(i, j), dp)**2) * inv_n
+        hh%ke_div = hh%ke_div + 0.5_dp * (real(udh(i, j), dp)**2 + real(vdh(i, j), dp)**2) * inv_n
+        dot_rd = dot_rd + (real(urh(i, j), dp) * real(udh(i, j), dp) + &
+                           real(vrh(i, j), dp) * real(vdh(i, j), dp)) * inv_n
+      end do
+    end do
+    norm_fl = hh%ke_rot + hh%ke_div
+    hh%ke_total = hh%ke_mean + norm_fl
+    if (norm_fl > 1.0e-30_dp) then
+      hh%rot_frac = hh%ke_rot / norm_fl
+      hh%div_frac = hh%ke_div / norm_fl
+      hh%ortho_err = abs(dot_rd) / norm_fl
+    end if
+    if (present(u_rot_out)) u_rot_out = real(urh, dp)
+    if (present(v_rot_out)) v_rot_out = real(vrh, dp)
+    if (present(u_div_out)) u_div_out = real(udh, dp)
+    if (present(v_div_out)) v_div_out = real(vdh, dp)
+    deallocate(uh, vh, urh, vrh, udh, vdh)
+  end subroutine compute_helmholtz_2d
+
+  subroutine write_helmholtz_2d(unit_no, label, hh, as_csv, as_json)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: label
+    type(helmholtz_2d_t), intent(in) :: hh
+    logical, intent(in) :: as_csv, as_json
+    integer :: k
+
+    if (as_json) then
+      write(unit_no, '(a,a,a,i0,a,i0,a,es14.6,a,es14.6,a,es14.6,a,es14.6,a,f8.5,a,f8.5,a,es12.4,a)', advance='no') &
+           '{"label":"', json_escape_ascii(label), '","nx":', hh%nx, ',"ny":', hh%ny, &
+           ',"ke_total":', safe_json_dp(hh%ke_total), ',"ke_mean":', safe_json_dp(hh%ke_mean), &
+           ',"ke_rot":', safe_json_dp(hh%ke_rot), ',"ke_div":', safe_json_dp(hh%ke_div), &
+           ',"rot_frac":', safe_json_dp(hh%rot_frac), ',"div_frac":', safe_json_dp(hh%div_frac), &
+           ',"ortho_err":', safe_json_dp(hh%ortho_err), ',"e_rot":['
+      do k = 1, hh%n_bins
+        write(unit_no, '(es13.5)', advance='no') safe_json_dp(hh%e_rot(k))
+        if (k < hh%n_bins) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)', advance='no') '],"e_div":['
+      do k = 1, hh%n_bins
+        write(unit_no, '(es13.5)', advance='no') safe_json_dp(hh%e_div(k))
+        if (k < hh%n_bins) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)') ']}'
+    else if (as_csv) then
+      write(unit_no, '(a)') 'k,E_rot,E_div'
+      do k = 1, hh%n_bins
+        write(unit_no, '(i0,a,es14.6,a,es14.6)') k, ',', hh%e_rot(k), ',', hh%e_div(k)
+      end do
+    else
+      write(unit_no, '(a)') repeat('=', 72)
+      write(unit_no, '(a,a)') '2D HELMHOLTZ-HODGE DECOMPOSITION: ', trim(label)
+      write(unit_no, '(a)') repeat('-', 72)
+      write(unit_no, '(a,es13.5,a,es13.5)') 'KE total   : ', hh%ke_total, '   KE mean: ', hh%ke_mean
+      write(unit_no, '(a,es13.5,a,f6.2,a)') 'KE rot     : ', hh%ke_rot, '   (', 100.0_dp * hh%rot_frac, '%)'
+      write(unit_no, '(a,es13.5,a,f6.2,a)') 'KE div     : ', hh%ke_div, '   (', 100.0_dp * hh%div_frac, '%)'
+      write(unit_no, '(a,es11.3)') 'ortho_err  : ', hh%ortho_err
+      write(unit_no, '(a)') repeat('-', 72)
+      do k = 1, min(hh%n_bins, 16)
+        write(unit_no, '(a,i4,a,es13.5,a,es13.5)') '  k=', k, '   E_rot=', hh%e_rot(k), '   E_div=', hh%e_div(k)
+      end do
+      write(unit_no, '(a)') repeat('=', 72)
+    end if
+  end subroutine write_helmholtz_2d
+
+  !> Pure-Fortran cyclic Jacobi symmetric eigensolver (zero LAPACK).
+  pure subroutine jacobi_sym_eig(a, v, evals, n)
+    integer, intent(in) :: n
+    real(dp), intent(inout) :: a(n, n)
+    real(dp), intent(out) :: v(n, n), evals(n)
+    integer :: sw, p, q, k
+    real(dp) :: off_max, scale_a, tau, t, c, s, apq, app, aqq, arp, arq, vrp, vrq
+
+    v = 0.0_dp
+    do k = 1, n
+      v(k, k) = 1.0_dp
+    end do
+    scale_a = 0.0_dp
+    do k = 1, n
+      scale_a = scale_a + abs(a(k, k))
+    end do
+    scale_a = max(1.0e-30_dp, scale_a / real(max(1, n), dp))
+
+    do sw = 1, 80
+      off_max = 0.0_dp
+      do q = 2, n
+        do p = 1, q - 1
+          if (abs(a(p, q)) > off_max) off_max = abs(a(p, q))
+        end do
+      end do
+      if (off_max <= 1.0e-14_dp * scale_a) exit
+
+      do p = 1, n - 1
+        do q = p + 1, n
+          apq = a(p, q)
+          if (abs(apq) <= 1.0e-15_dp * scale_a) cycle
+          app = a(p, p); aqq = a(q, q)
+          tau = (aqq - app) / (2.0_dp * apq)
+          if (tau >= 0.0_dp) then
+            t =  1.0_dp / (tau + sqrt(1.0_dp + tau * tau))
+          else
+            t = -1.0_dp / (-tau + sqrt(1.0_dp + tau * tau))
+          end if
+          c = 1.0_dp / sqrt(1.0_dp + t * t)
+          s = t * c
+          a(p, p) = app - t * apq
+          a(q, q) = aqq + t * apq
+          a(p, q) = 0.0_dp
+          a(q, p) = 0.0_dp
+          do k = 1, n
+            if (k /= p .and. k /= q) then
+              arp = a(k, p); arq = a(k, q)
+              a(k, p) = c * arp - s * arq
+              a(p, k) = a(k, p)
+              a(k, q) = s * arp + c * arq
+              a(q, k) = a(k, q)
+            end if
+            vrp = v(k, p); vrq = v(k, q)
+            v(k, p) = c * vrp - s * vrq
+            v(k, q) = s * vrp + c * vrq
+          end do
+        end do
+      end do
+    end do
+    do k = 1, n
+      evals(k) = max(0.0_dp, a(k, k))
+    end do
+  end subroutine jacobi_sym_eig
+
+  !> Sirovich (1987) Snapshot Proper Orthogonal Decomposition (POD / EOF) over nt frames.
+  subroutine compute_snapshot_pod(frames, nx, ny, nt, nodata, max_modes, pod, st)
+    integer, intent(in) :: nx, ny, nt, max_modes
+    real(sp), intent(in) :: frames(nx, ny, nt), nodata
+    type(pod_result_t), intent(out) :: pod
+    type(status_t), intent(out) :: st
+    integer, parameter :: POD_MAX_NT = 256
+    real(dp), allocatable :: mean_f(:, :), anom(:, :, :), cov(:, :), vec(:, :), evals(:), tmp_v(:)
+    integer, allocatable :: cnt_f(:, :), perm(:)
+    integer :: i, j, t, m, n, k, nm, best_k, idx_t, nv_tot
+    real(dp) :: s_c, s_tot, norm_m, tmp_e
+
+    st = status_ok()
+    pod = pod_result_t()
+    if (nx < 2 .or. ny < 2 .or. nt < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'compute_snapshot_pod: need at least 2 frames on >= 2x2 grid'); return
+    end if
+    if (nt > POD_MAX_NT) then
+      st = status_fail(STAT_INVALID_ARG, 'compute_snapshot_pod: frame count exceeds POD_MAX_NT (256)'); return
+    end if
+
+    allocate(mean_f(nx, ny), cnt_f(nx, ny), anom(nx, ny, nt))
+    mean_f = 0.0_dp; cnt_f = 0
+    do t = 1, nt
+      do j = 1, ny
+        do i = 1, nx
+          if (.not. scene_is_nodata(frames(i, j, t), nodata)) then
+            mean_f(i, j) = mean_f(i, j) + real(frames(i, j, t), dp)
+            cnt_f(i, j) = cnt_f(i, j) + 1
+          end if
+        end do
+      end do
+    end do
+    nv_tot = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (cnt_f(i, j) > 0) then
+          mean_f(i, j) = mean_f(i, j) / real(cnt_f(i, j), dp)
+          nv_tot = nv_tot + 1
+        end if
+      end do
+    end do
+    if (nv_tot == 0) then
+      deallocate(mean_f, cnt_f, anom)
+      st = status_fail(STAT_INVALID_ARG, 'compute_snapshot_pod: no valid samples'); return
+    end if
+
+    do t = 1, nt
+      do j = 1, ny
+        do i = 1, nx
+          if (scene_is_nodata(frames(i, j, t), nodata)) then
+            anom(i, j, t) = 0.0_dp
+          else
+            anom(i, j, t) = real(frames(i, j, t), dp) - mean_f(i, j)
+          end if
+        end do
+      end do
+    end do
+
+    allocate(cov(nt, nt), vec(nt, nt), evals(nt), perm(nt), tmp_v(nt))
+    do n = 1, nt
+      do m = 1, n
+        s_c = 0.0_dp
+        do j = 1, ny
+          do i = 1, nx
+            s_c = s_c + anom(i, j, m) * anom(i, j, n)
+          end do
+        end do
+        cov(m, n) = s_c / real(nv_tot, dp)
+        cov(n, m) = cov(m, n)
+      end do
+    end do
+
+    call jacobi_sym_eig(cov, vec, evals, nt)
+
+    ! Sort eigenvalues and eigenvectors descending.
+    do k = 1, nt
+      perm(k) = k
+    end do
+    do m = 1, nt - 1
+      best_k = m
+      do n = m + 1, nt
+        if (evals(n) > evals(best_k)) best_k = n
+      end do
+      if (best_k /= m) then
+        tmp_e = evals(m); evals(m) = evals(best_k); evals(best_k) = tmp_e
+        tmp_v = vec(:, m); vec(:, m) = vec(:, best_k); vec(:, best_k) = tmp_v
+        idx_t = perm(m); perm(m) = perm(best_k); perm(best_k) = idx_t
+      end if
+    end do
+
+    s_tot = sum(evals)
+    nm = max(1, min(nt, max_modes))
+    pod%nx = nx; pod%ny = ny; pod%nt = nt; pod%n_modes = nm; pod%total_var = s_tot
+    allocate(pod%evals(nt), pod%energy_frac(nt), pod%cum_frac(nt))
+    allocate(pod%modes(nx, ny, nm), pod%pcs(nt, nm))
+    pod%evals = evals
+    s_c = 0.0_dp
+    do k = 1, nt
+      if (s_tot > 1.0e-30_dp) then
+        pod%energy_frac(k) = evals(k) / s_tot
+      else
+        pod%energy_frac(k) = 0.0_dp
+      end if
+      s_c = s_c + pod%energy_frac(k)
+      pod%cum_frac(k) = min(1.0_dp, s_c)
+    end do
+
+    pod%modes = 0.0_dp; pod%pcs = 0.0_dp
+    do k = 1, nm
+      if (evals(k) > 1.0e-28_dp * max(1.0_dp, s_tot)) then
+        norm_m = sqrt(real(nv_tot, dp) * evals(k))
+        do t = 1, nt
+          pod%modes(:, :, k) = pod%modes(:, :, k) + anom(:, :, t) * (vec(t, k) / norm_m)
+          pod%pcs(t, k) = norm_m * vec(t, k)
+        end do
+      end if
+    end do
+
+    deallocate(mean_f, cnt_f, anom, cov, vec, evals, perm, tmp_v)
+  end subroutine compute_snapshot_pod
+
+  pure subroutine pod_destroy(pod)
+    type(pod_result_t), intent(inout) :: pod
+    if (allocated(pod%evals)) deallocate(pod%evals)
+    if (allocated(pod%energy_frac)) deallocate(pod%energy_frac)
+    if (allocated(pod%cum_frac)) deallocate(pod%cum_frac)
+    if (allocated(pod%modes)) deallocate(pod%modes)
+    if (allocated(pod%pcs)) deallocate(pod%pcs)
+    pod%nx = 0; pod%ny = 0; pod%nt = 0; pod%n_modes = 0
+  end subroutine pod_destroy
+
+  subroutine write_pod_result(unit_no, label, pod, as_csv, as_json)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: label
+    type(pod_result_t), intent(in) :: pod
+    logical, intent(in) :: as_csv, as_json
+    integer :: k
+
+    if (as_json) then
+      write(unit_no, '(a,a,a,i0,a,i0,a,i0,a,i0,a,es14.6,a)', advance='no') &
+           '{"label":"', json_escape_ascii(label), '","nx":', pod%nx, ',"ny":', pod%ny, &
+           ',"nt":', pod%nt, ',"n_modes":', pod%n_modes, ',"total_variance":', safe_json_dp(pod%total_var), &
+           ',"modes":['
+      do k = 1, pod%n_modes
+        write(unit_no, '(a,i0,a,es14.6,a,f8.5,a,f8.5,a)', advance='no') &
+             '{"mode":', k, ',"eigenvalue":', safe_json_dp(pod%evals(k)), &
+             ',"energy_frac":', safe_json_dp(pod%energy_frac(k)), &
+             ',"cum_frac":', safe_json_dp(pod%cum_frac(k)), '}'
+        if (k < pod%n_modes) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)') ']}'
+    else if (as_csv) then
+      write(unit_no, '(a)') 'mode,eigenvalue,energy_frac,cum_frac'
+      do k = 1, pod%n_modes
+        write(unit_no, '(i0,a,es14.6,a,f9.6,a,f9.6)') &
+             k, ',', pod%evals(k), ',', pod%energy_frac(k), ',', pod%cum_frac(k)
+      end do
+    else
+      write(unit_no, '(a)') repeat('=', 72)
+      write(unit_no, '(a,a)') 'SNAPSHOT POD / EOF ANALYSIS: ', trim(label)
+      write(unit_no, '(a)') repeat('-', 72)
+      write(unit_no, '(a,i0,a,i0,a,i0,a,es13.5)') 'grid=', pod%nx, 'x', pod%ny, &
+           '   frames=', pod%nt, '   total_var=', pod%total_var
+      do k = 1, pod%n_modes
+        write(unit_no, '(a,i3,a,es13.5,a,f6.2,a,f6.2,a)') &
+             '  EOF #', k, '  lambda=', pod%evals(k), '  energy=', &
+             100.0_dp * pod%energy_frac(k), '%  cum=', 100.0_dp * pod%cum_frac(k), '%'
+      end do
+      write(unit_no, '(a)') repeat('=', 72)
+    end if
+  end subroutine write_pod_result
+
+  !> Render the leading spatial POD/EOF mode to a diverging anomaly RGB PNG.
+  subroutine write_pod_mode_png(path, mode_2d, nx, ny, st)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: mode_2d(nx, ny)
+    type(status_t), intent(out) :: st
+    type(palette_lut_t) :: lut
+    integer, allocatable :: img(:, :, :)
+    integer :: sc, pad, img_w, img_h, i, j, ox, oy, px, py, k
+    real(dp) :: vmax, vn
+
+    st = status_ok()
+    call palette_init(lut, THEME_ANOMALY, st)
+    if (.not. status_is_ok(st)) return
+    vmax = max(1.0e-12_dp, maxval(abs(mode_2d)))
+    sc = max(1, min(8, 640 / max(1, max(nx, ny))))
+    pad = 8
+    img_w = 2 * pad + nx * sc
+    img_h = 2 * pad + ny * sc
+    allocate(img(3, img_w, img_h))
+    img(1, :, :) = 10; img(2, :, :) = 12; img(3, :, :) = 18
+    do j = 1, ny
+      do i = 1, nx
+        vn = max(0.0_dp, min(1.0_dp, 0.5_dp + 0.5_dp * mode_2d(i, j) / vmax))
+        k = max(0, min(255, nint(vn * 255.0_dp)))
+        do oy = 1, sc
+          py = pad + (j - 1) * sc + oy
+          do ox = 1, sc
+            px = pad + (i - 1) * sc + ox
+            img(:, px, py) = lut%rgb(:, k)
+          end do
+        end do
+      end do
+    end do
+    call write_rgb_png(path, img, img_w, img_h, st, description='swirltran POD/EOF spatial mode')
+    deallocate(img)
+  end subroutine write_pod_mode_png
 
 end module swirltran_analysis

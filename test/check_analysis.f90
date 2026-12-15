@@ -10,9 +10,12 @@ program check_analysis
   use swirltran_analysis, only: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, &
        CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE, &
        field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
+       helmholtz_2d_t, pod_result_t, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, &
        write_diff_png, compute_radial_spectrum, write_radial_spectrum, &
+       compute_helmholtz_2d, write_helmholtz_2d, &
+       compute_snapshot_pod, pod_destroy, write_pod_result, write_pod_mode_png, &
        write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png, &
        is_iso_utc_timestamp, build_input_meta, evaluate_compare_contract, &
        write_stats_contract_json, write_diff_contract_json
@@ -26,6 +29,7 @@ program check_analysis
   call test_diff_and_png()
   call test_radial_spectrum_and_slice()
   call test_data_lab_contract()
+  call test_helmholtz_and_pod()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_analysis: all passed'
@@ -278,6 +282,104 @@ contains
 
     call scene_destroy(sca); call scene_destroy(scb)
   end subroutine test_data_lab_contract
+
+  subroutine test_helmholtz_and_pod()
+    integer, parameter :: NX = 32, NY = 24, NT = 12
+    real(sp) :: u(NX, NY), v(NX, NY), frames(NX, NY, NT)
+    real(dp) :: ur(NX, NY), vr(NX, NY), ud(NX, NY), vd(NX, NY)
+    real(dp) :: ur_ex(NX, NY), vr_ex(NX, NY), ud_ex(NX, NY), vd_ex(NX, NY)
+    real(dp) :: x, y, err_r, err_d, norm_r, norm_d, dot12, n1, n2, c1, c2
+    type(helmholtz_2d_t) :: hh
+    type(pod_result_t) :: pod
+    type(status_t) :: st
+    integer :: i, j, t, pw, ph, pfr, u_io, ios
+    character(len=*), parameter :: EOF_PNG = 'build_test_eof1.png'
+
+    ! 1. Exact analytical Helmholtz-Hodge:
+    !    psi = sin(2*pi*x)*cos(2*pi*y) -> u_rot = dpsi/dy, v_rot = -dpsi/dx
+    !    phi = 0.5*cos(4*pi*x)*sin(2*pi*y) -> u_div = dphi/dx, v_div = dphi/dy
+    !    plus constant mean flow (1.5, -0.5).
+    do j = 1, NY
+      y = real(j - 1, dp) / real(NY, dp)
+      do i = 1, NX
+        x = real(i - 1, dp) / real(NX, dp)
+        ur_ex(i, j) = -TWO_PI_DP * sin(TWO_PI_DP * x) * sin(TWO_PI_DP * y)
+        vr_ex(i, j) = -TWO_PI_DP * cos(TWO_PI_DP * x) * cos(TWO_PI_DP * y)
+        ud_ex(i, j) = -2.0_dp * TWO_PI_DP * 0.5_dp * sin(2.0_dp * TWO_PI_DP * x) * sin(TWO_PI_DP * y)
+        vd_ex(i, j) =  TWO_PI_DP * 0.5_dp * cos(2.0_dp * TWO_PI_DP * x) * cos(TWO_PI_DP * y)
+        u(i, j) = real(1.5_dp + ur_ex(i, j) + ud_ex(i, j), sp)
+        v(i, j) = real(-0.5_dp + vr_ex(i, j) + vd_ex(i, j), sp)
+      end do
+    end do
+
+    call compute_helmholtz_2d(u, v, NX, NY, -9999.0_sp, hh, st, &
+         dx_in=1.0_dp / real(NX, dp), dy_in=1.0_dp / real(NY, dp), &
+         u_rot_out=ur, v_rot_out=vr, u_div_out=ud, v_div_out=vd)
+    call expect(status_is_ok(st), 'compute_helmholtz_2d succeeds')
+    err_r = sqrt(sum((ur - ur_ex)**2 + (vr - vr_ex)**2))
+    norm_r = sqrt(sum(ur_ex**2 + vr_ex**2))
+    err_d = sqrt(sum((ud - ud_ex)**2 + (vd - vd_ex)**2))
+    norm_d = sqrt(sum(ud_ex**2 + vd_ex**2))
+    write(output_unit, '(a,es9.2,a,es9.2,a,es9.2,a,f6.3)') &
+         '[Helmholtz-Hodge 32x24] rel_rot=', err_r / norm_r, ' rel_div=', err_d / norm_d, &
+         ' ortho=', hh%ortho_err, ' rot_frac=', hh%rot_frac
+    ! Inputs are real(sp) (~1e-7 rounding), so recovery is exact to real(sp) precision (< 1e-6).
+    call expect(err_r / norm_r < 1.0e-6_dp .and. err_d / norm_d < 1.0e-6_dp, &
+         'Helmholtz-Hodge recovers exact analytical u_rot and u_div to single-precision accuracy')
+    call expect(hh%ortho_err < 1.0e-13_dp .and. abs(hh%ke_mean - 1.25_dp) < 1.0e-6_dp .and. &
+         abs(hh%rot_frac + hh%div_frac - 1.0_dp) < 1.0e-12_dp, &
+         'Helmholtz-Hodge preserves orthogonality (<1e-13), mean KE, and Parseval energy sum')
+
+    open(newunit=u_io, status='scratch', form='formatted', action='readwrite')
+    call write_helmholtz_2d(u_io, 'analytic_hh', hh, .false., .false.)
+    call write_helmholtz_2d(u_io, 'analytic_hh', hh, .true., .false.)
+    call write_helmholtz_2d(u_io, 'analytic_hh', hh, .false., .true.)
+    close(u_io)
+
+    ! 2. Exact rank-2 Snapshot POD / EOF oracle:
+    !    Two orthogonal spatial modes with distinct orthogonal time series (amplitude 3.0 and 1.0 -> 9:1 energy).
+    do t = 1, NT
+      c1 = 3.0_dp * cos(TWO_PI_DP * real(t - 1, dp) / real(NT, dp))
+      c2 = 1.0_dp * sin(2.0_dp * TWO_PI_DP * real(t - 1, dp) / real(NT, dp))
+      do j = 1, NY
+        y = real(j - 1, dp) / real(NY, dp)
+        do i = 1, NX
+          x = real(i - 1, dp) / real(NX, dp)
+          frames(i, j, t) = real(5.0_dp + c1 * cos(TWO_PI_DP * x) + c2 * sin(TWO_PI_DP * y), sp)
+        end do
+      end do
+    end do
+
+    call compute_snapshot_pod(frames, NX, NY, NT, -9999.0_sp, 4, pod, st)
+    call expect(status_is_ok(st), 'compute_snapshot_pod succeeds')
+    n1 = sum(pod%modes(:, :, 1)**2)
+    n2 = sum(pod%modes(:, :, 2)**2)
+    dot12 = abs(sum(pod%modes(:, :, 1) * pod%modes(:, :, 2)))
+    write(output_unit, '(a,f6.4,a,f6.4,a,f7.5,a,es9.2)') &
+         '[Snapshot POD 32x24x12] E1=', pod%energy_frac(1), ' E2=', pod%energy_frac(2), &
+         ' cum2=', pod%cum_frac(2), ' |<EOF1,EOF2>|=', dot12
+    call expect(abs(pod%energy_frac(1) - 0.9_dp) < 1.0e-5_dp .and. &
+         abs(pod%energy_frac(2) - 0.1_dp) < 1.0e-5_dp .and. &
+         abs(pod%cum_frac(2) - 1.0_dp) < 1.0e-6_dp, &
+         'Snapshot POD recovers exact 90%/10% rank-2 modal variance split')
+    call expect(abs(n1 - 1.0_dp) < 1.0e-6_dp .and. abs(n2 - 1.0_dp) < 1.0e-6_dp .and. &
+         dot12 < 1.0e-6_dp, 'Snapshot POD spatial EOFs are orthonormal')
+
+    open(newunit=u_io, status='scratch', form='formatted', action='readwrite')
+    call write_pod_result(u_io, 'rank2_pod', pod, .false., .false.)
+    call write_pod_result(u_io, 'rank2_pod', pod, .true., .false.)
+    call write_pod_result(u_io, 'rank2_pod', pod, .false., .true.)
+    close(u_io)
+
+    call write_pod_mode_png(EOF_PNG, pod%modes(:, :, 1), NX, NY, st)
+    call expect(status_is_ok(st), 'write_pod_mode_png succeeds')
+    call verify_png_file(EOF_PNG, pw, ph, pfr, st)
+    call expect(status_is_ok(st) .and. pw > 16 .and. ph > 16 .and. pfr == 1, &
+         'POD mode PNG passes strict CRC-32 verification')
+    open(newunit=u_io, file=EOF_PNG, status='old', iostat=ios)
+    if (ios == 0) close(u_io, status='delete')
+    call pod_destroy(pod)
+  end subroutine test_helmholtz_and_pod
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok
