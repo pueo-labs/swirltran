@@ -1,0 +1,13 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 40 2D Compressible Euler Mach-3 cylinder detached bow shock (HLLC-MUSCL + Optical Schlieren).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'euler'
+  theme          = 'thermal'
+  nx             = 160
+  ny             = 80
+  fps            = 30
+  frames         = 360
+  hysteresis     = 4
+  seed           = 42
+/

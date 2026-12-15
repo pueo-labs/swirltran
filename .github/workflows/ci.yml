@@ -697,7 +697,7 @@ jobs:
           for method in loop fft mg dct; do
             run smoke --pressure "$method" --frames 2 --headless --size 32x16
           done
-          for scene in smoke lbm clouds karman kh cyclone rt thermal fujiwhara gyre jupiter shallow-water tsunami noise play; do
+          for scene in smoke lbm clouds karman kh cyclone rt thermal fujiwhara gyre jupiter shallow-water tsunami euler noise play; do
             run "$scene" --size 64x32 --frames 2 --fps 60 --color truecolor --stats --particles \
               --screenshot "$scene.png" --record-apng "$scene-anim.png"
             run --verify-png "$scene.png"
@@ -706,6 +706,8 @@ jobs:
             run "$scene" --size 64x32 --frames 2 --headless --theme anomaly --stats
             run "$scene" --size 64x32 --frames 1 --plain
           done
+          run bubble --size 64x32 --frames 3 --headless --stats
+          run blast --size 64x32 --frames 3 --headless --stats
           for file in scenarios/*.nml; do grep -q '&swirltran_scenario' "$file" || continue; run --scenario "$file" --headless --size 64x32 --frames 2; done
           # Waves 29-31: eco/dither/GIF, inline graphics/contours/relief, NetCDF-3/VTK/raw & scientific CLI.
           mkdir -p nc_imp vtk_imp
