@@ -529,6 +529,92 @@ class Snapshot(unittest.TestCase):
         self.assertFalse(drift_pack.exists())
         self.network.assert_not_called()
 
+    def test_wave49_search_scan_and_latest_weather(self):
+        # 1. Local directory scan of scenarios/ finds packs, .asc, .txt, and JSON output parses cleanly.
+        with patch("sys.stdout", new_callable=io.StringIO) as out_scan:
+            rc_s = hub.main(["scan", "scenarios", "--json"])
+        self.assertEqual(rc_s, 0)
+        inv = json.loads(out_scan.getvalue())
+        self.assertGreaterEqual(inv["count"], 5)
+        fmts = {d["format"] for d in inv["datasets"]}
+        self.assertIn("swrlpk01", fmts)
+        self.assertIn("asc", fmts)
+
+        # 2. Search across catalog, mocked Open-Meteo geocoding, mocked HF datasets, and NOAA buoys.
+        def fake_discovery(url, **kwargs):
+            if "geocoding-api.open-meteo.com" in url:
+                doc = {
+                    "results": [
+                        {"name": "Seattle", "admin1": "Washington", "country": "United States",
+                         "latitude": 47.6062, "longitude": -122.3321, "elevation": 56.0}
+                    ]
+                }
+            elif "huggingface.co/api/datasets" in url:
+                doc = [
+                    {"id": "polymathic-ai/the-well", "downloads": 42000, "likes": 310}
+                ]
+            else:
+                raise AssertionError(f"Unexpected URL: {url}")
+            raw = json.dumps(doc).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", fake_discovery):
+            with patch("sys.stdout", new_callable=io.StringIO) as out_q:
+                rc_q = hub.main(["search", "Seattle", "--source", "all", "--near", "47.6,-122.3", "--json"])
+        self.assertEqual(rc_q, 0)
+        res = json.loads(out_q.getvalue())
+        self.assertEqual(res["places"][0]["name"], "Seattle")
+        self.assertEqual(res["noaa"][0]["station"], "46041")
+        self.assertEqual(res["hf"][0]["repo"], "polymathic-ai/the-well")
+
+        # 3. One-command regional `latest --region 47.61,-122.33` -> round-trips into pure-Fortran explore & find!
+        reg_dir = self.pack.parent / "seattle_latest"
+
+        def fake_reg_wx(url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            items = []
+            for lat, lon in zip(qlats, qlons):
+                items.append({
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "current": {
+                        "time": "2026-12-15T12:00",
+                        "wind_speed_10m": 12.0 + 0.4 * (lat - 40.0),
+                        "wind_direction_10m": 250.0,
+                        "cloud_cover": 65.0,
+                        "temperature_2m": 8.5 - 0.3 * (lat - 40.0),
+                        "pressure_msl": 1008.0 + 0.5 * (lon + 122.0),
+                    },
+                })
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", fake_reg_wx), patch.object(hub.time, "sleep"):
+            rc_l = hub.main(["latest", "--region", "47.61,-122.33", "--span-deg", "12", "--out", reg_dir.as_posix()])
+        self.assertEqual(rc_l, 0)
+        self.assertTrue((reg_dir / "scene.nml").is_file())
+        self.assertTrue((reg_dir / "provenance.nml").is_file())
+
+        # Pure-Fortran `swirltran find` & `swirltran explore` on the freshly generated regional pack.
+        f_out = subprocess.check_output(
+            [EXE, "find", reg_dir.as_posix(), "--derived", "speed", "--top", "3", "--json"],
+            text=True,
+        )
+        f_doc = json.loads(f_out)
+        self.assertEqual(f_doc["returned"], 3)
+        self.assertGreater(f_doc["hits"][0]["value"], 15.0)
+
+        e_out = subprocess.check_output(
+            [EXE, "explore", reg_dir.as_posix(), "--derived", "speed", "--headless", "--scope"],
+            text=True,
+        )
+        self.assertIn("SWIRLTRAN EXPLORE", e_out)
+        self.assertIn("SCOPE y=", e_out)
+        self.network.assert_not_called()
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

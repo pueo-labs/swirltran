@@ -174,11 +174,13 @@ program swirltran_main
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, &
        parse_cli_int, parse_cli_dp, parse_cli_sp, normalize_key_lower, &
        step_studio_fps, percentiles, save_scene_png_with_opts
+  use swirltran_analysis, only: DERIVE_NONE, derive_kind_from_name
   use swirltran_data_cli, only: data_cli_cfg_t, check_scene_selection, &
        load_any_grid_to_pack, run_verify_png_cli, run_analyze_pack_cli, &
        run_import_generic_cli, run_info_cli, run_stats_cli, run_diff_cli, &
        run_slice_cli, run_spectrum_cli, run_export_cli, &
-       run_helmholtz_cli, run_pod_cli
+       run_helmholtz_cli, run_pod_cli, run_find_cli
+  use swirltran_explore_cli, only: run_explore_cli
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli
   implicit none
@@ -199,6 +201,7 @@ program swirltran_main
   character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
   character(len=256) :: slice_path, spectrum_path, export_path
   character(len=256) :: helmholtz_path, pod_path, export_vtk_path
+  character(len=256) :: find_path, explore_path
   character(len=64) :: nc_var_arg
   character(len=16) :: export_fmt_arg, raw_dtype_arg, raw_order_arg, raw_endian_arg, contract_arg
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
@@ -223,16 +226,19 @@ program swirltran_main
   logical :: index_space_on, force_overwrite_on
   logical :: has_diff_tol, has_slice_x, has_slice_y, has_probe, has_probe_ll
   logical :: raw_mode, fseq_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
-  logical :: les_on, qcrit_on, euler_order_set
+  logical :: les_on, qcrit_on, euler_order_set, scope_on
+  logical :: has_gt, has_lt, has_between, find_bottom, has_bbox
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame, u_field_idx, v_field_idx, pod_modes, euler_order
+  integer :: derive_kind, find_top_k
   integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val, nc_level_idx
   integer(i64) :: raw_skip_bytes
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
   real(dp) :: diff_tol, vmin_val, vmax_val, probe_lat, probe_lon
+  real(dp) :: gt_val, lt_val, between_lo, between_hi, bbox_lat0, bbox_lat1, bbox_lon0, bbox_lon1
   type(scenario_cfg_t) :: scfg
   integer :: gfx_frame_seq, gfx_last_w, gfx_last_h
   logical :: gfx_kitty_anim, gfx_sixel_persist, gfx_sixel_primed
@@ -298,6 +304,8 @@ program swirltran_main
   helmholtz_path = ''
   pod_path = ''
   export_vtk_path = ''
+  find_path = ''
+  explore_path = ''
   nc_var_arg = ''
   nc_level_idx = 1
   export_fmt_arg = ''
@@ -363,7 +371,11 @@ program swirltran_main
   contract_arg = ''; index_space_on = .false.; force_overwrite_on = .false.
   has_diff_tol = .false.; has_slice_x = .false.; has_slice_y = .false.; has_probe = .false.
   raw_mode = .false.; fseq_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
-  les_on = .false.; qcrit_on = .false.; euler_order_set = .false.
+  les_on = .false.; qcrit_on = .false.; euler_order_set = .false.; scope_on = .false.
+  has_gt = .false.; has_lt = .false.; has_between = .false.; find_bottom = .false.; has_bbox = .false.
+  derive_kind = DERIVE_NONE; find_top_k = 10
+  gt_val = 0.0_dp; lt_val = 0.0_dp; between_lo = 0.0_dp; between_hi = 0.0_dp
+  bbox_lat0 = -90.0_dp; bbox_lat1 = 90.0_dp; bbox_lon0 = -180.0_dp; bbox_lon1 = 180.0_dp
   log_scale_on = .false.; watch_mode = .false.; seed_set = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
@@ -634,6 +646,20 @@ program swirltran_main
 
   if (len_trim(pod_path) > 0) then
     call run_pod_cli(trim(pod_path), replay_field, trim(screenshot_path), make_data_cli_cfg())
+    stop
+  end if
+
+  if (len_trim(find_path) > 0) then
+    call run_find_cli(trim(find_path), query_frame, replay_field, make_data_cli_cfg())
+    stop
+  end if
+
+  if (len_trim(explore_path) > 0) then
+    call run_explore_cli(trim(explore_path), query_frame, replay_field, mode, &
+         merge(theme_id, THEME_THERMAL, theme_set), display_prof, fps, max_frames, &
+         use_sync, no_alt, headless, interactive_on .or. (.not. headless .and. mode /= MODE_PLAIN), &
+         hysteresis, quant_step, dither_on, dither_set, log_scale_on, scope_on, &
+         has_vmin, vmin_val, has_vmax, vmax_val, trim(screenshot_path), make_data_cli_cfg())
     stop
   end if
 
@@ -1018,7 +1044,7 @@ contains
 
   !> Resolve the command first so positional open and --replay obey the same rules.
   subroutine validate_outputs()
-    character(len=280) :: outputs(7), inputs(22)
+    character(len=280) :: outputs(7), inputs(24)
     integer :: i, j
     logical :: text_only, has_scene, is_3d_scene
 
@@ -1061,7 +1087,7 @@ contains
          trim(replay_dir)//'/provenance.nml', trim(earth_data_path)//'/scene.nml', &
          trim(earth_data_path)//'/fields.bin', trim(earth_data_path)//'/provenance.nml', &
          export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, &
-         open_path, helmholtz_path, pod_path]
+         open_path, helmholtz_path, pod_path, find_path, explore_path]
     do i = 1, size(outputs)
       if (outputs(i) == '') cycle
       if (index(outputs(i), '--') == 1) then
@@ -1093,7 +1119,7 @@ contains
          capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
          slice_path /= '' .or. spectrum_path /= '' .or. export_path /= '' .or. &
-         helmholtz_path /= '' .or. pod_path /= ''
+         helmholtz_path /= '' .or. pod_path /= '' .or. find_path /= '' .or. explore_path /= ''
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
@@ -1106,7 +1132,7 @@ contains
     end if
     if (screenshot_path /= '' .and. &
         (.not. (slice_path /= '' .and. all_frames_on .and. (has_slice_x .or. has_slice_y))) .and. &
-        (.not. (pod_path /= '')) .and. &
+        (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
       write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, pod, Hovmoller slice, ' // &
@@ -1391,6 +1417,108 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, export_vtk_path)
+      case ('--scope')
+        scope_on = .true.
+      case ('--derived', '--derive')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--derived requires raw|grad|laplacian|anomaly|speed|vorticity|divergence|ke'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        derive_kind = derive_kind_from_name(trim(val))
+        if (derive_kind < 0) then
+          write(error_unit, '(a)') '--derived must be raw, grad, laplacian, anomaly, speed, vorticity, divergence, or ke'
+          parsed_ok = .false.; return
+        end if
+      case ('--gt')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--gt requires a finite numeric threshold'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, gt_val, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--gt must be finite'
+          parsed_ok = .false.; return
+        end if
+        has_gt = .true.
+      case ('--lt')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--lt requires a finite numeric threshold'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_dp(val, lt_val, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--lt must be finite'
+          parsed_ok = .false.; return
+        end if
+        has_lt = .true.
+      case ('--between')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--between requires LO,HI'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, ',')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--between format must be LO,HI (e.g. 10,30)'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_dp(val(1:x_pos - 1), between_lo, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--between LO must be finite'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_dp(val(x_pos + 1:), between_hi, ok_num)
+        if (.not. ok_num .or. between_hi < between_lo) then
+          write(error_unit, '(a)') '--between HI must be finite and >= LO'
+          parsed_ok = .false.; return
+        end if
+        has_between = .true.
+      case ('--top')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--top requires an integer in 1..100'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, find_top_k, ok_num)
+        if (.not. ok_num .or. find_top_k < 1 .or. find_top_k > 100) then
+          write(error_unit, '(a)') '--top must be in 1..100'
+          parsed_ok = .false.; return
+        end if
+        find_bottom = .false.
+      case ('--bottom')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--bottom requires an integer in 1..100'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, find_top_k, ok_num)
+        if (.not. ok_num .or. find_top_k < 1 .or. find_top_k > 100) then
+          write(error_unit, '(a)') '--bottom must be in 1..100'
+          parsed_ok = .false.; return
+        end if
+        find_bottom = .true.
+      case ('--bbox')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--bbox requires LAT_MIN,LAT_MAX,LON_MIN,LON_MAX'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_bbox4(trim(val), bbox_lat0, bbox_lat1, bbox_lon0, bbox_lon1, ok_num)
+        if (.not. ok_num) then
+          write(error_unit, '(a)') '--bbox must be LAT_MIN,LAT_MAX,LON_MIN,LON_MAX with valid bounds'
+          parsed_ok = .false.; return
+        end if
+        has_bbox = .true.
       case ('--var')
         i = i + 1
         if (i > argc) then
@@ -2516,6 +2644,20 @@ contains
       end if
       arg_i = arg_i + 1
       call get_command_argument(arg_i, pod_path)
+    case ('find', 'search', 'query')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'find requires an input file or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, find_path)
+    case ('explore', 'inspect', 'browse')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'explore requires an input file (.nc, .vtk, .npy, .csv, .asc, --raw) or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, explore_path)
     case ('export', 'convert')
       if (arg_i >= argc) then
         write(error_unit, '(a)') 'export requires an input path plus --format and --out'
@@ -6301,9 +6443,17 @@ contains
     cfg%raw_nx         = raw_nx
     cfg%raw_ny         = raw_ny
     cfg%max_frames     = max_frames
-    cfg%u_field        = merge(u_field_idx, 1, u_field_idx > 0)
-    cfg%v_field        = merge(v_field_idx, 2, v_field_idx > 0)
+    cfg%u_field        = u_field_idx
+    cfg%v_field        = v_field_idx
     cfg%pod_modes      = pod_modes
+    cfg%derive_kind    = derive_kind
+    cfg%has_gt         = has_gt;      cfg%gt_val = gt_val
+    cfg%has_lt         = has_lt;      cfg%lt_val = lt_val
+    cfg%has_between    = has_between; cfg%lo_val = between_lo; cfg%hi_val = between_hi
+    cfg%top_k          = find_top_k;  cfg%find_bottom = find_bottom
+    cfg%has_bbox       = has_bbox
+    cfg%bbox_lat0      = bbox_lat0;   cfg%bbox_lat1 = bbox_lat1
+    cfg%bbox_lon0      = bbox_lon0;   cfg%bbox_lon1 = bbox_lon1
     cfg%raw_dtype      = raw_dtype_arg
     cfg%raw_order      = raw_order_arg
     cfg%raw_endian     = raw_endian_arg
@@ -6330,6 +6480,38 @@ contains
     cfg%index_space    = index_space_on
     cfg%force_overwrite = force_overwrite_on
   end function make_data_cli_cfg
+
+  !> Parse LAT_MIN,LAT_MAX,LON_MIN,LON_MAX bounding box string strictly.
+  subroutine parse_bbox4(s, lat0, lat1, lon0, lon1, ok_out)
+    character(len=*), intent(in) :: s
+    real(dp), intent(out) :: lat0, lat1, lon0, lon1
+    logical, intent(out) :: ok_out
+    integer :: c1, c2, c3, n
+    logical :: k1, k2, k3, k4
+
+    lat0 = -90.0_dp; lat1 = 90.0_dp; lon0 = -180.0_dp; lon1 = 180.0_dp
+    ok_out = .false.
+    n = len_trim(s)
+    c1 = index(s(1:n), ',')
+    if (c1 <= 1 .or. c1 >= n) return
+    c2 = index(s(c1 + 1:n), ',')
+    if (c2 <= 1) return
+    c2 = c1 + c2
+    if (c2 >= n) return
+    c3 = index(s(c2 + 1:n), ',')
+    if (c3 <= 1) return
+    c3 = c2 + c3
+    if (c3 >= n) return
+
+    call parse_cli_dp(s(1:c1 - 1), lat0, k1)
+    call parse_cli_dp(s(c1 + 1:c2 - 1), lat1, k2)
+    call parse_cli_dp(s(c2 + 1:c3 - 1), lon0, k3)
+    call parse_cli_dp(s(c3 + 1:n), lon1, k4)
+    if (.not. (k1 .and. k2 .and. k3 .and. k4)) return
+    if (lat0 < -90.0_dp .or. lat1 > 90.0_dp .or. lat1 < lat0) return
+    if (lon0 < -180.0_dp .or. lon1 > 180.0_dp .or. lon1 < lon0) return
+    ok_out = .true.
+  end subroutine parse_bbox4
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).

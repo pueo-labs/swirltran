@@ -701,6 +701,15 @@ jobs:
           run stats fseq.bin --fortran-seq --shape 8x6 --dtype f32 --json
           run pod fseq.bin --fortran-seq --shape 8x6 --dtype f32 --modes 2
           run open fseq.bin --fortran-seq --shape 8x6 --dtype f32 --headless --frames 1
+          run find scenarios/global_weather_sample --derived speed --top 5
+          run find scenarios/global_weather_sample --derived vorticity --bbox 0,90,-180,180 --top 5 --json
+          run find scenarios/global_weather_sample --gt 10 --csv
+          run find scenarios/global_weather_sample --between -5,5 --bottom 3
+          run stats scenarios/global_weather_sample --derived speed --json
+          run explore scenarios/global_weather_sample --derived speed --headless --scope --screenshot explore_w49.png
+          run --verify-png explore_w49.png
+          run explore scenarios/global_weather_sample --plain --frames 1
+          run explore scenarios/global_weather_sample --color truecolor --no-alt --frames 1
           run earth --utc 2026-06-21T16:30:00Z --lon -38 --lat 22 --zoom 1.2 --lic --headless --frames 2 --screenshot earth_v2.png
           run --verify-png earth_v2.png
           run earth --prognostic galewsky --headless --frames 2 --screenshot earth_galewsky.png
@@ -813,6 +822,7 @@ jobs:
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
             window u-field v-field format shape dtype modes export-vtk \
+            derived gt lt between top bottom bbox \
             order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
             frames hysteresis decay afterglow size; do
             rc=0

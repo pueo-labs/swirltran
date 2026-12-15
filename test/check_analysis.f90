@@ -10,7 +10,11 @@ program check_analysis
   use swirltran_analysis, only: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, &
        CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE, &
        field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
-       helmholtz_2d_t, pod_result_t, &
+       helmholtz_2d_t, pod_result_t, find_query_t, find_result_t, &
+       DERIVE_NONE, DERIVE_GRAD, DERIVE_LAPLACIAN, DERIVE_ANOMALY, &
+       DERIVE_SPEED, DERIVE_VORTICITY, DERIVE_DIVERGENCE, DERIVE_KE, &
+       derive_kind_from_name, derive_kind_label, derive_kind_units, compute_derived_field, &
+       compute_field_find, write_find_results, compute_robust_bounds, format_scope_line, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, &
        write_diff_png, compute_radial_spectrum, write_radial_spectrum, &
@@ -30,6 +34,7 @@ program check_analysis
   call test_radial_spectrum_and_slice()
   call test_data_lab_contract()
   call test_helmholtz_and_pod()
+  call test_derive_find_and_scope()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_analysis: all passed'
@@ -380,6 +385,115 @@ contains
     if (ios == 0) close(u_io, status='delete')
     call pod_destroy(pod)
   end subroutine test_helmholtz_and_pod
+
+  subroutine test_derive_find_and_scope()
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(find_query_t) :: q
+    type(find_result_t) :: res
+    type(status_t) :: st
+    real(sp) :: out2d(16, 12)
+    real(dp) :: vlo, vhi
+    integer :: i, j, nv, u_io
+    character(len=160) :: sc_line
+
+    ! Exact analytical linear/quadratic vector field:
+    !   u(x,y) = 3*x - 2*y   => du/dx = 3, du/dy = -2
+    !   v(x,y) = 4*x + 5*y   => dv/dx = 4, dv/dy = 5
+    !   vorticity = dv/dx - du/dy = 6.0 exactly everywhere
+    !   divergence = du/dx + dv/dy = 8.0 exactly everywhere
+    !   phi(x,y) = x^2 + y^2 => laplacian = 4.0 exactly in interior
+    call scene_init(sc, 16, 12, 2, 3, st)
+    call expect(status_is_ok(st), 'scene_init derive/find grid')
+    sc%dx_m = 1.0_sp; sc%dy_m = 1.0_sp; sc%nodata_value = -9999.0_sp
+    sc%field_names(1) = 'u_ms'; sc%field_units(1) = 'm/s'
+    sc%field_names(2) = 'v_ms'; sc%field_units(2) = 'm/s'
+    sc%field_names(3) = 'phi';  sc%field_units(3) = 'K'
+    do j = 1, 12
+      do i = 1, 16
+        sc%data(i, j, 1, 1) = real(3 * i - 2 * j, sp)
+        sc%data(i, j, 2, 1) = real(4 * i + 5 * j, sp)
+        sc%data(i, j, 3, 1) = real(i * i + j * j, sp)
+        sc%data(i, j, 1, 2) = real(3 * i - 2 * j, sp)
+        sc%data(i, j, 2, 2) = real(4 * i + 5 * j, sp)
+        sc%data(i, j, 3, 2) = real(i * i + j * j + 100, sp)
+      end do
+    end do
+
+    call expect(derive_kind_from_name('vorticity') == DERIVE_VORTICITY .and. &
+                derive_kind_from_name('speed') == DERIVE_SPEED .and. &
+                derive_kind_from_name('grad') == DERIVE_GRAD .and. &
+                derive_kind_from_name('bogus') == -1 .and. &
+                len_trim(derive_kind_label(DERIVE_KE)) > 0 .and. &
+                trim(derive_kind_units(DERIVE_VORTICITY, 'm/s')) == '1/s', &
+         'derived quantity parser, labels, and units work')
+
+    call compute_derived_field(sc, 1, 1, DERIVE_VORTICITY, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. maxval(abs(out2d(2:15, 2:11) - 6.0_sp)) < 1.0e-5_sp, &
+         'derived vorticity recovers exact analytical curl = 6.0')
+
+    call compute_derived_field(sc, 1, 1, DERIVE_DIVERGENCE, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. maxval(abs(out2d(2:15, 2:11) - 8.0_sp)) < 1.0e-5_sp, &
+         'derived divergence recovers exact analytical div = 8.0')
+
+    call compute_derived_field(sc, 1, 3, DERIVE_LAPLACIAN, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. maxval(abs(out2d(2:15, 2:11) - 4.0_sp)) < 1.0e-4_sp, &
+         'derived Laplacian recovers exact analytical lap(x^2+y^2) = 4.0')
+
+    call compute_derived_field(sc, 1, 3, DERIVE_GRAD, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. abs(out2d(8, 6) - hypot(16.0_sp, 12.0_sp)) < 1.0e-4_sp, &
+         'derived gradient recovers exact |grad(x^2+y^2)| = 20.0 at (8,6)')
+
+    call compute_derived_field(sc, 1, 1, DERIVE_SPEED, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. abs(out2d(4, 3) - hypot(6.0_sp, 31.0_sp)) < 1.0e-4_sp, &
+         'derived speed recovers exact |u|')
+
+    call compute_derived_field(sc, 1, 1, DERIVE_KE, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. abs(out2d(4, 3) - 0.5_sp * (36.0_sp + 961.0_sp)) < 1.0e-2_sp, &
+         'derived KE recovers exact 0.5*|u|^2')
+
+    call compute_derived_field(sc, 1, 3, DERIVE_ANOMALY, 1, 2, out2d, st)
+    call expect(status_is_ok(st) .and. abs(sum(real(out2d, dp))) < 1.0e-3_dp, &
+         'derived anomaly has zero spatial mean')
+
+    ! Regional georeferenced find query with --gt, --bbox, --all-frames, and --top.
+    call scene_prov_init_default(prov)
+    prov%loaded = .true.; prov%has_bbox = .true.
+    prov%lon_min = -180.0_dp; prov%lon_max = 180.0_dp
+    prov%lat_min = -90.0_dp;  prov%lat_max = 90.0_dp
+    prov%n_times = 2
+    prov%valid_utc(1) = '2026-12-15T00:00:00Z'
+    prov%valid_utc(2) = '2026-12-15T01:00:00Z'
+
+    q = find_query_t()
+    q%has_gt = .true.; q%gt_val = 400.0_dp
+    q%has_bbox = .true.; q%lat_min = 0.0_dp; q%lat_max = 90.0_dp
+    q%lon_min = 0.0_dp; q%lon_max = 180.0_dp
+    q%all_frames = .true.; q%top_k = 5; q%derive_kind = DERIVE_NONE
+    call compute_field_find(sc, prov, 1, 3, 1, 2, q, res, st)
+    call expect(status_is_ok(st) .and. res%n_hits == 5 .and. res%hits(1)%frame == 2 .and. &
+                res%hits(1)%ix == 16 .and. res%hits(1)%iy == 12 .and. &
+                abs(res%hits(1)%val - 500.0_dp) < 1.0e-4_dp, &
+         'find locates exact top regional hotspot across multiple frames')
+
+    open(newunit=u_io, status='scratch', form='formatted', action='readwrite')
+    call write_find_results(u_io, 'phi', 'K', q, res, .false., .false.)
+    call write_find_results(u_io, 'phi', 'K', q, res, .true., .false.)
+    call write_find_results(u_io, 'phi', 'K', q, res, .false., .true.)
+    close(u_io)
+
+    ! Robust percentile contrast bounds & Scientific Scope line.
+    sc%data(1, 1, 3, 1) = 99999.0_sp
+    call compute_robust_bounds(sc%data(:, :, 3, 1), 16, 12, sc%nodata_value, 0.02_dp, 0.98_dp, vlo, vhi, nv)
+    call expect(nv == 192 .and. vhi < 500.0_dp .and. vlo > 0.0_dp, &
+         'compute_robust_bounds clips single extreme outlier cleanly')
+
+    sc_line = format_scope_line(sc%data(:, :, 3, 2), 16, 12, 6, sc%nodata_value)
+    call expect(index(sc_line, 'SCOPE y=6 [') > 0 .and. index(sc_line, 'hist[') > 0, &
+         'format_scope_line builds ASCII transect sparkline and histogram')
+
+    call scene_destroy(sc)
+  end subroutine test_derive_find_and_scope
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

@@ -18,8 +18,10 @@ module swirltran_data_cli
        fseq_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   use swirltran_analysis, only: DATA_CONTRACT_SCHEMA, CMP_COMPARABLE, CMP_INCOMPATIBLE, &
-       field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
-       helmholtz_2d_t, pod_result_t, &
+       DERIVE_NONE, field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
+       helmholtz_2d_t, pod_result_t, find_query_t, find_result_t, &
+       derive_kind_label, derive_kind_units, compute_derived_field, &
+       compute_field_find, write_find_results, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png, &
        compute_radial_spectrum, write_radial_spectrum, &
@@ -30,7 +32,7 @@ module swirltran_data_cli
        write_stats_contract_json, write_diff_contract_json, json_escape_ascii
   use swirltran_png, only: verify_png_file
   use swirltran_sha256, only: sha256_file
-  use swirltran_cli_util, only: ends_with_ci
+  use swirltran_cli_util, only: ends_with_ci, to_lower_str
   implicit none
   private
 
@@ -41,7 +43,13 @@ module swirltran_data_cli
     logical :: raw_mode = .false.
     logical :: fseq_mode = .false.
     integer :: raw_nx = 0, raw_ny = 0, max_frames = 0
-    integer :: u_field = 1, v_field = 2, pod_modes = 5
+    integer :: u_field = 0, v_field = 0, pod_modes = 5, derive_kind = DERIVE_NONE
+    logical :: has_gt = .false., has_lt = .false., has_between = .false., find_bottom = .false.
+    real(dp) :: gt_val = 0.0_dp, lt_val = 0.0_dp, lo_val = 0.0_dp, hi_val = 0.0_dp
+    integer :: top_k = 10
+    logical :: has_bbox = .false.
+    real(dp) :: bbox_lat0 = -90.0_dp, bbox_lat1 = 90.0_dp
+    real(dp) :: bbox_lon0 = -180.0_dp, bbox_lon1 = 180.0_dp
     character(len=16) :: raw_dtype = 'f32', raw_order = 'c', raw_endian = 'le'
     integer(i64) :: raw_skip_bytes = 0_i64
     logical :: json_out = .false., csv_out = .false., all_frames = .false.
@@ -62,7 +70,7 @@ module swirltran_data_cli
   public :: run_verify_png_cli, run_analyze_pack_cli, run_import_generic_cli
   public :: run_info_cli, run_stats_cli, run_diff_cli
   public :: run_slice_cli, run_spectrum_cli, run_export_cli
-  public :: run_helmholtz_cli, run_pod_cli
+  public :: run_helmholtz_cli, run_pod_cli, run_find_cli, detect_pack_vector_pair
 
 contains
 
@@ -403,7 +411,8 @@ contains
     character(len=96) :: lbl
     character(len=32) :: t_utc
     character(len=16) :: fmt_s, framing
-    integer :: t, t1, t2
+    real(sp), allocatable :: drv_2d(:, :)
+    integer :: t, t1, t2, uv_u, uv_v
     logical :: is_v1
 
     is_v1 = (trim(cfg%contract_ver) == 'v1')
@@ -413,11 +422,22 @@ contains
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     call check_scene_selection(sc, q_frame, field_idx, path)
+    call detect_pack_vector_pair(sc, cfg%u_field, cfg%v_field, uv_u, uv_v)
+    allocate(drv_2d(sc%nx, sc%ny))
     t1 = merge(1, q_frame, cfg%all_frames)
     t2 = merge(sc%nt, q_frame, cfg%all_frames)
     framing = merge('jsonl', 'json ', cfg%all_frames)
     do t = t1, t2
-      call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
+      if (cfg%derive_kind /= DERIVE_NONE) then
+        call compute_derived_field(sc, t, field_idx, cfg%derive_kind, uv_u, uv_v, drv_2d, rst)
+        if (.not. status_is_ok(rst)) then
+          deallocate(drv_2d); call scene_destroy(sc)
+          write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
+        end if
+        call compute_field_stats(drv_2d, sc%nx, sc%ny, sc%nodata_value, fs)
+      else
+        call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
+      end if
       if (is_v1) then
         call build_input_meta(trim(path), trim(fmt_s), trim(cfg%nc_var), field_idx, t, &
              cfg%nc_level, sc, prov, meta)
@@ -432,10 +452,16 @@ contains
       if (cfg%csv_out .and. (.not. cfg%json_out)) then
         call write_field_stats_csv_row(output_unit, t, trim(t_utc), fs, t == t1)
       else
-        write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
+        if (cfg%derive_kind /= DERIVE_NONE) then
+          write(lbl, '(a,a,a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' [', &
+               trim(derive_kind_label(cfg%derive_kind)), '] frame ', t, '/', sc%nt
+        else
+          write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
+        end if
         call write_field_stats(output_unit, trim(lbl), fs, cfg%json_out)
       end if
     end do
+    deallocate(drv_2d)
     call scene_destroy(sc)
   end subroutine run_stats_cli
 
@@ -818,7 +844,8 @@ contains
       write(error_unit, '(a)') 'helmholtz requires a multi-field input with at least 2 velocity fields (u, v)'
       stop 2, quiet=.true.
     end if
-    uf = cfg%u_field; vf = cfg%v_field
+    uf = merge(cfg%u_field, 1, cfg%u_field > 0)
+    vf = merge(cfg%v_field, 2, cfg%v_field > 0)
     call check_scene_selection(sc, q_frame, uf, path)
     call check_scene_selection(sc, q_frame, vf, path)
     call compute_helmholtz_2d(sc%data(:, :, uf, q_frame), sc%data(:, :, vf, q_frame), &
@@ -872,5 +899,79 @@ contains
     call pod_destroy(pod)
     call scene_destroy(sc)
   end subroutine run_pod_cli
+
+  !> Detect a co-gridded 2D vector pair (u, v) in a multi-field scene pack.
+  pure subroutine detect_pack_vector_pair(sc, req_u, req_v, u_idx, v_idx)
+    type(scene_pack_t), intent(in) :: sc
+    integer, intent(in) :: req_u, req_v
+    integer, intent(out) :: u_idx, v_idx
+    integer, parameter :: N_PAIRS = 9
+    character(len=12), parameter :: U_NAMES(N_PAIRS) = [ &
+         'u           ', 'u_ms        ', 'u250_ms     ', 'curr_u_ms   ', &
+         'vx          ', 'ux          ', 'bx          ', 'mx          ', 'velocity_1  ' ]
+    character(len=12), parameter :: V_NAMES(N_PAIRS) = [ &
+         'v           ', 'v_ms        ', 'v250_ms     ', 'curr_v_ms   ', &
+         'vy          ', 'uy          ', 'by          ', 'my          ', 'velocity_2  ' ]
+    integer :: p, f, iu, iv
+    character(len=32) :: fn
+
+    u_idx = 0; v_idx = 0
+    if (req_u >= 1 .and. req_u <= sc%nfields .and. req_v >= 1 .and. req_v <= sc%nfields) then
+      u_idx = req_u; v_idx = req_v; return
+    end if
+    if (sc%nfields < 2) return
+    do p = 1, N_PAIRS
+      iu = 0; iv = 0
+      do f = 1, sc%nfields
+        fn = to_lower_str(trim(sc%field_names(f)))
+        if (iu == 0 .and. trim(fn) == trim(U_NAMES(p))) iu = f
+        if (iv == 0 .and. trim(fn) == trim(V_NAMES(p))) iv = f
+      end do
+      if (iu > 0 .and. iv > 0) then
+        u_idx = iu; v_idx = iv; return
+      end if
+    end do
+  end subroutine detect_pack_vector_pair
+
+  !> Run pure-Fortran in-dataset search & hotspot finder (`swirltran find <path>`).
+  subroutine run_find_cli(path, q_frame, field_idx, cfg)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: q_frame, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(find_query_t) :: fq
+    type(find_result_t) :: res
+    type(status_t) :: rst
+    integer :: uv_u, uv_v
+    character(len=64) :: lbl
+    character(len=24) :: units_s
+
+    call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    call check_scene_selection(sc, q_frame, field_idx, path)
+    call detect_pack_vector_pair(sc, cfg%u_field, cfg%v_field, uv_u, uv_v)
+
+    fq%has_gt      = cfg%has_gt;      fq%gt_val = cfg%gt_val
+    fq%has_lt      = cfg%has_lt;      fq%lt_val = cfg%lt_val
+    fq%has_between = cfg%has_between; fq%lo_val = cfg%lo_val; fq%hi_val = cfg%hi_val
+    fq%top_k       = cfg%top_k;       fq%find_bottom = cfg%find_bottom
+    fq%has_bbox    = cfg%has_bbox
+    fq%lat_min     = cfg%bbox_lat0;   fq%lat_max = cfg%bbox_lat1
+    fq%lon_min     = cfg%bbox_lon0;   fq%lon_max = cfg%bbox_lon1
+    fq%all_frames  = cfg%all_frames
+    fq%derive_kind = cfg%derive_kind
+
+    call compute_field_find(sc, prov, q_frame, field_idx, uv_u, uv_v, fq, res, rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
+    end if
+    lbl = trim(sc%field_names(field_idx))
+    units_s = derive_kind_units(fq%derive_kind, trim(sc%field_units(field_idx)))
+    call write_find_results(output_unit, trim(lbl), trim(units_s), fq, res, cfg%csv_out, cfg%json_out)
+    call scene_destroy(sc)
+  end subroutine run_find_cli
 
 end module swirltran_data_cli

@@ -7,6 +7,29 @@ tracks, ocean buoy swells, topography, weather radar volumes, and SciML PDE data
 
 ## 0. Data Lab: Inspect -> Compare -> Show (`--contract v1`)
 
+## 0b. BYOD Interactive Data Explorer, In-Dataset Search & Live Weather Discovery (Wave 49)
+
+Drop any local NetCDF-3 (`.nc`), Legacy VTK (`.vtk`), NumPy (`.npy`), `.csv`/`.tsv`, ESRI `.asc`, `--raw`, `--fortran-seq`, or `SWRLPK01` dataset into the pure-Fortran interactive explorer or hotspot search engine:
+
+```sh
+# Interactive BYOD Data Explorer (crosshair probe, f:fields, g:derived physics, ,/.:frames, x/y:max/min, p:2-98% clip, k:scope, s:PNG)
+swirltran explore scenarios/global_weather_sample
+swirltran explore scenarios/global_weather_sample --derived speed --scope --headless --screenshot wind_speed.png
+
+# Pure-Fortran in-dataset hotspot & regional threshold search (--derived, --bbox, --gt/--lt/--between, --top/--bottom, --json/--csv)
+swirltran find scenarios/global_weather_sample --derived speed --top 5
+swirltran find scenarios/global_weather_sample --derived vorticity --bbox 20,65,-140,-50 --top 5 --json
+swirltran stats scenarios/global_weather_sample --derived speed --json
+
+# Zero-API-key Discovery & One-Command Latest Weather Hub (optional Python adapter)
+python tools/swirltran_fetch.py search "Seattle" --near 47.6,-122.3
+python tools/swirltran_fetch.py latest --region global --with-events --out data/latest_earth
+python tools/swirltran_fetch.py latest --region 47.61,-122.33 --span-deg 14 --hours 12 --out data/seattle_wx
+python tools/swirltran_fetch.py scan scenarios
+```
+
+### Legacy Data Lab Contract (`--contract v1`)
+
 For reproducible workflows (human terminals, CI gates, or automated agents using the
 bundled [skills/swirltran-data-lab/SKILL.md](../skills/swirltran-data-lab/SKILL.md)),
 lead with `info -> stats -> diff --contract v1 -> optional --screenshot + --verify-png`

@@ -367,6 +367,10 @@ Upgraded `swirltran_3d` with local algebraic Smagorinsky LES (`--les`, verified 
 
 Added `src/core/swirltran_sphere_swe.f90` (Kernel K23, Suite #45 `test/check_sphere_swe.f90`): Sadourny (1975) energy-conserving Arakawa C-grid spherical shallow-water dynamical core with 5-smooth FFT zonal polar filtering and RK4 CFL stepping. Verified on Williamson et al. (1992) Cases 2 (`p = 2.04`, `dM/M = 0.00E+00`, `dE/E = 9.74E-14`), 5 (5-day 2000 m mountain Rossby wave train, `dM/M = 1.79E-16`, `dE/E = 3.48E-06`), 6 (3-day Rossby-Haurwitz wave, `dM/M = 2.11E-16`), Galewsky et al. (2004) barotropic jet roll-up (`bal|v| = 0.34` vs `pert|v| = 16.90 m/s`, `|zeta| = 1.19E-04 s^-1`), and real Open-Meteo lat-lon prognostic forecasting wired into `swirltran earth --prognostic`.
 
+### Wave 49. Interactive BYOD Data Explorer, pure-Fortran search & derived physics, and live weather discovery hub (done)
+
+Added `app/swirltran_explore_cli.f90` (`swirltran explore <path>`) with live crosshair probing, field/frame scrubbing, derived physics cycling (`--derived`: `grad`, `laplacian`, `anomaly`, `speed`, `vorticity`, `divergence`, `ke`), instant max/min jump, robust 2nd-98th percentile clipping, `log10`, and live Scientific Scope X-transect + histogram (`--scope`, `k`). Added pure-Fortran in-dataset hotspot & threshold search (`swirltran find <path>` with `--gt`, `--lt`, `--between`, `--top`, `--bottom`, `--bbox`, `--all-frames`, `--json`/`--csv`) in `swirltran_analysis` and `swirltran_data_cli`, plus zero-API-key `search`, `latest` (global + regional `LAT,LON` weather bundles), and `scan` commands in `tools/swirltran_fetch.py` verified offline in `tools/check_open_meteo.py`.
+
 ### Distribution and future numerical work
 
 [Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. Wetting/drying coastal inundation is now implemented in `swirltran_shoreline` alongside the energy-conserving offshore Sadourny C-grid solver (`swirltran_swe`).

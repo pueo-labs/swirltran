@@ -1537,6 +1537,426 @@ def cmd_info(name: str) -> int:
     return 0
 
 
+# Curated public NOAA NDBC ocean buoys for zero-API-key regional / proximity discovery.
+NDBC_BUOY_CATALOG: List[Tuple[str, str, float, float, str]] = [
+    ("46041", "Cape Elizabeth, WA (Pacific NW)", 47.353, -124.731, "pacific washington seattle swell"),
+    ("46029", "Columbia River Bar, OR", 46.163, -124.487, "pacific oregon swell"),
+    ("46026", "San Francisco, CA", 37.755, -122.839, "pacific california bay"),
+    ("46086", "San Clemente Basin, CA", 32.499, -118.052, "pacific california socal"),
+    ("46001", "Gulf of Alaska (SW of Kodiak)", 56.304, -148.018, "pacific alaska storm"),
+    ("51001", "NW Hawaii (Kauai)", 24.475, -162.030, "pacific hawaii tropical"),
+    ("41002", "South Hatteras, NC (Gulf Stream)", 31.759, -74.936, "atlantic gulf stream hurricane"),
+    ("41010", "Canaveral East, FL", 28.878, -78.485, "atlantic florida hurricane"),
+    ("42001", "Mid-Gulf of Mexico", 25.926, -89.662, "gulf mexico hurricane"),
+    ("42040", "Luke Offshore Platform, LA", 29.207, -88.237, "gulf louisiana hurricane"),
+    ("44013", "Boston 16 NM East, MA", 42.346, -70.651, "atlantic boston noreaster"),
+    ("44025", "Long Island 30 NM South, NY", 40.251, -73.164, "atlantic new york"),
+    ("45007", "South Lake Michigan", 42.674, -87.026, "great lakes michigan"),
+]
+
+REGION_PRESETS: Dict[str, Tuple[float, float, float, float, str]] = {
+    "us": (24.0, 50.0, -126.0, -66.0, "CONUS Atmosphere"),
+    "pnw": (41.0, 52.0, -130.0, -114.0, "Pacific Northwest Atmosphere"),
+    "europe": (35.0, 65.0, -12.0, 32.0, "Europe Atmosphere"),
+    "pacific": (10.0, 60.0, 130.0, 235.0, "North Pacific Atmosphere"),
+    "north-atlantic": (15.0, 62.0, -82.0, -5.0, "North Atlantic Atmosphere"),
+    "japan": (26.0, 48.0, 124.0, 150.0, "Japan & NW Pacific Atmosphere"),
+}
+
+
+def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp * 0.5) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl * 0.5) ** 2
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(max(0.0, a))))
+
+
+def scan_local_datasets(root: Path) -> List[Dict[str, Any]]:
+    """Inventory local SWRLPK01 packs, .nc, .vtk, .npy, .csv/.tsv, .asc, and NOAA .txt files."""
+    items: List[Dict[str, Any]] = []
+    if not root.exists():
+        return items
+    seen_packs: set[Path] = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dp = Path(dirpath)
+        if "scene.nml" in filenames and "fields.bin" in filenames:
+            seen_packs.add(dp)
+            sz = (dp / "fields.bin").stat().st_size
+            items.append({
+                "path": str(dp).replace("\\", "/"),
+                "format": "swrlpk01",
+                "bytes": sz,
+                "cmd": f"swirltran explore {str(dp).replace(chr(92), '/')}",
+            })
+            dirnames[:] = []
+            continue
+        for fn in sorted(filenames):
+            fp = dp / fn
+            ext = fp.suffix.lower()
+            fmt = ""
+            if ext in (".nc", ".cdf"):
+                fmt = "netcdf3"
+            elif ext == ".vtk":
+                fmt = "vtk"
+            elif ext == ".npy":
+                fmt = "npy"
+            elif ext in (".csv", ".tsv"):
+                fmt = "csv"
+            elif ext == ".asc":
+                fmt = "asc"
+            elif ext == ".txt" and any(k in fn.lower() for k in ("hurdat", "ndbc", "swpc", "geomag")):
+                fmt = "noaa_txt"
+            if fmt:
+                rel = str(fp).replace("\\", "/")
+                items.append({
+                    "path": rel,
+                    "format": fmt,
+                    "bytes": fp.stat().st_size,
+                    "cmd": f"swirltran {'open' if fmt == 'noaa_txt' else 'explore'} {rel}",
+                })
+    items.sort(key=lambda d: (d["format"], d["path"]))
+    return items
+
+
+def cmd_scan(target_dir: str, as_json: bool) -> int:
+    root = Path(target_dir)
+    if not root.exists():
+        print(f"Directory not found: {root}", file=sys.stderr)
+        return 2
+    items = scan_local_datasets(root)
+    if as_json:
+        print(json.dumps({"root": str(root).replace("\\", "/"), "count": len(items), "datasets": items}))
+        return 0
+    print(f"swirltran Local Dataset Inventory: {root} ({len(items)} items)")
+    print("-" * 78)
+    print(f"{'FORMAT':<10s} {'SIZE':>10s}  {'PATH':<34s} NEXT COMMAND")
+    print("-" * 78)
+    for it in items:
+        kb = f"{it['bytes'] / 1024.0:8.1f}KB" if it["bytes"] >= 1024 else f"{it['bytes']:9d}B"
+        print(f"{it['format']:<10s} {kb:>10s}  {it['path']:<34s} {it['cmd']}")
+    print("-" * 78)
+    return 0
+
+
+def cmd_search(query: str, source: str, near: str, limit: int, as_json: bool) -> int:
+    q = query.strip()
+    ql = q.lower()
+    src = source.lower().strip()
+    lim = max(1, min(25, limit))
+    out: Dict[str, Any] = {"query": q, "source": src, "catalog": [], "places": [], "hf": [], "noaa": []}
+
+    if src in ("all", "catalog"):
+        for name, ad in ADAPTERS.items():
+            hay = f"{name} {ad.category} {ad.summary} {ad.scale_note}".lower()
+            if not ql or all(tok in hay for tok in ql.split()):
+                out["catalog"].append({
+                    "adapter": name,
+                    "category": ad.category,
+                    "summary": ad.summary,
+                    "example": ad.example_cmd,
+                })
+
+    if src in ("all", "noaa"):
+        near_ll: Optional[Tuple[float, float]] = None
+        if near:
+            parts = [p.strip() for p in near.split(",")]
+            if len(parts) != 2:
+                print("--near must be LAT,LON (e.g. 47.6,-122.3)", file=sys.stderr)
+                return 2
+            near_ll = (float(parts[0]), float(parts[1]))
+        scored: List[Tuple[float, Tuple[str, str, float, float, str]]] = []
+        for row in NDBC_BUOY_CATALOG:
+            sid, desc, lat, lon, tags = row
+            hay = f"{sid} {desc} {tags}".lower()
+            if near_ll is not None:
+                dist = haversine_km(near_ll[0], near_ll[1], lat, lon)
+                scored.append((dist, row))
+            elif not ql or any(tok in hay for tok in ql.split()):
+                scored.append((0.0, row))
+        scored.sort(key=lambda t: t[0])
+        for dist, (sid, desc, lat, lon, _) in scored[:lim]:
+            rec = {
+                "station": sid,
+                "name": desc,
+                "lat": lat,
+                "lon": lon,
+                "cmd": f"python tools/swirltran_fetch.py fetch noaa-ndbc --station {sid} --out data/buoy_{sid}.txt",
+            }
+            if near_ll is not None:
+                rec["dist_km"] = round(dist, 1)
+            out["noaa"].append(rec)
+
+    if src in ("all", "place") and q:
+        url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(
+            {"name": q, "count": str(lim), "language": "en", "format": "json"}
+        )
+        try:
+            raw, _ = http_fetch_bytes(url, max_bytes=1024 * 1024)
+            doc = json.loads(raw)
+            for item in (doc.get("results") or [])[:lim]:
+                lat_f = float(item.get("latitude", 0.0))
+                lon_f = float(item.get("longitude", 0.0))
+                slug = "".join(ch if ch.isalnum() else "_" for ch in str(item.get("name", "region")).lower()).strip("_")
+                out["places"].append({
+                    "name": str(item.get("name", "")),
+                    "admin1": str(item.get("admin1", "")),
+                    "country": str(item.get("country", "")),
+                    "lat": round(lat_f, 4),
+                    "lon": round(lon_f, 4),
+                    "elevation_m": item.get("elevation"),
+                    "cmd": f"python tools/swirltran_fetch.py latest --region {lat_f:.2f},{lon_f:.2f} --out data/{slug or 'region'}_wx",
+                })
+        except (ValueError, OSError, urllib.error.URLError) as exc:
+            out["place_error"] = str(exc)
+
+    if src in ("all", "hf") and q:
+        url = "https://huggingface.co/api/datasets?" + urllib.parse.urlencode(
+            {"search": q, "limit": str(lim), "sort": "downloads", "direction": "-1"}
+        )
+        try:
+            raw, _ = http_fetch_bytes(url, max_bytes=2 * 1024 * 1024)
+            docs = json.loads(raw)
+            if isinstance(docs, list):
+                for d in docs[:lim]:
+                    if not isinstance(d, dict) or not d.get("id"):
+                        continue
+                    rid = str(d["id"])
+                    out["hf"].append({
+                        "repo": rid,
+                        "downloads": int(d.get("downloads") or 0),
+                        "likes": int(d.get("likes") or 0),
+                        "cmd": f"python tools/swirltran_fetch.py fetch hf-generic --repo {rid} --file <path.npy> --out data/hf_pack",
+                    })
+        except (ValueError, OSError, urllib.error.URLError) as exc:
+            out["hf_error"] = str(exc)
+
+    if as_json:
+        print(json.dumps(out))
+        return 0
+
+    print(f"swirltran Discovery Search: '{q}' (source={src})")
+    print("=" * 78)
+    if out["catalog"]:
+        print("Built-in Adapters:")
+        for c in out["catalog"]:
+            print(f"  {c['adapter']:<18s} {c['summary']}")
+            print(f"    -> {c['example']}")
+    if out["places"]:
+        print("Places (Open-Meteo Geocoding, zero API key):")
+        for p in out["places"]:
+            loc = ", ".join(x for x in (p["name"], p["admin1"], p["country"]) if x)
+            print(f"  {loc:<36s} ({p['lat']:+.3f}N, {p['lon']:+.3f}E)")
+            print(f"    -> {p['cmd']}")
+    if out["noaa"]:
+        print("NOAA NDBC Ocean Buoys:")
+        for b in out["noaa"]:
+            dn = f" [{b['dist_km']} km]" if "dist_km" in b else ""
+            print(f"  #{b['station']} {b['name']}{dn} ({b['lat']:+.2f}N, {b['lon']:+.2f}E)")
+            print(f"    -> {b['cmd']}")
+    if out["hf"]:
+        print("Hugging Face Datasets:")
+        for h in out["hf"]:
+            print(f"  {h['repo']:<44s} downloads={h['downloads']} likes={h['likes']}")
+            print(f"    -> {h['cmd']}")
+    if not (out["catalog"] or out["places"] or out["noaa"] or out["hf"]):
+        print("No matches found. Try broader keywords or `--source catalog|place|hf|noaa`.")
+    print("=" * 78)
+    return 0
+
+
+def fetch_open_meteo_region(
+    out_dir: Path,
+    lat_min: float,
+    lat_max: float,
+    lon_min: float,
+    lon_max: float,
+    title: str,
+    nx: int = 16,
+    ny: int = 12,
+    hours: int = 0,
+) -> str:
+    """Fetch a live regional Open-Meteo atmosphere pack (u, v, clouds, temp, mslp) on any bbox."""
+    if out_dir.exists() or out_dir.is_symlink():
+        raise ValueError("Choose a new output directory for latest weather")
+    if hours != 0 and not (2 <= hours <= 48):
+        raise ValueError("--hours must be 0 (current) or in 2..48")
+    dlon = (lon_max - lon_min) / nx
+    dlat = (lat_max - lat_min) / ny
+    lons = [lon_min + (i + 0.5) * dlon for i in range(nx)]
+    lats = [lat_max - (j + 0.5) * dlat for j in range(ny)]
+    nt = hours if hours >= 2 else 1
+    u_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+    v_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+    c_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+    t_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+    p_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+    valid_times: List[str] = []
+    digest = hashlib.sha256()
+    endpoint = OpenMeteoEarthAdapter.endpoint
+    vars_str = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m,pressure_msl"
+    rows_per_batch = max(1, min(4, 64 // max(1, nx)))
+
+    for b0 in range(0, ny, rows_per_batch):
+        if b0 > 0:
+            time.sleep(0.35)
+        batch_rows = range(b0, min(ny, b0 + rows_per_batch))
+        q_lats: List[str] = []
+        q_lons: List[str] = []
+        coords: List[Tuple[int, int]] = []
+        for j in batch_rows:
+            for i, lon in enumerate(lons):
+                lon_w = ((lon + 180.0) % 360.0) - 180.0
+                q_lats.append(f"{lats[j]:.3f}")
+                q_lons.append(f"{lon_w:.3f}")
+                coords.append((i, j))
+        query: Dict[str, Any] = {
+            "latitude": ",".join(q_lats),
+            "longitude": ",".join(q_lons),
+            "wind_speed_unit": "ms",
+            "timezone": "GMT",
+        }
+        if hours >= 2:
+            query["hourly"] = vars_str
+            query["forecast_hours"] = str(nt)
+        else:
+            query["current"] = vars_str
+        url = f"{endpoint}?{urllib.parse.urlencode(query, safe=',')}"
+        raw, _ = http_fetch_bytes(url, max_bytes=8 * 1024 * 1024)
+        digest.update(raw)
+        items = json.loads(raw)
+        if not isinstance(items, list) or len(items) != len(coords):
+            raise ValueError(f"Expected {len(coords)} regional Open-Meteo records")
+        for (i, j), rec in zip(coords, items):
+            row_s2n = ny - 1 - j
+            idx = row_s2n * nx + i
+            if hours >= 2:
+                hr = rec.get("hourly")
+                if not isinstance(hr, dict) or not isinstance(hr.get("time"), list):
+                    continue
+                times = [datetime.strptime(s, "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z") for s in hr["time"][:nt]]
+                if not valid_times:
+                    valid_times = times
+                ws_a = hr.get("wind_speed_10m") or []
+                wd_a = hr.get("wind_direction_10m") or []
+                cc_a = hr.get("cloud_cover") or []
+                tc_a = hr.get("temperature_2m") or []
+                pm_a = hr.get("pressure_msl") or []
+                for t in range(min(nt, len(times))):
+                    ws = ws_a[t] if t < len(ws_a) else None
+                    wd = wd_a[t] if t < len(wd_a) else None
+                    cc = cc_a[t] if t < len(cc_a) else None
+                    tc = tc_a[t] if t < len(tc_a) else None
+                    pm = pm_a[t] if t < len(pm_a) else None
+                    if type(ws) in (float, int) and type(wd) in (float, int) and math.isfinite(ws) and math.isfinite(wd):
+                        rad = math.radians(float(wd))
+                        u_slabs[t][idx] = -float(ws) * math.sin(rad)
+                        v_slabs[t][idx] = -float(ws) * math.cos(rad)
+                    if type(cc) in (float, int) and math.isfinite(cc):
+                        c_slabs[t][idx] = max(0.0, min(1.0, float(cc) * 0.01))
+                    if type(tc) in (float, int) and math.isfinite(tc):
+                        t_slabs[t][idx] = float(tc)
+                    if type(pm) in (float, int) and math.isfinite(pm):
+                        p_slabs[t][idx] = float(pm)
+            else:
+                cur = rec.get("current")
+                if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
+                    continue
+                stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                if not valid_times:
+                    valid_times = [stamp]
+                ws, wd = cur.get("wind_speed_10m"), cur.get("wind_direction_10m")
+                cc, tc, pm = cur.get("cloud_cover"), cur.get("temperature_2m"), cur.get("pressure_msl")
+                if type(ws) in (float, int) and type(wd) in (float, int) and math.isfinite(ws) and math.isfinite(wd):
+                    rad = math.radians(float(wd))
+                    u_slabs[0][idx] = -float(ws) * math.sin(rad)
+                    v_slabs[0][idx] = -float(ws) * math.cos(rad)
+                if type(cc) in (float, int) and math.isfinite(cc):
+                    c_slabs[0][idx] = max(0.0, min(1.0, float(cc) * 0.01))
+                if type(tc) in (float, int) and math.isfinite(tc):
+                    t_slabs[0][idx] = float(tc)
+                if type(pm) in (float, int) and math.isfinite(pm):
+                    p_slabs[0][idx] = float(pm)
+    if len(valid_times) != nt or u_slabs[0].count(NODATA) == len(u_slabs[0]):
+        raise ValueError("Regional Open-Meteo snapshot returned no valid coverage")
+    all_slabs: List[List[float]] = []
+    for t in range(nt):
+        all_slabs.extend([u_slabs[t], v_slabs[t], c_slabs[t], t_slabs[t], p_slabs[t]])
+    retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    mid_cos = max(0.2, math.cos(math.radians(0.5 * (lat_min + lat_max))))
+    with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
+        stage = Path(tmp) / "regional"
+        ck = write_swrlpk01_pack(
+            stage, nx=nx, ny=ny, nt=nt,
+            field_names=["u_ms", "v_ms", "clouds", "temp_c", "mslp_hpa"],
+            field_units=["m/s", "m/s", "1", "C", "hPa"],
+            slabs_col_major=all_slabs,
+            scene_id="open_meteo_region", scene_kind="model",
+            title=title if nt == 1 else f"{title} ({nt}h)",
+            source_desc=f"Open-Meteo regional atmosphere retrieved {retrieved}",
+            product_id="Open-Meteo Regional", source_url=endpoint,
+            archive_sha256=digest.hexdigest(),
+            archive_object=f"Regional {nx}x{ny}x{nt} bbox=[{lat_min:.2f},{lat_max:.2f},{lon_min:.2f},{lon_max:.2f}]",
+            source_geometry=f"{nx}x{ny} WGS84 regional cell centers, south to north",
+            missingness_policy="NODATA for absent cells",
+            redistribution="Open-Meteo CC BY 4.0, see provider terms",
+            valid_times=valid_times,
+            bbox=(lon_min, lon_max, lat_min, lat_max),
+            dx_m=111194.93 * dlon * mid_cos, dy_m=111194.93 * dlat,
+            dt_s=3600 if nt > 1 else 900,
+        )
+        stage.rename(out_dir)
+    return f"Regional live weather ({title}, {nx}x{ny}x{nt}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
+
+
+def cmd_latest(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out)
+    reg = (args.region or "global").strip().lower()
+    if reg == "global":
+        msg = ADAPTERS["open-meteo-earth"].fetch(out_dir, args)
+        print(msg)
+        ev_note = ""
+        if getattr(args, "with_events", False):
+            ev_path = out_dir / "earth_events.nml"
+            try:
+                ev_msg = ADAPTERS["usgs-quakes"].fetch(ev_path, args)
+                print(ev_msg)
+                ev_note = f" --events {str(ev_path).replace(chr(92), '/')}"
+            except (ValueError, OSError, RuntimeError) as exc:
+                print(f"Note: skipped live events ({exc})", file=sys.stderr)
+        p_s = str(out_dir).replace("\\", "/")
+        print(f"Next: swirltran earth {p_s}{ev_note}")
+        print(f"      swirltran explore {p_s} --derived speed")
+        print(f"      swirltran find {p_s} --derived speed --top 5")
+        return 0
+    if reg in REGION_PRESETS:
+        lat0, lat1, lon0, lon1, title = REGION_PRESETS[reg]
+    elif "," in reg:
+        parts = [p.strip() for p in reg.split(",")]
+        if len(parts) != 2:
+            print("--region LAT,LON requires two numbers", file=sys.stderr)
+            return 2
+        clat, clon = float(parts[0]), float(parts[1])
+        half = max(2.0, min(45.0, float(getattr(args, "span_deg", 16.0) or 16.0) * 0.5))
+        lat0, lat1 = max(-85.0, clat - half), min(85.0, clat + half)
+        lon0, lon1 = max(-180.0, clon - half), min(180.0, clon + half)
+        title = f"Regional Weather ({clat:+.2f}N, {clon:+.2f}E)"
+    else:
+        print(f"Unknown --region '{args.region}'. Use global, us, pnw, europe, pacific, north-atlantic, japan, or LAT,LON", file=sys.stderr)
+        return 2
+    msg = fetch_open_meteo_region(
+        out_dir, lat0, lat1, lon0, lon1, title,
+        nx=16, ny=12, hours=int(getattr(args, "hours", 0) or 0),
+    )
+    print(msg)
+    p_s = str(out_dir).replace("\\", "/")
+    print(f"Next: swirltran explore {p_s}")
+    print(f"      swirltran find {p_s} --derived speed --top 5")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="swirltran_fetch.py",
@@ -1576,6 +1996,29 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--units", default="1", help="Physical units label")
     pf.add_argument("--sample", type=int, default=0, help="Trajectory sample index")
     pf.add_argument("--max-frames", type=int, default=24, help="Max time frames to extract")
+
+    ps = sub.add_parser("search", help="Search adapters, places (Open-Meteo), HF datasets, and NOAA buoys")
+    ps.add_argument("query", nargs="?", default="", help="Search keywords or place name (e.g. 'Seattle', 'hurricane', 'turbulence')")
+    ps.add_argument("--source", default="all", choices=["all", "catalog", "place", "hf", "noaa"], help="Search source (default: all)")
+    ps.add_argument("--near", default="", help="Rank NOAA buoys near LAT,LON (e.g. 47.6,-122.3)")
+    ps.add_argument("--limit", type=int, default=8, help="Max results per source (default: 8)")
+    ps.add_argument("--json", action="store_true", help="Emit JSON search results")
+
+    pl = sub.add_parser("latest", help="One-command latest live weather bundle (global or regional LAT,LON)")
+    pl.add_argument("--out", required=True, help="New output directory for SWRLPK01 weather pack")
+    pl.add_argument("--region", default="global", help="global | us | pnw | europe | pacific | north-atlantic | japan | LAT,LON")
+    pl.add_argument("--span-deg", type=float, default=16.0, help="Box span in degrees when --region is LAT,LON (default: 16)")
+    pl.add_argument("--grid", default="24x12", help="Global grid resolution (24x12|36x18|48x24)")
+    pl.add_argument("--hours", type=int, default=0, help="Forecast hours (0=current, 2..48=animated loop)")
+    pl.add_argument("--upper-air", action="store_true", help="Include 250 hPa jet, MSLP, and 500 hPa height (global)")
+    pl.add_argument("--with-events", action="store_true", help="Also bundle latest USGS earthquakes into earth_events.nml")
+    pl.add_argument("--feed", default="4.5_week", help="USGS earthquake feed when --with-events is set")
+    pl.add_argument("--min-mag", type=float, default=4.5, help="Minimum magnitude when --with-events is set")
+    pl.add_argument("--max-frames", type=int, default=24, help="Max event markers")
+
+    psc = sub.add_parser("scan", help="Inventory local scientific datasets (.nc, .vtk, .npy, .csv, .asc, SWRLPK01)")
+    psc.add_argument("dir", nargs="?", default="scenarios", help="Directory to scan (default: scenarios)")
+    psc.add_argument("--json", action="store_true", help="Emit JSON inventory")
     return p
 
 
@@ -1585,6 +2028,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_list()
     if args.cmd == "info":
         return cmd_info(args.adapter)
+    if args.cmd == "search":
+        return cmd_search(args.query, args.source, args.near, args.limit, args.json)
+    if args.cmd == "scan":
+        return cmd_scan(args.dir, args.json)
+    if args.cmd == "latest":
+        try:
+            return cmd_latest(args)
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(f"Latest weather fetch failed: {ascii(str(exc))}", file=sys.stderr)
+            return 2
     if args.cmd == "convert":
         src = Path(args.src)
         out_dir = Path(args.out)
