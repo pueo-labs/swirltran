@@ -10,7 +10,7 @@ program check_euler3d
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: palette_lut_t, palette_init, THEME_THERMAL, DISPLAY_OLED
   use swirltran_euler, only: euler_sod_exact
-  use swirltran_euler3d, only: EULER3D_BC_OUTFLOW, EULER3D_BC_PERIODIC, &
+  use swirltran_euler3d, only: EULER3D_BC_OUTFLOW, EULER3D_BC_PERIODIC, EULER3D_BC_WALL, &
        EULER3D_PRESET_BLAST, EULER3D_PRESET_IMPLOSION, EULER3D_VIEW_SCHLIEREN, &
        EULER3D_VIEW_DENSITY, EULER3D_VIEW_MACH, euler3d_sim_t, euler3d_diag_t, &
        euler3d_init, euler3d_destroy, euler3d_init_blast, euler3d_init_implosion, &
@@ -83,11 +83,12 @@ contains
     integer :: i, j, k, n
     real(dp) :: sym_err, dm, de, r_rat, t_rat_25
 
-    n = 28
+    n = 20
     call euler3d_init(sim, n, n, n, 1.0_dp, 1.0_dp, 1.0_dp, 1.4_dp, &
          EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, st)
-    call expect(status_is_ok(st), 'euler3d_init 28^3 Sedov blast')
+    call expect(status_is_ok(st), 'euler3d_init 20^3 Sedov blast')
     call euler3d_init_blast(sim, e_blast_in=1.0_dp)
+    sim%bc_x = EULER3D_BC_WALL; sim%bc_y = EULER3D_BC_WALL; sim%bc_z = EULER3D_BC_WALL
     call euler3d_diagnostics(sim, d0)
 
     call euler3d_step(sim, 0.030_dp)
@@ -113,14 +114,14 @@ contains
     t_rat_25 = (0.075_dp / 0.030_dp)**0.4_dp
 
     write(output_unit, '(a,f6.3,a,f6.3,a,f5.3,a,f5.3,a,es9.2,a,es9.2,a,es9.2)') &
-         '[3D Sedov-Taylor 28^3] R1=', d1%shock_radius, ' R2=', d2%shock_radius, &
+         '[3D Sedov-Taylor 20^3] R1=', d1%shock_radius, ' R2=', d2%shock_radius, &
          ' R2/R1=', r_rat, ' (t2/t1)^(2/5)=', t_rat_25, ' oct_sym=', sym_err, &
          ' dM/M=', dm, ' dE/E=', de
     call expect(all(ieee_is_finite(sim%rho)) .and. d2%floor_repairs == 0, &
          '3D Sedov-Taylor point blast stays finite with zero positivity repairs')
     call expect(sym_err < 1.0e-12_dp, '3D Sedov blast maintains exact octahedral 3D symmetry (<1e-12)')
-    call expect(dm < 1.0e-6_dp .and. de < 1.0e-6_dp, &
-         '3D Sedov blast conserves mass and total energy before hitting boundary (<1e-6)')
+    call expect(dm < 1.0e-12_dp .and. de < 1.0e-12_dp, &
+         '3D Sedov blast conserves mass and total energy to machine precision (<1e-12)')
     call expect(abs(r_rat - t_rat_25) / t_rat_25 < 0.15_dp .and. d2%max_mach > 1.2_dp, &
          '3D Sedov blast follows t^(2/5) spherical scaling and reaches supersonic shock Mach')
     call euler3d_destroy(sim)
