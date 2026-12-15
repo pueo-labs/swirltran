@@ -865,6 +865,7 @@ contains
       write(unit_no, '(a)') '  play / studio           16-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & --prognostic SWE'
       write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
+      write(unit_no, '(a)') '  euler3d / blast3d       3D compressible Euler HLLC (Sedov blast, shock-sphere, --export-vtk)'
       write(unit_no, '(a)') '  euler / shock / shuosher 2D compressible Euler (--order 2 MUSCL | --order 5 WENO5-Z)'
       write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
@@ -925,17 +926,17 @@ contains
       return
 
     case ('bench', 'swirlmark', 'ladder')
-      call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and 6-archetype Roofline benchmarks:')
+      call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and 7-archetype Roofline benchmarks:')
       write(unit_no, '(a)') '  swirltran swirlmark               6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
       write(unit_no, '(a)') '  swirltran swirlmark --max-tier 4  Run up to 1080p FHD (1=Retro..6=4K)'
       write(unit_no, '(a)') '  swirltran swirlmark --compare-cpu Compare target throughput against 1T CPU baseline'
       write(unit_no, '(a)') '  swirltran swirlmark --screenshot F Export Benchmark Scorecard PNG'
       write(unit_no, '(a)') '  swirltran swirlmark --jsonl F      Export machine-readable JSONL rows'
-      write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run 6-archetype CPU 1T + Multi-Core + GPU rig suite'
-      write(unit_no, '(a)') '  swirltran bench 3d | euler | mhd | fft   3D LBM, Euler HLLC, Flux-CT MHD, 5-smooth FFT'
+      write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run 7-archetype CPU 1T + Multi-Core + GPU rig suite'
+      write(unit_no, '(a)') '  swirltran bench 3d|euler|euler3d|mhd|fft   3D LBM, 2D/3D Euler, MHD, 5-smooth FFT'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
-      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|mhd|fft  --steps N  --reps N  --size WxH'
+      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|mhd|fft  --steps N  --reps N  --size WxH'
       return
 
     case ('data', 'open', 'datasets')

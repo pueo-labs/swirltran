@@ -80,6 +80,13 @@ program swirltran_main
        euler_init_bow_shock, euler_init_preset, euler_preset_from_name, &
        euler_preset_name, euler_step, euler_pulse, euler_stir, &
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
+  use swirltran_euler3d, only: EULER3D_BC_OUTFLOW, EULER3D_PRESET_BLAST, &
+       EULER3D_PRESET_IMPLOSION, EULER3D_VIEW_SCHLIEREN, EULER3D_VIEW_DENSITY, &
+       EULER3D_VIEW_MACH, euler3d_sim_t, euler3d_diag_t, euler3d_init, euler3d_destroy, &
+       euler3d_init_preset, euler3d_preset_from_name, euler3d_preset_name, &
+       euler3d_step_cfl, euler3d_pulse, euler3d_orbit, euler3d_zoom, &
+       euler3d_set_cutaway, euler3d_set_view, euler3d_diagnostics, euler3d_checksum, &
+       euler3d_render_scalar, euler3d_render_rgb
   use swirltran_mhd, only: MHD_BC_PERIODIC, MHD_BC_OUTFLOW, &
        MHD_VIEW_PLASMA, MHD_VIEW_CURRENT, MHD_VIEW_BMAG, MHD_VIEW_DENSITY, &
        mhd_sim_t, mhd_diag_t, mhd_init, mhd_destroy, &
@@ -488,6 +495,7 @@ program swirltran_main
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
           'shallow-water', 'swe', 'tsunami', 'runup', 'shoreline', 'lava', '3d', 'vortex3d', 'cube', 'plume3d', &
           'tg3d', 'taylor3d', &
+          'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
@@ -896,6 +904,14 @@ program swirltran_main
                  trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d'), &
                  trim(preset_name) == 'plume3d'))
       stop
+    else if (trim(preset_name) == 'euler3d' .or. trim(preset_name) == 'blast3d' .or. &
+             trim(preset_name) == 'sedov3d' .or. trim(preset_name) == 'shock3d' .or. &
+             trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d') then
+      call run_euler3d_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
+           max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path), &
+           trim(preset_name))
+      stop
     else if (trim(preset_name) == 'euler' .or. trim(preset_name) == 'shock' .or. &
              trim(preset_name) == 'mach' .or. trim(preset_name) == 'schlieren' .or. &
              trim(preset_name) == 'bubble' .or. trim(preset_name) == 'blast' .or. &
@@ -1074,9 +1090,12 @@ contains
     end if
     is_3d_scene = (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
          trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d' .or. &
-         trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d')
+         trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d' .or. &
+         trim(preset_name) == 'euler3d' .or. trim(preset_name) == 'blast3d' .or. &
+         trim(preset_name) == 'sedov3d' .or. trim(preset_name) == 'shock3d' .or. &
+         trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d')
     if (len_trim(export_vtk_path) > 0 .and. (.not. is_3d_scene)) then
-      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, or tg3d)'
+      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, or blast3d)'
       error stop 2
     end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, &
@@ -2172,15 +2191,16 @@ contains
       case ('--solver')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|mhd|fft'
+          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|euler3d|mhd|fft'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
         if (trim(solver_arg) /= 'mac' .and. trim(solver_arg) /= 'lbm' .and. &
             trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
             trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler' .and. &
+            trim(solver_arg) /= 'euler3d' .and. trim(solver_arg) /= 'blast3d' .and. &
             trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'fft') then
-          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, euler, mhd, or fft'
+          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, euler, euler3d, mhd, or fft'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2550,6 +2570,7 @@ contains
           'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
           'runup', 'shoreline', 'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d', &
           'tg3d', 'taylor3d', &
+          'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
@@ -2567,6 +2588,9 @@ contains
           arg_i = arg_i + 1
         else if (trim(nxt) == 'euler') then
           solver_arg = 'euler'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'euler3d' .or. trim(nxt) == 'blast3d') then
+          solver_arg = 'euler3d'
           arg_i = arg_i + 1
         else if (trim(nxt) == 'mhd') then
           solver_arg = 'mhd'
@@ -5130,6 +5154,286 @@ contains
     deallocate(disp)
     call fluid3d_destroy(sim)
   end subroutine run_3d_preset
+
+  !> Run Wave 52 True 3D Compressible Euler Finite-Volume solver (swirltran euler3d|blast3d|bubble3d).
+  subroutine run_euler3d_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path, apng_out, p_name)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    integer, intent(in) :: hyst
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out, p_name
+    type(euler3d_sim_t) :: sim
+    type(euler3d_diag_t) :: dg
+    type(palette_lut_t) :: lut
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(run_summary_t) :: srec
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    real(sp), allocatable :: disp(:, :)
+    real(dp), allocatable :: ux_v(:, :, :), uy_v(:, :, :), uz_v(:, :, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :), rgb_apng(:, :, :)
+    real(sp) :: m_gx, m_gy, prev_gx, prev_gy
+    character(len=200) :: hud
+    character(len=28) :: p_title
+    character(len=10) :: v_lbl
+    character(len=4) :: cut_lbl
+    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, n3d, pid, sub
+    integer :: shot_w, shot_h, apng_w, apng_h, xkey, mwheel
+    integer(i64) :: c_rate, c_run0, c_run1, c_target
+    real(dp) :: target_dt_s, dt_u
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
+      nframes = 30
+    end if
+    cur_tid = tid; cur_hud = hud_on; paused = .false.; quit_now = .false.
+    steps_done = 0; do_apng = (len_trim(apng_out) > 0); ast = status_ok()
+    has_prev = .false.; prev_gx = 0.5_sp; prev_gy = 0.5_sp
+
+    if (w <= 80) then
+      n3d = 20
+    else if (w >= 240) then
+      n3d = 36
+    else
+      n3d = 28
+    end if
+
+    pid = euler3d_preset_from_name(trim(p_name))
+    call euler3d_init(sim, n3d, n3d, n3d, 1.0_dp, 1.0_dp, 1.0_dp, 1.4_dp, &
+         EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call euler3d_init_preset(sim, pid)
+    p_title = euler3d_preset_name(pid)
+    if (pid == EULER3D_PRESET_BLAST .and. len_trim(cap_path) > 0) then
+      call euler3d_set_cutaway(sim, 1, 0.08_sp)
+    end if
+
+    allocate(disp(w, h))
+    disp = 0.0_sp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
+           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call euler3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      apng_w = min(960, max(160, 2 * w)); apng_h = min(640, max(96, 2 * h))
+      call apng_begin(aw, trim(apng_out), apng_w, apng_h, 1, min(30, target_fps), ast, pad=0)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call euler3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+      allocate(rgb_apng(3, apng_w, apng_h))
+    end if
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
+    call palette_init(lut, cur_tid, rst)
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+    c_target = c_run0
+
+    f = 0
+    do while ((continuous_vis .and. tty%raw_active) .or. f < nframes)
+      f = f + 1
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn, &
+           orbit_toggle=sim%auto_orbit, extra_key=xkey, mouse_wheel=mwheel)
+      if (quit_now) exit
+      if (mwheel > 0) then
+        call euler3d_zoom(sim, 0.90_sp)
+      else if (mwheel < 0) then
+        call euler3d_zoom(sim, 1.11_sp)
+      end if
+      if (xkey == iachar('x')) then
+        call euler3d_set_cutaway(sim, mod(sim%cut_axis + 1, 4))
+        select case (sim%cut_axis)
+        case (1); solo_toast = 'cutaway: X slice ([/] move)'
+        case (2); solo_toast = 'cutaway: Y slice ([/] move)'
+        case (3); solo_toast = 'cutaway: Z slice ([/] move)'
+        case default; solo_toast = 'cutaway: off'
+        end select
+        solo_toast_frames = 55
+      else if (xkey == iachar('[')) then
+        call euler3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos - 0.10_sp)
+      else if (xkey == iachar(']')) then
+        call euler3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos + 0.10_sp)
+      else if (xkey == iachar('b')) then
+        sim%show_box = .not. sim%show_box
+      else if (xkey == iachar('m')) then
+        call euler3d_set_view(sim, mod(sim%view_mode, 3) + 1)
+        select case (sim%view_mode)
+        case (EULER3D_VIEW_DENSITY); solo_toast = 'view: 3D density'
+        case (EULER3D_VIEW_MACH);    solo_toast = 'view: 3D Mach number'
+        case default;                solo_toast = 'view: 3D Optical Schlieren'
+        end select
+        solo_toast_frames = 55
+      else if (xkey == iachar('=')) then
+        call euler3d_zoom(sim, 0.88_sp)
+      else if (xkey == iachar('-') .or. xkey == iachar('_')) then
+        call euler3d_zoom(sim, 1.14_sp)
+      else if (xkey == KEY_LEFT) then
+        sim%auto_orbit = .false.; call euler3d_orbit(sim, -0.14_sp, 0.0_sp)
+      else if (xkey == KEY_RIGHT) then
+        sim%auto_orbit = .false.; call euler3d_orbit(sim,  0.14_sp, 0.0_sp)
+      else if (xkey == KEY_UP) then
+        sim%auto_orbit = .false.; call euler3d_orbit(sim, 0.0_sp,  0.10_sp)
+      else if (xkey == KEY_DOWN) then
+        sim%auto_orbit = .false.; call euler3d_orbit(sim, 0.0_sp, -0.10_sp)
+      end if
+      if (m_hit) then
+        sim%auto_orbit = .false.
+        if (has_prev) call euler3d_orbit(sim, 3.2_sp * (m_gx - prev_gx), 2.2_sp * (m_gy - prev_gy))
+        prev_gx = m_gx; prev_gy = m_gy; has_prev = .true.
+      else
+        has_prev = .false.
+      end if
+      if (pulse_req) call euler3d_pulse(sim)
+      if (do_step) then
+        do sub = 1, 2
+          call euler3d_step_cfl(sim, dt_u)
+          steps_done = steps_done + 1
+        end do
+      end if
+      if (color_mode == MODE_PLAIN .or. len_trim(gif_path) > 0 .or. gfx_proto == GFX_BRAILLE .or. &
+          contours_on .or. shade_on .or. lic_on) then
+        call euler3d_render_scalar(sim, disp, w, h)
+      end if
+      if (do_apng) then
+        if (is_headless) then
+          call euler3d_render_rgb(sim, lut, display_prof, rgb_apng, apng_w, apng_h)
+        else
+          call euler3d_render_rgb(sim, r%plut, display_prof, rgb_apng, apng_w, apng_h)
+        end if
+        call apng_add_rgb_frame(aw, rgb_apng, ast)
+        if (.not. status_is_ok(ast)) exit
+      end if
+      if (len_trim(gif_path) > 0) call record_gif_frame(disp, cur_tid, target_fps, tty)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call euler3d_diagnostics(sim, dg)
+            select case (sim%view_mode)
+            case (EULER3D_VIEW_DENSITY); v_lbl = 'Density   '
+            case (EULER3D_VIEW_MACH);    v_lbl = 'Mach      '
+            case default;                v_lbl = 'Schlieren '
+            end select
+            select case (sim%cut_axis)
+            case (1); cut_lbl = 'X   '
+            case (2); cut_lbl = 'Y   '
+            case (3); cut_lbl = 'Z   '
+            case default; cut_lbl = 'off '
+            end select
+            write(hud, '(a,i0,a,f4.2,a,a,a,a,a,i0,a)') &
+                 ' 3D Euler ', n3d, '^3  Mmax=', dg%max_mach, ' ', trim(v_lbl), &
+                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:view x:slice b:box'
+          end if
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            call write_modern_frame(r, disp, output_unit, trim(p_title), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          else
+            call euler3d_render_rgb(sim, r%plut, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, trim(p_title), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
+          if (.not. status_is_ok(rst)) exit
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
+    if (allocated(rgb_apng)) deallocate(rgb_apng)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call palette_init(lut, cur_tid, rst)
+      shot_w = min(1600, max(640, 4 * w))
+      shot_h = min(1000, max(400, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call euler3d_render_rgb(sim, lut, display_prof, rgb_shot, shot_w, shot_h)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran 3D Euler HLLC ' // trim(p_title) // ' (Volumetric Schlieren)')
+      deallocate(rgb_shot)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, fst)
+        call euler3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
+        call euler3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') 'euler3d: APNG finalize error'; error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    call finish_scene_gif()
+    if (len_trim(export_vtk_path) > 0) then
+      allocate(ux_v(sim%nx, sim%ny, sim%nz), uy_v(sim%nx, sim%ny, sim%nz), uz_v(sim%nx, sim%ny, sim%nz))
+      ux_v = sim%mx / max(1.0e-8_dp, sim%rho)
+      uy_v = sim%my / max(1.0e-8_dp, sim%rho)
+      uz_v = sim%mz / max(1.0e-8_dp, sim%rho)
+      call vtk_write_volume_3d(trim(export_vtk_path), sim%vis, ux_v, uy_v, uz_v, &
+           sim%nx, sim%ny, sim%nz, rst)
+      deallocate(ux_v, uy_v, uz_v)
+      if (.not. status_is_ok(rst)) then
+        call euler3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
+    end if
+    if (is_headless .or. print_stats) then
+      call euler3d_diagnostics(sim, dg)
+      srec%scenario = 'preset_' // trim(p_name)
+      srec%advection = 'euler3d_muscl_hllc_rk2'
+      srec%pressure = 'ideal_gas_gamma14'
+      srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
+      srec%max_div_sf = dg%max_mach
+      srec%ke = dg%energy
+      srec%enstrophy = dg%shock_radius
+      srec%nu_phys = 0.0_dp
+      srec%checksum = euler3d_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (ieee_is_finite(dg%energy) .and. dg%floor_repairs == 0 .and. dg%min_rho > 0.0_dp)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    deallocate(disp)
+    call euler3d_destroy(sim)
+  end subroutine run_euler3d_preset
 
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &

@@ -204,8 +204,8 @@ PY
 
 mapfile -t ALL_SRCS < <(resolve_sources)
 
-# Split shared host sources from the 6 hot benchmark kernel modules
-# (fft + lbm + bench + 3d + euler + mhd) and CLI benchmark runner.
+# Split shared host sources from the 7 hot benchmark kernel modules
+# (fft + lbm + bench + 3d + euler + euler3d + mhd) and CLI benchmark runner.
 # Pass 1 compiles ALL_SRCS in topological order so every .mod is generated
 # cleanly into $MOD_DIR, while keeping only non-kernel objects in COMMON_OBJS.
 KERNEL_SRCS=()
@@ -213,7 +213,7 @@ CLI_MAIN_SRCS=()
 for src in "${ALL_SRCS[@]}"; do
   base="$(basename "$src")"
   case "$base" in
-    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_mhd.f90)
+    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90)
       KERNEL_SRCS+=("$src")
       ;;
     swirltran_bench_cli.f90)
@@ -270,7 +270,7 @@ for src in "${ALL_SRCS[@]}"; do
   obj="$OBJ_DIR/${stem}.o"
   "$FC_BIN" "${CPU_OPT_FLAGS[@]}" "${MOD_COMMON_ARGS[@]}" "-I$MOD_DIR" -c "$src" -o "$obj"
   case "$base" in
-    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_mhd.f90)
+    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90)
       rm -f "$obj"
       ;;
     *)
@@ -393,6 +393,7 @@ TRIADS=()
 VERDICTS=()
 LBM3D_RATES=()
 EULER_RATES=()
+EULER3D_RATES=()
 MHD_RATES=()
 FFT_RATES=()
 
@@ -403,6 +404,7 @@ for idx in "${!TARGETS[@]}"; do
   log="$WORK/run_${tag}.log"
   log3d="$WORK/run3d_${tag}.log"
   loge="$WORK/runeuler_${tag}.log"
+  loge3="$WORK/runeuler3d_${tag}.log"
   logm="$WORK/runmhd_${tag}.log"
   logf="$WORK/runfft_${tag}.log"
 
@@ -424,16 +426,19 @@ for idx in "${!TARGETS[@]}"; do
 
   b3d_args=("bench" "3d" "--size" "128x128" "--steps" "8" "--reps" "$REPS")
   be_args=("bench" "euler" "--size" "512x512" "--steps" "10" "--reps" "$REPS")
+  be3_args=("bench" "euler3d" "--size" "96x96" "--steps" "6" "--reps" "$REPS")
   bm_args=("bench" "mhd" "--size" "512x512" "--steps" "10" "--reps" "$REPS")
   bf_args=("bench" "fft" "--size" "1024x1024" "--steps" "20" "--reps" "$REPS")
   if [ -n "$JSONL_DIR" ]; then
     b3d_args+=("--jsonl" "${JSONL_DIR}/bench3d_${tag}.jsonl")
     be_args+=("--jsonl" "${JSONL_DIR}/bencheuler_${tag}.jsonl")
+    be3_args+=("--jsonl" "${JSONL_DIR}/bencheuler3d_${tag}.jsonl")
     bm_args+=("--jsonl" "${JSONL_DIR}/benchmhd_${tag}.jsonl")
     bf_args+=("--jsonl" "${JSONL_DIR}/benchfft_${tag}.jsonl")
   fi
   "$bin" "${b3d_args[@]}" | tee "$log3d"
   "$bin" "${be_args[@]}" | tee "$loge"
+  "$bin" "${be3_args[@]}" | tee "$loge3"
   "$bin" "${bm_args[@]}" | tee "$logm"
   "$bin" "${bf_args[@]}" | tee "$logf"
 
@@ -442,6 +447,7 @@ for idx in "${!TARGETS[@]}"; do
   vd="$(sed -n 's/^SWIRLMARK SCORE: *[0-9]* *| *VERDICT: *//p; s/^SWIRLMARK SCORE: *[0-9]* *(\([^)]*\)).*/\1/p' "$log" | head -n 1)"
   r3d="$(awk '/^result:/ {print $2; exit}' "$log3d" || echo "0.0")"
   reu="$(awk '/^result:/ {print $2; exit}' "$loge" || echo "0.0")"
+  re3="$(awk '/^result:/ {print $2; exit}' "$loge3" || echo "0.0")"
   rmh="$(awk '/^result:/ {print $2; exit}' "$logm" || echo "0.0")"
   rff="$(awk '/^result:/ {print $2; exit}' "$logf" || echo "0.0")"
   SCORES+=("${sc:-0}")
@@ -449,6 +455,7 @@ for idx in "${!TARGETS[@]}"; do
   VERDICTS+=("${vd:-UNKNOWN}")
   LBM3D_RATES+=("${r3d:-0.0}")
   EULER_RATES+=("${reu:-0.0}")
+  EULER3D_RATES+=("${re3:-0.0}")
   MHD_RATES+=("${rmh:-0.0}")
   FFT_RATES+=("${rff:-0.0}")
 done
@@ -460,15 +467,15 @@ fi
 
 echo ""
 echo "================================================================================"
-echo "SWIRLMARK 6-ARCHETYPE RIG SUMMARY (MAC+LBM + 3D + EULER + MHD + FFT)"
+echo "SWIRLMARK 7-ARCHETYPE RIG SUMMARY (MAC+LBM + 3D + EULER2D/3D + MHD + FFT)"
 echo "--------------------------------------------------------------------------------"
-printf "%-22s %8s %7s %7s %9s %9s %9s %9s  %s\n" \
-  "Target" "Triad" "Score" "Speedup" "3D 128^3" "Euler512" "MHD 512" "FFT 1024" "Verdict"
+printf "%-20s %8s %7s %7s %9s %9s %9s %9s %9s  %s\n" \
+  "Target" "Triad" "Score" "Speedup" "3D 128^3" "Euler2D" "Euler3D" "MHD 512" "FFT 1024" "Verdict"
 for idx in "${!TARGETS[@]}"; do
   spd="$(awk -v s="${SCORES[$idx]}" -v b="$BASE_SCORE" 'BEGIN { printf "%.2fx", (b > 0 ? s / b : 1.0) }')"
-  printf "%-22s %5s GB %7s %7s %6s ML %6s MC %6s MC %6s GF  %s\n" \
+  printf "%-20s %5s GB %7s %7s %6s ML %6s MC %6s MC %6s MC %6s GF  %s\n" \
     "${LABELS[$idx]}" "${TRIADS[$idx]}" "${SCORES[$idx]}" "$spd" \
-    "${LBM3D_RATES[$idx]}" "${EULER_RATES[$idx]}" "${MHD_RATES[$idx]}" "${FFT_RATES[$idx]}" "${VERDICTS[$idx]}"
+    "${LBM3D_RATES[$idx]}" "${EULER_RATES[$idx]}" "${EULER3D_RATES[$idx]}" "${MHD_RATES[$idx]}" "${FFT_RATES[$idx]}" "${VERDICTS[$idx]}"
 done
 echo "================================================================================"
 if [ -n "$SCREENSHOT" ]; then

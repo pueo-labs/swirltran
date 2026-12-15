@@ -121,6 +121,11 @@ jobs:
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-prognostic.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-baroclinic.png
           fpm run --profile release -- --verify-png docs/media/swirltran-3d.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-euler3d.png
+          fpm run --profile release -- blast3d --headless --size 64x48 --frames 4 --screenshot /tmp/blast3d.png --export-vtk /tmp/blast3d.vtk
+          fpm run --profile release -- --verify-png /tmp/blast3d.png
+          fpm run --profile release -- bench euler3d --size 32x32 --steps 2 --reps 5
+          rm -f /tmp/blast3d.png /tmp/blast3d.vtk
           python3 tools/swirltran_fetch.py list
           fpm run --profile release --runner "python3 -B tools/check_open_meteo.py"
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
