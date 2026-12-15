@@ -661,6 +661,12 @@ jobs:
           run --verify-png lava.png
           run --verify-png lava_anim.png
           run lava --size 64x48 --frames 2 --plain
+          run 3d --scale tiny --frames 3 --headless --stats --screenshot v3d.png --record-apng v3d_anim.png
+          run --verify-png v3d.png
+          run --verify-png v3d_anim.png
+          run plume3d --scale tiny --frames 2 --color truecolor --no-alt
+          run 3d --scale tiny --frames 2 --plain
+          run bench 3d --size 16x16 --steps 4 --reps 5
           run quad --headless --frames 2 --screenshot quad.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
@@ -674,7 +680,7 @@ jobs:
           run earth field.csv --headless --frames 1
           run earth scenarios/cascade_ridge.asc --headless --frames 1
           run play --headless --menu --frames 10 --size 64x32
-          run play --act-sec 2 --fps 10 --frames 245 --size 64x32 --headless --screenshot show.png
+          run play --act-sec 2 --fps 10 --frames 275 --size 64x32 --headless --screenshot show.png
           run smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 3
           run tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 3
           run smoke --advection bilinear --pressure sor --no-hud --frames 2 --size 64x32 --stats --color 256

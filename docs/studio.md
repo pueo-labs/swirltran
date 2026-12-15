@@ -12,7 +12,7 @@ Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with
 
 ## Auto-Hiding Cinema HUD & Floating Command Palette
 
-- **Pure borderless viewing by default:** across Studio (`swirltran play`), all 13 standalone solvers, the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Earth Viewer (`swirltran earth`), the bottom status bar appears for **4 seconds** on launch, scene change, or any key/mouse input, then vanishes cleanly into borderless full-screen fluid art.
+- **Pure borderless viewing by default:** across Studio (`swirltran play`), all 14 standalone solvers (including true 3D D3Q19 volumetric fluid `swirltran 3d`), the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Earth Viewer (`swirltran earth`), the bottom status bar appears for **4 seconds** on launch, scene change, or any key/mouse input, then vanishes cleanly into borderless full-screen fluid art.
 - **Instant `h` toggle:** cycles `Auto-Hide (4s) -> Pinned -> Equation Placard -> Zen Hidden` live (`--hud` pins permanently; `--no-hud` starts hidden).
 - **Floating Command Palette (`Tab` or `/`):** centered rounded-corner modal rendered directly over the live fluid canvas with three tabs (**Scenes**, **Look & Optics**, **Controls**), arrow/`j`/`k`/`Enter`/`Esc` keyboard navigation, and SGR 1006 mouse click selection.
 

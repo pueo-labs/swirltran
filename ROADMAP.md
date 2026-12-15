@@ -41,6 +41,8 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 30 | Pure-Fortran Kitty/Sixel/Sextant/Braille graphics, animated LIC, contours, 2.5D relief, 8-vertex particle ribbons, 3D Earth sun glint & city lights (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 31 | Pure-Fortran NetCDF-3/VTK/raw interop, 5-smooth FFT, scientific CLI (`info`/`stats`/`diff`/`slice`/`spectrum`/`export`), `--watch`, `swirl_save_diff_png`, `fit_terminal` (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 32 | 5-smooth O(N log N) spectral solvers, `MAX_GRID_DIM=4096`, preallocated MG & forcing, production SIMD/GPU-ready LBM, pure 2D `do concurrent` bench, 2D-tile coarray LBM (`v1.5.0`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 33 | 3D Blue Marble Earth biomes & hillshading, real Open-Meteo global weather + NOAA HURDAT2 Katrina/Patricia/Andrew, Cahn-Hilliard Lava Lamp, Mountain-Valley Diamond Tiling (`8134` CPU MC / `7290` AMD GPU SwirlMark) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 34 | True 3D D3Q19 Lattice Boltzmann fluid solver + pure-Fortran Beer-Lambert volumetric raymarcher (`swirltran 3d`, Studio Act XIV, `bench 3d` at `852 MLUPS` / `3251 FPS` on AMD GPU `gfx1151`, `check_3d` #41) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -288,6 +290,14 @@ Added 5-smooth mixed-radix (2, 3, 5) Stockham FFT and Makhoul DCT-II (`src/core/
 ### Wave 32. 4K O(N log N) spectral solvers, zero-heap MG, production SIMD LBM, and 2D-tile coarrays (done)
 
 Integrated 5-smooth O(N log N) FFTs into `swirltran_pressure` (`BC_WALL` and `BC_PERIODIC`, auto-FFT above 65,536 cells), `swirltran_vorticity`, and `swirltran_jupiter`; raised `MAX_GRID_DIM` to `4096`; preallocated the geometric multigrid hierarchy, vorticity confinement buffers, and `swirltran_reduce` column sums; promoted branch-free flat-array `do concurrent` into production `lbm_step`; restored pure 2D `do concurrent` scaling in `swirltran_bench`; added `release_native` profile; upgraded `mac_coarray_solver.f90` to point-to-point `sync images` + `co_sum`/`co_max`; and added 2D-tile `experiments/coarray/lbm_coarray_solver.f90` (39 pure-Fortran test suites, `v1.5.0`).
+
+### Wave 33. Blue Marble Earth, real weather & Katrina tracks, Lava Lamp, and Mountain-Valley Diamond Tiling (done)
+
+Upgraded `swirltran_earth` to natural Blue Marble biomes, 3D hillshaded topography, ocean bathymetry, real Open-Meteo global atmosphere snapshots (`scenarios/global_weather_sample`), and single-disaster real NOAA NHC HURDAT2 tracks (`earth --storm KATRINA`). Added coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (`swirltran_lava`, `check_lava` #40, Studio Act XIII), unified CPU+GPU `tools/swirlmark.sh`, Mountain-Valley Diamond Tiling (`cpu-mp` SwirlMark `8134`, `179.8 FPS` at 4K MAC), and low-VGPR GPU offload (`gfx1151` SwirlMark `7290`).
+
+### Wave 34. True 3D D3Q19 Lattice Boltzmann + Beer-Lambert volumetric raymarcher (done)
+
+Added `src/core/swirltran_3d.f90`: full 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann solver (`vortex_rings`, `plume`, `shear_wave`, `poiseuille`), trilinear 3D semi-Lagrangian dye advection, 3D `|curl u|` field, Kay-Kajiya ray-box slab intersection, Beer-Lambert volumetric raymarcher with directional self-shadowing and wireframe cube, Studio Act XIV (`ART_ACT_VORTEX3D`), `scenarios/vortex3d.nml`, `docs/media/swirltran-3d.png`, and `swirltran bench 3d` reaching **`852.37 MLUPS` (`3,251.5 FPS`, `50.5x` vs 1T)** at `64^3` and **`582.25 MLUPS` (`82.3 FPS`)** at `192^3` (7.08M voxels) on AMD GPU `gfx1151` from untouched Fortran 2018 `do concurrent`. Verified in `test/check_3d.f90` (41 pure-Fortran test suites).
 
 ### Distribution and future numerical work
 

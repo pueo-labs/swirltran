@@ -53,12 +53,14 @@ swirltran swirlmark --max-tier 1
 ```sh
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
-swirltran play                         # 13-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
+swirltran play                         # 14-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
+swirltran 3d                           # true 3D D3Q19 colliding vortex rings + volumetric raymarcher
 swirltran earth scenarios/global_weather_sample # 3D Blue Marble Earth with real Open-Meteo global weather
 swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
 swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
+swirltran bench 3d --size 128x128      # 3D D3Q19 multi-core / GPU do concurrent MLUPS benchmark
 bash tools/swirlmark.sh                # full-rig CPU 1-Core + CPU Multi-Core + GPU offload ladder
 python3 tools/swirltran_fetch.py fetch open-meteo-earth --out live_earth && swirltran earth live_earth # live global weather
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
@@ -76,13 +78,13 @@ For a finite, non-interactive run, add `--frames N --headless`. Live keyboard co
 
 Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 1.5.0](CHANGELOG.md) for changes.
 
-## Highlights (40 Pure-Fortran Test Suites)
+## Highlights (41 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
 | **3D Blue Marble Earth & Real Data** | `earth scenarios/global_weather_sample`, `earth --storm KATRINA` | Natural biomes, 3D hillshaded mountains, bathymetry, real Open-Meteo global atmosphere (wind, clouds, 2m temp), real NOAA HURDAT2 historical storm tracks (Katrina, Patricia, Andrew) with Holland 1980 vortex ([docs/earth.md](docs/earth.md)) |
-| **Studio, Inline Gfx & Optics** | `play`, `quad`, `lava`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
-| **13 Physics Solvers (up to 4K)** | `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 5-smooth O(N log N) FFT solvers (`4096x4096`), coupled Cahn-Hilliard thermal two-phase lava lamp, zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
+| **Studio, Inline Gfx & Optics** | `play`, `quad`, `3d`, `lava`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, Beer-Lambert 3D volumetric raymarcher, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
+| **14 Physics Solvers (2D 4K + 3D)** | `3d`, `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | True 3D D3Q19 Lattice Boltzmann (`852 MLUPS` / `3251 FPS` on AMD GPU `gfx1151`), 5-smooth O(N log N) FFT solvers (`4096x4096`), coupled Cahn-Hilliard thermal two-phase lava lamp, zero-heap preallocated multigrid, branch-free SIMD/GPU-ready LBM, 2D-tile coarrays, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton/3D-Poiseuille oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
 | **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
 | **3-Line Fortran Library** | `use swirltran_viz` / `swirltran_live` | Drop into any `fpm.toml` for zero-dep OKLab PNGs, APNGs, delta GIFs, 3-panel diff PNGs, and `fit_terminal` SSH/Slurm-safe live monitors ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
 

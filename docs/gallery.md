@@ -64,6 +64,10 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) | ![swirltran Jupiter Great Red Spot and zonal jets with drifters](media/swirltran-jupiter.png) |
 
+| True 3D D3Q19 colliding vortex rings (`swirltran 3d`) |
+|---|
+| ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) |
+
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)
@@ -80,5 +84,5 @@ Top to bottom:
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
 terminal with `fpm run -- --palette-test`, compare OLED, CRT halation/scanlines,
 Tektronix vector storage-tube, and IPS LCD optics in [docs/display-optics.md](display-optics.md)
-(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 13-act CRT/OLED
+(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 14-act CRT/OLED
 museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

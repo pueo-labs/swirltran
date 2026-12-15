@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 32, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 34, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -28,6 +28,7 @@ src/
     swirltran_convect.f90        ! Boussinesq Rayleigh-Benard convection & budgets (K10)
     swirltran_moist.f90          ! Bolton e_s, Newton sat-adjust, Kessler clouds (K11)
     swirltran_lbm.f90            ! Pull-fused SoA D2Q9 + D2Q5 Lattice Boltzmann (K12)
+    swirltran_3d.f90             ! True 3D D3Q19 Lattice Boltzmann + Beer-Lambert volumetric raymarcher
     swirltran_karman.f90         ! Masked cylinder von Karman vortex street (--preset karman)
     swirltran_vorticity.f90      ! Barotropic beta-plane cyclone & Fujiwhara merger (K14)
     swirltran_gyre.f90           ! Stommel/Munk wind-driven ocean double-gyre & Gulf Stream
@@ -41,7 +42,7 @@ src/
     swirltran_analysis.f90       ! Field stats, diffing, 1D slices, 2D radial FFT spectrum E(k)
     swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, and raw binary I/O
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + SwirlMark + triad BW + JSONL
-    swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 13-act --art & adaptive dwell
+    swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 14-act --art & adaptive dwell
     swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/GIF/diff/normalize)
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
@@ -70,7 +71,7 @@ example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 40 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 41 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

@@ -59,6 +59,11 @@ program swirltran_main
   use swirltran_lava, only: lava_sim_t, lava_diag_t, lava_init, lava_destroy, &
        lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, &
        lava_display_field, lava_checksum
+  use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_PRESET_VORTEX_RINGS, &
+       FLUID3D_PRESET_PLUME, fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
+       fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
+       fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, &
+       fluid3d_checksum, fluid3d_render_scalar, lbm3d_bench_step_sp, W19
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -88,10 +93,10 @@ program swirltran_main
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
-       ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_CAPTION_OFF, ART_CAPTION_PLACARD, &
-       ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, scale_resolve_dims, &
-       art_get_act, art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
-       art_fade_envelope, art_act_seed, activity_reset, activity_update
+       ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_CAPTION_OFF, &
+       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
+       scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
+       art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
   use swirltran_scene, only: scene_pack_t, scene_init, scene_write, scene_read, scene_destroy, &
        scene_compute_checksum, APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
@@ -407,7 +412,7 @@ program swirltran_main
     end if
     select case (trim(scfg%mode))
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
-          'shallow-water', 'swe', 'tsunami', 'lava')
+          'shallow-water', 'swe', 'tsunami', 'lava', '3d', 'vortex3d', 'cube', 'plume3d')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -768,6 +773,13 @@ program swirltran_main
       call run_lava_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path))
+      stop
+    else if (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
+             trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d') then
+      call run_3d_preset(mode, merge(theme_id, THEME_ICE, theme_set), nx, ny, fps, seconds, &
+           max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path), &
+           trim(preset_name) == 'plume3d')
       stop
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
@@ -2066,7 +2078,7 @@ contains
       demo_name = trim(low)
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
           'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
-          'lava', 'lava-lamp')
+          'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -2075,6 +2087,9 @@ contains
         if (trim(nxt) == 'all') then
           bench_sweep = .true.
           solver_arg = 'both'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == '3d' .or. trim(nxt) == 'lbm3d') then
+          solver_arg = '3d'
           arg_i = arg_i + 1
         end if
       end if
@@ -4265,6 +4280,190 @@ contains
     call lava_destroy(sim)
   end subroutine run_lava_preset
 
+  !> Run Wave 34 3D D3Q19 volumetric fluid solver & raymarcher (3d / vortex3d / plume3d).
+  subroutine run_3d_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path, apng_out, is_plume)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys, is_plume
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, apng_out
+    type(fluid3d_sim_t) :: sim
+    type(fluid3d_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(run_summary_t) :: srec
+    type(apng_writer_t) :: aw
+    type(status_t) :: rst, tty_st, ast, fst
+    real(sp), allocatable :: disp(:, :)
+    real(sp) :: m_gx, m_gy, prev_gx, prev_gy
+    character(len=200) :: hud
+    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, n3d, sub
+    integer(i64) :: c_rate, c_run0, c_run1, c_target, fseed
+    real(dp) :: target_dt_s
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev, mode_plume
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    do_apng = (len_trim(apng_out) > 0)
+    ast = status_ok()
+    fseed = merge(int(seed_val, i64), 2026_i64, seed_set)
+    has_prev = .false.
+    prev_gx = 0.5_sp; prev_gy = 0.5_sp
+    mode_plume = is_plume
+
+    ! Scale 3D lattice smoothly from Potato PC (--scale tiny -> 24^3) to HiDPI (40^3).
+    if (w <= 80) then
+      n3d = 24
+    else if (w >= 240) then
+      n3d = 40
+    else
+      n3d = 32
+    end if
+
+    call fluid3d_init(sim, n3d, n3d, n3d, 0.62_dp, FLUID3D_BC_PERIODIC, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    if (mode_plume) then
+      call fluid3d_init_plume(sim, fseed)
+    else
+      call fluid3d_init_vortex_rings(sim, fseed)
+    end if
+
+    allocate(disp(w, h))
+    disp = 0.0_sp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
+           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call fluid3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+    if (do_apng) then
+      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      if (.not. status_is_ok(ast)) then
+        if (.not. is_headless) then
+          call tty_restore(tty, output_unit); call renderer_destroy(r)
+        end if
+        call fluid3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(ast%message); error stop 1
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+    c_target = c_run0
+
+    f = 0
+    do while ((continuous_vis .and. tty%raw_active) .or. f < nframes)
+      f = f + 1
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+      if (quit_now) exit
+      if (m_hit) then
+        if (has_prev) then
+          call fluid3d_orbit(sim, 3.2_sp * (m_gx - prev_gx), 2.2_sp * (m_gy - prev_gy))
+        end if
+        prev_gx = m_gx; prev_gy = m_gy; has_prev = .true.
+      else
+        has_prev = .false.
+      end if
+      if (pulse_req) call fluid3d_pulse(sim)
+      if (do_step) then
+        do sub = 1, 2
+          call fluid3d_step(sim)
+          steps_done = steps_done + 1
+        end do
+      end if
+      call fluid3d_render_scalar(sim, disp, w, h)
+      if (do_apng) then
+        call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
+        if (.not. status_is_ok(ast)) exit
+      end if
+      call record_gif_frame(disp, cur_tid, target_fps, tty)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call fluid3d_diagnostics(sim, dg)
+            write(hud, '(a,i0,a,es8.1,a,i0)') &
+                 ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, '  step=', steps_done
+          end if
+          call write_modern_frame(r, disp, output_unit, &
+               merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    if (len_trim(cap_path) > 0) then
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, &
+           merge('3D D3Q19 Thermal Plume (Raymarched)', '3D D3Q19 Vortex Rings (Raymarched) ', mode_plume), rst)
+      if (.not. status_is_ok(rst)) then
+        if (do_apng) call apng_finish(aw, fst)
+        call fluid3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (do_apng) then
+      call apng_finish(aw, fst)
+      if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
+        call fluid3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') '3d: APNG finalize error'; error stop 1
+      end if
+      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
+    end if
+    call finish_scene_gif()
+    if (is_headless .or. print_stats) then
+      call fluid3d_diagnostics(sim, dg)
+      srec%scenario = merge('preset_plume3d ', 'preset_vortex3d', mode_plume)
+      srec%advection = 'd3q19_bgk_raymarch'
+      srec%pressure = 'none_lbm'
+      srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
+      srec%max_div_sf = 0.0_dp
+      srec%ke = dg%ke
+      srec%enstrophy = 0.0_dp
+      srec%nu_phys = (sim%tau - 0.5_dp) / 3.0_dp
+      srec%checksum = fluid3d_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (ieee_is_finite(dg%ke) .and. dg%mass > 0.0_dp)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    deallocate(disp)
+    call fluid3d_destroy(sim)
+  end subroutine run_3d_preset
+
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
@@ -5735,6 +5934,7 @@ contains
     type(swe_sim_t) :: s_swe
     type(lbm_sim_t) :: s_lbm
     type(lava_sim_t) :: s_lava
+    type(fluid3d_sim_t) :: s_3d
     type(particle_cloud_t) :: pc
     type(art_act_t) :: act
     type(activity_tracker_t) :: tr
@@ -5990,6 +6190,15 @@ contains
             if (.not. status_is_ok(rst)) exit
           end do
         end if
+      case (ART_ACT_VORTEX3D)
+        call fluid3d_init(s_3d, merge(24, 28, w <= 80), merge(24, 28, w <= 80), &
+             merge(24, 28, w <= 80), 0.62_dp, FLUID3D_BC_PERIODIC, rst)
+        if (status_is_ok(rst)) then
+          call fluid3d_init_vortex_rings(s_3d, seed_act)
+          do ws = 1, w_steps
+            call fluid3d_step(s_3d)
+          end do
+        end if
       end select
 
       if (.not. status_is_ok(rst)) then
@@ -6078,6 +6287,8 @@ contains
                   case (ART_ACT_LAVA)
                     call lava_stir(s_lava, gx, 1.0_sp - gy, &
                          merge(1.2_sp, -1.2_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_VORTEX3D)
+                    call fluid3d_orbit(s_3d, 0.16_sp * vx, 0.12_sp * vy)
                   end select
                   prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
                 end if
@@ -6210,6 +6421,10 @@ contains
                 call lava_pulse_heat(s_lava)
                 toast_msg = 'heat coil pulsed'
                 toast_frames = 35
+              case (ART_ACT_VORTEX3D)
+                call fluid3d_pulse(s_3d)
+                toast_msg = '3d vortex pulsed'
+                toast_frames = 35
               end select
             else if (key_code == iachar('s')) then
               snap_req = .true.
@@ -6310,6 +6525,12 @@ contains
             if (quit_now) exit
           end if
           call lava_display_field(s_lava, disp)
+        case (ART_ACT_VORTEX3D)
+          if ((.not. paused) .or. single_step) then
+            call fluid3d_step(s_3d)
+            call fluid3d_step(s_3d)
+          end if
+          call fluid3d_render_scalar(s_3d, disp, w, h)
         end select
 
         ! Physics-adaptive early transition for transient climax acts: if a transient
@@ -6438,6 +6659,7 @@ contains
       case (ART_ACT_SWE);                call swe_destroy(s_swe)
       case (ART_ACT_LBM);                call lbm_destroy(s_lbm)
       case (ART_ACT_LAVA);               call lava_destroy(s_lava)
+      case (ART_ACT_VORTEX3D);           call fluid3d_destroy(s_3d)
       end select
     end do
 
@@ -6567,6 +6789,11 @@ contains
     type(status_t) :: bst
     logical :: all_ok, do_mac, do_lbm
 
+    if (trim(schoice) == '3d' .or. trim(schoice) == 'lbm3d') then
+      call run_bench_3d_cli(custom_size, req_nx, nsteps, nreps)
+      return
+    end if
+
     do_mac = (trim(schoice) == 'mac' .or. trim(schoice) == 'both')
     do_lbm = (trim(schoice) == 'lbm' .or. trim(schoice) == 'both')
     nsolvers = merge(2, 1, do_mac .and. do_lbm)
@@ -6651,6 +6878,97 @@ contains
       error stop 1
     end if
   end subroutine run_benchmark_cli
+
+  !> Benchmark 3D D3Q19 pull-fused BGK Lattice Boltzmann (CPU 1T / CPU MC / GPU do concurrent).
+  subroutine run_bench_3d_cli(custom_size, req_n, nsteps, nreps)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_n, nsteps, nreps
+    integer :: n3, stp, nr, r, s, q, i, j, k
+    real(sp), allocatable :: f3(:, :, :, :), fn3(:, :, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mlups, gbs, fps3, bw_pct, sink_v
+    real(sp) :: inv_tau, eps_u
+    integer(i64) :: c0, c1, crate
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+
+    n3 = 64
+    if (custom_size) n3 = max(16, min(256, req_n))
+    stp = max(4, nsteps)
+    nr = max(3, nreps)
+    inv_tau = 1.0_sp / 0.72_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    allocate(f3(n3, n3, n3, 0:18), fn3(n3, n3, n3, 0:18), times(nr))
+    do q = 0, 18
+      do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u)
+        eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
+        f3(i, j, k, q) = real(W19(q), sp) * (1.0_sp + eps_u)
+        fn3(i, j, k, q) = real(W19(q), sp) * (1.0_sp + eps_u)
+      end do
+    end do
+
+    ! Warm-up
+    call lbm3d_bench_step_sp(f3, fn3, n3, n3, n3, inv_tau)
+    call lbm3d_bench_step_sp(fn3, f3, n3, n3, n3, inv_tau)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    sink_v = 0.0_dp
+    do r = 1, nr
+      call system_clock(c0)
+      do s = 1, stp
+        if (mod(s, 2) == 1) then
+          call lbm3d_bench_step_sp(f3, fn3, n3, n3, n3, inv_tau)
+        else
+          call lbm3d_bench_step_sp(fn3, f3, n3, n3, n3, inv_tau)
+        end if
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      if (mod(stp, 2) == 1) then
+        sink_v = sink_v + real(fn3(n3 / 2, n3 / 2, n3 / 2, 0), dp)
+      else
+        sink_v = sink_v + real(f3(n3 / 2, n3 / 2, n3 / 2, 0), dp)
+      end if
+    end do
+
+    ! Insertion sort small times(1:nr) for exact median.
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(n3, dp) * real(n3, dp) * real(n3, dp) * real(stp, dp)
+    mlups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (152.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps3 = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 3D D3Q19 LBM BENCHMARK (do_concurrent, real32, 152 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
+         'grid:     ', n3, 'x', n3, 'x', n3, '   steps=', stp, '   reps=', nr
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a,f9.6)') &
+         'result:   ', mlups, ' MLUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps3, ' FPS   sink=', sink_v / real(nr, dp)
+    write(output_unit, '(a)') '================================================================================'
+    deallocate(f3, fn3, times)
+  end subroutine run_bench_3d_cli
 
   pure function ends_with_ci(str, suffix) result(matched)
     character(len=*), intent(in) :: str, suffix

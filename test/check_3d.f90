@@ -1,0 +1,290 @@
+!> Wave 34 verification oracle suite for the pure-Fortran 3D D3Q19 fluid solver
+!> and Beer-Lambert volumetric raymarcher (src/core/swirltran_3d.f90):
+!>   1. Exact D3Q19 equilibrium moments (mass, momentum, 2nd-order stress tensor).
+!>   2. 3D periodic mass and 3-component momentum conservation.
+!>   3. Exact 3D shear-wave viscosity decay oracle nu = (tau - 0.5) / 3.
+!>   4. Exact 3D plane-Poiseuille channel flow with halfway bounce-back walls.
+!>   5. Kay-Kajiya ray-box slab intersection, scalar/RGB volumetric raymarching,
+!>      buoyant 3D plume, peeled benchmark kernel parity, and bit-exact determinism.
+program check_3d
+  use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_palette, only: THEME_ICE, DISPLAY_OLED, DISPLAY_CRT, &
+       DISPLAY_VECTOR, DISPLAY_LCD, palette_lut_t, palette_init
+  use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_BC_CHANNEL_Y, &
+       CX19, CY19, CZ19, fluid3d_sim_t, fluid3d_diag_t, &
+       fluid3d_init, fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
+       fluid3d_init_shear_wave, fluid3d_init_poiseuille, fluid3d_step, &
+       fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, fluid3d_checksum, &
+       fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
+       lbm3d_eq_single, lbm3d_bench_step_sp
+  implicit none
+
+  real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
+  integer :: failures
+
+  failures = 0
+  call test_d3q19_moments()
+  call test_conservation_and_determinism()
+  call test_3d_shear_wave_viscosity(0.75_dp)
+  call test_3d_shear_wave_viscosity(1.05_dp)
+  call test_3d_poiseuille_channel()
+  call test_raymarch_plume_and_bench_parity()
+
+  if (failures > 0) then
+    write(output_unit, '(a,i0,a)') 'check_3d: ', failures, ' failed'
+    error stop 1
+  end if
+  write(output_unit, '(a)') 'check_3d: all passed'
+
+contains
+
+  subroutine test_d3q19_moments()
+    real(dp) :: feq(0:18), rho, ux, uy, uz
+    real(dp) :: m0, mx, my, mz, pxx, pyy, pzz, pxy, pxz, pyz, cs2
+    integer :: q
+
+    rho = 1.13_dp; ux = 0.042_dp; uy = -0.031_dp; uz = 0.027_dp
+    cs2 = 1.0_dp / 3.0_dp
+    call lbm3d_eq_single(rho, ux, uy, uz, feq)
+
+    m0 = sum(feq)
+    mx = sum(real(CX19, dp) * feq)
+    my = sum(real(CY19, dp) * feq)
+    mz = sum(real(CZ19, dp) * feq)
+    pxx = 0.0_dp; pyy = 0.0_dp; pzz = 0.0_dp
+    pxy = 0.0_dp; pxz = 0.0_dp; pyz = 0.0_dp
+    do q = 0, 18
+      pxx = pxx + real(CX19(q) * CX19(q), dp) * feq(q)
+      pyy = pyy + real(CY19(q) * CY19(q), dp) * feq(q)
+      pzz = pzz + real(CZ19(q) * CZ19(q), dp) * feq(q)
+      pxy = pxy + real(CX19(q) * CY19(q), dp) * feq(q)
+      pxz = pxz + real(CX19(q) * CZ19(q), dp) * feq(q)
+      pyz = pyz + real(CY19(q) * CZ19(q), dp) * feq(q)
+    end do
+
+    call expect(abs(m0 - rho) < 1.0e-14_dp, 'D3Q19 zeroth moment sum(feq) == rho')
+    call expect(abs(mx - rho * ux) < 1.0e-14_dp .and. &
+                abs(my - rho * uy) < 1.0e-14_dp .and. &
+                abs(mz - rho * uz) < 1.0e-14_dp, 'D3Q19 first moments match rho * u')
+    call expect(abs(pxx - (rho * cs2 + rho * ux * ux)) < 1.0e-13_dp .and. &
+                abs(pyy - (rho * cs2 + rho * uy * uy)) < 1.0e-13_dp .and. &
+                abs(pzz - (rho * cs2 + rho * uz * uz)) < 1.0e-13_dp .and. &
+                abs(pxy - rho * ux * uy) < 1.0e-13_dp .and. &
+                abs(pxz - rho * ux * uz) < 1.0e-13_dp .and. &
+                abs(pyz - rho * uy * uz) < 1.0e-13_dp, 'D3Q19 exact 2nd-order momentum flux tensor')
+  end subroutine test_d3q19_moments
+
+  subroutine test_conservation_and_determinism()
+    type(fluid3d_sim_t) :: sim, sim2
+    type(fluid3d_diag_t) :: d0, d1
+    type(status_t) :: st
+    integer :: s
+    integer(i64) :: ck1, ck2
+
+    call fluid3d_init(sim, 16, 16, 16, 0.65_dp, FLUID3D_BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'fluid3d_init 16^3 succeeds')
+    call fluid3d_init_vortex_rings(sim, 2026_i64)
+    call fluid3d_diagnostics(sim, d0)
+
+    do s = 1, 20
+      call fluid3d_step(sim)
+    end do
+    call fluid3d_diagnostics(sim, d1)
+    ck1 = fluid3d_checksum(sim)
+
+    call expect(abs(d1%mass - d0%mass) / d0%mass < 1.0e-13_dp, '3D periodic mass conserved to <1e-13')
+    call expect(abs(d1%px - d0%px) < 1.0e-12_dp .and. &
+                abs(d1%py - d0%py) < 1.0e-12_dp .and. &
+                abs(d1%pz - d0%pz) < 1.0e-12_dp, '3D periodic momentum conserved to <1e-12')
+    call expect(d1%ke > 0.0_dp .and. ieee_is_finite(d1%ke) .and. all(ieee_is_finite(sim%vis)), &
+         '3D colliding vortex rings remain energetic and finite')
+
+    call fluid3d_init(sim2, 16, 16, 16, 0.65_dp, FLUID3D_BC_PERIODIC, st)
+    call fluid3d_init_vortex_rings(sim2, 2026_i64)
+    do s = 1, 20
+      call fluid3d_step(sim2)
+    end do
+    ck2 = fluid3d_checksum(sim2)
+    call expect(ck1 == ck2, '3D D3Q19 solver is bit-exact deterministic')
+
+    call fluid3d_destroy(sim)
+    call fluid3d_destroy(sim2)
+
+    ! Reject invalid dimensions, tau, and BC cleanly.
+    call fluid3d_init(sim, 4, 16, 16, 0.65_dp, FLUID3D_BC_PERIODIC, st)
+    call expect(.not. status_is_ok(st), 'fluid3d_init rejects undersized grid')
+    call fluid3d_init(sim, 16, 16, 16, 0.50_dp, FLUID3D_BC_PERIODIC, st)
+    call expect(.not. status_is_ok(st), 'fluid3d_init rejects unstable tau <= 0.505')
+    call fluid3d_init(sim, 16, 16, 16, 0.70_dp, 99, st)
+    call expect(.not. status_is_ok(st), 'fluid3d_init rejects unknown BC')
+  end subroutine test_conservation_and_determinism
+
+  subroutine test_3d_shear_wave_viscosity(tau_val)
+    real(dp), intent(in) :: tau_val
+    type(fluid3d_sim_t) :: sim
+    type(status_t) :: st
+    integer, parameter :: NX = 12, NY = 24, NZ = 24
+    real(dp) :: ky, kz, a1, a2, nu_meas, nu_th, rel_err
+    integer :: s
+
+    call fluid3d_init(sim, NX, NY, NZ, tau_val, FLUID3D_BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'fluid3d_init for 3D shear wave')
+    call fluid3d_init_shear_wave(sim, 0.01_dp)
+    ky = 2.0_dp * PI_DP / real(NY, dp)
+    kz = 2.0_dp * PI_DP / real(NZ, dp)
+
+    do s = 1, 20
+      call fluid3d_step(sim)
+    end do
+    a1 = shear_mode_amp(sim, ky, kz)
+    do s = 1, 40
+      call fluid3d_step(sim)
+    end do
+    a2 = shear_mode_amp(sim, ky, kz)
+
+    nu_th = (tau_val - 0.5_dp) / 3.0_dp
+    nu_meas = -log(a2 / a1) / ((ky * ky + kz * kz) * 40.0_dp)
+    rel_err = abs(nu_meas - nu_th) / nu_th
+    write(output_unit, '(a,f5.2,a,es10.3,a,es10.3,a,es9.2)') &
+         '[3D Shear Wave tau=', tau_val, '] nu_meas=', nu_meas, &
+         ' nu_th=', nu_th, ' rel_err=', rel_err
+    call expect(rel_err < 0.01_dp, '3D shear wave viscosity matches (tau-0.5)/3 within 1%')
+    call fluid3d_destroy(sim)
+  end subroutine test_3d_shear_wave_viscosity
+
+  pure real(dp) function shear_mode_amp(sim, ky, kz) result(amp)
+    type(fluid3d_sim_t), intent(in) :: sim
+    real(dp), intent(in) :: ky, kz
+    integer :: i, j, k
+    real(dp) :: acc, y, z
+
+    acc = 0.0_dp
+    do k = 1, sim%nz
+      z = real(k - 1, dp) + 0.5_dp
+      do j = 1, sim%ny
+        y = real(j - 1, dp) + 0.5_dp
+        do i = 1, sim%nx
+          acc = acc + sim%ux(i, j, k) * cos(ky * y) * cos(kz * z)
+        end do
+      end do
+    end do
+    amp = 4.0_dp * acc / real(sim%nx * sim%ny * sim%nz, dp)
+  end function shear_mode_amp
+
+  subroutine test_3d_poiseuille_channel()
+    type(fluid3d_sim_t) :: sim
+    type(status_t) :: st
+    integer, parameter :: NX = 8, NY = 16, NZ = 8
+    real(dp) :: tau_v, nu_v, u_max, fx, y_h, u_ex, err2, ref2, rel_l2, span_xz
+    integer :: s, j
+
+    tau_v = 0.80_dp
+    nu_v = (tau_v - 0.5_dp) / 3.0_dp
+    u_max = 0.02_dp
+    fx = 8.0_dp * nu_v * u_max / (real(NY, dp)**2)
+
+    call fluid3d_init(sim, NX, NY, NZ, tau_v, FLUID3D_BC_CHANNEL_Y, st)
+    call expect(status_is_ok(st), 'fluid3d_init 3D Poiseuille channel')
+    call fluid3d_init_poiseuille(sim, fx)
+    ! 1800 steps ~= 7.0 diffusive relaxation times H^2/(pi^2 * nu) for H=16, nu=0.10.
+    do s = 1, 1800
+      call fluid3d_step(sim)
+    end do
+
+    err2 = 0.0_dp; ref2 = 0.0_dp; span_xz = 0.0_dp
+    do j = 1, NY
+      y_h = (real(j, dp) - 0.5_dp) / real(NY, dp)
+      u_ex = 4.0_dp * u_max * y_h * (1.0_dp - y_h)
+      err2 = err2 + (sim%ux(4, j, 4) - u_ex)**2
+      ref2 = ref2 + u_ex * u_ex
+      span_xz = max(span_xz, maxval(sim%ux(:, j, :)) - minval(sim%ux(:, j, :)))
+    end do
+    rel_l2 = sqrt(err2 / max(1.0e-30_dp, ref2))
+    write(output_unit, '(a,es10.3,a,f8.5,a,es9.2)') &
+         '[3D Poiseuille 8x16x8] relL2=', rel_l2, ' u_mid=', sim%ux(4, NY / 2, 4), &
+         ' xz_span=', span_xz
+    call expect(rel_l2 < 1.0e-2_dp .and. span_xz < 1.0e-12_dp, &
+         '3D plane-Poiseuille profile matches exact parabola and x/z symmetry')
+    call fluid3d_destroy(sim)
+  end subroutine test_3d_poiseuille_channel
+
+  subroutine test_raymarch_plume_and_bench_parity()
+    type(fluid3d_sim_t) :: sim
+    type(palette_lut_t) :: lut
+    type(status_t) :: st
+    real(sp) :: t_near, t_far
+    real(sp), allocatable :: sc(:, :), f32(:, :, :, :), fn32(:, :, :, :)
+    integer, allocatable :: rgb(:, :, :)
+    logical :: hit
+    real(dp) :: rel_diff
+    integer :: s
+
+    ! 1. Kay-Kajiya ray-box oracle.
+    call fluid3d_ray_box([0.0_sp, 0.0_sp, 3.0_sp], [0.0_sp, 0.0_sp, -1.0_sp], t_near, t_far, hit)
+    call expect(hit .and. abs(t_near - 2.0_sp) < 1.0e-5_sp .and. abs(t_far - 4.0_sp) < 1.0e-5_sp, &
+         'Kay-Kajiya ray-box hit distances exact (2.0..4.0)')
+    call fluid3d_ray_box([2.0_sp, 0.0_sp, 3.0_sp], [0.0_sp, 0.0_sp, -1.0_sp], t_near, t_far, hit)
+    call expect(.not. hit, 'Kay-Kajiya ray-box detects clean miss')
+
+    ! 2. Scalar & RGB volumetric raymarching across all 4 display optics profiles.
+    call fluid3d_init(sim, 20, 20, 20, 0.62_dp, FLUID3D_BC_PERIODIC, st)
+    call fluid3d_init_vortex_rings(sim, 42_i64)
+    call fluid3d_pulse(sim)
+    call fluid3d_orbit(sim, 0.3_sp, 0.1_sp)
+    do s = 1, 4
+      call fluid3d_step(sim)
+    end do
+
+    allocate(sc(80, 48), rgb(3, 80, 48))
+    call fluid3d_render_scalar(sim, sc, 80, 48)
+    call expect(minval(sc) >= 0.0_sp .and. maxval(sc) <= 1.0_sp .and. &
+                maxval(sc) > 0.35_sp .and. sc(1, 1) == 0.0_sp, &
+         'volumetric scalar raymarch produces glowing 3D rings in dark OLED space')
+
+    call palette_init(lut, THEME_ICE, st)
+    call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb, 80, 48)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. maxval(rgb) > 100 .and. &
+                all(rgb(:, 1, 1) == 0), 'OLED 3D RGB raymarch preserves true [0,0,0] space')
+    call fluid3d_render_rgb(sim, lut, DISPLAY_CRT, rgb, 80, 48)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'CRT 3D RGB raymarch bounded')
+    call fluid3d_render_rgb(sim, lut, DISPLAY_VECTOR, rgb, 80, 48)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'Vector 3D RGB raymarch bounded')
+    call fluid3d_render_rgb(sim, lut, DISPLAY_LCD, rgb, 80, 48)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. rgb(3, 1, 1) > 0, &
+         'LCD 3D RGB raymarch applies backlight toe cleanly')
+    deallocate(sc, rgb)
+
+    ! 3. 3D buoyant plume preset stays finite and active.
+    call fluid3d_init_plume(sim, 7_i64)
+    do s = 1, 8
+      call fluid3d_step(sim)
+    end do
+    call expect(all(ieee_is_finite(sim%vis)) .and. maxval(sim%vis) > 0.4_sp, &
+         '3D buoyant thermal plume evolves cleanly')
+
+    ! 4. Peeled real32 benchmark kernel parity against reference real64 fluid3d_step.
+    call fluid3d_init_shear_wave(sim, 0.02_dp)
+    allocate(f32(20, 20, 20, 0:18), fn32(20, 20, 20, 0:18))
+    f32 = real(sim%f, sp)
+    call lbm3d_bench_step_sp(f32, fn32, 20, 20, 20, real(1.0_dp / sim%tau, sp))
+    call fluid3d_step(sim)
+    rel_diff = sqrt(sum((real(fn32, dp) - sim%f)**2) / max(1.0e-30_dp, sum(sim%f**2)))
+    call expect(rel_diff < 1.0e-5_dp, 'peeled lbm3d_bench_step_sp matches reference fluid3d_step (<1e-5)')
+
+    deallocate(f32, fn32)
+    call fluid3d_destroy(sim)
+  end subroutine test_raymarch_plume_and_bench_parity
+
+  subroutine expect(ok, what)
+    logical, intent(in) :: ok
+    character(len=*), intent(in) :: what
+    if (.not. ok) then
+      failures = failures + 1
+      write(output_unit, '(a,a)') 'FAIL: ', what
+    end if
+  end subroutine expect
+
+end program check_3d
