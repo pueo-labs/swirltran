@@ -68,6 +68,10 @@ program swirltran_main
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
        swe_stir, swe_diagnostics, swe_display_field, swe_checksum
+  use swirltran_shoreline, only: SHORE_BC_WALL, shore_sim_t, shore_diag_t, &
+       shore_init, shore_destroy, shore_init_coastal_preset, shore_init_terrain, &
+       shore_step, shore_inject_wave, shore_stir, shore_diagnostics, &
+       shore_display_field, shore_checksum
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -412,7 +416,7 @@ program swirltran_main
     end if
     select case (trim(scfg%mode))
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
-          'shallow-water', 'swe', 'tsunami', 'lava', '3d', 'vortex3d', 'cube', 'plume3d')
+          'shallow-water', 'swe', 'tsunami', 'runup', 'shoreline', 'lava', '3d', 'vortex3d', 'cube', 'plume3d')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -768,6 +772,11 @@ program swirltran_main
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            .true., trim(terrain_path))
+      stop
+    else if (trim(preset_name) == 'runup' .or. trim(preset_name) == 'shoreline') then
+      call run_runup_preset(mode, merge(theme_id, THEME_ICE, theme_set), nx, ny, fps, seconds, &
+           max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(terrain_path))
       stop
     else if (trim(preset_name) == 'lava' .or. trim(preset_name) == 'lava-lamp') then
       call run_lava_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
@@ -2078,7 +2087,7 @@ contains
       demo_name = trim(low)
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
           'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
-          'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d')
+          'runup', 'shoreline', 'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -5206,6 +5215,166 @@ contains
     deallocate(disp)
     call swe_destroy(sim)
   end subroutine run_swe_preset
+
+  !> Run Wave 35 Audusse (2004) well-balanced wetting/drying coastal tsunami run-up preset.
+  subroutine run_runup_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path, terr_path)
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, terr_path
+
+    type(shore_sim_t) :: sim
+    type(asc_grid_t) :: ag
+    type(shore_diag_t) :: dg
+    type(activity_tracker_t) :: tr
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
+    type(status_t) :: rst, tty_st
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :), elev_sp(:, :)
+    real(dp), allocatable :: b_terr(:, :)
+    character(len=160) :: hud
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
+    integer(i64) :: c_rate, c_run0, c_run1, c_target
+    real(dp) :: target_dt_s, dt_frame
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    call activity_reset(tr)
+
+    call shore_init(sim, w, h, 10.0_dp, 9.81_dp, 0.015_dp, SHORE_BC_WALL, SHORE_BC_WALL, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    if (len_trim(terr_path) > 0) then
+      call asc_read_grid(trim(terr_path), ag, rst, examples)
+      if (.not. status_is_ok(rst)) then
+        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      allocate(b_terr(w, h), elev_sp(w, h))
+      call asc_to_bathymetry(ag, w, h, 1.0_dp, b_terr)
+      elev_sp = real(b_terr, sp)
+      call shore_init_terrain(sim, elev_sp)
+      deallocate(b_terr, elev_sp)
+      call asc_destroy(ag)
+    else
+      call shore_init_coastal_preset(sim)
+    end if
+    allocate(disp(w, h))
+    disp = 0.0_sp
+    dt_frame = 0.045_dp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
+           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+    c_target = c_run0
+
+    f = 0
+    do while ((continuous_vis .and. tty%raw_active) .or. f < nframes)
+      f = f + 1
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+      if (quit_now) exit
+      if (m_hit) call shore_stir(sim, m_gx, m_gy, merge(1.4_sp, 1.0_sp, iand(m_btn, 3) == 2))
+      if (pulse_req) call shore_inject_wave(sim)
+      if (do_step) then
+        call shore_step(sim, dt_frame)
+        steps_done = steps_done + 1
+        if (continuous_vis .and. mod(steps_done, 10) == 0) then
+          call shore_diagnostics(sim, dg)
+          call activity_update(tr, dg%ke, min_frames=30, quiet_frac=0.18_dp, &
+               quiet_hold=6, done_hint=.false., exhausted=exhausted)
+          if (exhausted) then
+            call shore_inject_wave(sim)
+            call activity_reset(tr)
+          end if
+        end if
+      end if
+      call shore_display_field(sim, disp)
+      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call shore_diagnostics(sim, dg)
+            write(hud, '(a,i0,a,f5.3,a,f6.3,a,i0)') &
+                 ' runup flood=', dg%inundated_cells, ' max_z=', sim%max_runup_ever, &
+                 ' KE=', dg%ke, ' step=', steps_done
+          end if
+          call write_modern_frame(r, disp, output_unit, 'Coastal Tsunami Run-Up', &
+               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (.not. status_is_ok(rst)) exit
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    call finish_scene_movie(movie)
+    if (len_trim(cap_path) > 0) then
+      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran coastal runup', rst)
+      if (.not. status_is_ok(rst)) then
+        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (is_headless .or. print_stats) then
+      call shore_diagnostics(sim, dg)
+      srec%scenario = 'preset_runup'
+      srec%advection = 'audusse_hr_hll'
+      srec%pressure = 'ssprk2_cfl'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = 0.0_dp
+      srec%ke = dg%ke
+      srec%enstrophy = 0.0_dp
+      srec%nu_phys = sim%manning_n
+      srec%checksum = shore_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      write(output_unit, '(a,es12.5,a,i0,a,i0,a,f6.4,a,i0)') &
+           'RUNUP mass=', dg%mass, ' wet=', dg%wet_cells, ' flooded=', dg%inundated_cells, &
+           ' peak_runup_z=', sim%max_runup_ever, ' floor_repairs=', dg%floor_repairs
+      srec%passed = (dg%min_h >= 0.0_dp .and. dg%floor_repairs == 0 .and. dg%wet_cells > 0)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    deallocate(disp)
+    call shore_destroy(sim)
+  end subroutine run_runup_preset
 
   subroutine run_verify_png_cli(png_path)
     character(len=*), intent(in) :: png_path
