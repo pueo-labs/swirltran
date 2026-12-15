@@ -219,7 +219,7 @@ module swirltran_analysis
     integer :: n_hits = 0
     real(dp) :: vmin = 0.0_dp
     real(dp) :: vmax = 0.0_dp
-    type(find_hit_t) :: hits(FIND_MAX_HITS)
+    type(find_hit_t) :: hits(FIND_MAX_HITS) = find_hit_t()
   end type find_result_t
 
 contains
@@ -2300,7 +2300,7 @@ contains
     character(len=32) :: utc_t
 
     st = status_ok()
-    res = find_result_t()
+    res%n_scanned = 0; res%n_valid = 0; res%n_matched = 0; res%n_hits = 0
     res%vmin =  1.0e30_dp
     res%vmax = -1.0e30_dp
 
