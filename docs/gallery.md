@@ -64,9 +64,9 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) | ![swirltran Jupiter Great Red Spot and zonal jets with drifters](media/swirltran-jupiter.png) |
 
-| True 3D D3Q19 colliding vortex rings (`swirltran 3d`) |
-|---|
-| ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) |
+| True 3D D3Q19 colliding vortex rings (`swirltran 3d`) | Wetting/drying coastal tsunami run-up (`swirltran runup`) |
+|---|---|
+| ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) | ![swirltran Audusse 2004 wetting and drying coastal tsunami run-up](media/swirltran-runup.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 

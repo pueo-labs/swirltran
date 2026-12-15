@@ -803,6 +803,7 @@ contains
     end do
     write(unit_no, '(a)') '    earth           Planetary    3D Blue Marble Earth weather & NOAA storm tracks'
     write(unit_no, '(a)') '    tsunami         Waves        Variable-bathymetry tsunami shoaling (--terrain .asc)'
+    write(unit_no, '(a)') '    runup           Shoreline    Audusse 2004 wetting/drying coastal run-up (--terrain .asc)'
     write(unit_no, '(a)') ''
     write(unit_no, '(a)') '  Studio:   play | studio | gallery | --art   (Tab menu, arrows, Space pause, ? help, q quit)'
     write(unit_no, '(a)') '  Themes:   amber | green | p31 | p39 | thermal | ice | anomaly  (--theme NAME, live: t)'
@@ -869,6 +870,7 @@ contains
       write(unit_no, '(a)') '  thermal / karman        Rayleigh-Benard convection / von Karman vortex street'
       write(unit_no, '(a)') '  cyclone / fujiwhara     Rossby beta-plane cyclone / twin-cyclone merger'
       write(unit_no, '(a)') '  shallow-water / tsunami Rotating shallow water / terrain tsunami (--terrain .asc)'
+      write(unit_no, '(a)') '  runup / shoreline       Wetting/drying coastal tsunami run-up (Audusse 2004, --terrain .asc)'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Examples:')
       write(unit_no, '(a)') '  swirltran quad'
@@ -960,7 +962,7 @@ contains
       write(unit_no, '(a)') '  play | studio | --art   14-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
       write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, gyre, rt, kh, smoke, clouds, thermal,'
-      write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, lbm'
+      write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, runup, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
@@ -1034,14 +1036,15 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 39
+    integer, parameter :: N_CMDS = 41
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          '3d              ', 'vortex3d        ', 'plume3d         ', &
          'lava            ', 'quad            ', 'studio          ', 'jupiter         ', &
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
-         'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'lbm             ', &
+         'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'runup           ', &
+         'shoreline       ', 'lbm             ', &
          'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
          'info            ', 'stats           ', 'diff            ', 'slice           ', &
          'spectrum        ', 'export          ', &

@@ -43,6 +43,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 32 | 5-smooth O(N log N) spectral solvers, `MAX_GRID_DIM=4096`, preallocated MG & forcing, production SIMD/GPU-ready LBM, pure 2D `do concurrent` bench, 2D-tile coarray LBM (`v1.5.0`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 33 | 3D Blue Marble Earth biomes & hillshading, real Open-Meteo global weather + NOAA HURDAT2 Katrina/Patricia/Andrew, Cahn-Hilliard Lava Lamp, Mountain-Valley Diamond Tiling (`8134` CPU MC / `7290` AMD GPU SwirlMark) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 34 | True 3D D3Q19 Lattice Boltzmann fluid solver + pure-Fortran Beer-Lambert volumetric raymarcher (`swirltran 3d`, Studio Act XIV, `bench 3d` at `852 MLUPS` / `3251 FPS` on AMD GPU `gfx1151`, `check_3d` #41) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 35 | Audusse (2004) well-balanced wetting/drying shoreline & coastal tsunami run-up finite-volume solver (`swirltran runup`, `scenarios/runup.nml`, `check_shoreline` #42: lake-at-rest `1.11e-16`, Ritter, Thacker 1981, Cascadia `.asc`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -299,9 +300,13 @@ Upgraded `swirltran_earth` to natural Blue Marble biomes, 3D hillshaded topograp
 
 Added `src/core/swirltran_3d.f90`: full 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann solver (`vortex_rings`, `plume`, `shear_wave`, `poiseuille`), trilinear 3D semi-Lagrangian dye advection, 3D `|curl u|` field, Kay-Kajiya ray-box slab intersection, Beer-Lambert volumetric raymarcher with directional self-shadowing and wireframe cube, Studio Act XIV (`ART_ACT_VORTEX3D`), `scenarios/vortex3d.nml`, `docs/media/swirltran-3d.png`, and `swirltran bench 3d` reaching **`852.37 MLUPS` (`3,251.5 FPS`, `50.5x` vs 1T)** at `64^3` and **`582.25 MLUPS` (`82.3 FPS`)** at `192^3` (7.08M voxels) on AMD GPU `gfx1151` from untouched Fortran 2018 `do concurrent`. Verified in `test/check_3d.f90` (41 pure-Fortran test suites).
 
+### Wave 35. Audusse (2004) well-balanced wetting/drying shoreline and coastal tsunami run-up (done)
+
+Added `src/core/swirltran_shoreline.f90`: 2D finite-volume shallow-water solver with Audusse et al. (2004) Hydrostatic Reconstruction, 2nd-order MUSCL minmod slopes on wet interiors, HLL Riemann flux with Einfieldt-Davis dry-bed speeds, SSP-RK2 (Heun) adaptive 2D CFL (`cfl = 0.22`) preserving strict `h >= 0` with zero artificial depth floor, and semi-implicit Manning bed friction. Wired `swirltran runup` / `shoreline` (with `--terrain FILE.asc` real topography), `scenarios/runup.nml`, and `docs/media/swirltran-runup.png`. Verified in `test/check_shoreline.f90` (42 pure-Fortran test suites): emerging dry island lake-at-rest `max|d_eta| = 1.11e-16`, Ritter (1892) wet-dry dam break `L1(128) = 7.79e-3` (converging from `3.01e-2` at 64), Thacker (1981) 2D parabolic bowl oscillating shoreline `relL2 = 3.80e-2`, and real Cascadia `.asc` coastal inundation (`dM/M = 2.83e-16`, `floor_repairs = 0`).
+
 ### Distribution and future numerical work
 
-[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. The [research review](docs/research.md) outlines a possible shoreline comparison. Near-dry inundation remains outside the present solver's domain.
+[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. Wetting/drying coastal inundation is now implemented in `swirltran_shoreline` alongside the energy-conserving offshore Sadourny C-grid solver (`swirltran_swe`).
 
 ## Resolved and remaining open questions
 

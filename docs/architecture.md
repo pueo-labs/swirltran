@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 34, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 35, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -38,6 +38,7 @@ src/
     swirltran_rt.f90             ! Boussinesq Rayleigh-Taylor mushroom plumes (--preset rt)
     swirltran_lava.f90           ! Coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (--preset lava)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
+    swirltran_shoreline.f90      ! Audusse (2004) Hydrostatic-Reconstruction wetting/drying coastal run-up
     swirltran_flowviz.f90        ! Animated RK2 LIC, anti-aliased contours, 2.5D relief, particle ribbons
     swirltran_analysis.f90       ! Field stats, diffing, 1D slices, 2D radial FFT spectrum E(k)
     swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, and raw binary I/O
@@ -71,7 +72,7 @@ example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 41 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 42 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

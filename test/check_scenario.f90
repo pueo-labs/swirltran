@@ -66,6 +66,9 @@ contains
     call scenario_read_nml('scenarios/vortex3d.nml', cfg, st)
     call expect(status_is_ok(st) .and. trim(cfg%mode) == 'vortex3d' .and. &
          trim(cfg%theme) == 'ice', 'read scenarios/vortex3d.nml')
+    call scenario_read_nml('scenarios/runup.nml', cfg, st)
+    call expect(status_is_ok(st) .and. trim(cfg%mode) == 'runup' .and. &
+         trim(cfg%theme) == 'ice', 'read scenarios/runup.nml')
   end subroutine test_shipped_namelists
 
   subroutine test_namelist_rejections()
