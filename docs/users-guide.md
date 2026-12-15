@@ -43,7 +43,7 @@ All 42 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 
 | Suite | Physical or numerical check | Representative result |
 |---|---|---|
-| `check_earth` | Absolute vorticity transport, longitude seam, polar rows, gap mask | Residual falls from `5.320e-13` to `3.325e-14 s^-2` over two refinements |
+| `check_earth` | Absolute vorticity transport, prognostic RK2 spherical barotropic convergence, multi-frame 24h atmosphere, `--events` namelist overlays, longitude seam, polar rows & gap mask | Residual `3.325e-14 s^-2`; prognostic `64x32 -> 128x64` ratio `3.98` (`relL2 = 7.02e-4`); 8-event overlay & 3-frame loop verified |
 | `check_tui` | Studio keyboard, hit testing, help and accessible output | Command palette and terminal controls checked headlessly |
 | `check_palette` | OKLab perceptual uniformity + true `[0,0,0]` black + xterm-256 + 4 display optics profiles (`oled`/`crt`/`vector`/`lcd`) | `max_jnd = 0.0074 <= 0.02`, 7 themes exact, CRT halation/scanlines & Vector/LCD verified |
 | `check_rng` | xoshiro128** 16 reference vectors + 64-bit seed fold + chi2 | `chi2 = 249.91`, 16/16 reference vectors |

@@ -68,6 +68,10 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) | ![swirltran Audusse 2004 wetting and drying coastal tsunami run-up](media/swirltran-runup.png) |
 
+| Global weather + live seismic/volcanic hazard beacons (`swirltran earth --events`) |
+|---|
+| ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) |
+
 ## Perceptual OKLab Phosphor Palettes
 
 ![swirltran OKLab phosphor palettes](media/swirltran-palettes.png)

@@ -274,6 +274,122 @@ class Snapshot(unittest.TestCase):
         self.assertIn("Fetch failed", err.getvalue())
         self.assertFalse(out_f.exists())
 
+    def test_open_meteo_earth_24h_animated_loop(self):
+        earth_loop = self.pack.parent / "earth_loop"
+
+        def hourly_response(url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            self.assertEqual(
+                params["hourly"],
+                ["wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"],
+            )
+            self.assertEqual(params["forecast_hours"], ["6"])
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            times = [f"2026-12-14T{h:02d}:00" for h in range(6)]
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "hourly": {
+                        "time": times,
+                        "wind_speed_10m": [10.0 + h for h in range(6)],
+                        "wind_direction_10m": [270.0 for _ in range(6)],
+                        "cloud_cover": [20.0 + 10.0 * h for h in range(6)],
+                        "temperature_2m": [20.0 - 0.4 * abs(lat) + 0.5 * h for h in range(6)],
+                    },
+                }
+                for lat, lon in zip(qlats, qlons)
+            ]
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", hourly_response), patch.object(hub.time, "sleep"):
+            rc = hub.main(["fetch", "open-meteo-earth", "--hours", "6", "--out", earth_loop.as_posix()])
+        self.assertEqual(rc, 0)
+        self.network.assert_not_called()
+        data = (earth_loop / "fields.bin").read_bytes()
+        self.assertEqual(struct.unpack("<8s8i", data[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 6, 4, 4, 0))
+        img = self.pack.parent / "earth_loop.png"
+        res = subprocess.run(
+            [EXE, "earth", earth_loop.as_posix(), "--headless", "--frames", "6", "--screenshot", img.as_posix()],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("animated atmosphere frames=6", res.stdout)
+        v = subprocess.run([EXE, "--verify-png", img.as_posix()], text=True, capture_output=True)
+        self.assertEqual(v.returncode, 0, v.stderr)
+
+    def test_usgs_quakes_and_nasa_eonet_adapters(self):
+        quakes_nml = self.pack.parent / "quakes.nml"
+        eonet_nml = self.pack.parent / "eonet.nml"
+
+        usgs_doc = {
+            "features": [
+                {
+                    "properties": {"mag": 6.8, "place": "120 km E of Sendai, Japan", "time": 1797240000000},
+                    "geometry": {"type": "Point", "coordinates": [142.3, 38.2, 35.0]},
+                },
+                {
+                    "properties": {"mag": 3.1, "place": "Filtered minor quake", "time": 1797240000000},
+                    "geometry": {"type": "Point", "coordinates": [-120.0, 36.0, 10.0]},
+                },
+                {
+                    "properties": {"mag": 5.4, "place": "Tonga Trench", "time": 1797236400000},
+                    "geometry": {"type": "Point", "coordinates": [-174.8, -20.4, 20.0]},
+                },
+            ]
+        }
+        eonet_doc = {
+            "events": [
+                {
+                    "title": "Kilauea Volcano",
+                    "categories": [{"id": "volcanoes"}],
+                    "geometry": [{"type": "Point", "date": "2026-12-14T10:00:00Z", "coordinates": [-155.29, 19.42]}],
+                },
+                {
+                    "title": "North Atlantic Extratropical Storm",
+                    "categories": [{"id": "severeStorms"}],
+                    "geometry": [{"type": "Point", "date": "2026-12-14T11:00:00Z", "coordinates": [-42.5, 48.2]}],
+                },
+            ]
+        }
+
+        def fake_usgs(url, **kwargs):
+            self.assertIn("earthquake.usgs.gov", url)
+            raw = json.dumps(usgs_doc).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        def fake_eonet(url, **kwargs):
+            self.assertIn("eonet.gsfc.nasa.gov", url)
+            raw = json.dumps(eonet_doc).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", fake_usgs):
+            self.assertEqual(hub.main(["fetch", "usgs-quakes", "--out", quakes_nml.as_posix()]), 0)
+        self.assertIn("n_events       = 2", quakes_nml.read_text())
+        self.assertIn("Sendai", quakes_nml.read_text())
+        img_q = self.pack.parent / "quakes.png"
+        rq = subprocess.run(
+            [EXE, "earth", "--events", quakes_nml.as_posix(), "--headless", "--frames", "2", "--screenshot", img_q.as_posix()],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(rq.returncode, 0, rq.stderr)
+        self.assertIn("EVENTS(2)", rq.stdout)
+        self.assertEqual(subprocess.run([EXE, "--verify-png", img_q.as_posix()], capture_output=True).returncode, 0)
+
+        with patch.object(hub, "http_fetch_bytes", fake_eonet):
+            self.assertEqual(hub.main(["fetch", "nasa-eonet", "--out", eonet_nml.as_posix()]), 0)
+        self.assertIn("ev_kind(1)  = 'volcano'", eonet_nml.read_text())
+        re = subprocess.run(
+            [EXE, "earth", "--events", eonet_nml.as_posix(), "--proj", "map", "--headless", "--frames", "2"],
+            text=True, capture_output=True,
+        )
+        self.assertEqual(re.returncode, 0, re.stderr)
+        self.assertIn("EVENTS(2)", re.stdout)
+        self.network.assert_not_called()
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

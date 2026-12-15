@@ -12,6 +12,7 @@ Click either animation for the 1152 x 720 loop. For a static view, see [real glo
 
 ```sh
 swirltran earth scenarios/global_weather_sample   # 3D Blue Marble Earth with bundled Open-Meteo global weather
+swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # weather + seismic/volcanic beacons
 swirltran earth --storm KATRINA                   # real NOAA NHC HURDAT2 Hurricane Katrina (2005) on 3D globe
 swirltran earth --storm PATRICIA                  # real NOAA NHC HURDAT2 Hurricane Patricia (2015) on 3D globe
 swirltran earth --proj map --layer clouds         # 2D equirectangular World Map, cloud deck
@@ -19,9 +20,29 @@ swirltran earth --4k earth_4k.png                 # export 3840x2160 3D Earth wa
 swirltran earth my_era5_grid.npy                  # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
 ```
 
+## Live 24-Hour Animated Global Weather, USGS Quakes & NASA EONET Hazards (Wave 36)
+
+![3D Blue Marble Earth with live Open-Meteo global weather and real seismic/volcanic hazard beacons](media/swirltran-earth-events.png)
+
+Use the optional zero-API-key downloader (`tools/swirltran_fetch.py`) to pull multi-frame animated global atmosphere loops and live global hazard feeds, then render offline in pure Fortran:
+
+```sh
+# 24-hour animated global wind, clouds & 2m temperature loop (smooth linear time interpolation):
+python3 tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --out data/earth_24h
+swirltran earth data/earth_24h
+
+# Live USGS M4.5+ earthquakes (public domain GeoJSON -> Fortran &earth_events namelist):
+python3 tools/swirltran_fetch.py fetch usgs-quakes --out data/quakes.nml
+swirltran earth data/earth_24h --events data/quakes.nml
+
+# Live NASA EONET v3 active volcanoes, severe storms & wildfires:
+python3 tools/swirltran_fetch.py fetch nasa-eonet --out data/eonet.nml
+swirltran earth --events data/eonet.nml --proj map
+```
+
 ## What the spherical tests establish
 
-- The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6. `check_earth` tests divergence, signed curl and [absolute vorticity transport](math/verification.md#planetary-wave-transport) across the sphere. It does not integrate the global shallow-water test case.
+- The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6, and `swirltran_earth` also provides a prognostic 2nd-order RK2 spherical barotropic absolute-vorticity advector (`earth_step_barotropic`) verified to converge at 2nd order (`ratio = 3.98` across `64x32 -> 128x64`) in `check_earth`. `check_earth` tests divergence, signed curl, prognostic spherical transport, multi-frame atmosphere interpolation, and `--events` namelist rendering across both 3D Globe and 2D Map.
 - **Exact Spherical Coriolis (`f(phi) = 2 * Omega * sin(phi)`):** Northern Hemisphere cyclones spin counter-clockwise (`zeta > 0`); Southern Hemisphere cyclones spin clockwise (`zeta < 0`).
 - **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 560 RK2 spherical wind streamlines (`o` key).
 - **Built-in Pure-Fortran World Coastlines:** vectorized continental polygons rendered at HiDPI 1-pixel sharpness with atmospheric sapphire Rayleigh limb glow, day/night solar terminator, and 30-degree lat/lon graticule (`g` key).

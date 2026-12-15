@@ -1,0 +1,57 @@
+! swirltran global hazard events manifest (format_version = 1)
+! Bundled offline reference sample of documented seismic & volcanic regions
+! (fetch live USGS / NASA EONET feeds via tools/swirltran_fetch.py).
+&earth_events
+  format_version = 1
+  source_desc    = 'Bundled Global Hazard Sample (USGS/EONET schema)'
+  retrieved_utc  = '2026-12-14T12:00:00Z'
+  n_events       = 8
+  ev_kind(1)     = 'quake'
+  ev_lon(1)      = 141.2500
+  ev_lat(1)      = 38.3000
+  ev_mag(1)      = 7.10
+  ev_label(1)    = 'Off East Coast of Honshu, Japan'
+  ev_utc(1)      = '2026-12-14T09:15:00Z'
+  ev_kind(2)     = 'volcano'
+  ev_lon(2)      = -155.2900
+  ev_lat(2)      = 19.4200
+  ev_mag(2)      = 6.50
+  ev_label(2)    = 'Kilauea Volcano, Hawaii'
+  ev_utc(2)      = '2026-12-14T10:00:00Z'
+  ev_kind(3)     = 'volcano'
+  ev_lon(3)      = 15.0000
+  ev_lat(3)      = 37.7500
+  ev_mag(3)      = 6.20
+  ev_label(3)    = 'Mount Etna, Sicily'
+  ev_utc(3)      = '2026-12-14T08:30:00Z'
+  ev_kind(4)     = 'quake'
+  ev_lon(4)      = -71.6000
+  ev_lat(4)      = -31.5700
+  ev_mag(4)      = 6.60
+  ev_label(4)    = 'Coquimbo Coast, Chile'
+  ev_utc(4)      = '2026-12-14T06:40:00Z'
+  ev_kind(5)     = 'quake'
+  ev_lon(5)      = -125.1000
+  ev_lat(5)      = 40.3800
+  ev_mag(5)      = 6.10
+  ev_label(5)    = 'Mendocino Triple Junction, California'
+  ev_utc(5)      = '2026-12-14T05:10:00Z'
+  ev_kind(6)     = 'volcano'
+  ev_lon(6)      = 160.6400
+  ev_lat(6)      = 56.0600
+  ev_mag(6)      = 6.40
+  ev_label(6)    = 'Klyuchevskoy, Kamchatka'
+  ev_utc(6)      = '2026-12-14T04:00:00Z'
+  ev_kind(7)     = 'storm'
+  ev_lon(7)      = 134.8000
+  ev_lat(7)      = 16.5000
+  ev_mag(7)      = 6.00
+  ev_label(7)    = 'Western Pacific Tropical System'
+  ev_utc(7)      = '2026-12-14T12:00:00Z'
+  ev_kind(8)     = 'quake'
+  ev_lon(8)      = -175.3800
+  ev_lat(8)      = -20.5500
+  ev_mag(8)      = 6.40
+  ev_label(8)    = 'Tonga-Kermadec Trench'
+  ev_utc(8)      = '2026-12-14T02:25:00Z'
+/

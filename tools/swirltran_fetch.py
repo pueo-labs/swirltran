@@ -870,15 +870,18 @@ class OpenMeteoGlobalAdapter(DatasetAdapter):
 class OpenMeteoEarthAdapter(DatasetAdapter):
     name = "open-meteo-earth"
     category = "Live global weather"
-    summary = "Live 24x12 global atmosphere (u_ms, v_ms, clouds, temp_c) for swirltran earth"
+    summary = "Live 24x12 global atmosphere (u_ms, v_ms, clouds, temp_c; optional --hours 24 loop)"
     homepage = "https://open-meteo.com/"
-    scale_note = "Samples 24 x 12 (15-deg) global live wind, clouds, and 2m temperature in 4 polite batches with SHA-256 provenance."
-    example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-earth --out data/earth_now"
+    scale_note = "Samples 24 x 12 (15-deg) global live wind, clouds, and 2m temperature (current or --hours 2..48 animated loop) with SHA-256 provenance."
+    example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --out data/earth_24h"
     endpoint = "https://api.open-meteo.com/v1/forecast"
 
     def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
         if out_dir.exists() or out_dir.is_symlink():
             raise ValueError("Choose a new snapshot directory")
+        hours = int(getattr(args, "hours", 0) or 0)
+        if hours != 0 and not (2 <= hours <= 48):
+            raise ValueError("open-meteo-earth --hours must be 0 (current) or in 2..48")
         grid_spec = (getattr(args, "grid", "") or "24x12").lower().strip()
         if grid_spec == "24x12":
             nx, ny, rows_per_batch = 24, 12, 3
@@ -892,11 +895,12 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         dlat = 180.0 / ny
         lons = [-180.0 + 0.5 * dlon + dlon * i for i in range(nx)]
         lats = [90.0 - 0.5 * dlat - dlat * j for j in range(ny)]
-        u_slab = [NODATA] * (nx * ny)
-        v_slab = [NODATA] * (nx * ny)
-        c_slab = [NODATA] * (nx * ny)
-        t_slab = [NODATA] * (nx * ny)
-        valid = None
+        nt = hours if hours >= 2 else 1
+        u_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        v_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        c_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        t_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        valid_times: List[str] = []
         digest = hashlib.sha256()
         nbatches = (ny + rows_per_batch - 1) // rows_per_batch
         # Batch <= 96 points per HTTP call with polite spacing so Open-Meteo's free tier
@@ -914,19 +918,24 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                     q_lats.append(f"{lat:.1f}")
                     q_lons.append(f"{lon:.1f}")
                     coords.append((i, j))
-            params = urllib.parse.urlencode({
+            query: Dict[str, Any] = {
                 "latitude": ",".join(q_lats),
                 "longitude": ",".join(q_lons),
-                "current": "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m",
                 "wind_speed_unit": "ms",
                 "timezone": "GMT",
                 "cell_selection": "nearest",
-            }, safe=",")
+            }
+            if hours >= 2:
+                query["hourly"] = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
+                query["forecast_hours"] = str(hours)
+            else:
+                query["current"] = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
+            params = urllib.parse.urlencode(query, safe=",")
             url = f"{self.endpoint}?{params}"
             raw = b""
             for attempt in range(4):
                 try:
-                    raw, _ = http_fetch_bytes(url, max_bytes=2 * 1024 * 1024)
+                    raw, _ = http_fetch_bytes(url, max_bytes=8 * 1024 * 1024)
                     break
                 except urllib.error.HTTPError as exc:
                     if exc.code == 429 and attempt < 3:
@@ -938,57 +947,256 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
             if not isinstance(items, list) or len(items) != len(coords):
                 raise ValueError(f"Expected {len(coords)} locations in batch starting at row {b0}")
             for (i, j), rec in zip(coords, items):
-                cur = rec.get("current") if isinstance(rec, dict) else None
-                if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
+                if not isinstance(rec, dict):
                     continue
-                stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
-                if valid is None:
-                    valid = stamp
                 idx = (ny - 1 - j) * nx + i
-                ws = cur.get("wind_speed_10m")
-                wd = cur.get("wind_direction_10m")
-                cc = cur.get("cloud_cover")
-                tc = cur.get("temperature_2m")
-                if type(ws) in (float, int) and type(wd) in (float, int):
-                    ws_f, wd_f = float(ws), float(wd)
-                    if math.isfinite(ws_f) and math.isfinite(wd_f):
-                        # Meteorological direction (from-angle clockwise from N) -> eastward u, northward v.
-                        rad = math.radians(wd_f)
-                        u_slab[idx] = -ws_f * math.sin(rad)
-                        v_slab[idx] = -ws_f * math.cos(rad)
-                if type(cc) in (float, int):
-                    cc_f = float(cc)
-                    if math.isfinite(cc_f):
-                        c_slab[idx] = max(0.0, min(1.0, cc_f * 0.01))
-                if type(tc) in (float, int):
-                    tc_f = float(tc)
-                    if math.isfinite(tc_f):
-                        t_slab[idx] = tc_f
-        if valid is None or u_slab.count(NODATA) == len(u_slab):
+                if hours >= 2:
+                    hr = rec.get("hourly")
+                    if not isinstance(hr, dict):
+                        continue
+                    times_raw = hr.get("time")
+                    if not isinstance(times_raw, list) or len(times_raw) < nt:
+                        continue
+                    if not valid_times:
+                        valid_times = [
+                            datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                            for ts in times_raw[:nt]
+                        ]
+                    ws_a = hr.get("wind_speed_10m") or []
+                    wd_a = hr.get("wind_direction_10m") or []
+                    cc_a = hr.get("cloud_cover") or []
+                    tc_a = hr.get("temperature_2m") or []
+                    for t in range(nt):
+                        ws = ws_a[t] if t < len(ws_a) else None
+                        wd = wd_a[t] if t < len(wd_a) else None
+                        cc = cc_a[t] if t < len(cc_a) else None
+                        tc = tc_a[t] if t < len(tc_a) else None
+                        if type(ws) in (float, int) and type(wd) in (float, int):
+                            ws_f, wd_f = float(ws), float(wd)
+                            if math.isfinite(ws_f) and math.isfinite(wd_f):
+                                rad = math.radians(wd_f)
+                                u_slabs[t][idx] = -ws_f * math.sin(rad)
+                                v_slabs[t][idx] = -ws_f * math.cos(rad)
+                        if type(cc) in (float, int):
+                            cc_f = float(cc)
+                            if math.isfinite(cc_f):
+                                c_slabs[t][idx] = max(0.0, min(1.0, cc_f * 0.01))
+                        if type(tc) in (float, int):
+                            tc_f = float(tc)
+                            if math.isfinite(tc_f):
+                                t_slabs[t][idx] = tc_f
+                else:
+                    cur = rec.get("current")
+                    if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
+                        continue
+                    stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                    if not valid_times:
+                        valid_times = [stamp]
+                    ws = cur.get("wind_speed_10m")
+                    wd = cur.get("wind_direction_10m")
+                    cc = cur.get("cloud_cover")
+                    tc = cur.get("temperature_2m")
+                    if type(ws) in (float, int) and type(wd) in (float, int):
+                        ws_f, wd_f = float(ws), float(wd)
+                        if math.isfinite(ws_f) and math.isfinite(wd_f):
+                            rad = math.radians(wd_f)
+                            u_slabs[0][idx] = -ws_f * math.sin(rad)
+                            v_slabs[0][idx] = -ws_f * math.cos(rad)
+                    if type(cc) in (float, int):
+                        cc_f = float(cc)
+                        if math.isfinite(cc_f):
+                            c_slabs[0][idx] = max(0.0, min(1.0, cc_f * 0.01))
+                    if type(tc) in (float, int):
+                        tc_f = float(tc)
+                        if math.isfinite(tc_f):
+                            t_slabs[0][idx] = tc_f
+        if len(valid_times) != nt or u_slabs[0].count(NODATA) == len(u_slabs[0]):
             raise ValueError("Open-Meteo live earth atmosphere has no coverage")
+        all_slabs: List[List[float]] = []
+        for t in range(nt):
+            all_slabs.extend([u_slabs[t], v_slabs[t], c_slabs[t], t_slabs[t]])
         retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
             stage = Path(tmp) / "snapshot"
             ck = write_swrlpk01_pack(
-                stage, nx=nx, ny=ny, nt=1,
+                stage, nx=nx, ny=ny, nt=nt,
                 field_names=["u_ms", "v_ms", "clouds", "temp_c"],
                 field_units=["m/s", "m/s", "1", "C"],
-                slabs_col_major=[u_slab, v_slab, c_slab, t_slab],
+                slabs_col_major=all_slabs,
                 scene_id="open_meteo_earth", scene_kind="model",
-                title="Live Global Atmosphere",
+                title="Live Global Atmosphere" if nt == 1 else f"Live Global Atmosphere ({nt}h)",
                 source_desc=f"Open-Meteo global wind, cloud, and temperature retrieved {retrieved}",
                 product_id="Open-Meteo Global", source_url=self.endpoint,
                 archive_sha256=digest.hexdigest(),
-                archive_object=f"{nbatches} global latitude batches ({nx}x{ny}) retrieved {retrieved}",
+                archive_object=f"{nbatches} global latitude batches ({nx}x{ny}x{nt}) retrieved {retrieved}",
                 source_geometry=f"{nx}x{ny} WGS84 cell centers at {dlon:g} degrees, south to north",
                 missingness_policy="NODATA for absent cells",
                 redistribution="Open-Meteo CC BY 4.0, see provider terms",
-                valid_times=[valid],
-                bbox=(-180, 180, -90, 90), dx_m=111194.93 * dlon, dy_m=111194.93 * dlat, dt_s=900,
+                valid_times=valid_times,
+                bbox=(-180, 180, -90, 90), dx_m=111194.93 * dlon, dy_m=111194.93 * dlat,
+                dt_s=3600 if nt > 1 else 900,
             )
             stage.rename(out_dir)
-        return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T) valid {valid} -> {out_dir} (checksum=0x{ck})"
+        span_note = f" ({nt}h loop)" if nt > 1 else ""
+        return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T{span_note}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
+
+
+def write_earth_events_nml(
+    out_path: Path,
+    source_desc: str,
+    retrieved_utc: str,
+    events: Sequence[Tuple[str, float, float, float, str, str]],
+) -> None:
+    """Write versioned pure-Fortran &earth_events namelist (max 32 events)."""
+    capped = list(events[:32])
+    lines = [
+        "! swirltran global hazard events manifest (format_version = 1)",
+        "&earth_events",
+        "  format_version = 1",
+        f"  source_desc    = '{sanitize_nml_str(source_desc, 96)}'",
+        f"  retrieved_utc  = '{sanitize_nml_str(retrieved_utc, 32)}'",
+        f"  n_events       = {len(capped)}",
+    ]
+    for i, (kind, lon, lat, mag, label, utc) in enumerate(capped, start=1):
+        lines.append(f"  ev_kind({i})  = '{sanitize_nml_str(kind, 16)}'")
+        lines.append(f"  ev_lon({i})   = {lon:.4f}")
+        lines.append(f"  ev_lat({i})   = {lat:.4f}")
+        lines.append(f"  ev_mag({i})   = {mag:.2f}")
+        lines.append(f"  ev_label({i}) = '{sanitize_nml_str(label, 48)}'")
+        lines.append(f"  ev_utc({i})   = '{sanitize_nml_str(utc, 24)}'")
+    lines.append("/")
+    lines.append("")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+@register_adapter
+class UsgsQuakesAdapter(DatasetAdapter):
+    name = "usgs-quakes"
+    category = "Live Earth Hazards"
+    summary = "Live USGS global M4.5+ earthquakes (GeoJSON -> Fortran earth_events.nml, zero API key)"
+    homepage = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php"
+    scale_note = "Public-domain US Government GeoJSON feed; load directly via `swirltran earth --events FILE.nml`."
+    example_cmd = "python tools/swirltran_fetch.py fetch usgs-quakes --out data/quakes.nml"
+    feeds = {
+        "4.5_week": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_week.geojson",
+        "2.5_day": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson",
+        "significant_month": "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/significant_month.geojson",
+    }
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        feed = (getattr(args, "feed", "") or "4.5_week").strip()
+        if feed not in self.feeds:
+            raise ValueError(f"Unsupported USGS feed {feed!r}; choose 4.5_week, 2.5_day, or significant_month")
+        min_mag = float(getattr(args, "min_mag", 4.5) or 4.5)
+        max_ev = max(1, min(32, int(getattr(args, "max_frames", 24) or 24)))
+        raw, sha = http_fetch_bytes(self.feeds[feed], max_bytes=4 * 1024 * 1024)
+        doc = json.loads(raw)
+        feats = doc.get("features") if isinstance(doc, dict) else None
+        if not isinstance(feats, list):
+            raise ValueError("USGS GeoJSON missing features list")
+        parsed: List[Tuple[str, float, float, float, str, str]] = []
+        for f in feats:
+            if not isinstance(f, dict):
+                continue
+            props = f.get("properties") or {}
+            geom = f.get("geometry") or {}
+            coords = geom.get("coordinates") or []
+            if not isinstance(coords, list) or len(coords) < 2:
+                continue
+            mag = props.get("mag")
+            lon, lat = coords[0], coords[1]
+            if type(mag) not in (int, float) or type(lon) not in (int, float) or type(lat) not in (int, float):
+                continue
+            mag_f, lon_f, lat_f = float(mag), float(lon), float(lat)
+            if not (math.isfinite(mag_f) and math.isfinite(lon_f) and math.isfinite(lat_f)):
+                continue
+            if mag_f < min_mag or not (-180.0 <= lon_f <= 180.0 and -90.0 <= lat_f <= 90.0):
+                continue
+            t_ms = props.get("time")
+            if type(t_ms) in (int, float) and math.isfinite(float(t_ms)):
+                utc = datetime.fromtimestamp(float(t_ms) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            else:
+                utc = "UNKNOWN"
+            place = str(props.get("place") or f"M{mag_f:.1f} earthquake")
+            parsed.append(("quake", lon_f, lat_f, mag_f, place, utc))
+        parsed.sort(key=lambda e: e[3], reverse=True)
+        chosen = parsed[:max_ev]
+        if not chosen:
+            raise ValueError(f"No USGS earthquakes found with mag >= {min_mag}")
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_earth_events_nml(
+            out_path,
+            source_desc=f"USGS Earthquakes ({feed}, sha256={sha[:12]})",
+            retrieved_utc=retrieved,
+            events=chosen,
+        )
+        return f"USGS quakes ({feed}, n={len(chosen)}, max M{chosen[0][3]:.1f}) -> {out_path}"
+
+
+@register_adapter
+class NasaEonetAdapter(DatasetAdapter):
+    name = "nasa-eonet"
+    category = "Live Earth Hazards"
+    summary = "Live NASA EONET v3 active volcanoes, severe storms, and wildfires (zero API key)"
+    homepage = "https://eonet.gsfc.nasa.gov/docs/v3"
+    scale_note = "Public-domain NASA Earth Observatory Natural Event Tracker; load via `swirltran earth --events FILE.nml`."
+    example_cmd = "python tools/swirltran_fetch.py fetch nasa-eonet --out data/eonet.nml"
+    endpoint = "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=40"
+
+    cat_map = {
+        "volcanoes": ("volcano", 6.5),
+        "severestorms": ("storm", 6.0),
+        "wildfires": ("wildfire", 5.2),
+        "earthquakes": ("quake", 5.8),
+        "sealakeice": ("ice", 4.8),
+        "floods": ("flood", 5.0),
+    }
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        max_ev = max(1, min(32, int(getattr(args, "max_frames", 24) or 24)))
+        raw, sha = http_fetch_bytes(self.endpoint, max_bytes=4 * 1024 * 1024)
+        doc = json.loads(raw)
+        evs = doc.get("events") if isinstance(doc, dict) else None
+        if not isinstance(evs, list):
+            raise ValueError("NASA EONET response missing events list")
+        parsed: List[Tuple[str, float, float, float, str, str]] = []
+        for ev in evs:
+            if not isinstance(ev, dict):
+                continue
+            cats = ev.get("categories") or []
+            geoms = ev.get("geometry") or []
+            if not isinstance(geoms, list) or not geoms:
+                continue
+            cid = str(cats[0].get("id", "")).lower() if (isinstance(cats, list) and cats and isinstance(cats[0], dict)) else ""
+            kind, mag = self.cat_map.get(cid, ("hazard", 5.0))
+            pt = None
+            utc = "UNKNOWN"
+            for g in reversed(geoms):
+                if isinstance(g, dict) and g.get("type") == "Point":
+                    c = g.get("coordinates")
+                    if isinstance(c, list) and len(c) >= 2 and type(c[0]) in (int, float) and type(c[1]) in (int, float):
+                        lon_f, lat_f = float(c[0]), float(c[1])
+                        if math.isfinite(lon_f) and math.isfinite(lat_f) and -180.0 <= lon_f <= 180.0 and -90.0 <= lat_f <= 90.0:
+                            pt = (lon_f, lat_f)
+                            utc = str(g.get("date") or "UNKNOWN")[:24]
+                            break
+            if pt is None:
+                continue
+            title = str(ev.get("title") or kind)
+            parsed.append((kind, pt[0], pt[1], mag, title, utc))
+        chosen = parsed[:max_ev]
+        if not chosen:
+            raise ValueError("NASA EONET returned no geolocated open events")
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        write_earth_events_nml(
+            out_path,
+            source_desc=f"NASA EONET v3 open events (sha256={sha[:12]})",
+            retrieved_utc=retrieved,
+            events=chosen,
+        )
+        return f"NASA EONET active hazards (n={len(chosen)}) -> {out_path}"
 
 
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
@@ -1061,6 +1269,9 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--station", default="46041", help="NOAA NDBC buoy station ID")
     pf.add_argument("--basin", default="atlantic", help="NOAA HURDAT2 basin (atlantic|pacific)")
     pf.add_argument("--grid", default="24x12", help="Global grid resolution for open-meteo-earth (24x12|36x18|48x24)")
+    pf.add_argument("--hours", type=int, default=0, help="Animated forecast hours for open-meteo-earth (0=current, 2..48=loop)")
+    pf.add_argument("--feed", default="4.5_week", help="USGS earthquake feed (4.5_week|2.5_day|significant_month)")
+    pf.add_argument("--min-mag", type=float, default=4.5, help="Minimum earthquake magnitude for usgs-quakes")
     pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")
     pf.add_argument("--units", default="1", help="Physical units label")
     pf.add_argument("--sample", type=int, default=0, help="Trajectory sample index")
