@@ -1,0 +1,521 @@
+!> Benchmark and SwirlMark CLI runners for app/.
+!> Extracted from app/main.f90 in Wave 46 for faster builds and clean modularity.
+module swirltran_bench_cli
+  use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, &
+       compiler_version, compiler_options
+  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_status, only: status_t, status_is_ok
+  use swirltran_ansi, only: MODE_PLAIN
+  use swirltran_reduce, only: bit_checksum_sp
+  use swirltran_png, only: write_bench_card_png
+  use swirltran_bench, only: VAR_LOOP, SWIRLMARK_NUM_TIERS, &
+       bench_row_t, swirlmark_tier_t, measure_triad_gbs, measure_triad_dc_gbs, &
+       swirlmark_detect_target, run_bench_case, run_lbm_bench_case, &
+       run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &
+       print_bench_header, print_bench_row, write_bench_jsonl
+  use swirltran_3d, only: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_aa_sp, W19
+  use swirltran_euler, only: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
+  implicit none
+  private
+
+  public :: run_benchmark_cli, run_bench_3d_cli, run_bench_euler_cli, run_swirlmark_cli
+
+contains
+
+  !> Run headless benchmark suite (MAC, LBM, both, 3d, or euler; single grid or sweep).
+  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, schoice, jpath)
+    logical, intent(in) :: do_sweep, custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: schoice, jpath
+    integer :: g_nx(3), g_ny(3), g_steps(3), ng, ig, k, total_rows, nsolvers
+    real(dp) :: triad_med, triad_min, triad_max
+    type(bench_row_t), allocatable :: all_rows(:)
+    type(bench_row_t) :: cur_rows(6)
+    type(status_t) :: bst
+    logical :: all_ok, do_mac, do_lbm
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+
+    if (trim(schoice) == '3d' .or. trim(schoice) == 'lbm3d') then
+      call run_bench_3d_cli(custom_size, req_nx, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'euler') then
+      call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+      return
+    end if
+
+    do_mac = (trim(schoice) == 'mac' .or. trim(schoice) == 'both')
+    do_lbm = (trim(schoice) == 'lbm' .or. trim(schoice) == 'both')
+    nsolvers = merge(2, 1, do_mac .and. do_lbm)
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nreps, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nreps, triad_med, triad_min, triad_max)
+    end if
+    call print_bench_header(output_unit, triad_med)
+
+    if (do_sweep) then
+      ng = 3
+      g_nx = [160, 256, 512]
+      g_ny = [96, 256, 512]
+      g_steps = [max(20, nsteps), max(15, nsteps / 2), max(10, nsteps / 4)]
+    else
+      ng = 1
+      if (custom_size) then
+        g_nx(1) = req_nx; g_ny(1) = req_ny
+      else
+        g_nx(1) = 512; g_ny(1) = 512
+      end if
+      g_steps(1) = nsteps
+    end if
+
+    allocate(all_rows(6 * ng * nsolvers))
+    total_rows = 0
+    all_ok = .true.
+    if (do_mac) then
+      write(output_unit, '(a)') '-- solver: mac_rbsor20 (MCUPS, 20-iter RB-SOR + diffusion) --'
+      do ig = 1, ng
+        call run_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), 20, nreps, &
+             triad_med, cur_rows, bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          error stop 1
+        end if
+        do k = 1, 6
+          total_rows = total_rows + 1
+          all_rows(total_rows) = cur_rows(k)
+          call print_bench_row(output_unit, cur_rows(k))
+          if (.not. cur_rows(k)%valid) all_ok = .false.
+        end do
+        write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
+             '  MAC drift (', g_nx(ig), 'x', g_ny(ig), &
+             '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
+             '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
+      end do
+    end if
+    if (do_lbm) then
+      write(output_unit, '(a)') '-- solver: lbm_d2q9_d2q5 (MLUPS, pull-fused D2Q9+D2Q5 Guo BGK) --'
+      do ig = 1, ng
+        call run_lbm_bench_case(g_nx(ig), g_ny(ig), g_steps(ig), nreps, &
+             triad_med, cur_rows, bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          error stop 1
+        end if
+        do k = 1, 6
+          total_rows = total_rows + 1
+          all_rows(total_rows) = cur_rows(k)
+          call print_bench_row(output_unit, cur_rows(k))
+          if (.not. cur_rows(k)%valid) all_ok = .false.
+        end do
+        write(output_unit, '(a,i0,a,i0,a,es9.2,a,es9.2)') &
+             '  LBM drift (', g_nx(ig), 'x', g_ny(ig), &
+             '): f32_vs_f64 relL2=', cur_rows(1)%rel_l2_vs_f64, &
+             '  dc_vs_loop(f64)=', cur_rows(6)%rel_l2_vs_loop
+      end do
+    end if
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      call write_bench_jsonl(jpath, all_rows, total_rows, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+
+    deallocate(all_rows)
+    if (.not. all_ok) then
+      write(error_unit, '(a)') 'benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_benchmark_cli
+
+  !> Benchmark 3D D3Q19 1-array AA-pattern BGK Lattice Boltzmann (CPU 1T / CPU MC / GPU).
+  subroutine run_bench_3d_cli(custom_size, req_n, nsteps, nreps, jpath)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_n, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: n3, stp, nr, r, s, q, i, j, k, ldx, ldy
+    real(sp), allocatable :: f3(:, :, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mlups, gbs, fps3, bw_pct, sink_v
+    real(sp) :: inv_tau, eps_u
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: is_gpu
+
+    n3 = 64
+    if (custom_size) n3 = max(16, min(256, req_n))
+    stp = max(4, nsteps)
+    if (mod(stp, 2) /= 0) stp = stp + 1
+    nr = max(3, nreps)
+    inv_tau = 1.0_sp / 0.72_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    is_gpu = (tgt_id(1:3) == 'gpu')
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    ldx = lbm3d_opt_ldx(n3)
+    ldy = lbm3d_opt_ldy(n3)
+    allocate(f3(ldx, 0:18, ldy, n3), times(nr))
+    do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u, q)
+      eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
+      do q = 0, 18
+        f3(i, q, j, k) = real(W19(q), sp) * (1.0_sp + eps_u)
+      end do
+    end do
+
+    ! Warm-up both Odd and Even AA kernels (excluded from timing).
+    call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, .true., is_gpu)
+    call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, .false., is_gpu)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call system_clock(c0)
+      do s = 1, stp
+        call lbm3d_bench_step_aa_sp(f3, n3, n3, n3, ldx, ldy, inv_tau, mod(s, 2) == 1, is_gpu)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+    ! Read sink once after all timed reps so GPU stays 100% resident with zero inter-rep transfer.
+    sink_v = real(f3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(n3, dp) * real(n3, dp) * real(n3, dp) * real(stp, dp)
+    mlups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (152.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps3 = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 3D D3Q19 LBM BENCHMARK (1-array AA do_concurrent, real32, 152 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
+         'grid:     ', n3, 'x', n3, 'x', n3, '   steps=', stp, '   reps=', nr
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a,f9.6)') &
+         'result:   ', mlups, ' MLUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps3, ' FPS   sink=', sink_v
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'lbm_d3q19_aa'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = n3; jrow(1)%ny = n3 * n3; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 152
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mlups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%checksum = bit_checksum_sp(f3(1:n3, 0, 1:n3, n3 / 2))
+      jrow(1)%valid = (sink_v > 0.0_dp .and. sink_v < 2.0_dp)
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(f3, times)
+  end subroutine run_bench_3d_cli
+
+  !> Flat-array GPU/CPU SSP-RK2 MUSCL-HLLC 2D Compressible Euler benchmark.
+  subroutine run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_nx, req_ny, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: nx_b, ny_b, ldx, stp, nr, r, s, i, j
+    real(sp), allocatable :: u(:, :, :), u1(:, :, :), w(:, :, :), sx(:, :, :), sy(:, :, :)
+    real(sp), allocatable :: u_ref(:, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_e, bw_pct
+    real(dp) :: err_s, ref_s, rel_l2
+    real(sp) :: gam, dt_dx
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: ok_e
+
+    nx_b = 512; ny_b = 512
+    if (custom_size) then
+      nx_b = max(32, min(4096, req_nx))
+      ny_b = max(32, min(4096, req_ny))
+    end if
+    stp = max(2, nsteps)
+    nr = max(3, nreps)
+    gam = 1.4_sp
+    dt_dx = 0.08_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    ldx = euler_bench_ldx(nx_b)
+    allocate(u(ldx, 4, ny_b), u1(ldx, 4, ny_b), w(ldx, 4, ny_b), sx(ldx, 4, ny_b), sy(ldx, 4, ny_b))
+    allocate(u_ref(ldx, 4, ny_b), times(nr))
+
+    ! Reference verification: 2 explicit_loop steps vs 2 do_concurrent steps.
+    call euler_bench_init_sp(u_ref, nx_b, ny_b, ldx, gam)
+    call euler_bench_step_sp(u_ref, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call euler_bench_step_sp(u_ref, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .false.)
+    call euler_bench_init_sp(u, nx_b, ny_b, ldx, gam)
+    call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    err_s = 0.0_dp; ref_s = 0.0_dp
+    do j = 1, ny_b
+      do i = 1, nx_b
+        err_s = err_s + real(u(i, 1, j) - u_ref(i, 1, j), dp)**2 + &
+                        real(u(i, 4, j) - u_ref(i, 4, j), dp)**2
+        ref_s = ref_s + real(u_ref(i, 1, j), dp)**2 + real(u_ref(i, 4, j), dp)**2
+      end do
+    end do
+    rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
+    ok_e = (rel_l2 <= 1.0e-5_dp)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call euler_bench_init_sp(u, nx_b, ny_b, ldx, gam)
+      call system_clock(c0)
+      do s = 1, stp
+        call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(nx_b, dp) * real(ny_b, dp) * real(stp, dp)
+    mcups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (336.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps_e = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 2D COMPRESSIBLE EULER BENCHMARK (SSP-RK2 MUSCL-HLLC, f32, 336 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+         'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps_e, ' FPS'
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'euler_hllc_rk2'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 336
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mcups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%rel_l2_vs_loop = rel_l2
+      jrow(1)%checksum = bit_checksum_sp(u(1:nx_b, 1, 1:ny_b))
+      jrow(1)%valid = ok_e
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(u, u1, w, sx, sy, u_ref, times)
+    if (.not. ok_e) then
+      write(error_unit, '(a)') 'euler benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_bench_euler_cli
+
+  !> Run SwirlMark multi-resolution CPU + GPU hardware benchmark ladder (Retro -> 4K).
+  subroutine run_swirlmark_cli(max_tier, nreps, color_mode, jpath, card_path, compare_cpu, no_compare)
+    integer, intent(in) :: max_tier, nreps, color_mode
+    character(len=*), intent(in) :: jpath, card_path
+    logical, intent(in) :: compare_cpu, no_compare
+    type(swirlmark_tier_t) :: tiers(SWIRLMARK_NUM_TIERS), cpu_tiers(SWIRLMARK_NUM_TIERS)
+    type(bench_row_t), allocatable :: jrows(:)
+    type(status_t) :: bst
+    real(dp) :: triad_med, triad_min, triad_max
+    real(dp) :: cpu_triad_med, cpu_triad_min, cpu_triad_max
+    real(dp) :: mac_x, lbm_x, score_x
+    integer :: nt, k, score, cpu_score, njrows, triad_n
+    character(len=28) :: verdict, cpu_verdict
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    character(len=16) :: tnames(SWIRLMARK_NUM_TIERS)
+    integer :: tnx(SWIRLMARK_NUM_TIERS), tny(SWIRLMARK_NUM_TIERS)
+    real(sp) :: tmac(SWIRLMARK_NUM_TIERS), tm_fps(SWIRLMARK_NUM_TIERS)
+    real(sp) :: tlbm(SWIRLMARK_NUM_TIERS), tl_fps(SWIRLMARK_NUM_TIERS)
+    character(len=96) :: hw_lbl
+    character(len=12) :: gstr
+    logical :: do_cmp
+
+    nt = max(1, min(SWIRLMARK_NUM_TIERS, max_tier))
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    do_cmp = (compare_cpu .or. (trim(tgt_id) /= 'cpu-1t')) .and. (.not. no_compare)
+
+    triad_n = merge(4000000, 16000000, trim(tgt_id) == 'cpu-1t')
+    call measure_triad_dc_gbs(triad_n, max(5, nreps), triad_med, triad_min, triad_max)
+    cpu_triad_med = triad_med
+    if (do_cmp) then
+      call measure_triad_gbs(4000000, max(5, nreps), cpu_triad_med, cpu_triad_min, cpu_triad_max)
+    end if
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLMARK  Multi-Resolution Fluid Benchmark'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,a)') 'compiler: ', compiler_version()
+    write(output_unit, '(a,a)') 'options:  ', compiler_options()
+    write(output_unit, '(a,f7.2,a)') 'STREAM triad (target):  ', triad_med, &
+         ' GB/s (real64, do_concurrent, 24 B/elem)'
+    if (do_cmp) then
+      write(output_unit, '(a,f7.2,a)') 'STREAM triad (CPU 1T):  ', cpu_triad_med, &
+           ' GB/s (real64, explicit_loop, 24 B/elem)'
+    end if
+    write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+    write(output_unit, '(a)') 'Tier         Grid        MAC MCUPS  MAC FPS   LBM MLUPS  LBM FPS   %BW   Check'
+
+    njrows = merge(4 * nt, 2 * nt, do_cmp)
+    allocate(jrows(njrows))
+    do k = 1, nt
+      call run_swirlmark_tier(k, max(3, nreps), triad_med, tiers(k), bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      jrows(2 * k - 1) = tiers(k)%mac_row
+      jrows(2 * k)     = tiers(k)%lbm_row
+      tnames(k) = tiers(k)%name
+      tnx(k)    = tiers(k)%nx
+      tny(k)    = tiers(k)%ny
+      tmac(k)   = real(tiers(k)%mac_row%median_mcups, sp)
+      tm_fps(k) = real(tiers(k)%mac_fps, sp)
+      tlbm(k)   = real(tiers(k)%lbm_row%median_mcups, sp)
+      tl_fps(k) = real(tiers(k)%lbm_fps, sp)
+
+      write(gstr, '(i0,a,i0)') tiers(k)%nx, 'x', tiers(k)%ny
+      write(output_unit, '(a12,1x,a10,1x,f9.2,1x,f8.1,2x,f9.2,1x,f8.1,2x,i4,a,2x,a)') &
+           tiers(k)%name(1:12), gstr(1:10), &
+           tiers(k)%mac_row%median_mcups, tiers(k)%mac_fps, &
+           tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_fps, &
+           nint(100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac)), '%', 'PASS'
+    end do
+
+    call swirlmark_compute_score(tiers, nt, score, verdict)
+    cpu_score = 0
+    if (do_cmp) then
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,a,a)') 'CPU 1T Baseline vs Target (', trim(tgt_lbl), '):'
+      write(output_unit, '(a)') 'Tier         Grid        CPU MAC   TGT MAC   MAC x    CPU LBM   TGT LBM   LBM x'
+      do k = 1, nt
+        call run_swirlmark_tier_variant(k, VAR_LOOP, max(3, nreps), cpu_triad_med, cpu_tiers(k), bst)
+        if (.not. status_is_ok(bst)) then
+          write(error_unit, '(a)') trim(bst%message)
+          deallocate(jrows)
+          error stop 1
+        end if
+        jrows(2 * nt + 2 * k - 1) = cpu_tiers(k)%mac_row
+        jrows(2 * nt + 2 * k)     = cpu_tiers(k)%lbm_row
+        mac_x = tiers(k)%mac_row%median_mcups / max(cpu_tiers(k)%mac_row%median_mcups, 1.0e-6_dp)
+        lbm_x = tiers(k)%lbm_row%median_mcups / max(cpu_tiers(k)%lbm_row%median_mcups, 1.0e-6_dp)
+        write(gstr, '(i0,a,i0)') tiers(k)%nx, 'x', tiers(k)%ny
+        write(output_unit, '(a12,1x,a10,1x,f8.1,2x,f8.1,1x,f6.2,a,2x,f8.1,2x,f8.1,1x,f6.2,a)') &
+             tiers(k)%name(1:12), gstr(1:10), &
+             cpu_tiers(k)%mac_row%median_mcups, tiers(k)%mac_row%median_mcups, mac_x, 'x', &
+             cpu_tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_row%median_mcups, lbm_x, 'x'
+      end do
+      call swirlmark_compute_score(cpu_tiers, nt, cpu_score, cpu_verdict)
+      score_x = real(score, dp) / real(max(1, cpu_score), dp)
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,i0,a,a,a)') 'CPU 1T SCORE:    ', cpu_score, '  (', trim(cpu_verdict), ')'
+      write(output_unit, '(a,i0,a,a,a,f6.2,a)') 'SWIRLMARK SCORE: ', score, &
+           '  (', trim(verdict), ')  |  SPEEDUP: ', score_x, 'x'
+    else
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,i0,a,a)') 'SWIRLMARK SCORE: ', score, '   |   VERDICT: ', trim(verdict)
+    end if
+    write(output_unit, '(a)') '================================================================================'
+    if (color_mode == MODE_PLAIN) continue
+
+    if (len_trim(jpath) > 0) then
+      call write_bench_jsonl(jpath, jrows, njrows, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+
+    if (len_trim(card_path) > 0) then
+      hw_lbl = compiler_version()
+      if (do_cmp) then
+        call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
+             score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
+             tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst, &
+             target_label=trim(tgt_lbl), cpu_score=cpu_score)
+      else
+        call write_bench_card_png(trim(card_path), trim(hw_lbl), real(triad_med, sp), &
+             score, trim(verdict), nt, tnames(1:nt), tnx(1:nt), tny(1:nt), &
+             tmac(1:nt), tm_fps(1:nt), tlbm(1:nt), tl_fps(1:nt), bst, &
+             target_label=trim(tgt_lbl))
+      end if
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message)
+        deallocate(jrows)
+        error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved benchmark scorecard PNG: ', trim(card_path)
+    end if
+
+    deallocate(jrows)
+  end subroutine run_swirlmark_cli
+
+end module swirltran_bench_cli

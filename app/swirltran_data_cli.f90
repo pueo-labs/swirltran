@@ -4,7 +4,7 @@ module swirltran_data_cli
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_read, scene_write, scene_compute_checksum
+       scene_read, scene_write, scene_compute_checksum, SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_read_provenance, &
        scene_write_provenance, scene_prov_init_default, scene_is_nodata, &
        scene_sanitize_ascii, scene_kind_badge, scene_latlon_to_ij
@@ -12,14 +12,18 @@ module swirltran_data_cli
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_destroy, &
        npy_read_to_scene_pack, csv_read_to_scene_pack, &
        radar_stats_t, analyze_scene_pack, write_radar_analysis
-  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, &
+  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
+       nc3_write_info, nc3_write_info_json, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
-  use swirltran_analysis, only: field_stats_t, field_diff_t, &
+  use swirltran_analysis, only: DATA_CONTRACT_SCHEMA, CMP_COMPARABLE, CMP_INCOMPATIBLE, &
+       field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png, &
        compute_radial_spectrum, write_radial_spectrum, write_slice_1d, &
-       write_probe_table, write_hovmoller, write_hovmoller_png, json_escape_ascii
+       write_probe_table, write_hovmoller, write_hovmoller_png, &
+       build_input_meta, evaluate_compare_contract, write_input_meta_json, &
+       write_stats_contract_json, write_diff_contract_json, json_escape_ascii
   use swirltran_png, only: verify_png_file
   use swirltran_sha256, only: sha256_file
   use swirltran_cli_util, only: ends_with_ci
@@ -43,6 +47,9 @@ module swirltran_data_cli
     integer :: slice_x_idx = 0, slice_y_idx = 0, probe_ix = 0, probe_iy = 0
     real(dp) :: probe_lat = 0.0_dp, probe_lon = 0.0_dp
     character(len=256) :: slice_png = ''
+    character(len=16) :: contract_ver = ''
+    logical :: index_space = .false.
+    logical :: force_overwrite = .false.
   end type data_cli_cfg_t
 
   public :: check_scene_selection, load_asc_as_scene, load_any_grid_to_pack
@@ -52,17 +59,51 @@ module swirltran_data_cli
 
 contains
 
-  subroutine check_scene_selection(sc, frame, field)
+  pure function detect_input_format(path, cfg) result(fmt_s)
+    character(len=*), intent(in) :: path
+    type(data_cli_cfg_t), intent(in) :: cfg
+    character(len=16) :: fmt_s
+
+    if (cfg%raw_mode) then
+      fmt_s = 'raw'
+    else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
+      fmt_s = 'netcdf3'
+    else if (ends_with_ci(trim(path), '.vtk')) then
+      fmt_s = 'vtk'
+    else if (ends_with_ci(trim(path), '.npy')) then
+      fmt_s = 'npy'
+    else if (ends_with_ci(trim(path), '.csv') .or. ends_with_ci(trim(path), '.tsv')) then
+      fmt_s = 'csv'
+    else if (ends_with_ci(trim(path), '.asc')) then
+      fmt_s = 'asc'
+    else
+      fmt_s = 'swrlpk01'
+    end if
+  end function detect_input_format
+
+  subroutine check_scene_selection(sc, frame, field, path_hint)
     type(scene_pack_t), intent(in) :: sc
     integer, intent(in) :: frame, field
+    character(len=*), intent(in), optional :: path_hint
+    integer :: f
 
     if (frame < 1 .or. frame > sc%nt) then
       write(error_unit, '(a,i0,a,i0)') 'Invalid --frame ', frame, '. Available frames are 1..', sc%nt
-      error stop 2
+      if (present(path_hint)) then
+        write(error_unit, '(a,a,a)') 'Inspect available frames/fields with: swirltran info "', trim(path_hint), '"'
+      end if
+      stop 2, quiet=.true.
     end if
     if (field < 1 .or. field > sc%nfields) then
       write(error_unit, '(a,i0,a,i0)') 'Invalid --field ', field, '. Available fields are 1..', sc%nfields
-      error stop 2
+      do f = 1, sc%nfields
+        write(error_unit, '(a,i0,a,a,a,a,a)') '  field ', f, ': ', trim(sc%field_names(f)), &
+             ' [', trim(sc%field_units(f)), ']'
+      end do
+      if (present(path_hint)) then
+        write(error_unit, '(a,a,a)') 'Inspect available fields with: swirltran info "', trim(path_hint), '"'
+      end if
+      stop 2, quiet=.true.
     end if
   end subroutine check_scene_selection
 
@@ -230,19 +271,39 @@ contains
     call scene_destroy(sc)
   end subroutine run_import_generic_cli
 
-  subroutine run_info_cli(path, cfg)
+  subroutine run_info_cli(path, cfg, q_frame, field_idx)
     character(len=*), intent(in) :: path
     type(data_cli_cfg_t), intent(in) :: cfg
+    integer, intent(in), optional :: q_frame, field_idx
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
+    type(data_input_meta_t) :: meta
     type(status_t) :: rst, ncst
-    integer :: f
-    logical :: is_nc
+    integer :: f, sel_frame, sel_field
+    logical :: is_nc, is_v1
+    character(len=16) :: fmt_s
 
-    is_nc = (.not. cfg%raw_mode) .and. (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf'))
+    sel_frame = 1; if (present(q_frame)) sel_frame = q_frame
+    sel_field = 1; if (present(field_idx)) sel_field = field_idx
+    is_v1 = (trim(cfg%contract_ver) == 'v1')
+    fmt_s = detect_input_format(path, cfg)
+    is_nc = (trim(fmt_s) == 'netcdf3')
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      if (is_nc .and. (.not. cfg%json_out)) then
+      if (is_nc .and. is_v1) then
+        write(output_unit, '(a,a,a,a,a,a,a,a,a)', advance='no') &
+             '{"schema":"', DATA_CONTRACT_SCHEMA, '","swirltran_version":"', SWIRLTRAN_VERSION, &
+             '","command":"info","framing":"json","path":"', json_escape_ascii(path), &
+             '","format":"netcdf3","selection_error":"', json_escape_ascii(rst%message), '","netcdf":'
+        call nc3_write_info_json(output_unit, trim(path), ncst)
+        if (status_is_ok(ncst)) then
+          write(output_unit, '(a)') '}'
+          write(error_unit, '(a)') trim(rst%message)
+          error stop 2
+        else
+          write(output_unit, '(a)') 'null}'
+        end if
+      else if (is_nc .and. (.not. cfg%json_out)) then
         write(output_unit, '(a)') repeat('=', 72)
         write(output_unit, '(a,a)') 'SWIRLTRAN NETCDF-3 SCHEMA: ', trim(path)
         write(output_unit, '(a)') repeat('-', 72)
@@ -251,6 +312,31 @@ contains
         if (status_is_ok(ncst)) return
       end if
       write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    if (is_v1) then
+      call check_scene_selection(sc, sel_frame, sel_field, path)
+      call build_input_meta(trim(path), trim(fmt_s), trim(cfg%nc_var), sel_field, sel_frame, &
+           cfg%nc_level, sc, prov, meta)
+      write(output_unit, '(a,a,a,a,a)', advance='no') &
+           '{"schema":"', DATA_CONTRACT_SCHEMA, '","swirltran_version":"', SWIRLTRAN_VERSION, &
+           '","command":"info","framing":"json","input":'
+      call write_input_meta_json(output_unit, meta)
+      write(output_unit, '(a)', advance='no') ',"fields":['
+      do f = 1, sc%nfields
+        write(output_unit, '(a,i0,a,a,a,a,a)', advance='no') '{"index":', f, &
+             ',"name":"', json_escape_ascii(sc%field_names(f)), &
+             '","units":"', json_escape_ascii(sc%field_units(f)), '"}'
+        if (f < sc%nfields) write(output_unit, '(a)', advance='no') ','
+      end do
+      write(output_unit, '(a)', advance='no') ']'
+      if (is_nc) then
+        write(output_unit, '(a)', advance='no') ',"netcdf":'
+        call nc3_write_info_json(output_unit, trim(path), ncst)
+        if (.not. status_is_ok(ncst)) write(output_unit, '(a)', advance='no') 'null'
+      end if
+      write(output_unit, '(a)') '}'
+      call scene_destroy(sc)
+      return
     end if
     if (cfg%json_out) then
       write(output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)', advance='no') &
@@ -299,21 +385,33 @@ contains
     type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
+    type(data_input_meta_t) :: meta
     type(field_stats_t) :: fs
     type(status_t) :: rst
     character(len=96) :: lbl
     character(len=32) :: t_utc
+    character(len=16) :: fmt_s, framing
     integer :: t, t1, t2
+    logical :: is_v1
 
+    is_v1 = (trim(cfg%contract_ver) == 'v1')
+    fmt_s = detect_input_format(path, cfg)
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call check_scene_selection(sc, q_frame, field_idx)
+    call check_scene_selection(sc, q_frame, field_idx, path)
     t1 = merge(1, q_frame, cfg%all_frames)
     t2 = merge(sc%nt, q_frame, cfg%all_frames)
+    framing = merge('jsonl', 'json ', cfg%all_frames)
     do t = t1, t2
       call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
+      if (is_v1) then
+        call build_input_meta(trim(path), trim(fmt_s), trim(cfg%nc_var), field_idx, t, &
+             cfg%nc_level, sc, prov, meta)
+        call write_stats_contract_json(output_unit, meta, fs, trim(framing))
+        cycle
+      end if
       if (prov%loaded .and. t <= prov%n_times .and. len_trim(prov%valid_utc(t)) > 0) then
         t_utc = trim(prov%valid_utc(t))
       else
@@ -335,11 +433,21 @@ contains
     type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: sca, scb
     type(scene_prov_t) :: prova, provb
+    type(data_input_meta_t) :: ma, mb
+    type(data_compare_eval_t) :: ev
     type(field_diff_t) :: df
     type(status_t) :: rst
     integer :: t, t1, t2, nt_use, worst_mm
     real(dp) :: worst_rel
+    logical :: is_v1, art_req, art_prod, art_fail, dst_exists
+    logical :: num_pass, sci_pass, all_num_pass, any_incompat
+    character(len=16) :: fmt_a, fmt_b, framing
+    character(len=32) :: outcome
+    character(len=160) :: art_err, next_act
 
+    is_v1 = (trim(cfg%contract_ver) == 'v1')
+    fmt_a = detect_input_format(path_a, cfg)
+    fmt_b = detect_input_format(path_b, cfg)
     call load_any_grid_to_pack(trim(path_a), cfg, sca, prova, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
@@ -348,8 +456,102 @@ contains
     if (.not. status_is_ok(rst)) then
       call scene_destroy(sca); write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call check_scene_selection(sca, q_frame, field_idx)
-    call check_scene_selection(scb, q_frame, field_idx)
+    call check_scene_selection(sca, q_frame, field_idx, path_a)
+    call check_scene_selection(scb, q_frame, field_idx, path_b)
+
+    if (is_v1) then
+      nt_use = min(sca%nt, scb%nt)
+      t1 = merge(1, q_frame, cfg%all_frames)
+      t2 = merge(nt_use, q_frame, cfg%all_frames)
+      framing = merge('jsonl', 'json ', cfg%all_frames)
+      art_req = (len_trim(cap_path) > 0)
+      all_num_pass = .true.; any_incompat = .false.; art_fail = .false.
+      do t = t1, t2
+        call build_input_meta(trim(path_a), trim(fmt_a), trim(cfg%nc_var), field_idx, t, &
+             cfg%nc_level, sca, prova, ma)
+        call build_input_meta(trim(path_b), trim(fmt_b), trim(cfg%nc_var), field_idx, t, &
+             cfg%nc_level, scb, provb, mb)
+        call evaluate_compare_contract(ma, mb, cfg%index_space, ev)
+        art_prod = .false.; art_err = ''; next_act = ''
+        if (ev%status == CMP_INCOMPATIBLE) then
+          any_incompat = .true.
+          df = field_diff_t()
+          if (art_req) art_err = 'not written: comparison refused due to metadata mismatch'
+          if (ev%shape_mismatch) then
+            next_act = 'Grid shapes disagree; inspect both inputs with swirltran info before comparing.'
+          else
+            next_act = 'Inspect both inputs with swirltran info, align units/coords/time, ' // &
+                 'or pass --index-space for a non-scientific array diff.'
+          end if
+          call write_diff_contract_json(output_unit, ma, mb, ev, df, trim(framing), &
+               .false., cfg%has_diff_tol, cfg%diff_tol, .false., .false., &
+               'refused_metadata_mismatch', art_req, trim(cap_path), .false., trim(art_err), trim(next_act))
+          write(error_unit, '(a,a)') 'diff (--contract v1) refused: ', trim(ev%caveat)
+          write(error_unit, '(a,a)') 'next: ', trim(next_act)
+          cycle
+        end if
+
+        call compute_field_diff(sca%data(:, :, field_idx, t), scb%data(:, :, field_idx, t), &
+             sca%nx, sca%ny, sca%nodata_value, df, nodata_b=scb%nodata_value)
+        num_pass = (.not. cfg%has_diff_tol) .or. (df%rel_l2 <= cfg%diff_tol .and. df%mask_mismatch == 0)
+        if (.not. num_pass) all_num_pass = .false.
+        sci_pass = (ev%status == CMP_COMPARABLE) .and. num_pass .and. (df%mask_mismatch == 0)
+
+        if (art_req .and. (t == q_frame .or. (.not. cfg%all_frames))) then
+          inquire(file=trim(cap_path), exist=dst_exists)
+          if (dst_exists .and. (.not. cfg%force_overwrite)) then
+            art_prod = .false.
+            art_err = 'destination already exists (pass --force to overwrite)'
+            art_fail = .true.
+            next_act = 'Choose a new --screenshot path or pass --force to overwrite the existing file.'
+          else
+            call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, t), &
+                 scb%data(:, :, field_idx, t), sca%nx, sca%ny, sca%nodata_value, rst, &
+                 nodata_b=scb%nodata_value)
+            if (status_is_ok(rst)) then
+              art_prod = .true.
+              art_err = ''
+              next_act = 'Verify PNG integrity with: swirltran --verify-png "' // trim(cap_path) // '"'
+            else
+              art_prod = .false.
+              art_err = trim(rst%message)
+              art_fail = .true.
+              next_act = 'Fix the destination directory/permissions and retry --screenshot.'
+            end if
+          end if
+        end if
+
+        if (art_fail) then
+          outcome = 'artifact_write_failed'
+        else if (.not. num_pass) then
+          outcome = 'tolerance_exceeded'
+          next_act = 'Difference exceeds --tol (or missing-data masks disagree); inspect --screenshot or stats.'
+        else if (ev%status == CMP_COMPARABLE) then
+          outcome = 'ok'
+        else
+          outcome = 'ok_index_space_only'
+        end if
+
+        call write_diff_contract_json(output_unit, ma, mb, ev, df, trim(framing), &
+             .true., cfg%has_diff_tol, cfg%diff_tol, num_pass, sci_pass, &
+             trim(outcome), art_req .and. (t == q_frame .or. (.not. cfg%all_frames)), &
+             trim(cap_path), art_prod, trim(art_err), trim(next_act))
+        if (art_fail) then
+          write(error_unit, '(a,a)') 'diff (--contract v1) artifact write failed: ', trim(art_err)
+          write(error_unit, '(a,a)') 'next: ', trim(next_act)
+        else if (.not. num_pass) then
+          write(error_unit, '(a,es12.4,a,es12.4,a,i0)') &
+               'diff (--contract v1) tolerance exceeded: rel_l2=', df%rel_l2, &
+               ' tol=', cfg%diff_tol, ' mask_mismatch=', df%mask_mismatch
+        end if
+      end do
+      call scene_destroy(sca); call scene_destroy(scb)
+      if (any_incompat) stop 3, quiet=.true.
+      if (art_fail) stop 5, quiet=.true.
+      if (.not. all_num_pass) stop 4, quiet=.true.
+      return
+    end if
+
     if (sca%nx /= scb%nx .or. sca%ny /= scb%ny) then
       call scene_destroy(sca); call scene_destroy(scb)
       write(error_unit, '(a)') 'diff: input grid shapes do not match'
@@ -547,12 +749,21 @@ contains
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
     type(status_t) :: rst
+    logical :: dst_exists
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
-    call check_scene_selection(sc, q_frame, field_idx)
+    call check_scene_selection(sc, q_frame, field_idx, path)
+    if (trim(cfg%contract_ver) == 'v1' .and. (.not. cfg%force_overwrite)) then
+      inquire(file=trim(out_path), exist=dst_exists)
+      if (dst_exists) then
+        call scene_destroy(sc)
+        write(error_unit, '(a,a)') 'export (--contract v1) refused: destination exists (pass --force): ', trim(out_path)
+        stop 5, quiet=.true.
+      end if
+    end if
     select case (trim(fmt))
     case ('npy')
       call npy_write_scene_pack(trim(out_path), sc, rst)

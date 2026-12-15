@@ -1,0 +1,25 @@
+! swirltran scene pack provenance sidecar (version 1)
+&archive_provenance
+  provenance_version = 1
+  product_id         = 'DATA_LAB_BAD_UNITS'
+  archive_object     = 'scenarios/compare_fixtures/mismatch_units/fields.bin'
+  archive_sha256     = 'fc653932a514b3f08c55443b8342042afdab18ca9ea4758a07bcecf4c777d587'
+  source_url         = 'local://scenarios/compare_fixtures/mismatch_units'
+  redistribution     = 'Apache-2.0 sanitized comparison fixture'
+  source_geometry    = '8x6 regular lon/lat grid'
+  crop_reprojection  = 'none'
+  missingness_policy = 'nodata=-9999.0'
+  scale_min          = 0.0
+  scale_max          = 25.0
+  has_explicit_scale = .true.
+  scale_units        = 'km/h'
+  has_bbox           = .true.
+  lon_min            = -130.0
+  lon_max            = -122.0
+  lat_min            = 44.0
+  lat_max            = 50.0
+/
+&frame_times
+  n_times      = 1
+  valid_utc(1) = '2026-12-14T12:00:00Z'
+/

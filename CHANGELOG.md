@@ -5,6 +5,14 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [Unreleased]
+
+### Wave 46: Scientific Data Lab Contract v1 (Issue #91) & Modular Benchmark CLI
+- Added opt-in versioned machine contract `--contract v1` (`swirltran.data.v1`) across `info`, `stats`, `diff`, and `export`, preserving all existing default and `--json` outputs unchanged.
+- `diff --contract v1` evaluates scientific comparability (grid shape, known units, geographic bbox / grid spacing / CRS, ISO-8601 valid UTC time, and provenance disclosure without filename inference): refuses disagreements in known metadata with exit code `3` (explicit `--index-space` override available), tags missing metadata as `index_space_only` (`scientific_pass: false`) distinct from disagreement, separates `compute_ok` from `artifact.produced`, enforces no-clobber destination protection (`--force` required to overwrite, exit `5`), and uses distinct exit codes (`0=ok`, `1=read`, `2=usage/selection`, `3=metadata mismatch`, `4=tol miss`, `5=write error`) with clean Fortran 2018 `stop N, quiet=.true.` stderr.
+- Added `nc3_write_info_json` in `src/core/swirltran_netcdf.f90` so `info --contract v1` exposes full NetCDF-3 dimension and variable inventories in JSON mode, plus actionable bad-selection recovery hints on stderr.
+- Added bundled sanitized fixtures under `scenarios/compare_fixtures/`, portable Agent Skill `skills/swirltran-data-lab/SKILL.md`, cross-OS verification suite `tools/check_data_contract.py`, and extracted `app/swirltran_bench_cli.f90` from `app/main.f90`.
+
 ## [1.8.0] - 2026-12-15
 
 ### Wave 42: Core Bug-Hunt, Zero-Churn RGB Renderers, Studio RGB + Inline Gfx & Data Lab v2

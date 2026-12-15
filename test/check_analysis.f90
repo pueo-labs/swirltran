@@ -5,11 +5,17 @@ program check_analysis
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_png, only: verify_png_file
-  use swirltran_analysis, only: field_stats_t, field_diff_t, &
+  use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy
+  use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default
+  use swirltran_analysis, only: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, &
+       CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE, &
+       field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, &
        write_diff_png, compute_radial_spectrum, write_radial_spectrum, &
-       write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
+       write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png, &
+       is_iso_utc_timestamp, build_input_meta, evaluate_compare_contract, &
+       write_stats_contract_json, write_diff_contract_json
   implicit none
 
   real(dp), parameter :: TWO_PI_DP = 6.2831853071795864769252867665590_dp
@@ -19,6 +25,7 @@ program check_analysis
   call test_stats_and_json()
   call test_diff_and_png()
   call test_radial_spectrum_and_slice()
+  call test_data_lab_contract()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_analysis: all passed'
@@ -178,6 +185,99 @@ contains
       if (ios == 0) close(u, status='delete')
     end block
   end subroutine test_radial_spectrum_and_slice
+
+  subroutine test_data_lab_contract()
+    type(scene_pack_t) :: sca, scb
+    type(scene_prov_t) :: pa, pb
+    type(data_input_meta_t) :: ma, mb
+    type(data_compare_eval_t) :: ev
+    type(field_stats_t) :: fs
+    type(field_diff_t) :: df
+    type(status_t) :: st
+    character(len=2048) :: line
+    integer :: u, ios
+
+    call expect(is_iso_utc_timestamp('2026-12-14T12:00:00Z'), 'ISO UTC timestamp accepted')
+    call expect(.not. is_iso_utc_timestamp('FRAME-0001'), 'synthetic frame tag rejected as UTC')
+    call expect(.not. is_iso_utc_timestamp('LOCAL-ASC'), 'LOCAL-ASC rejected as UTC')
+    call expect(.not. is_iso_utc_timestamp(''), 'empty string rejected as UTC')
+
+    call scene_init(sca, 8, 6, 1, 1, st)
+    call expect(status_is_ok(st), 'contract test scene A init')
+    call scene_init(scb, 8, 6, 1, 1, st)
+    call expect(status_is_ok(st), 'contract test scene B init')
+    sca%scene_kind = 'model'; sca%field_names(1) = 'wind_speed'; sca%field_units(1) = 'm/s'
+    sca%crs_desc = 'EPSG:4326'; sca%data(:, :, 1, 1) = 10.0_sp
+    scb%scene_kind = 'observed'; scb%field_names(1) = 'wind_speed'; scb%field_units(1) = 'm/s'
+    scb%crs_desc = 'EPSG:4326'; scb%data(:, :, 1, 1) = 10.1_sp
+
+    call scene_prov_init_default(pa); call scene_prov_init_default(pb)
+    pa%loaded = .true.; pa%has_bbox = .true.; pa%lon_min = -130.0_dp; pa%lon_max = -122.0_dp
+    pa%lat_min = 44.0_dp; pa%lat_max = 50.0_dp; pa%n_times = 1; pa%valid_utc(1) = '2026-12-14T12:00:00Z'
+    pb = pa
+
+    ! 1. Matched control -> comparable
+    call build_input_meta('a', 'swrlpk01', '', 1, 1, 1, sca, pa, ma)
+    call build_input_meta('b', 'swrlpk01', '', 1, 1, 1, scb, pb, mb)
+    call evaluate_compare_contract(ma, mb, .false., ev)
+    call expect(ev%status == CMP_COMPARABLE .and. trim(ev%comparability) == 'comparable' .and. &
+         ev%n_mismatches == 0 .and. ev%n_unknown == 0, 'matched metadata evaluates comparable')
+    call expect(trim(ma%prov_kind) == 'modeled' .and. trim(mb%prov_kind) == 'observed', &
+         'SWRLPK01 provenance kinds mapped honestly')
+
+    ! 2. Mismatched units -> refused (incompatible)
+    scb%field_units(1) = 'km/h'
+    call build_input_meta('b', 'swrlpk01', '', 1, 1, 1, scb, pb, mb)
+    call evaluate_compare_contract(ma, mb, .false., ev)
+    call expect(ev%status == CMP_INCOMPATIBLE .and. ev%units_mismatch, 'mismatched units refused')
+    call evaluate_compare_contract(ma, mb, .true., ev)
+    call expect(ev%status == CMP_INDEX_SPACE_OVERRIDE .and. ev%units_mismatch, &
+         'index-space override allows diff while recording units mismatch')
+    scb%field_units(1) = 'm/s'
+
+    ! 3. Mismatched valid_utc -> refused (incompatible)
+    pb%valid_utc(1) = '2026-12-14T18:00:00Z'
+    call build_input_meta('b', 'swrlpk01', '', 1, 1, 1, scb, pb, mb)
+    call evaluate_compare_contract(ma, mb, .false., ev)
+    call expect(ev%status == CMP_INCOMPATIBLE .and. ev%time_mismatch, 'mismatched valid_utc refused')
+    pb%valid_utc(1) = '2026-12-14T12:00:00Z'
+
+    ! 4. Mismatched bbox -> refused (incompatible)
+    pb%lon_min = -125.0_dp
+    call build_input_meta('b', 'swrlpk01', '', 1, 1, 1, scb, pb, mb)
+    call evaluate_compare_contract(ma, mb, .false., ev)
+    call expect(ev%status == CMP_INCOMPATIBLE .and. ev%bbox_mismatch, 'mismatched bbox refused')
+    pb%lon_min = -130.0_dp
+
+    ! 5. Unknown metadata (CSV / standalone NetCDF) -> index_space_only, NOT incompatible, unknown provenance
+    pb%has_bbox = .false.; pb%valid_utc(1) = 'LOCAL-CSV-IMPORT'
+    call build_input_meta('unknown.csv', 'csv', '', 1, 1, 1, scb, pb, mb)
+    call expect((.not. mb%has_units) .and. (.not. mb%has_valid_utc) .and. trim(mb%prov_kind) == 'unknown', &
+         'CSV input does not infer units, UTC time, or provenance')
+    call evaluate_compare_contract(ma, mb, .false., ev)
+    call expect(ev%status == CMP_INDEX_SPACE_ONLY .and. trim(ev%caveat) == 'index-space comparison only' .and. &
+         ev%units_unknown .and. ev%coords_unknown .and. ev%time_unknown .and. ev%prov_unknown, &
+         'unknown metadata yields index_space_only distinct from disagreement')
+
+    ! 6. Receipt JSON writers produce valid single-line JSON with separate compute_ok and artifact.produced
+    call compute_field_stats(sca%data(:, :, 1, 1), 8, 6, sca%nodata_value, fs)
+    call compute_field_diff(sca%data(:, :, 1, 1), scb%data(:, :, 1, 1), 8, 6, sca%nodata_value, df)
+    open(newunit=u, status='scratch', form='formatted', action='readwrite')
+    call write_stats_contract_json(u, ma, fs, 'json')
+    call write_diff_contract_json(u, ma, mb, ev, df, 'json', .true., .true., 0.05_dp, &
+         .true., .false., 'artifact_write_failed', .true., 'out.png', .false., 'exists', 'use --force')
+    rewind(u)
+    read(u, '(a)', iostat=ios) line
+    call expect(ios == 0 .and. index(line, '"schema":"swirltran.data.v1"') > 0 .and. &
+         index(line, '"command":"stats"') > 0, 'stats contract JSON header valid')
+    read(u, '(a)', iostat=ios) line
+    call expect(ios == 0 .and. index(line, '"compute_ok":true') > 0 .and. &
+         index(line, '"produced":false') > 0 .and. index(line, '"scientific_pass":false') > 0, &
+         'diff contract JSON separates compute_ok from artifact.produced')
+    close(u)
+
+    call scene_destroy(sca); call scene_destroy(scb)
+  end subroutine test_data_lab_contract
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

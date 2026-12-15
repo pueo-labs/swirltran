@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 37, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 46, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -55,6 +55,7 @@ src/
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
     swirltran_earth.f90          ! 3D Blue Marble Earth, spherical wind, real Open-Meteo & NOAA HURDAT2 overlays
     swirltran_euler.f90          ! 2D Compressible Euler MUSCL-HLLC shock solver + Optical Schlieren RGB renderer
+    swirltran_mhd.f90            ! 2.5D Compressible Ideal/Resistive MHD + Flux-CT div(B)=0 + magnetic LIC RGB renderer
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
@@ -68,15 +69,18 @@ src/
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
   swirltran_cli_util.f90         ! Shared CLI parsing, string utilities, iterative heapsort/percentiles, scene PNG helper
-  swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff, slice, spectrum, export, import, verify-png)
+  swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff --contract v1, slice, spectrum, export, import, verify-png)
+  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and MAC/LBM/3D/Euler benchmark CLI runners
   swirltran_noaa_cli.f90         ! Real NOAA archive CLI (HURDAT2 tropical cyclones, NDBC ocean buoys, SWPC space weather)
   swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
-  main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers, bench
+  main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers
 example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
-scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
+skills/
+  swirltran-data-lab/SKILL.md    ! Portable Agent Skill for the offline Data Lab --contract v1 flow
+scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA samples, Data Lab fixtures
 test/
-  check*.f90                     ! 43 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 44 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

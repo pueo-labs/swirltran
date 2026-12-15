@@ -20,7 +20,7 @@ module swirltran_netcdf
   implicit none
   private
 
-  public :: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info
+  public :: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, nc3_write_info_json
   public :: vtk_read_to_scene_pack, vtk_write_scene_pack
   public :: raw_read_to_scene_pack
   public :: npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
@@ -872,19 +872,51 @@ contains
   end subroutine nc3_read_to_scene_pack
 
   !> Write an ncdump -h style schema inventory of all dimensions and variables in a NetCDF-3 file.
-  subroutine nc3_write_info(unit_no, path, st)
-    integer, intent(in) :: unit_no
+  pure function nc_json_escape(s) result(out)
+    character(len=*), intent(in) :: s
+    character(len=:), allocatable :: out
+    character(len=:), allocatable :: tmp
+    integer :: i, n, ic, m
+
+    n = len_trim(s)
+    allocate(character(len=max(1, 2 * n)) :: tmp)
+    m = 0
+    do i = 1, n
+      ic = iachar(s(i:i))
+      if (s(i:i) == '"' .or. s(i:i) == '\') then
+        tmp(m + 1:m + 1) = '\'; tmp(m + 2:m + 2) = s(i:i); m = m + 2
+      else if (ic >= 32 .and. ic <= 126) then
+        m = m + 1; tmp(m:m) = s(i:i)
+      else
+        m = m + 1; tmp(m:m) = ' '
+      end if
+    end do
+    if (m > 0) then; out = tmp(1:m); else; out = ''; end if
+  end function nc_json_escape
+
+  subroutine nc3_inspect_header(path, cdf_ver, numrecs, ndims, dim_names, dim_len, &
+       nvars, v_names, v_ndims, v_dims, v_type, v_units, v_hf, v_fv, v_hs, v_sc, v_ho, v_of, st)
     character(len=*), intent(in) :: path
+    integer, intent(out) :: cdf_ver, ndims, nvars
+    integer(i64), intent(out) :: numrecs, dim_len(MAX_NC_DIMS)
+    character(len=64), intent(out) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS)
+    integer, intent(out) :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
+    logical, intent(out) :: v_hf(MAX_NC_VARS), v_hs(MAX_NC_VARS), v_ho(MAX_NC_VARS)
+    real(dp), intent(out) :: v_fv(MAX_NC_VARS), v_sc(MAX_NC_VARS), v_of(MAX_NC_VARS)
     type(status_t), intent(out) :: st
-    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d
-    integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
-    integer(i64) :: numrecs, tag, cnt, dlen, dim_len(MAX_NC_DIMS), iv, dummy_sz, dummy_bg
-    logical :: v_hf(MAX_NC_VARS), v_hs(MAX_NC_VARS), v_ho(MAX_NC_VARS), d1, d2, d3
-    real(dp) :: v_fv(MAX_NC_VARS), v_sc(MAX_NC_VARS), v_of(MAX_NC_VARS), f1, f2, f3
-    character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS), du
+    integer :: u, ios, cios, k, d
+    integer(i64) :: tag, cnt, dlen, iv, dummy_sz, dummy_bg
+    logical :: d1, d2, d3
+    real(dp) :: f1, f2, f3
+    character(len=64) :: du
     character(len=4) :: magic
 
     st = status_ok()
+    cdf_ver = 0; numrecs = 0_i64; ndims = 0; nvars = 0
+    dim_names = ''; dim_len = 0_i64; v_names = ''; v_units = ''
+    v_ndims = 0; v_dims = 0; v_type = 0
+    v_hf = .false.; v_hs = .false.; v_ho = .false.
+    v_fv = 0.0_dp; v_sc = 1.0_dp; v_of = 0.0_dp
     if (.not. is_safe_file_path(path)) then
       st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: unsafe path'); return
     end if
@@ -902,7 +934,6 @@ contains
     if (ios /= 0 .or. numrecs < 0_i64) then
       close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_write_info: bad record count'); return
     end if
-    ndims = 0
     if (ios == 0) call read_be32(u, tag, ios)
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
     if (ios == 0 .and. tag == int(NC_DIMENSION, i64)) then
@@ -917,7 +948,6 @@ contains
       end do
     end if
     if (ios == 0) call read_nc_att_list(u, cdf_ver, d1, f1, d2, f2, d3, f3, du, ios)
-    nvars = 0
     if (ios == 0) call read_be32(u, tag, ios)
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
     if (ios == 0 .and. tag == int(NC_VARIABLE, i64)) then
@@ -944,6 +974,22 @@ contains
     end if
     close(u, iostat=cios)
     if (ios /= 0) then; st = status_fail(STAT_IO_ERROR, 'nc3_write_info: header parse error'); return; end if
+  end subroutine nc3_inspect_header
+
+  subroutine nc3_write_info(unit_no, path, st)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: path
+    type(status_t), intent(out) :: st
+    integer :: cdf_ver, ndims, nvars, k, d
+    integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
+    integer(i64) :: numrecs, dim_len(MAX_NC_DIMS)
+    logical :: v_hf(MAX_NC_VARS), v_hs(MAX_NC_VARS), v_ho(MAX_NC_VARS)
+    real(dp) :: v_fv(MAX_NC_VARS), v_sc(MAX_NC_VARS), v_of(MAX_NC_VARS)
+    character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS)
+
+    call nc3_inspect_header(path, cdf_ver, numrecs, ndims, dim_names, dim_len, &
+         nvars, v_names, v_ndims, v_dims, v_type, v_units, v_hf, v_fv, v_hs, v_sc, v_ho, v_of, st)
+    if (.not. status_is_ok(st)) return
 
     write(unit_no, '(a,i0,a,i0,a,i0,a,i0)') 'NetCDF-3 CDF-', cdf_ver, '  dims=', ndims, &
          '  vars=', nvars, '  unlimited_records=', numrecs
@@ -972,6 +1018,52 @@ contains
       write(unit_no, '(a)') ''
     end do
   end subroutine nc3_write_info
+
+  !> Write NetCDF-3 header inventory as a compact JSON object fragment (no trailing newline).
+  subroutine nc3_write_info_json(unit_no, path, st)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: path
+    type(status_t), intent(out) :: st
+    integer :: cdf_ver, ndims, nvars, k, d
+    integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
+    integer(i64) :: numrecs, dim_len(MAX_NC_DIMS)
+    logical :: v_hf(MAX_NC_VARS), v_hs(MAX_NC_VARS), v_ho(MAX_NC_VARS)
+    real(dp) :: v_fv(MAX_NC_VARS), v_sc(MAX_NC_VARS), v_of(MAX_NC_VARS)
+    character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS)
+
+    call nc3_inspect_header(path, cdf_ver, numrecs, ndims, dim_names, dim_len, &
+         nvars, v_names, v_ndims, v_dims, v_type, v_units, v_hf, v_fv, v_hs, v_sc, v_ho, v_of, st)
+    if (.not. status_is_ok(st)) return
+
+    write(unit_no, '(a,i0,a,i0,a)', advance='no') '{"cdf_version":', cdf_ver, &
+         ',"unlimited_records":', numrecs, ',"dims":['
+    do k = 1, ndims
+      if (dim_len(k) == 0_i64) then
+        write(unit_no, '(a,a,a,i0,a)', advance='no') '{"name":"', nc_json_escape(dim_names(k)), &
+             '","size":', numrecs, ',"unlimited":true}'
+      else
+        write(unit_no, '(a,a,a,i0,a)', advance='no') '{"name":"', nc_json_escape(dim_names(k)), &
+             '","size":', dim_len(k), ',"unlimited":false}'
+      end if
+      if (k < ndims) write(unit_no, '(a)', advance='no') ','
+    end do
+    write(unit_no, '(a)', advance='no') '],"vars":['
+    do k = 1, nvars
+      write(unit_no, '(a,a,a,a,a)', advance='no') '{"name":"', nc_json_escape(v_names(k)), &
+           '","type":"', trim(adjustl(nc_type_name(v_type(k)))), '","dims":['
+      do d = 1, v_ndims(k)
+        if (v_dims(d, k) >= 1 .and. v_dims(d, k) <= ndims) then
+          write(unit_no, '(a,a,a)', advance='no') '"', nc_json_escape(dim_names(v_dims(d, k))), '"'
+        else
+          write(unit_no, '(a)', advance='no') '"?"'
+        end if
+        if (d < v_ndims(k)) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a,a,a)', advance='no') '],"units":"', nc_json_escape(v_units(k)), '"}'
+      if (k < nvars) write(unit_no, '(a)', advance='no') ','
+    end do
+    write(unit_no, '(a)', advance='no') ']}'
+  end subroutine nc3_write_info_json
 
   !> Write a spec-compliant NetCDF-3 Classic (CDF-1) file from a scene_pack_t.
   subroutine nc3_write_scene_pack(path, spk, st)

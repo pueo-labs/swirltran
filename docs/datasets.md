@@ -2,9 +2,57 @@
 
 `swirltran` performs **zero network calls** from Fortran. Instead, it reads standard
 plain-text and binary scientific archives directly from disk in 100% standard Fortran
-2018, letting you feed real public-domain hurricane tracks, Pacific ocean buoy swells,
-Earth and Martian topography, weather radar volumes, and SciML PDE datasets straight
-into verified Fortran physics kernels and OKLab phosphor visualizations.
+2018, letting you inspect, scientifically compare, and visualize local grids, hurricane
+tracks, ocean buoy swells, topography, weather radar volumes, and SciML PDE datasets.
+
+## 0. Data Lab: Inspect -> Compare -> Show (`--contract v1`)
+
+For reproducible workflows (human terminals, CI gates, or automated agents using the
+bundled [skills/swirltran-data-lab/SKILL.md](../skills/swirltran-data-lab/SKILL.md)),
+lead with `info -> stats -> diff --contract v1 -> optional --screenshot + --verify-png`
+using the installed `swirltran` binary directly (no `fpm` required).
+
+### Read-only inspection and comparison (POSIX and PowerShell)
+
+```sh
+# 1. Inspect shape, fields, units, coordinates, provenance, and NetCDF-3 inventory
+swirltran info "scenarios/compare_fixtures/model_a" --contract v1
+swirltran info "scenarios/compare_fixtures/obs_b_match" --contract v1
+
+# 2. Summary statistics (single JSON object, or JSON Lines with --all-frames)
+swirltran stats "scenarios/compare_fixtures/model_a" --contract v1
+swirltran stats "scenarios/global_weather_sample" --all-frames --contract v1
+
+# 3. Scientific comparison: matched control passes (scientific_pass = true, exit 0)
+swirltran diff "scenarios/compare_fixtures/model_a" "scenarios/compare_fixtures/obs_b_match" \
+  --contract v1 --tol 0.05
+
+# Negative controls: equal-sized grids with identical values but mismatched units or valid time
+# are refused (exit 3, scientific_pass = false, no output written)
+swirltran diff "scenarios/compare_fixtures/model_a" "scenarios/compare_fixtures/mismatch_units" --contract v1
+swirltran diff "scenarios/compare_fixtures/model_a" "scenarios/compare_fixtures/mismatch_time" --contract v1
+
+# Unknown metadata (plain CSV/NPY without units/coords/time) is distinguished from disagreement:
+# comparability = "index_space_only", caveat = "index-space comparison only", scientific_pass = false
+swirltran diff "scenarios/compare_fixtures/model_a" "scenarios/compare_fixtures/unknown_meta.csv" --contract v1
+
+# 4. Optional visual diff artifact (refuses to overwrite existing file without --force; verify separately)
+swirltran diff "scenarios/compare_fixtures/model_a" "scenarios/compare_fixtures/obs_b_match" \
+  --contract v1 --screenshot "out/diff pair.png"
+swirltran --verify-png "out/diff pair.png"
+```
+
+On Windows PowerShell, quote paths with spaces identically and use forward slashes in
+relative output paths (`swirltran diff "my run/a" "my run/b" --contract v1 --screenshot "out/diff pair.png"`).
+If a selection fails (`--field`, `--frame`, `--var`, `--level`), stderr lists the valid
+indices/variables and prints the exact `swirltran info` recovery command.
+
+### Machine-mode stdout, stderr, and exit semantics (`--contract v1`)
+
+- **Stdout:** strictly ANSI-free, valid JSON (`"framing":"json"`) or JSON Lines (`"framing":"jsonl"` for `--all-frames`) with `"schema":"swirltran.data.v1"`. No terminal UI or prompts.
+- **No silent inference:** standalone `.nc`, `.vtk`, `.npy`, `.csv`, `.asc`, and `--raw` inputs never infer provenance from filenames (`"provenance_kind":"unknown"`). No implicit unit conversion, interpolation, or reprojection is ever performed.
+- **Separate compute vs. export status:** `diff --contract v1` reports `"compute_ok"` independently of `"artifact":{"requested", "path", "produced", "error"}`. Pre-existing files are never overwritten unless `--force` is passed.
+- **Exit codes:** `0` = success, `1` = read/malformed input error, `2` = usage or invalid selection, `3` = metadata incompatibility refusal (override explicitly with `--index-space`), `4` = numerical tolerance exceeded (`--tol` or `mask_mismatch > 0`), `5` = artifact write refused (destination exists without `--force`) or write I/O failure.
 
 ## 1. NOAA NHC HURDAT2 Tropical Cyclone Archive (`--hurdat2`)
 
