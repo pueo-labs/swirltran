@@ -21,7 +21,7 @@ module swirltran_shoreline
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  use swirltran_reduce, only: pairwise_sum_dp, pairwise_sum2d_dp, bit_checksum_dp
   use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD
   implicit none
   private
@@ -88,6 +88,8 @@ module swirltran_shoreline
     real(dp), allocatable :: u(:, :), v(:, :), eta(:, :)
     real(dp), allocatable :: dhx(:, :), dex(:, :), dux(:, :), dvx(:, :)
     real(dp), allocatable :: dhy(:, :), dey(:, :), duy(:, :), dvy(:, :)
+    ! Preallocated render scratch (zero per-frame heap churn).
+    real(dp), allocatable :: gzx(:, :), gzy(:, :), spd_g(:, :), gex(:, :), gey(:, :)
   end type shore_sim_t
 
 contains
@@ -151,12 +153,14 @@ contains
     allocate(sim%u(nx, ny), sim%v(nx, ny), sim%eta(nx, ny))
     allocate(sim%dhx(nx, ny), sim%dex(nx, ny), sim%dux(nx, ny), sim%dvx(nx, ny))
     allocate(sim%dhy(nx, ny), sim%dey(nx, ny), sim%duy(nx, ny), sim%dvy(nx, ny))
+    allocate(sim%gzx(nx, ny), sim%gzy(nx, ny), sim%spd_g(nx, ny), sim%gex(nx, ny), sim%gey(nx, ny))
 
     sim%h = 0.0_dp
     sim%hu = 0.0_dp
     sim%hv = 0.0_dp
     sim%z = 0.0_dp
     sim%max_h_land = 0.0_dp
+    sim%gzx = 0.0_dp; sim%gzy = 0.0_dp; sim%spd_g = 0.0_dp; sim%gex = 0.0_dp; sim%gey = 0.0_dp
   end subroutine shore_init
 
   subroutine shore_destroy(sim)
@@ -183,6 +187,7 @@ contains
     if (allocated(sim%dey)) deallocate(sim%dey)
     if (allocated(sim%duy)) deallocate(sim%duy)
     if (allocated(sim%dvy)) deallocate(sim%dvy)
+    if (allocated(sim%gzx)) deallocate(sim%gzx, sim%gzy, sim%spd_g, sim%gex, sim%gey)
     sim%nx = 0
     sim%ny = 0
   end subroutine shore_destroy
@@ -340,7 +345,8 @@ contains
     end if
 
     ! 3. X-direction hydrostatic-reconstructed HLL fluxes + centered 2nd-order source.
-    do j = 1, ny
+    do concurrent (j = 1:ny) local(i, h_l, e_l, z_l, u_l, v_l, h_r, e_r, z_r, u_r, v_r, &
+                                   z_star, hl_s, hr_s, fh, fn, ft, f_minus_n, f_plus_n, hm, hp, zm, zp)
       ! Interior x-faces between cell i and cell i+1.
       do i = 1, nx - 1
         h_l = max(0.0_dp, h(i, j)     + 0.5_dp * dhx(i, j))
@@ -428,80 +434,87 @@ contains
       end if
     end do
 
-    ! 4. Y-direction hydrostatic-reconstructed HLL fluxes + centered 2nd-order source.
-    do j = 1, ny - 1
-      do i = 1, nx
-        h_l = max(0.0_dp, h(i, j)     + 0.5_dp * dhy(i, j))
-        e_l = eta(i, j)               + 0.5_dp * dey(i, j)
-        z_l = e_l - h_l
-        u_l = u(i, j)                 + 0.5_dp * duy(i, j)
-        v_l = v(i, j)                 + 0.5_dp * dvy(i, j)
+    ! 4. Y-direction hydrostatic-reconstructed HLL fluxes (32-col cache-tiled do concurrent).
+    block
+      integer :: ib, i_hi
+      do concurrent (ib = 1:nx:32) local(i_hi, i, j, h_l, e_l, z_l, u_l, v_l, h_r, e_r, z_r, u_r, v_r, &
+                                         z_star, hl_s, hr_s, fh, fn, ft, f_minus_n, f_plus_n)
+        i_hi = min(nx, ib + 31)
+        do j = 1, ny - 1
+          do i = ib, i_hi
+            h_l = max(0.0_dp, h(i, j)     + 0.5_dp * dhy(i, j))
+            e_l = eta(i, j)               + 0.5_dp * dey(i, j)
+            z_l = e_l - h_l
+            u_l = u(i, j)                 + 0.5_dp * duy(i, j)
+            v_l = v(i, j)                 + 0.5_dp * dvy(i, j)
 
-        h_r = max(0.0_dp, h(i, j + 1) - 0.5_dp * dhy(i, j + 1))
-        e_r = eta(i, j + 1)           - 0.5_dp * dey(i, j + 1)
-        z_r = e_r - h_r
-        u_r = u(i, j + 1)             - 0.5_dp * duy(i, j + 1)
-        v_r = v(i, j + 1)             - 0.5_dp * dvy(i, j + 1)
+            h_r = max(0.0_dp, h(i, j + 1) - 0.5_dp * dhy(i, j + 1))
+            e_r = eta(i, j + 1)           - 0.5_dp * dey(i, j + 1)
+            z_r = e_r - h_r
+            u_r = u(i, j + 1)             - 0.5_dp * duy(i, j + 1)
+            v_r = v(i, j + 1)             - 0.5_dp * dvy(i, j + 1)
 
-        z_star = max(z_l, z_r)
-        hl_s = max(0.0_dp, h_l + z_l - z_star)
-        hr_s = max(0.0_dp, h_r + z_r - z_star)
+            z_star = max(z_l, z_r)
+            hl_s = max(0.0_dp, h_l + z_l - z_star)
+            hr_s = max(0.0_dp, h_r + z_r - z_star)
 
-        call hll_flux_1d(hl_s, v_l, u_l, hr_s, v_r, u_r, g, fh, fn, ft)
+            call hll_flux_1d(hl_s, v_l, u_l, hr_s, v_r, u_r, g, fh, fn, ft)
 
-        f_minus_n = fn + half_g * (h_l * h_l - hl_s * hl_s)
-        f_plus_n  = fn + half_g * (h_r * h_r - hr_s * hr_s)
+            f_minus_n = fn + half_g * (h_l * h_l - hl_s * hl_s)
+            f_plus_n  = fn + half_g * (h_r * h_r - hr_s * hr_s)
 
-        rh(i, j)      = rh(i, j)      - fh * inv_dx
-        rhv(i, j)     = rhv(i, j)     - f_minus_n * inv_dx
-        rhu(i, j)     = rhu(i, j)     - ft * inv_dx
+            rh(i, j)      = rh(i, j)      - fh * inv_dx
+            rhv(i, j)     = rhv(i, j)     - f_minus_n * inv_dx
+            rhu(i, j)     = rhu(i, j)     - ft * inv_dx
 
-        rh(i, j + 1)  = rh(i, j + 1)  + fh * inv_dx
-        rhv(i, j + 1) = rhv(i, j + 1) + f_plus_n * inv_dx
-        rhu(i, j + 1) = rhu(i, j + 1) + ft * inv_dx
+            rh(i, j + 1)  = rh(i, j + 1)  + fh * inv_dx
+            rhv(i, j + 1) = rhv(i, j + 1) + f_plus_n * inv_dx
+            rhu(i, j + 1) = rhu(i, j + 1) + ft * inv_dx
+          end do
+        end do
+
+        ! Y-domain outer boundary faces.
+        do i = ib, i_hi
+          if (bc_y == SHORE_BC_PERIODIC) then
+            h_l = max(0.0_dp, h(i, ny) + 0.5_dp * dhy(i, ny))
+            e_l = eta(i, ny)           + 0.5_dp * dey(i, ny)
+            z_l = e_l - h_l
+            u_l = u(i, ny)             + 0.5_dp * duy(i, ny)
+            v_l = v(i, ny)             + 0.5_dp * dvy(i, ny)
+
+            h_r = max(0.0_dp, h(i, 1)  - 0.5_dp * dhy(i, 1))
+            e_r = eta(i, 1)            - 0.5_dp * dey(i, 1)
+            z_r = e_r - h_r
+            u_r = u(i, 1)              - 0.5_dp * duy(i, 1)
+            v_r = v(i, 1)              - 0.5_dp * dvy(i, 1)
+
+            z_star = max(z_l, z_r)
+            hl_s = max(0.0_dp, h_l + z_l - z_star)
+            hr_s = max(0.0_dp, h_r + z_r - z_star)
+
+            call hll_flux_1d(hl_s, v_l, u_l, hr_s, v_r, u_r, g, fh, fn, ft)
+            f_minus_n = fn + half_g * (h_l * h_l - hl_s * hl_s)
+            f_plus_n  = fn + half_g * (h_r * h_r - hr_s * hr_s)
+
+            rh(i, ny)  = rh(i, ny)  - fh * inv_dx
+            rhv(i, ny) = rhv(i, ny) - f_minus_n * inv_dx
+            rhu(i, ny) = rhu(i, ny) - ft * inv_dx
+
+            rh(i, 1)   = rh(i, 1)   + fh * inv_dx
+            rhv(i, 1)  = rhv(i, 1)  + f_plus_n * inv_dx
+            rhu(i, 1)  = rhu(i, 1)  + ft * inv_dx
+          else
+            h_r = max(0.0_dp, h(i, 1))
+            fn = wall_momentum_flux_1d(h_r, -v(i, 1), g)
+            rhv(i, 1) = rhv(i, 1) + fn * inv_dx
+
+            h_l = max(0.0_dp, h(i, ny))
+            fn = wall_momentum_flux_1d(h_l, v(i, ny), g)
+            rhv(i, ny) = rhv(i, ny) - fn * inv_dx
+          end if
+        end do
       end do
-    end do
-
-    ! Y-domain outer boundary faces.
-    do i = 1, nx
-      if (bc_y == SHORE_BC_PERIODIC) then
-        h_l = max(0.0_dp, h(i, ny) + 0.5_dp * dhy(i, ny))
-        e_l = eta(i, ny)           + 0.5_dp * dey(i, ny)
-        z_l = e_l - h_l
-        u_l = u(i, ny)             + 0.5_dp * duy(i, ny)
-        v_l = v(i, ny)             + 0.5_dp * dvy(i, ny)
-
-        h_r = max(0.0_dp, h(i, 1)  - 0.5_dp * dhy(i, 1))
-        e_r = eta(i, 1)            - 0.5_dp * dey(i, 1)
-        z_r = e_r - h_r
-        u_r = u(i, 1)              - 0.5_dp * duy(i, 1)
-        v_r = v(i, 1)              - 0.5_dp * dvy(i, 1)
-
-        z_star = max(z_l, z_r)
-        hl_s = max(0.0_dp, h_l + z_l - z_star)
-        hr_s = max(0.0_dp, h_r + z_r - z_star)
-
-        call hll_flux_1d(hl_s, v_l, u_l, hr_s, v_r, u_r, g, fh, fn, ft)
-        f_minus_n = fn + half_g * (h_l * h_l - hl_s * hl_s)
-        f_plus_n  = fn + half_g * (h_r * h_r - hr_s * hr_s)
-
-        rh(i, ny)  = rh(i, ny)  - fh * inv_dx
-        rhv(i, ny) = rhv(i, ny) - f_minus_n * inv_dx
-        rhu(i, ny) = rhu(i, ny) - ft * inv_dx
-
-        rh(i, 1)   = rh(i, 1)   + fh * inv_dx
-        rhv(i, 1)  = rhv(i, 1)  + f_plus_n * inv_dx
-        rhu(i, 1)  = rhu(i, 1)  + ft * inv_dx
-      else
-        h_r = max(0.0_dp, h(i, 1))
-        fn = wall_momentum_flux_1d(h_r, -v(i, 1), g)
-        rhv(i, 1) = rhv(i, 1) + fn * inv_dx
-
-        h_l = max(0.0_dp, h(i, ny))
-        fn = wall_momentum_flux_1d(h_l, v(i, ny), g)
-        rhv(i, ny) = rhv(i, ny) - fn * inv_dx
-      end if
-    end do
+    end block
 
     if (second_order) then
       do concurrent (j = 1:ny, i = 1:nx) local(hm, hp, zm, zp)
@@ -646,6 +659,7 @@ contains
     end if
     call step_ssprk2(sim, dt_used)
     sim%step_count = sim%step_count + 1
+    call refresh_shore_vis_cache(sim, update_bed=.false.)
   end subroutine shore_step_cfl
 
   !> Advance the shoreline solver by exact physical interval dt_target via adaptive CFL substeps.
@@ -656,6 +670,7 @@ contains
     real(dp) :: rem, smax, dt_sub
     integer :: sub
 
+    if (.not. ieee_is_finite(dt_target)) return
     if (dt_target <= 0.0_dp) return
     rem = dt_target
     do sub = 1, MAX_SUBSTEPS
@@ -670,6 +685,7 @@ contains
       rem = rem - dt_sub
     end do
     sim%step_count = sim%step_count + 1
+    call refresh_shore_vis_cache(sim, update_bed=.false.)
   end subroutine shore_step
 
   !> Preset 1: Emerging dry volcanic island in a resting ocean (lake-at-rest oracle).
@@ -699,6 +715,7 @@ contains
         sim%hv(i, j) = 0.0_dp
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.true.)
   end subroutine shore_init_island_rest
 
   !> Preset 2: 1D Ritter (1892) wet-dry dam break on a flat dry bed (z = 0).
@@ -723,6 +740,7 @@ contains
         sim%hv(i, j) = 0.0_dp
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.true.)
   end subroutine shore_init_dam_break
 
   !> Exact Ritter (1892) analytical dry-bed dam-break depth at (x, t).
@@ -775,6 +793,7 @@ contains
     sim%hu = h_ex * u_ex
     sim%hv = h_ex * v_ex
     deallocate(h_ex, u_ex, v_ex)
+    call refresh_shore_vis_cache(sim, update_bed=.true.)
   end subroutine shore_init_thacker
 
   !> Exact Thacker (1981, JFM 107:499-508) planar oscillating solution in 2D parabolic bowl.
@@ -855,6 +874,7 @@ contains
         end if
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.true.)
   end subroutine shore_init_coastal_preset
 
   !> Preset 5: Real-topography coastal run-up from a resampled elevation grid elev_in(nx, ny).
@@ -899,14 +919,18 @@ contains
     span = max(1.0e-6_dp, emax - emin)
     sc_sl = 1.0_dp / max(1.0e-6_dp, max(abs(emin), abs(emax)))
 
-    ! Detect which side (west vs east) is deeper ocean.
+    ! Detect which side (west vs east) is deeper ocean (debug-sNaN safe).
     mean_w = 0.0_dp; mean_e = 0.0_dp
     do j = 1, sim%ny
-      ev = real(elev_in(1, j), dp)
-      if ((.not. ieee_is_finite(elev_in(1, j))) .or. (has_nd .and. abs(elev_in(1, j) - nd_val) <= 1.0e-3_sp)) ev = emin
+      ev = emin
+      if (ieee_is_finite(elev_in(1, j))) then
+        if ((.not. has_nd) .or. abs(elev_in(1, j) - nd_val) > 1.0e-3_sp) ev = real(elev_in(1, j), dp)
+      end if
       mean_w = mean_w + ev
-      ev = real(elev_in(sim%nx, j), dp)
-      if ((.not. ieee_is_finite(elev_in(sim%nx, j))) .or. (has_nd .and. abs(elev_in(sim%nx, j) - nd_val) <= 1.0e-3_sp)) ev = emin
+      ev = emin
+      if (ieee_is_finite(elev_in(sim%nx, j))) then
+        if ((.not. has_nd) .or. abs(elev_in(sim%nx, j) - nd_val) > 1.0e-3_sp) ev = real(elev_in(sim%nx, j), dp)
+      end if
       mean_e = mean_e + ev
     end do
     ocean_on_west = (mean_w <= mean_e)
@@ -915,10 +939,9 @@ contains
       yn = (real(j, dp) - 0.5_dp) / real(sim%ny, dp)
       do i = 1, sim%nx
         xn = (real(i, dp) - 0.5_dp) / real(sim%nx, dp)
-        if ((.not. ieee_is_finite(elev_in(i, j))) .or. (has_nd .and. abs(elev_in(i, j) - nd_val) <= 1.0e-3_sp)) then
-          ev = emin
-        else
-          ev = real(elev_in(i, j), dp)
+        ev = emin
+        if (ieee_is_finite(elev_in(i, j))) then
+          if ((.not. has_nd) .or. abs(elev_in(i, j) - nd_val) > 1.0e-3_sp) ev = real(elev_in(i, j), dp)
         end if
         if (keep_sl .and. emin < 0.0_dp .and. emax > 0.0_dp) then
           ! Preserve exact z = 0 m coastline while normalizing depth/relief to [-1.1, +1.1].
@@ -953,6 +976,7 @@ contains
         end if
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.true.)
   end subroutine shore_init_terrain
 
   !> Inject a fresh offshore tsunami surge (for interactive 'v' key).
@@ -974,6 +998,7 @@ contains
         end if
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.false.)
   end subroutine shore_inject_wave
 
   !> Interactive splash/wave impulse at normalized grid coords (gx, gy) in [0, 1].
@@ -999,17 +1024,50 @@ contains
         end if
       end do
     end do
+    call refresh_shore_vis_cache(sim, update_bed=.false.)
   end subroutine shore_stir
 
-  !> Exact double-precision pairwise diagnostics (mass, wet/dry counts, run-up, energy).
+  !> Refresh preallocated topography and surface-gradient render caches (zero per-frame allocs).
+  pure subroutine refresh_shore_vis_cache(sim, update_bed)
+    type(shore_sim_t), intent(inout) :: sim
+    logical, intent(in) :: update_bed
+    integer :: nx, ny, i0, j0, im, ip, jm, jp
+    real(dp) :: inv2dx, u_c, v_c
+
+    nx = sim%nx; ny = sim%ny
+    if (nx <= 0 .or. ny <= 0 .or. (.not. allocated(sim%gzx))) return
+    inv2dx = 1.0_dp / max(1.0e-12_dp, 2.0_dp * sim%dx)
+    if (update_bed) then
+      do concurrent (j0 = 1:ny, i0 = 1:nx) local(im, ip, jm, jp)
+        im = max(1, i0 - 1); ip = min(nx, i0 + 1)
+        jm = max(1, j0 - 1); jp = min(ny, j0 + 1)
+        sim%gzx(i0, j0) = (sim%z(ip, j0) - sim%z(im, j0)) * inv2dx
+        sim%gzy(i0, j0) = (sim%z(i0, jp) - sim%z(i0, jm)) * inv2dx
+      end do
+    end if
+    do concurrent (j0 = 1:ny, i0 = 1:nx) local(im, ip, jm, jp, u_c, v_c)
+      im = max(1, i0 - 1); ip = min(nx, i0 + 1)
+      jm = max(1, j0 - 1); jp = min(ny, j0 + 1)
+      if (sim%h(i0, j0) > SHORE_H_DRY) then
+        call recover_vel(sim%h(i0, j0), sim%hu(i0, j0), sim%hv(i0, j0), u_c, v_c)
+        sim%spd_g(i0, j0) = sqrt(u_c * u_c + v_c * v_c)
+      else
+        sim%spd_g(i0, j0) = 0.0_dp
+      end if
+      sim%gex(i0, j0) = ((sim%h(ip, j0) + sim%z(ip, j0)) - (sim%h(im, j0) + sim%z(im, j0))) * inv2dx
+      sim%gey(i0, j0) = ((sim%h(i0, jp) + sim%z(i0, jp)) - (sim%h(i0, jm) + sim%z(i0, jm))) * inv2dx
+    end do
+  end subroutine refresh_shore_vis_cache
+
+  !> Exact double-precision pairwise diagnostics (zero 2D heap allocations).
   pure subroutine shore_diagnostics(sim, diag)
     type(shore_sim_t), intent(in) :: sim
     type(shore_diag_t), intent(out) :: diag
-    integer :: i, j
+    integer :: i, j, nx, ny
     real(dp) :: cell_area, u_c, v_c, spd, h_c, eta_c
-    real(dp), allocatable :: ke_a(:, :), pe_a(:, :)
+    real(dp) :: row_ke(sim%nx), row_pe(sim%nx), col_ke(sim%ny), col_pe(sim%ny)
 
-    allocate(ke_a(sim%nx, sim%ny), pe_a(sim%nx, sim%ny))
+    nx = sim%nx; ny = sim%ny
     cell_area = sim%dx * sim%dx
 
     diag%mass = pairwise_sum2d_dp(sim%h) * cell_area
@@ -1023,8 +1081,8 @@ contains
     diag%inundated_cells = 0
     diag%floor_repairs = sim%floor_repairs
 
-    do j = 1, sim%ny
-      do i = 1, sim%nx
+    do j = 1, ny
+      do i = 1, nx
         h_c = sim%h(i, j)
         if (h_c > SHORE_H_DRY) then
           diag%wet_cells = diag%wet_cells + 1
@@ -1033,8 +1091,8 @@ contains
           if (spd > diag%max_speed) diag%max_speed = spd
           eta_c = h_c + sim%z(i, j)
           if (eta_c > diag%max_eta) diag%max_eta = eta_c
-          ke_a(i, j) = 0.5_dp * h_c * (u_c * u_c + v_c * v_c)
-          pe_a(i, j) = 0.5_dp * sim%g * h_c * h_c + sim%g * h_c * sim%z(i, j)
+          row_ke(i) = 0.5_dp * h_c * (u_c * u_c + v_c * v_c)
+          row_pe(i) = 0.5_dp * sim%g * h_c * h_c + sim%g * h_c * sim%z(i, j)
           if (h_c > 1.0e-3_dp .and. sim%z(i, j) > sim%sea_level) then
             diag%inundated_cells = diag%inundated_cells + 1
             if (sim%z(i, j) - sim%sea_level > diag%max_runup_z) then
@@ -1043,17 +1101,18 @@ contains
           end if
         else
           diag%dry_cells = diag%dry_cells + 1
-          ke_a(i, j) = 0.0_dp
-          pe_a(i, j) = 0.0_dp
+          row_ke(i) = 0.0_dp
+          row_pe(i) = 0.0_dp
         end if
       end do
+      col_ke(j) = pairwise_sum_dp(row_ke, 1, nx)
+      col_pe(j) = pairwise_sum_dp(row_pe, 1, nx)
     end do
 
     if (diag%wet_cells == 0) diag%max_eta = sim%sea_level
-    diag%ke = pairwise_sum2d_dp(ke_a) * cell_area
-    diag%pe = pairwise_sum2d_dp(pe_a) * cell_area
+    diag%ke = pairwise_sum_dp(col_ke, 1, ny) * cell_area
+    diag%pe = pairwise_sum_dp(col_pe, 1, ny) * cell_area
     diag%energy = diag%ke + diag%pe
-    deallocate(ke_a, pe_a)
   end subroutine shore_diagnostics
 
   !> Render 2D coastal run-up field into [0, 1] scalar for OKLab phosphor themes:
@@ -1111,34 +1170,17 @@ contains
     type(shore_sim_t), intent(in) :: sim
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
-    integer :: nx, ny, px, py, i0, i1, j0, j1, im, ip, jm, jp
-    real(dp) :: fx, fy, gx, gy, wx, wy, w00, w10, w01, w11, inv2dx
-    real(dp) :: h_b, z_b, eta_b, wm_b, spd_b, u_c, v_c
+    integer :: nx, ny, px, py, i0, i1, j0, j1
+    real(dp) :: fx, fy, gx, gy, wx, wy, w00, w10, w01, w11
+    real(dp) :: h_b, z_b, eta_b, wm_b, spd_b
     real(dp) :: dzdx, dzdy, hill, cont, z_n, wet_k, dep_k, foam, crest, glint
     real(dp) :: cr, cg, cb, br, bg, bb, scan_m
-    real(dp), allocatable :: spd_g(:, :), gzx(:, :), gzy(:, :), gex(:, :), gey(:, :)
 
     nx = sim%nx; ny = sim%ny
-    inv2dx = 1.0_dp / max(1.0e-12_dp, 2.0_dp * sim%dx)
-    allocate(spd_g(nx, ny), gzx(nx, ny), gzy(nx, ny), gex(nx, ny), gey(nx, ny))
-    do j0 = 1, ny
-      jm = max(1, j0 - 1); jp = min(ny, j0 + 1)
-      do i0 = 1, nx
-        im = max(1, i0 - 1); ip = min(nx, i0 + 1)
-        if (sim%h(i0, j0) > SHORE_H_DRY) then
-          call recover_vel(sim%h(i0, j0), sim%hu(i0, j0), sim%hv(i0, j0), u_c, v_c)
-          spd_g(i0, j0) = sqrt(u_c * u_c + v_c * v_c)
-        else
-          spd_g(i0, j0) = 0.0_dp
-        end if
-        gzx(i0, j0) = (sim%z(ip, j0) - sim%z(im, j0)) * inv2dx
-        gzy(i0, j0) = (sim%z(i0, jp) - sim%z(i0, jm)) * inv2dx
-        gex(i0, j0) = ((sim%h(ip, j0) + sim%z(ip, j0)) - (sim%h(im, j0) + sim%z(im, j0))) * inv2dx
-        gey(i0, j0) = ((sim%h(i0, jp) + sim%z(i0, jp)) - (sim%h(i0, jm) + sim%z(i0, jm))) * inv2dx
-      end do
-    end do
-
-    do py = 1, h_px
+    do concurrent (py = 1:h_px, px = 1:w_px) &
+         local(fy, gy, j0, j1, wy, scan_m, fx, gx, i0, i1, wx, w00, w10, w01, w11, &
+               h_b, z_b, eta_b, wm_b, spd_b, dzdx, dzdy, hill, cont, z_n, wet_k, &
+               dep_k, foam, crest, glint, cr, cg, cb, br, bg, bb)
       fy = 1.0_dp - (real(py, dp) - 0.5_dp) / real(max(1, h_px), dp)
       gy = max(1.0_dp, min(real(ny, dp), fy * real(ny, dp) + 0.5_dp))
       j0 = max(1, min(ny, int(gy))); j1 = min(ny, j0 + 1); wy = gy - real(j0, dp)
@@ -1146,84 +1188,75 @@ contains
       if (disp_prof == DISPLAY_CRT .and. mod(py, 2) == 0) scan_m = 0.86_dp
       if (disp_prof == DISPLAY_VECTOR) scan_m = 1.12_dp
 
-      do px = 1, w_px
-        fx = (real(px, dp) - 0.5_dp) / real(max(1, w_px), dp)
-        gx = max(1.0_dp, min(real(nx, dp), fx * real(nx, dp) + 0.5_dp))
-        i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, dp)
-        w00 = (1.0_dp - wx) * (1.0_dp - wy)
-        w10 = wx            * (1.0_dp - wy)
-        w01 = (1.0_dp - wx) * wy
-        w11 = wx            * wy
+      fx = (real(px, dp) - 0.5_dp) / real(max(1, w_px), dp)
+      gx = max(1.0_dp, min(real(nx, dp), fx * real(nx, dp) + 0.5_dp))
+      i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, dp)
+      w00 = (1.0_dp - wx) * (1.0_dp - wy)
+      w10 = wx            * (1.0_dp - wy)
+      w01 = (1.0_dp - wx) * wy
+      w11 = wx            * wy
 
-        h_b   = w00*sim%h(i0,j0) + w10*sim%h(i1,j0) + w01*sim%h(i0,j1) + w11*sim%h(i1,j1)
-        z_b   = (w00*sim%z(i0,j0) + w10*sim%z(i1,j0) + w01*sim%z(i0,j1) + w11*sim%z(i1,j1)) - sim%sea_level
-        wm_b  = w00*sim%max_h_land(i0,j0) + w10*sim%max_h_land(i1,j0) + &
-                w01*sim%max_h_land(i0,j1) + w11*sim%max_h_land(i1,j1)
-        spd_b = w00*spd_g(i0,j0) + w10*spd_g(i1,j0) + w01*spd_g(i0,j1) + w11*spd_g(i1,j1)
+      h_b   = w00*sim%h(i0,j0) + w10*sim%h(i1,j0) + w01*sim%h(i0,j1) + w11*sim%h(i1,j1)
+      z_b   = (w00*sim%z(i0,j0) + w10*sim%z(i1,j0) + w01*sim%z(i0,j1) + w11*sim%z(i1,j1)) - sim%sea_level
+      wm_b  = w00*sim%max_h_land(i0,j0) + w10*sim%max_h_land(i1,j0) + &
+              w01*sim%max_h_land(i0,j1) + w11*sim%max_h_land(i1,j1)
+      spd_b = w00*sim%spd_g(i0,j0) + w10*sim%spd_g(i1,j0) + w01*sim%spd_g(i0,j1) + w11*sim%spd_g(i1,j1)
 
-        if (h_b <= 3.0e-3_dp) then
-          ! Dry coastal terrain: C0-smooth hillshaded sand -> forest -> ridge -> volcanic crest.
-          dzdx = w00*gzx(i0,j0) + w10*gzx(i1,j0) + w01*gzx(i0,j1) + w11*gzx(i1,j1)
-          dzdy = w00*gzy(i0,j0) + w10*gzy(i1,j0) + w01*gzy(i0,j1) + w11*gzy(i1,j1)
-          hill = max(0.55_dp, min(1.38_dp, 0.96_dp - 0.55_dp * dzdx + 0.42_dp * dzdy))
-          z_n = max(0.0_dp, min(1.0_dp, z_b * 1.9_dp))
-          if (z_n < 0.16_dp) then
-            ! Coastal sand beach -> scrub transition.
-            br = 205.0_dp - 135.0_dp * (z_n / 0.16_dp)
-            bg = 186.0_dp -  72.0_dp * (z_n / 0.16_dp)
-            bb = 142.0_dp -  76.0_dp * (z_n / 0.16_dp)
-          else if (z_n < 0.62_dp) then
-            ! Temperate emerald coastal forest -> highland olive ridge.
-            br =  70.0_dp +  52.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
-            bg = 114.0_dp -   8.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
-            bb =  66.0_dp +  22.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
-          else
-            ! Alpine basalt ridge -> misty granite peaks.
-            br = 122.0_dp +  76.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
-            bg = 106.0_dp +  92.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
-            bb =  88.0_dp + 114.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
-          end if
-          cont = abs(sin(PI_DP * z_b * 10.0_dp))
-          if (cont < 0.08_dp) hill = hill * 0.86_dp
-          ! Persistent darkened wet-sand inundation high-water mark!
-          if (wm_b > 0.004_dp) then
-            wet_k = min(1.0_dp, wm_b * 12.0_dp)
-            br = br * (1.0_dp - 0.42_dp * wet_k) + 24.0_dp * wet_k
-            bg = bg * (1.0_dp - 0.34_dp * wet_k) + 34.0_dp * wet_k
-            bb = bb * (1.0_dp - 0.24_dp * wet_k) + 46.0_dp * wet_k
-          end if
-          cr = br * hill; cg = bg * hill; cb = bb * hill
+      if (h_b <= 3.0e-3_dp) then
+        ! Dry coastal terrain: C0-smooth hillshaded sand -> forest -> ridge -> volcanic crest.
+        dzdx = w00*sim%gzx(i0,j0) + w10*sim%gzx(i1,j0) + w01*sim%gzx(i0,j1) + w11*sim%gzx(i1,j1)
+        dzdy = w00*sim%gzy(i0,j0) + w10*sim%gzy(i1,j0) + w01*sim%gzy(i0,j1) + w11*sim%gzy(i1,j1)
+        hill = max(0.55_dp, min(1.38_dp, 0.96_dp - 0.55_dp * dzdx + 0.42_dp * dzdy))
+        z_n = max(0.0_dp, min(1.0_dp, z_b * 1.9_dp))
+        if (z_n < 0.16_dp) then
+          br = 205.0_dp - 135.0_dp * (z_n / 0.16_dp)
+          bg = 186.0_dp -  72.0_dp * (z_n / 0.16_dp)
+          bb = 142.0_dp -  76.0_dp * (z_n / 0.16_dp)
+        else if (z_n < 0.62_dp) then
+          br =  70.0_dp +  52.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
+          bg = 114.0_dp -   8.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
+          bb =  66.0_dp +  22.0_dp * ((z_n - 0.16_dp) / 0.46_dp)
         else
-          eta_b = h_b + z_b
-          dzdx = w00*gex(i0,j0) + w10*gex(i1,j0) + w01*gex(i0,j1) + w11*gex(i1,j1)
-          dzdy = w00*gey(i0,j0) + w10*gey(i1,j0) + w01*gey(i0,j1) + w11*gey(i1,j1)
-          glint = max(0.0_dp, -0.60_dp * dzdx + 0.45_dp * dzdy)
-          if (z_b > 0.0_dp) then
-            ! Active overland tsunami bore: turbulent incandescent white-cyan surge!
-            foam = min(1.0_dp, 0.38_dp + 0.62_dp * tanh(2.4_dp * h_b + 0.45_dp * spd_b))
-            cr =  42.0_dp + 195.0_dp * foam + 35.0_dp * glint
-            cg = 148.0_dp + 102.0_dp * foam + 35.0_dp * glint
-            cb = 188.0_dp +  67.0_dp * foam + 30.0_dp * glint
-          else
-            ! Sunlit ocean bathymetry ramp (abyssal navy -> sapphire -> turquoise shallows).
-            dep_k = max(0.0_dp, min(1.0_dp, -z_b / 1.05_dp))
-            crest = max(0.0_dp, min(1.0_dp, tanh(2.8_dp * max(0.0_dp, eta_b))))
-            foam = max(0.0_dp, min(1.0_dp, 0.55_dp * crest + 0.35_dp * max(0.0_dp, spd_b - 0.6_dp) * (1.0_dp - dep_k)))
-            cr =  28.0_dp * (1.0_dp - dep_k) +  10.0_dp * dep_k + 150.0_dp * foam + 95.0_dp * glint
-            cg = 148.0_dp * (1.0_dp - dep_k) +  36.0_dp * dep_k + 102.0_dp * foam + 90.0_dp * glint
-            cb = 176.0_dp * (1.0_dp - dep_k) +  82.0_dp * dep_k +  78.0_dp * foam + 80.0_dp * glint
-          end if
+          br = 122.0_dp +  76.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
+          bg = 106.0_dp +  92.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
+          bb =  88.0_dp + 114.0_dp * ((z_n - 0.62_dp) / 0.38_dp)
         end if
+        cont = abs(sin(PI_DP * z_b * 10.0_dp))
+        if (cont < 0.08_dp) hill = hill * 0.86_dp
+        if (wm_b > 0.004_dp) then
+          wet_k = min(1.0_dp, wm_b * 12.0_dp)
+          br = br * (1.0_dp - 0.42_dp * wet_k) + 24.0_dp * wet_k
+          bg = bg * (1.0_dp - 0.34_dp * wet_k) + 34.0_dp * wet_k
+          bb = bb * (1.0_dp - 0.24_dp * wet_k) + 46.0_dp * wet_k
+        end if
+        cr = br * hill; cg = bg * hill; cb = bb * hill
+      else
+        eta_b = h_b + z_b
+        dzdx = w00*sim%gex(i0,j0) + w10*sim%gex(i1,j0) + w01*sim%gex(i0,j1) + w11*sim%gex(i1,j1)
+        dzdy = w00*sim%gey(i0,j0) + w10*sim%gey(i1,j0) + w01*sim%gey(i0,j1) + w11*sim%gey(i1,j1)
+        glint = max(0.0_dp, -0.60_dp * dzdx + 0.45_dp * dzdy)
+        if (z_b > 0.0_dp) then
+          foam = min(1.0_dp, 0.38_dp + 0.62_dp * tanh(2.4_dp * h_b + 0.45_dp * spd_b))
+          cr =  42.0_dp + 195.0_dp * foam + 35.0_dp * glint
+          cg = 148.0_dp + 102.0_dp * foam + 35.0_dp * glint
+          cb = 188.0_dp +  67.0_dp * foam + 30.0_dp * glint
+        else
+          dep_k = max(0.0_dp, min(1.0_dp, -z_b / 1.05_dp))
+          crest = max(0.0_dp, min(1.0_dp, tanh(2.8_dp * max(0.0_dp, eta_b))))
+          foam = max(0.0_dp, min(1.0_dp, 0.55_dp * crest + 0.35_dp * max(0.0_dp, spd_b - 0.6_dp) * (1.0_dp - dep_k)))
+          cr =  28.0_dp * (1.0_dp - dep_k) +  10.0_dp * dep_k + 150.0_dp * foam + 95.0_dp * glint
+          cg = 148.0_dp * (1.0_dp - dep_k) +  36.0_dp * dep_k + 102.0_dp * foam + 90.0_dp * glint
+          cb = 176.0_dp * (1.0_dp - dep_k) +  82.0_dp * dep_k +  78.0_dp * foam + 80.0_dp * glint
+        end if
+      end if
 
-        if (disp_prof == DISPLAY_LCD) then
-          cr = cr + 8.0_dp; cg = cg + 10.0_dp; cb = cb + 14.0_dp
-        end if
-        rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
-        rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
-        rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
-      end do
+      if (disp_prof == DISPLAY_LCD) then
+        cr = cr + 8.0_dp; cg = cg + 10.0_dp; cb = cb + 14.0_dp
+      end if
+      rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
+      rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
+      rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
     end do
-    deallocate(spd_g, gzx, gzy, gex, gey)
   end subroutine shore_render_rgb
 
   !> Deterministic 32-bit raw IEEE bit checksum of h, hu, hv.

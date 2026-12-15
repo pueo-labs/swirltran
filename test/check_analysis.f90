@@ -6,8 +6,10 @@ program check_analysis
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_png, only: verify_png_file
   use swirltran_analysis, only: field_stats_t, field_diff_t, &
-       compute_field_stats, write_field_stats, compute_field_diff, write_field_diff, &
-       write_diff_png, compute_radial_spectrum, write_radial_spectrum, write_slice_1d
+       compute_field_stats, write_field_stats, write_field_stats_csv_row, &
+       compute_field_diff, write_field_diff, write_field_diff_csv_row, &
+       write_diff_png, compute_radial_spectrum, write_radial_spectrum, &
+       write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
   implicit none
 
   real(dp), parameter :: TWO_PI_DP = 6.2831853071795864769252867665590_dp
@@ -123,6 +125,58 @@ contains
       close(u, status='delete')
       deallocate(e_k)
     end if
+
+    ! Wave 42 Data Lab v2 checks: Hann-windowed spectrum, CSV stats/diff rows,
+    ! timestamped/NODATA-safe slices, multi-field probe table, and Hovmoller PNG.
+    block
+      character(len=*), parameter :: HOV_PNG = 'build_test_hovmoller.png'
+      real(sp) :: pmat(2, 4), hov(8, 4), s_nd(4)
+      character(len=16) :: fnames(2)
+      character(len=24) :: times(4)
+      type(field_stats_t) :: st1
+      type(field_diff_t) :: df1
+      integer :: pw, ph, pfr
+      real(dp), allocatable :: eh(:)
+      real(dp) :: sl_h
+
+      call compute_radial_spectrum(f, 32, 32, -9999.0_sp, eh, nb, sl_h, st, use_hann=.true.)
+      call expect(status_is_ok(st) .and. nb == 16 .and. eh(4) > 0.5_dp * sum(eh), &
+           'Hann-windowed radial spectrum peaks cleanly at shell k=4')
+      if (allocated(eh)) deallocate(eh)
+
+      call compute_field_stats(f, 32, 32, -9999.0_sp, st1)
+      call compute_field_diff(f, f, 32, 32, -9999.0_sp, df1)
+      fnames = ['u_ms            ', 'v_ms            ']
+      times  = ['2026-12-15T00:00:00Z    ', '2026-12-15T01:00:00Z    ', &
+                '2026-12-15T02:00:00Z    ', '2026-12-15T03:00:00Z    ']
+      pmat = reshape([1.0_sp, -2.0_sp, -9999.0_sp, 3.0_sp, 2.5_sp, 0.5_sp, 4.0_sp, -1.0_sp], [2, 4])
+      s_nd = [1.0_sp, -9999.0_sp, 2.5_sp, 4.0_sp]
+      do j = 1, 4
+        do i = 1, 8
+          hov(i, j) = real(i + 2 * j, sp)
+        end do
+      end do
+      hov(4, 2) = -9999.0_sp
+
+      open(newunit=u, file=TMP_OUT, status='replace', action='write', iostat=ios)
+      call write_field_stats_csv_row(u, 1, times(1), st1, .true.)
+      call write_field_diff_csv_row(u, 1, df1, .true.)
+      call write_slice_1d(u, 'probe', s_nd, 4, .true.,  .false., nodata=-9999.0_sp, times=times)
+      call write_slice_1d(u, 'probe', s_nd, 4, .false., .true.,  nodata=-9999.0_sp, times=times)
+      call write_probe_table(u, 'p', pmat, 4, 2, fnames, -9999.0_sp, times, .true.,  .false.)
+      call write_probe_table(u, 'p', pmat, 4, 2, fnames, -9999.0_sp, times, .false., .true.)
+      call write_hovmoller(u, 'y=4', hov, 8, 4, -9999.0_sp, times, .true.,  .false.)
+      call write_hovmoller(u, 'y=4', hov, 8, 4, -9999.0_sp, times, .false., .true.)
+      close(u, status='delete')
+
+      call write_hovmoller_png(HOV_PNG, hov, 8, 4, -9999.0_sp, st)
+      call expect(status_is_ok(st), 'write_hovmoller_png writes PNG ok')
+      call verify_png_file(HOV_PNG, pw, ph, pfr, st)
+      call expect(status_is_ok(st) .and. pw > 16 .and. ph > 16 .and. pfr == 1, &
+           'Hovmoller PNG passes strict CRC-32 verification')
+      open(newunit=u, file=HOV_PNG, status='old', iostat=ios)
+      if (ios == 0) close(u, status='delete')
+    end block
   end subroutine test_radial_spectrum_and_slice
 
   subroutine expect(ok, what)

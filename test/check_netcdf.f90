@@ -309,6 +309,77 @@ contains
     call expect(.not. status_is_ok(st), 'nc3_read_to_scene_pack rejects truncated attribute payload')
     open(newunit=u, file=NC_TRUNC_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
+
+    ! 4. Wave 42 regressions: bad CDF version rejected by nc3_write_info; co-gridded multi-field
+    !    NetCDF-3 auto-load; multi-SCALARS VTK round-trip; VTK slash '/' token rejected cleanly.
+    block
+      character(len=*), parameter :: NC_BADVER = 'build_test_nc3_badver.nc'
+      character(len=*), parameter :: NC_MULTI  = 'build_test_nc3_multi.nc'
+      character(len=*), parameter :: VTK_MULTI = 'build_test_vtk_multi.vtk'
+      character(len=*), parameter :: VTK_SLASH = 'build_test_vtk_slash.vtk'
+      type(scene_pack_t) :: ms, md
+      integer :: ii, jj
+
+      open(newunit=u, file=NC_BADVER, access='stream', form='unformatted', action='write', status='replace')
+      write(u) 'CDF', achar(9)
+      call put_be32(u, 0)
+      close(u)
+      call nc3_write_info(output_unit, NC_BADVER, st)
+      call expect(.not. status_is_ok(st), 'nc3_write_info rejects unsupported CDF version 9')
+      open(newunit=u, file=NC_BADVER, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+
+      call scene_init(ms, 6, 4, 2, 2, st)
+      ms%field_names(1) = 'u'; ms%field_units(1) = 'm/s'
+      ms%field_names(2) = 'v'; ms%field_units(2) = 'm/s'
+      do jj = 1, 4
+        do ii = 1, 6
+          ms%data(ii, jj, 1, 1) = real(ii, sp)
+          ms%data(ii, jj, 2, 1) = real(-jj, sp)
+          ms%data(ii, jj, 1, 2) = real(ii + 10, sp)
+          ms%data(ii, jj, 2, 2) = real(-jj - 10, sp)
+        end do
+      end do
+      call nc3_write_scene_pack(NC_MULTI, ms, st)
+      call expect(status_is_ok(st), 'nc3_write_scene_pack writes co-gridded (u, v)')
+      call nc3_read_to_scene_pack(NC_MULTI, md, prov, st)
+      call expect(status_is_ok(st) .and. md%nfields == 2 .and. &
+                  trim(md%field_names(1)) == 'u' .and. trim(md%field_names(2)) == 'v', &
+                  'nc3_read_to_scene_pack loads all co-gridded vector fields (u, v)')
+      if (status_is_ok(st)) then
+        call expect(maxval(abs(md%data - ms%data)) < 1.0e-5_sp, 'co-gridded (u, v) NetCDF-3 data exact')
+        call scene_destroy(md)
+      end if
+      open(newunit=u, file=NC_MULTI, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+
+      call vtk_write_scene_pack(VTK_MULTI, ms, st, frame_idx=1)
+      call expect(status_is_ok(st), 'vtk_write_scene_pack writes 2-field SCALARS')
+      call vtk_read_to_scene_pack(VTK_MULTI, md, prov, st)
+      call expect(status_is_ok(st) .and. md%nfields == 2 .and. &
+                  trim(md%field_names(1)) == 'u' .and. trim(md%field_names(2)) == 'v', &
+                  'vtk_read_to_scene_pack recovers multiple SCALARS blocks')
+      if (status_is_ok(st)) then
+        call expect(maxval(abs(md%data(:, :, :, 1) - ms%data(:, :, :, 1))) < 1.0e-5_sp, &
+             'multi-SCALARS VTK round-trip exact')
+        call scene_destroy(md)
+      end if
+      open(newunit=u, file=VTK_MULTI, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+      call scene_destroy(ms)
+
+      open(newunit=u, file=VTK_SLASH, status='replace', action='write')
+      write(u, '(a)') '# vtk DataFile Version 3.0'
+      write(u, '(a)') 'Slash Test'
+      write(u, '(a)') 'ASCII'
+      write(u, '(a)') 'DATASET STRUCTURED_POINTS'
+      write(u, '(a)') 'DIMENSIONS 2 2 1'
+      write(u, '(a)') 'POINT_DATA 4'
+      write(u, '(a)') 'SCALARS f float 1'
+      write(u, '(a)') 'LOOKUP_TABLE default'
+      write(u, '(a)') '1.0 / 3.0 4.0'
+      close(u)
+      call vtk_read_to_scene_pack(VTK_SLASH, md, prov, st)
+      call expect(.not. status_is_ok(st), 'vtk_read_to_scene_pack rejects list-directed slash token')
+      open(newunit=u, file=VTK_SLASH, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+    end block
   end subroutine test_netcdf3_regressions
 
   subroutine put_be32(u, val)

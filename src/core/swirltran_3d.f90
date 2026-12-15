@@ -147,7 +147,11 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: total 3D cells exceed safety ceiling')
       return
     end if
-    if ((.not. ieee_is_finite(tau)) .or. tau <= 0.505_dp .or. tau > 5.0_dp) then
+    if (.not. ieee_is_finite(tau)) then
+      st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.505, 5.0]')
+      return
+    end if
+    if (tau <= 0.505_dp .or. tau > 5.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.505, 5.0]')
       return
     end if
@@ -233,7 +237,7 @@ contains
     sim%step_count = 0
 
     phase_s = 0.0_dp
-    if (present(seed)) phase_s = real(modulo(abs(seed), 360_i64), dp) * PI_DP / 180.0_dp
+    if (present(seed)) phase_s = real(modulo(seed, 360_i64), dp) * PI_DP / 180.0_dp
 
     r_maj = 0.54_dp
     r_core = 0.16_dp
@@ -324,7 +328,7 @@ contains
     sim%step_count = 0
 
     ph = 0.0_dp
-    if (present(seed)) ph = real(modulo(abs(seed), 360_i64), dp) * PI_DP / 180.0_dp
+    if (present(seed)) ph = real(modulo(seed, 360_i64), dp) * PI_DP / 180.0_dp
 
     do k = 1, nz; do j = 1, ny; do i = 1, nx
       x = 2.0_dp * (real(i, dp) - 0.5_dp) / real(nx, dp) - 1.0_dp
@@ -373,6 +377,7 @@ contains
       sim%uy(i, j, k) = 0.0_dp
       sim%uz(i, j, k) = 0.0_dp
       sim%dye(i, j, k) = 0.0_sp
+      sim%dye2(i, j, k) = 0.0_sp
       call lbm3d_eq_single(1.0_dp, ux, 0.0_dp, 0.0_dp, feq)
       sim%f(i, j, k, :) = feq
       sim%fn(i, j, k, :) = feq
@@ -403,6 +408,7 @@ contains
       sim%uy(i, j, k) = 0.0_dp
       sim%uz(i, j, k) = 0.0_dp
       sim%dye(i, j, k) = 0.0_sp
+      sim%dye2(i, j, k) = 0.0_sp
       sim%f(i, j, k, :) = feq
       sim%fn(i, j, k, :) = feq
     end do; end do; end do
@@ -428,10 +434,14 @@ contains
 
     ! Enforce exact zero-net-force Boussinesq buoyancy in periodic cubes so mean(uz) never runs away.
     block
-      real(dp) :: dye_mean
+      real(dp) :: dye_mean, dye_sum
       dye_mean = 0.0_dp
       if (abs(sim%g_buoy) > 0.0_dp) then
-        dye_mean = sum(real(sim%dye, dp)) / real(max(1, nx * ny * nz), dp)
+        dye_sum = 0.0_dp
+        do k = 1, nz; do j = 1, ny; do i = 1, nx
+          dye_sum = dye_sum + real(sim%dye(i, j, k), dp)
+        end do; end do; end do
+        dye_mean = dye_sum / real(max(1, nx * ny * nz), dp)
       end if
       do k = 1, nz; do j = 1, ny; do i = 1, nx
         ! Pull-streaming with periodic x, z and optional halfway bounce-back y walls.
@@ -606,8 +616,10 @@ contains
       wz = 0.5_sp * real((sim%uy(ip, j, k) - sim%uy(im, j, k)) - &
                          (sim%ux(i, jp, k) - sim%ux(i, jm, k)), sp)
       wmag = sqrt(wx * wx + wy * wy + wz * wz)
-      d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
-      if (sim%preset_kind /= FLUID3D_PRESET_VORTEX_RINGS) then
+      if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
+        d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
+      else
+        d = sim%dye(i, j, k)
         sim%dye2(i, j, k) = min(1.0_sp, wmag * 16.0_sp)
       end if
       sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
@@ -659,7 +671,8 @@ contains
     type(fluid3d_sim_t), intent(in) :: sim
     type(fluid3d_diag_t), intent(out) :: dg
     integer :: nx, ny, nz, i, j, k
-    real(dp), allocatable :: r_sl(:), px_sl(:), py_sl(:), pz_sl(:), ke_sl(:), d_sl(:)
+    real(dp) :: r_sl(FLUID3D_MAX_DIM), px_sl(FLUID3D_MAX_DIM), py_sl(FLUID3D_MAX_DIM)
+    real(dp) :: pz_sl(FLUID3D_MAX_DIM), ke_sl(FLUID3D_MAX_DIM), d_sl(FLUID3D_MAX_DIM)
     real(dp) :: row_r(FLUID3D_MAX_DIM), row_px(FLUID3D_MAX_DIM), row_py(FLUID3D_MAX_DIM)
     real(dp) :: row_pz(FLUID3D_MAX_DIM), row_ke(FLUID3D_MAX_DIM), row_d(FLUID3D_MAX_DIM)
     real(dp) :: col_r(FLUID3D_MAX_DIM), col_px(FLUID3D_MAX_DIM), col_py(FLUID3D_MAX_DIM)
@@ -667,7 +680,6 @@ contains
     real(dp) :: u2, umax
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
-    allocate(r_sl(nz), px_sl(nz), py_sl(nz), pz_sl(nz), ke_sl(nz), d_sl(nz))
     umax = 0.0_dp
     do k = 1, nz
       do j = 1, ny
@@ -703,7 +715,6 @@ contains
     dg%ke = pairwise_sum_dp(ke_sl, 1, nz)
     dg%max_u = sqrt(umax)
     dg%dye_mass = pairwise_sum_dp(d_sl, 1, nz)
-    deallocate(r_sl, px_sl, py_sl, pz_sl, ke_sl, d_sl)
   end subroutine fluid3d_diagnostics
 
   !> Deterministic FNV-1a checksum over the 3D volumetric visual field.

@@ -3,13 +3,14 @@
 !> Terminal-free pure standard Fortran 2018 helper module:
 !>   - Resolves --scale small|medium|large|ultra|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 14-act real-physics playlist (all verified solvers:
+!>   - Defines the curated 15-act real-physics playlist (all verified solvers:
 !>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Taylor,
 !>     Rayleigh-Benard convection, Fujiwhara twin-cyclone merger, von Karman
 !>     vortex street, Rossby beta-plane vorticity, Gulf Stream double-gyre,
 !>     Jupiter zonal jets & Great Red Spot, rotating shallow water, P39
-!>     long-persistence LBM D2Q9+D2Q5, Cahn-Hilliard thermal Lava Lamp, and
-!>     3D D3Q19 colliding vortex rings with volumetric raymarching),
+!>     long-persistence LBM D2Q9+D2Q5, Cahn-Hilliard thermal Lava Lamp,
+!>     3D D3Q19 colliding vortex rings with volumetric raymarching, and
+!>     2D compressible Euler Mach-3 bow shock with optical Schlieren),
 !>     whisper-quiet museum equation placards, smoothstep CRT fade envelope with
 !>     dark phosphor breath between acts, and deterministic per-cycle seed
 !>     progression.
@@ -352,9 +353,9 @@ contains
     if (trim(low) == 'lava-lamp' .or. trim(low) == 'lavalamp' .or. &
         trim(low) == 'cahn-hilliard') low = 'lava'
     if (trim(low) == 'vortex3d' .or. trim(low) == 'cube' .or. &
-        trim(low) == 'plume3d' .or. trim(low) == 'd3q19') low = '3d'
+        trim(low) == 'd3q19') low = '3d'
     if (trim(low) == 'shock' .or. trim(low) == 'mach' .or. trim(low) == 'bow-shock' .or. &
-        trim(low) == 'schlieren' .or. trim(low) == 'blast' .or. trim(low) == 'bubble') low = 'euler'
+        trim(low) == 'schlieren') low = 'euler'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)

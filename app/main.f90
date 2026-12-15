@@ -74,7 +74,7 @@ program swirltran_main
        shore_step, shore_inject_wave, shore_stir, shore_diagnostics, &
        shore_display_field, shore_render_rgb, shore_checksum
   use swirltran_euler, only: EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, &
-       EULER_VIEW_SCHLIEREN, EULER_VIEW_PRESSURE, &
+       EULER_VIEW_SCHLIEREN, EULER_VIEW_DENSITY, EULER_VIEW_MACH, EULER_VIEW_PRESSURE, &
        euler_sim_t, euler_diag_t, euler_init, euler_destroy, &
        euler_init_bow_shock, euler_init_preset, euler_preset_from_name, &
        euler_preset_name, euler_step, euler_pulse, euler_stir, &
@@ -114,7 +114,7 @@ program swirltran_main
   use swirltran_scene, only: scene_pack_t, scene_destroy, &
        APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
-       scene_cell_query_t, scene_kind_badge, &
+       scene_cell_query_t, scene_kind_badge, scene_is_nodata, &
        scene_frame_is_unavailable, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
        scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
@@ -201,17 +201,18 @@ program swirltran_main
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
   logical :: eco_mode, dither_on, dither_set, contours_on, shade_on, lic_on
   real(sp) :: lic_phase
-  logical :: json_out, csv_out, all_frames_on, has_diff_tol, has_slice_x, has_slice_y, has_probe
+  logical :: json_out, csv_out, all_frames_on, all_fields_on, spectrum_hann
+  logical :: has_diff_tol, has_slice_x, has_slice_y, has_probe, has_probe_ll
   logical :: raw_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
-  integer :: query_ix, query_iy, replay_field, query_frame
+  integer :: query_ix, query_iy, replay_field, query_frame, u_field_idx, v_field_idx
   integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val, nc_level_idx
   integer(i64) :: raw_skip_bytes
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
-  real(dp) :: diff_tol, vmin_val, vmax_val
+  real(dp) :: diff_tol, vmin_val, vmax_val, probe_lat, probe_lon
   type(scenario_cfg_t) :: scfg
   integer :: gfx_frame_seq, gfx_last_w, gfx_last_h
   logical :: gfx_kitty_anim, gfx_sixel_persist, gfx_sixel_primed
@@ -330,6 +331,7 @@ program swirltran_main
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
   contours_on = .false.; shade_on = .false.; lic_on = .false.; lic_phase = 0.0_sp
   json_out = .false.; csv_out = .false.; all_frames_on = .false.
+  all_fields_on = .false.; spectrum_hann = .false.; has_probe_ll = .false.
   has_diff_tol = .false.; has_slice_x = .false.; has_slice_y = .false.; has_probe = .false.
   raw_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
   log_scale_on = .false.; watch_mode = .false.; seed_set = .false.
@@ -350,8 +352,10 @@ program swirltran_main
   query_iy = 1
   replay_field = 1
   query_frame = 1
+  u_field_idx = 0; v_field_idx = 0
   raw_nx = 0; raw_ny = 0; raw_skip_bytes = 0_i64
   slice_x_idx = 1; slice_y_idx = 1; probe_ix = 1; probe_iy = 1
+  probe_lat = 0.0_dp; probe_lon = 0.0_dp
   seed_val = 42
   diff_tol = 0.0_dp; vmin_val = 0.0_dp; vmax_val = 1.0_dp
   decay_lambda = 0.0_sp
@@ -975,8 +979,8 @@ contains
       write(error_unit, '(a)') '--raw requires --shape WxH'
       error stop 2
     end if
-    if (len_trim(slice_path) > 0 .and. (.not. (has_slice_x .or. has_slice_y .or. has_probe))) then
-      write(error_unit, '(a)') 'slice requires --slice-x I, --slice-y J, or --probe I,J'
+    if (len_trim(slice_path) > 0 .and. (.not. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) then
+      write(error_unit, '(a)') 'slice requires --slice-x I, --slice-y J, --probe I,J, or --probe-latlon LAT,LON'
       error stop 2
     end if
     if (len_trim(export_path) > 0 .and. (len_trim(export_fmt_arg) == 0 .or. (.not. out_dir_set))) then
@@ -1031,9 +1035,11 @@ contains
       write(error_unit, '(a)') '--record-gif supports individual fluid scenes, play, noise and hurdat2'
       error stop 2
     end if
-    if (screenshot_path /= '' .and. (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
+    if (screenshot_path /= '' .and. &
+        (.not. (slice_path /= '' .and. all_frames_on .and. (has_slice_x .or. has_slice_y))) .and. &
+        (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, palette, earth, quad or swirlmark'
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, Hovmoller slice, palette, earth, quad or swirlmark'
       error stop 2
     end if
   end subroutine validate_outputs
@@ -1225,6 +1231,48 @@ contains
         csv_out = .true.
       case ('--all-frames')
         all_frames_on = .true.
+      case ('--all-fields')
+        all_fields_on = .true.
+      case ('--window')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--window requires hann|none'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        select case (to_lower_str(trim(val)))
+        case ('hann', 'hanning')
+          spectrum_hann = .true.
+        case ('none', 'rect', 'rectangular', 'off')
+          spectrum_hann = .false.
+        case default
+          write(error_unit, '(a)') '--window must be hann or none'
+          parsed_ok = .false.; return
+        end select
+      case ('--u-field')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--u-field requires a 1-based field index (1..8)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, u_field_idx, ok_num)
+        if (.not. ok_num .or. u_field_idx < 1 .or. u_field_idx > 8) then
+          write(error_unit, '(a)') '--u-field must be in 1..8'
+          parsed_ok = .false.; return
+        end if
+      case ('--v-field')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--v-field requires a 1-based field index (1..8)'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, v_field_idx, ok_num)
+        if (.not. ok_num .or. v_field_idx < 1 .or. v_field_idx > 8) then
+          write(error_unit, '(a)') '--v-field must be in 1..8'
+          parsed_ok = .false.; return
+        end if
       case ('--log')
         log_scale_on = .true.
       case ('--watch')
@@ -1312,6 +1360,29 @@ contains
           parsed_ok = .false.; return
         end if
         has_probe = .true.
+      case ('--probe-latlon')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--probe-latlon requires lat,lon in degrees'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        x_pos = index(val, ',')
+        if (x_pos <= 1) then
+          write(error_unit, '(a)') '--probe-latlon format must be lat,lon (e.g. 47.6,-122.3)'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_dp(val(1:x_pos - 1), probe_lat, ok_num)
+        if (.not. ok_num .or. probe_lat < -90.0_dp .or. probe_lat > 90.0_dp) then
+          write(error_unit, '(a)') '--probe-latlon lat must be finite and in [-90, 90]'
+          parsed_ok = .false.; return
+        end if
+        call parse_cli_dp(val(x_pos + 1:), probe_lon, ok_num)
+        if (.not. ok_num .or. probe_lon < -180.0_dp .or. probe_lon > 180.0_dp) then
+          write(error_unit, '(a)') '--probe-latlon lon must be finite and in [-180, 180]'
+          parsed_ok = .false.; return
+        end if
+        has_probe_ll = .true.
       case ('--format')
         i = i + 1
         if (i > argc) then
@@ -4307,13 +4378,16 @@ contains
         end do
         if (.not. status_is_ok(rst)) exit
       end if
-      call lava_display_field(sim, disp)
+      if (color_mode == MODE_PLAIN .or. len_trim(gif_path) > 0 .or. gfx_proto == GFX_BRAILLE .or. &
+          contours_on .or. shade_on .or. lic_on) then
+        call lava_display_field(sim, disp)
+      end if
       if (do_apng) then
         call lava_render_rgb(sim, display_prof, rgb_apng, apng_w, apng_h)
         call apng_add_rgb_frame(aw, rgb_apng, ast)
         if (.not. status_is_ok(ast)) exit
       end if
-      call record_gif_frame(disp, cur_tid, target_fps, tty)
+      if (len_trim(gif_path) > 0) call record_gif_frame(disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -5457,8 +5531,13 @@ contains
           end if
         end if
       end if
-      call shore_display_field(sim, disp)
-      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      if (color_mode == MODE_PLAIN .or. len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0 .or. &
+          gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+        call shore_display_field(sim, disp)
+      end if
+      if (len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0) then
+        call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      end if
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -5615,8 +5694,13 @@ contains
         call euler_step(sim, dt_frame)
         steps_done = steps_done + 1
       end if
-      call euler_display_field(sim, disp)
-      call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      if (color_mode == MODE_PLAIN .or. len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0 .or. &
+          gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+        call euler_display_field(sim, disp)
+      end if
+      if (len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0) then
+        call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      end if
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -5714,15 +5798,21 @@ contains
     cfg%json_out       = json_out
     cfg%csv_out        = csv_out
     cfg%all_frames     = all_frames_on
+    cfg%all_fields     = all_fields_on
+    cfg%spectrum_hann  = spectrum_hann
     cfg%has_diff_tol   = has_diff_tol
     cfg%diff_tol       = diff_tol
     cfg%has_slice_x    = has_slice_x
     cfg%has_slice_y    = has_slice_y
     cfg%has_probe      = has_probe
+    cfg%has_probe_ll   = has_probe_ll
     cfg%slice_x_idx    = slice_x_idx
     cfg%slice_y_idx    = slice_y_idx
     cfg%probe_ix       = probe_ix
     cfg%probe_iy       = probe_iy
+    cfg%probe_lat      = probe_lat
+    cfg%probe_lon      = probe_lon
+    cfg%slice_png      = screenshot_path
   end function make_data_cli_cfg
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
@@ -5745,14 +5835,15 @@ contains
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(status_t) :: rst, tty_st
-    real(sp), allocatable :: disp(:, :)
+    real(sp), allocatable :: disp(:, :), u_lic(:, :), v_lic(:, :)
     logical, allocatable :: nd_mask(:, :)
     character(len=240) :: hud
     character(len=320) :: pline
     integer :: f, fld, w, h, cur_tid, qx, qy, k, last_frame, watch_iters, wi, wj, j_disp
+    integer :: vec_u, vec_v
     integer(i64) :: c_rate, c_run0, c_target, w_sz_prev, w_sz_now
     real(dp) :: target_dt_s, v_lo, v_hi, v_raw, v_norm
-    logical :: paused, do_step, cur_hud, quit_now
+    logical :: paused, do_step, cur_hud, quit_now, has_vec
     character(len=64) :: w_sha_prev, w_sha_now
 
     call load_any_grid_to_pack(trim(dir_path), make_data_cli_cfg(), sc, prov, rst)
@@ -5812,6 +5903,12 @@ contains
     w = sc%nx; h = sc%ny + mod(sc%ny, 2)
     allocate(disp(w, h), nd_mask(w, h))
     disp = 0.0_sp; nd_mask = .true.
+    call detect_scene_vector_pair(sc, u_field_idx, v_field_idx, vec_u, vec_v)
+    has_vec = (vec_u >= 1 .and. vec_u <= sc%nfields .and. vec_v >= 1 .and. vec_v <= sc%nfields)
+    if (has_vec) then
+      allocate(u_lic(w, h), v_lic(w, h))
+      u_lic = 0.0_sp; v_lic = 0.0_sp
+    end if
     cur_tid = tid
     ! Always keep scale/units, UTC timestamp, and data-kind visible in ordinary replay.
     cur_hud = .true.
@@ -5892,9 +5989,23 @@ contains
           if (gfx_proto == GFX_HALF .and. (.not. contours_on) .and. (.not. shade_on) .and. (.not. lic_on)) then
             call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
             if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
+          else if (lic_on .and. has_vec) then
+            u_lic = 0.0_sp; v_lic = 0.0_sp
+            do wj = 1, sc%ny
+              j_disp = sc%ny - wj + 1
+              do wi = 1, sc%nx
+                if ((.not. scene_is_nodata(sc%data(wi, wj, vec_u, f), sc%nodata_value)) .and. &
+                    (.not. scene_is_nodata(sc%data(wi, wj, vec_v, f), sc%nodata_value))) then
+                  u_lic(wi, j_disp) =  sc%data(wi, wj, vec_u, f)
+                  v_lic(wi, j_disp) = -sc%data(wi, wj, vec_v, f)
+                end if
+              end do
+            end do
+            call write_modern_frame(r, disp, output_unit, trim(sc%title), trim(hud), cur_tid, &
+                 cur_hud, paused, .false., rst, u_fld=u_lic, v_fld=v_lic, mask_nodata=nd_mask)
           else
             call write_modern_frame(r, disp, output_unit, trim(sc%title), trim(hud), cur_tid, &
-                 cur_hud, paused, .false., rst)
+                 cur_hud, paused, .false., rst, mask_nodata=nd_mask)
           end if
           if (.not. status_is_ok(rst)) then
             quit_now = .true.; exit
@@ -5959,9 +6070,43 @@ contains
              '  archive_sha256: ', scene_sanitize_ascii(prov%archive_sha256)
       end if
     end if
+    if (allocated(u_lic)) deallocate(u_lic, v_lic)
     deallocate(disp, nd_mask)
     call scene_destroy(sc)
   end subroutine run_scene_replay
+
+  !> Detect a co-gridded 2D vector pair (u, v) in a multi-field scene pack for --lic.
+  pure subroutine detect_scene_vector_pair(sc, req_u, req_v, u_idx, v_idx)
+    type(scene_pack_t), intent(in) :: sc
+    integer, intent(in) :: req_u, req_v
+    integer, intent(out) :: u_idx, v_idx
+    integer, parameter :: N_PAIRS = 9
+    character(len=12), parameter :: U_NAMES(N_PAIRS) = [ &
+         'u           ', 'u_ms        ', 'u250_ms     ', 'curr_u_ms   ', &
+         'vx          ', 'ux          ', 'bx          ', 'mx          ', 'velocity_1  ' ]
+    character(len=12), parameter :: V_NAMES(N_PAIRS) = [ &
+         'v           ', 'v_ms        ', 'v250_ms     ', 'curr_v_ms   ', &
+         'vy          ', 'uy          ', 'by          ', 'my          ', 'velocity_2  ' ]
+    integer :: p, f, iu, iv
+    character(len=32) :: fn
+
+    u_idx = 0; v_idx = 0
+    if (req_u >= 1 .and. req_u <= sc%nfields .and. req_v >= 1 .and. req_v <= sc%nfields) then
+      u_idx = req_u; v_idx = req_v; return
+    end if
+    if (sc%nfields < 2) return
+    do p = 1, N_PAIRS
+      iu = 0; iv = 0
+      do f = 1, sc%nfields
+        fn = to_lower_str(trim(sc%field_names(f)))
+        if (iu == 0 .and. trim(fn) == trim(U_NAMES(p))) iu = f
+        if (iv == 0 .and. trim(fn) == trim(V_NAMES(p))) iv = f
+      end do
+      if (iu > 0 .and. iv > 0) then
+        u_idx = iu; v_idx = iv; return
+      end if
+    end do
+  end subroutine detect_scene_vector_pair
 
   !> Run Wave 9/11 museum-grade CRT phosphor Art / Gallery mode (--art)
   !> cycling all 6 verified real-physics solvers with smoothstep analog fades,
@@ -6004,13 +6149,14 @@ contains
     type(tui_palette_state_t) :: pstate
     type(apng_writer_t) :: aw
     type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err
-    real(sp), allocatable :: disp(:, :), disp_raw(:, :)
-    character(len=:), allocatable :: status_ansi, modal_ansi
+    real(sp), allocatable :: disp(:, :), disp_raw(:, :), lic_buf(:, :), u_tan(:, :), v_tan(:, :)
+    integer, allocatable :: rgb_act(:, :, :), rgb_shot(:, :, :)
+    character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     character(len=64) :: snap_name, toast_msg
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode, hud_awake, eff_cap
-    logical :: hud_auto_hide
-    integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames
+    logical :: hud_auto_hide, act_is_rgb, use_rgb_path, prev_rgb_path, can_studio_pal, need_scalar
+    integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
     integer :: tui_act, tui_val, active_scene_num, cur_fps
     integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
@@ -6039,6 +6185,9 @@ contains
 
     allocate(disp(w, h), disp_raw(w, h))
     disp = 0.0_sp; disp_raw = 0.0_sp
+    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) allocate(rgb_act(3, w, h))
+    can_studio_pal = (gfx_proto == GFX_HALF)
+    prev_rgb_path = .false.
     caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
     hud_auto_hide = (.not. hud_set) .and. hud_on
     hud_awake = max(60, 4 * target_fps)
@@ -6055,7 +6204,7 @@ contains
     jump_act = 0
     if (start_act >= 1 .and. start_act <= ART_NUM_ACTS) jump_act = start_act
     auto_cycle = .not. lock_init
-    if (menu_init .and. (.not. is_headless) .and. color_mode /= MODE_PLAIN) then
+    if (menu_init .and. can_studio_pal .and. (.not. is_headless) .and. color_mode /= MODE_PLAIN) then
       call tui_palette_open(pstate, TUI_TAB_SCENES, max(1, jump_act), .true.)
     end if
     has_prev_mouse = .false.
@@ -6383,9 +6532,9 @@ contains
             key_code = normalize_key_lower(key_code)
             if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
               quit_now = .true.; exit
-            else if (key_code == KEY_TAB .or. key_code == iachar('/')) then
+            else if ((key_code == KEY_TAB .or. key_code == iachar('/')) .and. can_studio_pal) then
               call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
-            else if (key_code == iachar('?')) then
+            else if (key_code == iachar('?') .and. can_studio_pal) then
               call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
             else if (key_code == iachar('n') .or. key_code == KEY_RIGHT) then
               jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
@@ -6433,9 +6582,31 @@ contains
             else if (key_code == iachar('.')) then
               single_step = .true.
             else if (key_code == iachar('m')) then
-              smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
-              toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
+              if (act%solver_kind == ART_ACT_EULER) then
+                s_euler%view_mode = mod(s_euler%view_mode, EULER_VIEW_PRESSURE) + 1
+                select case (s_euler%view_mode)
+                case (EULER_VIEW_SCHLIEREN); toast_msg = 'euler view: Schlieren'
+                case (EULER_VIEW_DENSITY);   toast_msg = 'euler view: Density'
+                case (EULER_VIEW_MACH);      toast_msg = 'euler view: Mach'
+                case default;                toast_msg = 'euler view: Pressure'
+                end select
+              else
+                smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
+                toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
+              end if
               toast_frames = 40
+            else if (key_code == iachar('l')) then
+              lic_on = .not. lic_on
+              toast_msg = merge('flow LIC: on ', 'flow LIC: off', lic_on)
+              toast_frames = 45
+            else if (key_code == iachar('c')) then
+              contours_on = .not. contours_on
+              toast_msg = merge('contours: on ', 'contours: off', contours_on)
+              toast_frames = 45
+            else if (key_code == iachar('e')) then
+              shade_on = .not. shade_on
+              toast_msg = merge('2.5D relief: on ', '2.5D relief: off', shade_on)
+              toast_frames = 45
             else if (key_code == iachar('o')) then
               act_part = .not. act_part
               show_part = act_part
@@ -6513,6 +6684,12 @@ contains
           f = f + 1
         end if
 
+        act_is_rgb = (act%solver_kind == ART_ACT_LAVA .or. &
+                      act%solver_kind == ART_ACT_VORTEX3D .or. &
+                      act%solver_kind == ART_ACT_EULER)
+        need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
+                      do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
+                      (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
         select case (act%solver_kind)
         case (ART_ACT_SMOKE)
           if ((.not. paused) .or. single_step) then
@@ -6597,16 +6774,16 @@ contains
             end do
             if (quit_now) exit
           end if
-          call lava_display_field(s_lava, disp)
+          if (need_scalar) call lava_display_field(s_lava, disp)
         case (ART_ACT_VORTEX3D)
           if ((.not. paused) .or. single_step) then
             call fluid3d_step(s_3d)
             call fluid3d_step(s_3d)
           end if
-          call fluid3d_render_scalar(s_3d, disp, w, h)
+          if (need_scalar) call fluid3d_render_scalar(s_3d, disp, w, h)
         case (ART_ACT_EULER)
           if ((.not. paused) .or. single_step) call euler_step(s_euler, 0.020_dp)
-          call euler_display_field(s_euler, disp)
+          if (need_scalar) call euler_display_field(s_euler, disp)
         end select
 
         ! Physics-adaptive early transition for transient climax acts: if a transient
@@ -6638,12 +6815,29 @@ contains
           end if
         end if
 
-        disp_raw = disp
+        if (need_scalar) disp_raw = disp
         if (snap_req) then
           snap_count = min(9999, snap_count + 1)
           write(snap_name, '(a,i4.4,a)') 'swirltran_snap_', snap_count, '.png'
-          call write_field_png(trim(snap_name), disp_raw, w, h, cur_tid, 3, snap_st, &
-               display_profile=display_prof)
+          if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+            shot_w = min(1600, max(640, 4 * w))
+            shot_h = min(1000, max(360, 4 * h))
+            allocate(rgb_shot(3, shot_w, shot_h))
+            select case (act%solver_kind)
+            case (ART_ACT_LAVA)
+              call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_VORTEX3D)
+              call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
+            case default
+              call euler_render_rgb(s_euler, r%plut, display_prof, rgb_shot, shot_w, shot_h)
+            end select
+            call write_rgb_png(trim(snap_name), rgb_shot, shot_w, shot_h, snap_st, &
+                 description='swirltran studio snapshot: ' // trim(act%label))
+            deallocate(rgb_shot)
+          else
+            call write_field_png(trim(snap_name), disp_raw, w, h, cur_tid, 3, snap_st, &
+                 display_profile=display_prof)
+          end if
           if (status_is_ok(snap_st)) then
             toast_msg = 'saved ' // trim(snap_name)
           else
@@ -6660,10 +6854,12 @@ contains
         if (fade_g < 0.25_sp .and. (.not. is_headless)) then
           call renderer_attenuate_persist(r, fade_g)
         end if
-        if (cur_tid == THEME_ANOMALY) then
-          disp = 0.5_sp + fade_g * (disp - 0.5_sp)
-        else
-          disp = fade_g * disp
+        if (need_scalar) then
+          if (cur_tid == THEME_ANOMALY) then
+            disp = 0.5_sp + fade_g * (disp - 0.5_sp)
+          else
+            disp = fade_g * disp
+          end if
         end if
         if (do_apng) then
           call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
@@ -6709,9 +6905,67 @@ contains
             else
               modal_ansi = ''
             end if
-            call renderer_build_frame(r, disp, '', rst)
-            if (status_is_ok(rst)) then
-              call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
+            use_rgb_path = (act_is_rgb .or. gfx_proto /= GFX_HALF .or. contours_on .or. shade_on .or. lic_on)
+            if (use_rgb_path .neqv. prev_rgb_path) then
+              call renderer_invalidate(r)
+              prev_rgb_path = use_rgb_path
+            end if
+            if (gfx_proto == GFX_BRAILLE) then
+              call gfx_build_braille_frame(disp, w, h, r%plut, color_mode, gbuf, glen, rst, &
+                   use_sync=r%use_sync)
+              if (status_is_ok(rst)) call gfx_write_bytes(gbuf, glen, output_unit, rst)
+              if (allocated(gbuf)) deallocate(gbuf)
+            else if (use_rgb_path) then
+              if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+                select case (act%solver_kind)
+                case (ART_ACT_LAVA)
+                  call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
+                case (ART_ACT_VORTEX3D)
+                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h)
+                case default
+                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
+                end select
+                if (fade_g < 0.999_sp) then
+                  rgb_act = max(0, min(255, nint(real(rgb_act, sp) * fade_g)))
+                end if
+              else
+                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_act, dither=.true.)
+                if (lic_on) then
+                  if (.not. paused) lic_phase = modulo(lic_phase + 0.045_sp, 1.0_sp)
+                  allocate(lic_buf(w, h), u_tan(w, h), v_tan(w, h))
+                  if (act%solver_kind == ART_ACT_EULER) then
+                    do concurrent (lj = 1:h, li = 1:w)
+                      u_tan(li, h - lj + 1) =  real(s_euler%mx(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
+                      v_tan(li, h - lj + 1) = -real(s_euler%my(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
+                    end do
+                  else
+                    do concurrent (lj = 1:h, li = 1:w)
+                      u_tan(li, lj) = -(disp(li, min(h, lj + 1)) - disp(li, max(1, lj - 1)))
+                      v_tan(li, lj) =  (disp(min(w, li + 1), lj) - disp(max(1, li - 1), lj))
+                    end do
+                  end if
+                  call flowviz_lic(u_tan, v_tan, w, h, lic_phase, lic_buf, periodic=.false., half_len=6)
+                  call flowviz_blend_lic_rgb(rgb_act, lic_buf, w, h, 0.72_sp)
+                  deallocate(lic_buf, u_tan, v_tan)
+                end if
+                if (shade_on) call flowviz_shade_heightfield(rgb_act, disp, w, h, &
+                     10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
+                if (contours_on) call flowviz_overlay_contours(rgb_act, disp, w, h, &
+                     10, r%plut%rgb(:, 248), 0.65_sp)
+              end if
+              if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+                call write_rgb_gfx_frame(rgb_act, w, h, color_mode, r%use_sync, rst, output_unit)
+              else
+                call renderer_build_rgb_frame(r, rgb_act, '', rst)
+                if (status_is_ok(rst)) then
+                  call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
+                end if
+              end if
+            else
+              call renderer_build_frame(r, disp, '', rst)
+              if (status_is_ok(rst)) then
+                call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
+              end if
             end if
             if (.not. status_is_ok(rst)) then
               act_err = rst
@@ -6779,6 +7033,7 @@ contains
            'art_mode completed: acts=', acts_shown, ' frames=', f, ' grid=', w, 'x', h, &
            ' wall=', wall_ms, ' ms'
     end if
+    if (allocated(rgb_act)) deallocate(rgb_act)
     deallocate(disp, disp_raw)
     call particles_destroy(pc)
   end subroutine run_art_mode
@@ -7943,7 +8198,9 @@ contains
           if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
           if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. sim%has_probe .or. &
               (e_hud_auto .and. e_hud_awake > 0)) then
-            if (sim%has_probe) then
+            if (sim%alert_frames > 0) then
+              footer_s = ' ' // trim(sim%alert_msg) // '  [e:next  1-6:disasters  c:clear  h:HUD]'
+            else if (sim%has_probe) then
               call earth_probe_point(sim, sim%probe_lon_deg, sim%probe_lat_deg, e_probe)
               footer_s = ' ' // trim(earth_format_probe(e_probe)) // '  [+/-:Zoom e:Event r:Reset c:Clear]'
             else if (sim%layer == EARTH_LAYER_DATA) then
@@ -7951,8 +8208,6 @@ contains
             else if (sim%has_hurdat) then
               call earth_hurdat_subtitle(sim, legend)
               footer_s = ' Hurricane ' // trim(sim%hd_name) // ' (' // trim(sim%hd_id) // ')  ' // trim(legend)
-            else if (sim%alert_frames > 0) then
-              footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
             else
               write(footer_s, '(a,a,a,a,a,a,a,f4.1,a,f5.1,a)') &
                    ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
@@ -8423,7 +8678,7 @@ contains
   !> Build and atomically write a standalone solver frame with 2026+ TUI status bar
   !> and optional floating Look & Optics / Controls Command Palette.
   subroutine write_modern_frame(r, field, unit_no, title, hud_detail, cur_tid, &
-       hud_on, paused, drifters_on, rst, u_fld, v_fld)
+       hud_on, paused, drifters_on, rst, u_fld, v_fld, mask_nodata)
     type(renderer_t), intent(inout) :: r
     real(sp), intent(in) :: field(:, :)
     integer, intent(in) :: unit_no, cur_tid
@@ -8431,6 +8686,7 @@ contains
     logical, intent(in) :: hud_on, paused, drifters_on
     type(status_t), intent(out) :: rst
     real(sp), intent(in), optional :: u_fld(:, :), v_fld(:, :)
+    logical, intent(in), optional :: mask_nodata(:, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     integer, allocatable :: frgb(:, :, :)
     real(sp), allocatable :: lic_buf(:, :), u_tan(:, :), v_tan(:, :)
@@ -8468,6 +8724,13 @@ contains
            10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
       if (contours_on) call flowviz_overlay_contours(frgb, field, r%nx, r%ny, &
            10, r%plut%rgb(:, 248), 0.65_sp)
+      if (present(mask_nodata)) then
+        do concurrent (lj = 1:r%ny, li = 1:r%nx)
+          if (mask_nodata(li, lj)) then
+            frgb(1, li, lj) = 54; frgb(2, li, lj) = 58; frgb(3, li, lj) = 66
+          end if
+        end do
+      end if
       call write_modern_rgb_frame(r, frgb, unit_no, title, hud_detail, cur_tid, &
            hud_on, paused, drifters_on, rst)
       deallocate(frgb)
@@ -8616,7 +8879,7 @@ contains
     integer :: key_code, ev_i, wg, hg, tui_act, tui_val
     logical :: got_key, was_open, can_pal
 
-    can_pal = (r%nx >= 46 .and. r%nrows >= 12)
+    can_pal = (r%nx >= 46 .and. r%nrows >= 12 .and. gfx_proto == GFX_HALF)
     if (present(allow_palette)) can_pal = can_pal .and. allow_palette
 
     do_step = .not. paused

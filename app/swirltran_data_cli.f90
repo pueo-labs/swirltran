@@ -6,7 +6,8 @@ module swirltran_data_cli
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
        scene_read, scene_write, scene_compute_checksum
   use swirltran_scene_display, only: scene_prov_t, scene_read_provenance, &
-       scene_prov_init_default, scene_is_nodata, scene_sanitize_ascii, scene_kind_badge
+       scene_write_provenance, scene_prov_init_default, scene_is_nodata, &
+       scene_sanitize_ascii, scene_kind_badge, scene_latlon_to_ij
   use swirltran_scenario, only: example_dir
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_destroy, &
        npy_read_to_scene_pack, csv_read_to_scene_pack, &
@@ -15,9 +16,10 @@ module swirltran_data_cli
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   use swirltran_analysis, only: field_stats_t, field_diff_t, &
-       compute_field_stats, write_field_stats, compute_field_diff, write_field_diff, &
-       write_diff_png, compute_radial_spectrum, write_radial_spectrum, write_slice_1d, &
-       json_escape_ascii
+       compute_field_stats, write_field_stats, write_field_stats_csv_row, &
+       compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png, &
+       compute_radial_spectrum, write_radial_spectrum, write_slice_1d, &
+       write_probe_table, write_hovmoller, write_hovmoller_png, json_escape_ascii
   use swirltran_png, only: verify_png_file
   use swirltran_sha256, only: sha256_file
   use swirltran_cli_util, only: ends_with_ci
@@ -33,10 +35,14 @@ module swirltran_data_cli
     character(len=16) :: raw_dtype = 'f32', raw_order = 'c', raw_endian = 'le'
     integer(i64) :: raw_skip_bytes = 0_i64
     logical :: json_out = .false., csv_out = .false., all_frames = .false.
+    logical :: all_fields = .false., spectrum_hann = .false.
     logical :: has_diff_tol = .false.
     real(dp) :: diff_tol = 0.0_dp
     logical :: has_slice_x = .false., has_slice_y = .false., has_probe = .false.
+    logical :: has_probe_ll = .false.
     integer :: slice_x_idx = 0, slice_y_idx = 0, probe_ix = 0, probe_iy = 0
+    real(dp) :: probe_lat = 0.0_dp, probe_lon = 0.0_dp
+    character(len=256) :: slice_png = ''
   end type data_cli_cfg_t
 
   public :: check_scene_selection, load_asc_as_scene, load_any_grid_to_pack
@@ -145,7 +151,7 @@ contains
         call nc3_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
       end if
     else if (ends_with_ci(trim(path), '.vtk')) then
-      call vtk_read_to_scene_pack(trim(path), sc, prov, rst)
+      call vtk_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
     else if (ends_with_ci(trim(path), '.npy')) then
       call npy_read_to_scene_pack(trim(path), 'tensor_field', '1', sc, prov, rst)
     else if (ends_with_ci(trim(path), '.csv') .or. ends_with_ci(trim(path), '.tsv')) then
@@ -215,6 +221,10 @@ contains
     if (.not. status_is_ok(rst)) then
       call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
+    call scene_write_provenance(prov, trim(odir), rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
     write(output_unit, '(a,a,a,a,a,a,a)') 'imported ', trim(fmt_label), ' ', trim(path), &
          ' -> ', trim(odir), '  checksum=0x' // trim(sc%payload_checksum)
     call scene_destroy(sc)
@@ -225,11 +235,21 @@ contains
     type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
-    type(status_t) :: rst
+    type(status_t) :: rst, ncst
     integer :: f
+    logical :: is_nc
 
+    is_nc = (.not. cfg%raw_mode) .and. (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf'))
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
+      if (is_nc .and. (.not. cfg%json_out)) then
+        write(output_unit, '(a)') repeat('=', 72)
+        write(output_unit, '(a,a)') 'SWIRLTRAN NETCDF-3 SCHEMA: ', trim(path)
+        write(output_unit, '(a)') repeat('-', 72)
+        call nc3_write_info(output_unit, trim(path), ncst)
+        write(output_unit, '(a)') repeat('=', 72)
+        if (status_is_ok(ncst)) return
+      end if
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     if (cfg%json_out) then
@@ -257,10 +277,14 @@ contains
              ' [', trim(sc%field_units(f)), ']'
       end do
       write(output_unit, '(a,a)') 'source   : ', scene_sanitize_ascii(sc%source_desc)
+      if (prov%has_bbox) then
+        write(output_unit, '(a,f8.3,a,f8.3,a,f8.3,a,f8.3,a)') 'bbox     : lon=[', &
+             prov%lon_min, ', ', prov%lon_max, '] lat=[', prov%lat_min, ', ', prov%lat_max, ']'
+      end if
       if (len_trim(prov%archive_sha256) > 0) then
         write(output_unit, '(a,a)') 'sha256   : ', trim(prov%archive_sha256)
       end if
-      if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
+      if (is_nc) then
         write(output_unit, '(a)') repeat('-', 72)
         call nc3_write_info(output_unit, trim(path), rst)
       end if
@@ -278,6 +302,7 @@ contains
     type(field_stats_t) :: fs
     type(status_t) :: rst
     character(len=96) :: lbl
+    character(len=32) :: t_utc
     integer :: t, t1, t2
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
@@ -289,8 +314,17 @@ contains
     t2 = merge(sc%nt, q_frame, cfg%all_frames)
     do t = t1, t2
       call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
-      write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
-      call write_field_stats(output_unit, trim(lbl), fs, cfg%json_out)
+      if (prov%loaded .and. t <= prov%n_times .and. len_trim(prov%valid_utc(t)) > 0) then
+        t_utc = trim(prov%valid_utc(t))
+      else
+        write(t_utc, '(a,i4.4)') 'FRAME-', t
+      end if
+      if (cfg%csv_out .and. (.not. cfg%json_out)) then
+        call write_field_stats_csv_row(output_unit, t, trim(t_utc), fs, t == t1)
+      else
+        write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
+        call write_field_stats(output_unit, trim(lbl), fs, cfg%json_out)
+      end if
     end do
     call scene_destroy(sc)
   end subroutine run_stats_cli
@@ -303,6 +337,8 @@ contains
     type(scene_prov_t) :: prova, provb
     type(field_diff_t) :: df
     type(status_t) :: rst
+    integer :: t, t1, t2, nt_use, worst_mm
+    real(dp) :: worst_rel
 
     call load_any_grid_to_pack(trim(path_a), cfg, sca, prova, rst)
     if (.not. status_is_ok(rst)) then
@@ -319,9 +355,21 @@ contains
       write(error_unit, '(a)') 'diff: input grid shapes do not match'
       error stop 2
     end if
-    call compute_field_diff(sca%data(:, :, field_idx, q_frame), scb%data(:, :, field_idx, q_frame), &
-         sca%nx, sca%ny, sca%nodata_value, df, nodata_b=scb%nodata_value)
-    call write_field_diff(output_unit, trim(path_a), trim(path_b), df, cfg%json_out)
+    nt_use = min(sca%nt, scb%nt)
+    t1 = merge(1, q_frame, cfg%all_frames)
+    t2 = merge(nt_use, q_frame, cfg%all_frames)
+    worst_rel = 0.0_dp; worst_mm = 0
+    do t = t1, t2
+      call compute_field_diff(sca%data(:, :, field_idx, t), scb%data(:, :, field_idx, t), &
+           sca%nx, sca%ny, sca%nodata_value, df, nodata_b=scb%nodata_value)
+      if (df%rel_l2 > worst_rel) worst_rel = df%rel_l2
+      if (df%mask_mismatch > worst_mm) worst_mm = df%mask_mismatch
+      if (cfg%csv_out .and. (.not. cfg%json_out)) then
+        call write_field_diff_csv_row(output_unit, t, df, t == t1)
+      else
+        call write_field_diff(output_unit, trim(path_a), trim(path_b), df, cfg%json_out)
+      end if
+    end do
     if (len_trim(cap_path) > 0) then
       call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, q_frame), &
            scb%data(:, :, field_idx, q_frame), sca%nx, sca%ny, sca%nodata_value, rst, &
@@ -330,11 +378,11 @@ contains
         call scene_destroy(sca); call scene_destroy(scb)
         write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
-      if (.not. cfg%json_out) write(output_unit, '(a,a)') 'saved 3-panel diff PNG: ', trim(cap_path)
+      if (.not. cfg%json_out .and. .not. cfg%csv_out) write(output_unit, '(a,a)') 'saved 3-panel diff PNG: ', trim(cap_path)
     end if
     call scene_destroy(sca)
     call scene_destroy(scb)
-    if (cfg%has_diff_tol .and. (df%rel_l2 > cfg%diff_tol .or. df%mask_mismatch > 0)) then
+    if (cfg%has_diff_tol .and. (worst_rel > cfg%diff_tol .or. worst_mm > 0)) then
       error stop 1
     end if
   end subroutine run_diff_cli
@@ -346,42 +394,122 @@ contains
     type(scene_pack_t) :: sc
     type(scene_prov_t) :: prov
     type(status_t) :: rst
-    real(sp), allocatable :: vals(:)
+    real(sp), allocatable :: vals(:), pmat(:, :), hov(:, :)
+    character(len=32), allocatable :: times(:)
     character(len=96) :: lbl
+    integer :: t, f, px, py
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
     call check_scene_selection(sc, q_frame, field_idx)
+
+    allocate(times(sc%nt))
+    do t = 1, sc%nt
+      if (prov%loaded .and. t <= prov%n_times .and. len_trim(prov%valid_utc(t)) > 0) then
+        times(t) = trim(prov%valid_utc(t))
+      else
+        write(times(t), '(a,i4.4)') 'FRAME-', t
+      end if
+    end do
+
     if (cfg%has_slice_x) then
-      if (cfg%slice_x_idx > sc%nx) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; error stop 2
+      if (cfg%slice_x_idx < 1 .or. cfg%slice_x_idx > sc%nx) then
+        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; error stop 2
       end if
-      allocate(vals(sc%ny))
-      vals = sc%data(cfg%slice_x_idx, :, field_idx, q_frame)
-      write(lbl, '(a,i0)') 'x=', cfg%slice_x_idx
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%ny, cfg%csv_out, cfg%json_out)
-      deallocate(vals)
+      if (cfg%all_frames) then
+        allocate(hov(sc%ny, sc%nt))
+        do t = 1, sc%nt
+          hov(:, t) = sc%data(cfg%slice_x_idx, :, field_idx, t)
+        end do
+        write(lbl, '(a,i0,a,a)') 'x=', cfg%slice_x_idx, ' ', trim(sc%field_names(field_idx))
+        call write_hovmoller(output_unit, trim(lbl), hov, sc%ny, sc%nt, sc%nodata_value, &
+             times, cfg%csv_out, cfg%json_out)
+        if (len_trim(cfg%slice_png) > 0) then
+          call write_hovmoller_png(trim(cfg%slice_png), hov, sc%ny, sc%nt, sc%nodata_value, rst)
+          if (.not. status_is_ok(rst)) then
+            deallocate(hov, times); call scene_destroy(sc)
+            write(error_unit, '(a)') trim(rst%message); error stop 1
+          end if
+          if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+            write(output_unit, '(a,a)') 'saved Hovmoller PNG: ', trim(cfg%slice_png)
+          end if
+        end if
+        deallocate(hov)
+      else
+        allocate(vals(sc%ny))
+        vals = sc%data(cfg%slice_x_idx, :, field_idx, q_frame)
+        write(lbl, '(a,i0)') 'x=', cfg%slice_x_idx
+        call write_slice_1d(output_unit, trim(lbl), vals, sc%ny, cfg%csv_out, cfg%json_out, nodata=sc%nodata_value)
+        deallocate(vals)
+      end if
     else if (cfg%has_slice_y) then
-      if (cfg%slice_y_idx > sc%ny) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; error stop 2
+      if (cfg%slice_y_idx < 1 .or. cfg%slice_y_idx > sc%ny) then
+        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; error stop 2
       end if
-      allocate(vals(sc%nx))
-      vals = sc%data(:, cfg%slice_y_idx, field_idx, q_frame)
-      write(lbl, '(a,i0)') 'y=', cfg%slice_y_idx
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%nx, cfg%csv_out, cfg%json_out)
-      deallocate(vals)
-    else if (cfg%has_probe) then
-      if (cfg%probe_ix > sc%nx .or. cfg%probe_iy > sc%ny) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; error stop 2
+      if (cfg%all_frames) then
+        allocate(hov(sc%nx, sc%nt))
+        do t = 1, sc%nt
+          hov(:, t) = sc%data(:, cfg%slice_y_idx, field_idx, t)
+        end do
+        write(lbl, '(a,i0,a,a)') 'y=', cfg%slice_y_idx, ' ', trim(sc%field_names(field_idx))
+        call write_hovmoller(output_unit, trim(lbl), hov, sc%nx, sc%nt, sc%nodata_value, &
+             times, cfg%csv_out, cfg%json_out)
+        if (len_trim(cfg%slice_png) > 0) then
+          call write_hovmoller_png(trim(cfg%slice_png), hov, sc%nx, sc%nt, sc%nodata_value, rst)
+          if (.not. status_is_ok(rst)) then
+            deallocate(hov, times); call scene_destroy(sc)
+            write(error_unit, '(a)') trim(rst%message); error stop 1
+          end if
+          if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+            write(output_unit, '(a,a)') 'saved Hovmoller PNG: ', trim(cfg%slice_png)
+          end if
+        end if
+        deallocate(hov)
+      else
+        allocate(vals(sc%nx))
+        vals = sc%data(:, cfg%slice_y_idx, field_idx, q_frame)
+        write(lbl, '(a,i0)') 'y=', cfg%slice_y_idx
+        call write_slice_1d(output_unit, trim(lbl), vals, sc%nx, cfg%csv_out, cfg%json_out, nodata=sc%nodata_value)
+        deallocate(vals)
       end if
-      allocate(vals(sc%nt))
-      vals = sc%data(cfg%probe_ix, cfg%probe_iy, field_idx, :)
-      write(lbl, '(a,i0,a,i0,a)') 'probe(', cfg%probe_ix, ',', cfg%probe_iy, ')'
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%nt, cfg%csv_out, cfg%json_out)
-      deallocate(vals)
+    else if (cfg%has_probe .or. cfg%has_probe_ll) then
+      if (cfg%has_probe_ll) then
+        call scene_latlon_to_ij(sc, prov, cfg%probe_lat, cfg%probe_lon, px, py, rst)
+        if (.not. status_is_ok(rst)) then
+          deallocate(times); call scene_destroy(sc)
+          write(error_unit, '(a)') trim(rst%message)
+          error stop 2
+        end if
+        write(lbl, '(a,f7.2,a,f8.2,a,i0,a,i0,a)') 'probe(', cfg%probe_lat, ',', cfg%probe_lon, &
+             ' -> ', px, ',', py, ')'
+      else
+        px = cfg%probe_ix; py = cfg%probe_iy
+        if (px < 1 .or. px > sc%nx .or. py < 1 .or. py > sc%ny) then
+          deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; error stop 2
+        end if
+        write(lbl, '(a,i0,a,i0,a)') 'probe(', px, ',', py, ')'
+      end if
+      if (cfg%all_fields .and. sc%nfields > 1) then
+        allocate(pmat(sc%nfields, sc%nt))
+        do t = 1, sc%nt
+          do f = 1, sc%nfields
+            pmat(f, t) = sc%data(px, py, f, t)
+          end do
+        end do
+        call write_probe_table(output_unit, trim(lbl), pmat, sc%nt, sc%nfields, &
+             sc%field_names(1:sc%nfields), sc%nodata_value, times, cfg%csv_out, cfg%json_out)
+        deallocate(pmat)
+      else
+        allocate(vals(sc%nt))
+        vals = sc%data(px, py, field_idx, :)
+        call write_slice_1d(output_unit, trim(lbl), vals, sc%nt, cfg%csv_out, cfg%json_out, &
+             nodata=sc%nodata_value, times=times)
+        deallocate(vals)
+      end if
     end if
+    deallocate(times)
     call scene_destroy(sc)
   end subroutine run_slice_cli
 
@@ -402,7 +530,7 @@ contains
     end if
     call check_scene_selection(sc, q_frame, field_idx)
     call compute_radial_spectrum(sc%data(:, :, field_idx, q_frame), sc%nx, sc%ny, &
-         sc%nodata_value, e_k, n_bins, slope, rst)
+         sc%nodata_value, e_k, n_bins, slope, rst, use_hann=cfg%spectrum_hann)
     if (.not. status_is_ok(rst)) then
       call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
