@@ -27,7 +27,8 @@ program check_euler
        euler_step, euler_step_cfl, euler_pulse, euler_stir, &
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum, &
        euler_sod_exact, euler_shu_vortex_exact, &
-       euler_preset_from_name, euler_preset_name
+       euler_preset_from_name, euler_preset_name, &
+       euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
   implicit none
 
   integer :: failures
@@ -340,6 +341,27 @@ contains
            'Schlieren y-gradient downstream of solid obstacle matches upstream (no wake smear)')
       deallocate(sd)
       call euler_destroy(sw)
+    end block
+
+    ! 5. Wave 44 flat-array GPU-offloadable Euler benchmark kernel bit-exact parity.
+    block
+      integer :: ldx_e, st_e
+      real(sp), allocatable :: ul(:, :, :), ud(:, :, :), u1e(:, :, :), we(:, :, :), sxe(:, :, :), sye(:, :, :)
+      real(sp) :: diff_e
+      ldx_e = euler_bench_ldx(48)
+      call expect(ldx_e == 96, 'euler_bench_ldx produces odd-128B stride')
+      allocate(ul(ldx_e, 4, 48), ud(ldx_e, 4, 48), u1e(ldx_e, 4, 48))
+      allocate(we(ldx_e, 4, 48), sxe(ldx_e, 4, 48), sye(ldx_e, 4, 48))
+      call euler_bench_init_sp(ul, 48, 48, ldx_e, 1.4_sp)
+      call euler_bench_init_sp(ud, 48, 48, ldx_e, 1.4_sp)
+      do st_e = 1, 4
+        call euler_bench_step_sp(ul, u1e, we, sxe, sye, 48, 48, ldx_e, 1.4_sp, 0.08_sp, .false.)
+        call euler_bench_step_sp(ud, u1e, we, sxe, sye, 48, 48, ldx_e, 1.4_sp, 0.08_sp, .true.)
+      end do
+      diff_e = maxval(abs(ul(1:48, 1:4, 1:48) - ud(1:48, 1:4, 1:48)))
+      call expect(diff_e == 0.0_sp .and. minval(ud(1:48, 1, 1:48)) > 0.1_sp, &
+           'Wave 44 flat-array Euler bench do_concurrent matches explicit_loop bit-for-bit (0.00E+00)')
+      deallocate(ul, ud, u1e, we, sxe, sye)
     end block
 
     call euler_destroy(sim)

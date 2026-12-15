@@ -22,7 +22,7 @@ program check_lbm
        lbm_init, lbm_destroy, lbm_init_taylor_green, lbm_init_poiseuille, &
        lbm_init_rb_eigenmode, lbm_step, lbm_total_mass, lbm_total_momentum, &
        lbm_kinetic_energy, lbm_checksum, lbm_bench_step_sp, lbm_bundled_ldx, &
-       lbm_bench_step_bundled_sp
+       lbm_bench_step_bundled_sp, lbm_bench_step_aa_sp, lbm_aa_unpack_dp
   use swirltran_bench, only: bench_row_t, run_lbm_bench_case
   implicit none
 
@@ -320,6 +320,51 @@ contains
       end do
       call expect(max_c < 1.0e-6_sp .and. max_g < 1.0e-6_sp .and. max_cg < 1.0e-6_sp, &
            'Row-Bundled Padded SoA 2D LBM CPU & GPU paths match explicit_loop (<1e-6)')
+
+      ! Wave 44 1-Array AA-Pattern bit-exact (0.00E+00) parity vs 2-array bundled kernel
+      ! for BOTH odd (5 steps) and even (6 steps) counts on both CPU and GPU paths.
+      block
+        real(sp), allocatable :: qa_c(:, :, :), qa_g(:, :, :), qref1(:, :, :), qref2(:, :, :)
+        real(dp), allocatable :: fa_c(:, :, :), ga_c(:, :, :), fa_g(:, :, :), ga_g(:, :, :)
+        real(dp) :: err_odd_c, err_odd_g, err_ev_c, err_ev_g
+        integer :: stp_aa
+        allocate(qa_c(ldx2, 0:13, 32), qa_g(ldx2, 0:13, 32))
+        allocate(qref1(ldx2, 0:13, 32), qref2(ldx2, 0:13, 32))
+        allocate(fa_c(64, 32, 0:8), ga_c(64, 32, 0:4), fa_g(64, 32, 0:8), ga_g(64, 32, 0:4))
+        qa_c = q2; qa_g = q2; qref1 = q2; qref2 = 0.0_sp
+        do stp_aa = 1, 5
+          if (mod(stp_aa, 2) == 1) then
+            call lbm_bench_step_bundled_sp(qref1, qref2, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false.)
+          else
+            call lbm_bench_step_bundled_sp(qref2, qref1, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false.)
+          end if
+          call lbm_bench_step_aa_sp(qa_c, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, mod(stp_aa, 2) == 1, .false.)
+          call lbm_bench_step_aa_sp(qa_g, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, mod(stp_aa, 2) == 1, .true.)
+        end do
+        call lbm_aa_unpack_dp(qa_c, fa_c, ga_c, 64, 32, ldx2, .true.)
+        call lbm_aa_unpack_dp(qa_g, fa_g, ga_g, 64, 32, ldx2, .true.)
+        err_odd_c = 0.0_dp; err_odd_g = 0.0_dp
+        do j2 = 1, 32
+          do p2 = 0, 8
+            err_odd_c = max(err_odd_c, maxval(abs(fa_c(1:64, j2, p2) - real(qref2(1:64, p2, j2), dp))))
+            err_odd_g = max(err_odd_g, maxval(abs(fa_g(1:64, j2, p2) - real(qref2(1:64, p2, j2), dp))))
+          end do
+          do p2 = 0, 4
+            err_odd_c = max(err_odd_c, maxval(abs(ga_c(1:64, j2, p2) - real(qref2(1:64, 9 + p2, j2), dp))))
+            err_odd_g = max(err_odd_g, maxval(abs(ga_g(1:64, j2, p2) - real(qref2(1:64, 9 + p2, j2), dp))))
+          end do
+        end do
+        ! 6th step (even): restores canonical in-place layout directly.
+        call lbm_bench_step_bundled_sp(qref2, qref1, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false.)
+        call lbm_bench_step_aa_sp(qa_c, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false., .false.)
+        call lbm_bench_step_aa_sp(qa_g, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false., .true.)
+        err_ev_c = maxval(abs(qa_c(1:64, 0:13, 1:32) - qref1(1:64, 0:13, 1:32)))
+        err_ev_g = maxval(abs(qa_g(1:64, 0:13, 1:32) - qref1(1:64, 0:13, 1:32)))
+        call expect(err_odd_c == 0.0_dp .and. err_odd_g == 0.0_dp .and. &
+                    err_ev_c == 0.0_dp .and. err_ev_g == 0.0_dp, &
+             'Wave 44 1-array AA-pattern 2D LBM matches 2-array bundled bit-for-bit (0.00E+00)')
+        deallocate(qa_c, qa_g, qref1, qref2, fa_c, ga_c, fa_g, ga_g)
+      end block
       deallocate(f2, fn2, g2, gn2, q2, qc, qg)
     end block
   end subroutine test_variants_and_guards
