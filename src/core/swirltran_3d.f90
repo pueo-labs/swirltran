@@ -26,6 +26,7 @@ module swirltran_3d
   public :: FLUID3D_PRESET_VORTEX_RINGS, FLUID3D_PRESET_PLUME, &
             FLUID3D_PRESET_SHEAR_WAVE, FLUID3D_PRESET_POISEUILLE, &
             FLUID3D_PRESET_TAYLOR_GREEN
+  public :: FLUID3D_VIEW_EMISSION, FLUID3D_VIEW_QCRIT
   public :: FLUID3D_MAX_DIM, FLUID3D_MAX_CELLS
   public :: CX19, CY19, CZ19, W19, OPP19
   public :: fluid3d_sim_t, fluid3d_diag_t
@@ -33,6 +34,7 @@ module swirltran_3d
   public :: fluid3d_init_vortex_rings, fluid3d_init_plume, fluid3d_init_taylor_green
   public :: fluid3d_init_shear_wave, fluid3d_init_poiseuille
   public :: fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_zoom, fluid3d_set_cutaway
+  public :: fluid3d_set_les, fluid3d_set_view
   public :: fluid3d_diagnostics, fluid3d_checksum
   public :: fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb
   public :: lbm3d_eq_single, lbm3d_bench_step_sp
@@ -47,6 +49,9 @@ module swirltran_3d
   integer, parameter :: FLUID3D_PRESET_SHEAR_WAVE   = 3
   integer, parameter :: FLUID3D_PRESET_POISEUILLE   = 4
   integer, parameter :: FLUID3D_PRESET_TAYLOR_GREEN = 5
+
+  integer, parameter :: FLUID3D_VIEW_EMISSION = 1
+  integer, parameter :: FLUID3D_VIEW_QCRIT    = 2
 
   integer, parameter :: FLUID3D_MAX_DIM   = 256
   integer, parameter :: FLUID3D_MAX_CELLS = 4194304  ! 160^3 / 128^3 x 2
@@ -83,6 +88,9 @@ module swirltran_3d
     integer :: preset_kind = FLUID3D_PRESET_VORTEX_RINGS
     integer :: step_count = 0
     real(dp) :: tau = 0.62_dp
+    logical :: use_les = .false.
+    real(dp) :: smag_cs = 0.14_dp
+    integer :: view_mode = FLUID3D_VIEW_EMISSION
     real(dp) :: body_fx = 0.0_dp
     real(dp) :: g_buoy = 0.0_dp
     logical :: advect_dye = .true.
@@ -154,11 +162,11 @@ contains
       return
     end if
     if (.not. ieee_is_finite(tau)) then
-      st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.505, 5.0]')
+      st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.5005, 5.0]')
       return
     end if
-    if (tau <= 0.505_dp .or. tau > 5.0_dp) then
-      st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.505, 5.0]')
+    if (tau <= 0.5005_dp .or. tau > 5.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'fluid3d_init: tau must be finite in (0.5005, 5.0]')
       return
     end if
     if (bc_kind /= FLUID3D_BC_PERIODIC .and. bc_kind /= FLUID3D_BC_CHANNEL_Y) then
@@ -473,17 +481,22 @@ contains
     type(fluid3d_sim_t), intent(inout) :: sim
     integer :: nx, ny, nz, i, j, k, im, ip, jm, jp, km, kp
     real(dp) :: inv_tau, om1, g_fac, fx, fz, rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca
+    real(dp) :: inv_t_loc, om1_loc, g_fac_loc, tau0, cs2_18, tau_eff
+    real(dp) :: pxx, pyy, pzz, pxy, pxz, pyz, q_pi
     real(dp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18
     real(dp) :: dye_mean, dye_sum, g1, g2, fx3, fz3
     real(dp), allocatable :: f_swap(:, :, :, :)
-    logical :: is_chan, has_f
+    logical :: is_chan, has_f, do_les
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     if (nx <= 0 .or. ny <= 0 .or. nz <= 0) return
 
-    inv_tau = 1.0_dp / sim%tau
+    tau0 = sim%tau
+    inv_tau = 1.0_dp / tau0
     om1 = 1.0_dp - inv_tau
     g_fac = 1.0_dp - 0.5_dp * inv_tau
+    do_les = sim%use_les .and. (sim%smag_cs > 0.0_dp)
+    cs2_18 = 18.0_dp * sim%smag_cs * sim%smag_cs
     is_chan = (sim%bc_kind == FLUID3D_BC_CHANNEL_Y)
     has_f = (abs(sim%body_fx) > 0.0_dp .or. abs(sim%g_buoy) > 0.0_dp)
 
@@ -499,6 +512,7 @@ contains
 
     do concurrent (k = 1:nz, j = 1:ny) local( &
          km, kp, jm, jp, i, im, ip, fx, fz, rho, irho, ux, uy, uz, u2, b0, b1, b2, c, c3, ca, &
+         inv_t_loc, om1_loc, g_fac_loc, tau_eff, pxx, pyy, pzz, pxy, pxz, pyz, q_pi, &
          g1, g2, fx3, fz3, &
          f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18)
       km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
@@ -551,65 +565,84 @@ contains
         sim%uz(i, j, k) = uz
 
         u2 = 1.0_dp - 1.5_dp * (ux * ux + uy * uy + uz * uz)
-        b0 = inv_tau * W0_DP * rho
-        b1 = inv_tau * W1_DP * rho
-        b2 = inv_tau * W2_DP * rho
+        if (do_les) then
+          ! Exact local algebraic Smagorinsky LES from non-equilibrium stress Pi^(1) (zero neighbor reads).
+          pxx = (f1 + f2 + f7 + f8 + f9 + f10 + f11 + f12 + f13 + f14) - rho * (W0_DP + ux * ux)
+          pyy = (f3 + f4 + f7 + f8 + f9 + f10 + f15 + f16 + f17 + f18) - rho * (W0_DP + uy * uy)
+          pzz = (f5 + f6 + f11 + f12 + f13 + f14 + f15 + f16 + f17 + f18) - rho * (W0_DP + uz * uz)
+          pxy = (f7 + f8 - f9 - f10) - rho * ux * uy
+          pxz = (f11 + f12 - f13 - f14) - rho * ux * uz
+          pyz = (f15 + f16 - f17 - f18) - rho * uy * uz
+          q_pi = sqrt(max(0.0_dp, 2.0_dp * (pxx * pxx + pyy * pyy + pzz * pzz + &
+                                            2.0_dp * (pxy * pxy + pxz * pxz + pyz * pyz))))
+          tau_eff = 0.5_dp * (tau0 + sqrt(tau0 * tau0 + cs2_18 * q_pi * irho))
+          inv_t_loc = 1.0_dp / tau_eff
+          om1_loc = 1.0_dp - inv_t_loc
+          g_fac_loc = 1.0_dp - 0.5_dp * inv_t_loc
+        else
+          inv_t_loc = inv_tau
+          om1_loc = om1
+          g_fac_loc = g_fac
+        end if
+        b0 = inv_t_loc * W0_DP * rho
+        b1 = inv_t_loc * W1_DP * rho
+        b2 = inv_t_loc * W2_DP * rho
 
         if (.not. has_f) then
-          sim%fn(i, j, k, 0) = om1 * f0 + b0 * u2
+          sim%fn(i, j, k, 0) = om1_loc * f0 + b0 * u2
           c3 = 3.0_dp * ux; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 1) = om1 * f1 + b1 * (ca + c3); sim%fn(i, j, k, 2) = om1 * f2 + b1 * (ca - c3)
+          sim%fn(i, j, k, 1) = om1_loc * f1 + b1 * (ca + c3); sim%fn(i, j, k, 2) = om1_loc * f2 + b1 * (ca - c3)
           c3 = 3.0_dp * uy; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 3) = om1 * f3 + b1 * (ca + c3); sim%fn(i, j, k, 4) = om1 * f4 + b1 * (ca - c3)
+          sim%fn(i, j, k, 3) = om1_loc * f3 + b1 * (ca + c3); sim%fn(i, j, k, 4) = om1_loc * f4 + b1 * (ca - c3)
           c3 = 3.0_dp * uz; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 5) = om1 * f5 + b1 * (ca + c3); sim%fn(i, j, k, 6) = om1 * f6 + b1 * (ca - c3)
+          sim%fn(i, j, k, 5) = om1_loc * f5 + b1 * (ca + c3); sim%fn(i, j, k, 6) = om1_loc * f6 + b1 * (ca - c3)
           c = ux + uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 7) = om1 * f7 + b2 * (ca + c3); sim%fn(i, j, k, 8) = om1 * f8 + b2 * (ca - c3)
+          sim%fn(i, j, k, 7) = om1_loc * f7 + b2 * (ca + c3); sim%fn(i, j, k, 8) = om1_loc * f8 + b2 * (ca - c3)
           c = ux - uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 9) = om1 * f9 + b2 * (ca + c3); sim%fn(i, j, k, 10) = om1 * f10 + b2 * (ca - c3)
+          sim%fn(i, j, k, 9) = om1_loc * f9 + b2 * (ca + c3); sim%fn(i, j, k, 10) = om1_loc * f10 + b2 * (ca - c3)
           c = ux + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 11) = om1 * f11 + b2 * (ca + c3); sim%fn(i, j, k, 12) = om1 * f12 + b2 * (ca - c3)
+          sim%fn(i, j, k, 11) = om1_loc * f11 + b2 * (ca + c3); sim%fn(i, j, k, 12) = om1_loc * f12 + b2 * (ca - c3)
           c = ux - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 13) = om1 * f13 + b2 * (ca + c3); sim%fn(i, j, k, 14) = om1 * f14 + b2 * (ca - c3)
+          sim%fn(i, j, k, 13) = om1_loc * f13 + b2 * (ca + c3); sim%fn(i, j, k, 14) = om1_loc * f14 + b2 * (ca - c3)
           c = uy + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 15) = om1 * f15 + b2 * (ca + c3); sim%fn(i, j, k, 16) = om1 * f16 + b2 * (ca - c3)
+          sim%fn(i, j, k, 15) = om1_loc * f15 + b2 * (ca + c3); sim%fn(i, j, k, 16) = om1_loc * f16 + b2 * (ca - c3)
           c = uy - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 17) = om1 * f17 + b2 * (ca + c3); sim%fn(i, j, k, 18) = om1 * f18 + b2 * (ca - c3)
+          sim%fn(i, j, k, 17) = om1_loc * f17 + b2 * (ca + c3); sim%fn(i, j, k, 18) = om1_loc * f18 + b2 * (ca - c3)
         else
-          g1 = g_fac * W1_DP; g2 = g_fac * W2_DP
+          g1 = g_fac_loc * W1_DP; g2 = g_fac_loc * W2_DP
           fx3 = -3.0_dp * ux * fx; fz3 = -3.0_dp * uz * fz
-          sim%fn(i, j, k, 0) = om1 * f0 + b0 * u2 + g_fac * W0_DP * (fx3 + fz3)
+          sim%fn(i, j, k, 0) = om1_loc * f0 + b0 * u2 + g_fac_loc * W0_DP * (fx3 + fz3)
           c3 = 3.0_dp * ux; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 1) = om1 * f1 + b1 * (ca + c3) + g1 * ((3.0_dp + 6.0_dp * ux) * fx + fz3)
-          sim%fn(i, j, k, 2) = om1 * f2 + b1 * (ca - c3) + g1 * ((-3.0_dp + 6.0_dp * ux) * fx + fz3)
+          sim%fn(i, j, k, 1) = om1_loc * f1 + b1 * (ca + c3) + g1 * ((3.0_dp + 6.0_dp * ux) * fx + fz3)
+          sim%fn(i, j, k, 2) = om1_loc * f2 + b1 * (ca - c3) + g1 * ((-3.0_dp + 6.0_dp * ux) * fx + fz3)
           c3 = 3.0_dp * uy; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 3) = om1 * f3 + b1 * (ca + c3) + g1 * (fx3 + fz3)
-          sim%fn(i, j, k, 4) = om1 * f4 + b1 * (ca - c3) + g1 * (fx3 + fz3)
+          sim%fn(i, j, k, 3) = om1_loc * f3 + b1 * (ca + c3) + g1 * (fx3 + fz3)
+          sim%fn(i, j, k, 4) = om1_loc * f4 + b1 * (ca - c3) + g1 * (fx3 + fz3)
           c3 = 3.0_dp * uz; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 5) = om1 * f5 + b1 * (ca + c3) + g1 * (fx3 + (3.0_dp + 6.0_dp * uz) * fz)
-          sim%fn(i, j, k, 6) = om1 * f6 + b1 * (ca - c3) + g1 * (fx3 + (-3.0_dp + 6.0_dp * uz) * fz)
+          sim%fn(i, j, k, 5) = om1_loc * f5 + b1 * (ca + c3) + g1 * (fx3 + (3.0_dp + 6.0_dp * uz) * fz)
+          sim%fn(i, j, k, 6) = om1_loc * f6 + b1 * (ca - c3) + g1 * (fx3 + (-3.0_dp + 6.0_dp * uz) * fz)
           c = ux + uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 7) = om1 * f7 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
-          sim%fn(i, j, k, 8) = om1 * f8 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 7) = om1_loc * f7 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 8) = om1_loc * f8 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
           c = ux - uy; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 9)  = om1 * f9  + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
-          sim%fn(i, j, k, 10) = om1 * f10 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 9)  = om1_loc * f9  + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
+          sim%fn(i, j, k, 10) = om1_loc * f10 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + fz3)
           c = ux + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 11) = om1 * f11 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
+          sim%fn(i, j, k, 11) = om1_loc * f11 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
                                                                    (3.0_dp * (1.0_dp - uz) + 9.0_dp * c) * fz)
-          sim%fn(i, j, k, 12) = om1 * f12 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
+          sim%fn(i, j, k, 12) = om1_loc * f12 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
                                                                    (3.0_dp * (-1.0_dp - uz) + 9.0_dp * c) * fz)
           c = ux - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 13) = om1 * f13 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
+          sim%fn(i, j, k, 13) = om1_loc * f13 + b2 * (ca + c3) + g2 * ((3.0_dp * (1.0_dp - ux) + 9.0_dp * c) * fx + &
                                                                    (3.0_dp * (-1.0_dp - uz) - 9.0_dp * c) * fz)
-          sim%fn(i, j, k, 14) = om1 * f14 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
+          sim%fn(i, j, k, 14) = om1_loc * f14 + b2 * (ca - c3) + g2 * ((3.0_dp * (-1.0_dp - ux) + 9.0_dp * c) * fx + &
                                                                    (3.0_dp * (1.0_dp - uz) - 9.0_dp * c) * fz)
           c = uy + uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 15) = om1 * f15 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) + 9.0_dp * c) * fz)
-          sim%fn(i, j, k, 16) = om1 * f16 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) + 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 15) = om1_loc * f15 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) + 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 16) = om1_loc * f16 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) + 9.0_dp * c) * fz)
           c = uy - uz; c3 = 3.0_dp * c; ca = u2 + 0.5_dp * c3 * c3
-          sim%fn(i, j, k, 17) = om1 * f17 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) - 9.0_dp * c) * fz)
-          sim%fn(i, j, k, 18) = om1 * f18 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) - 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 17) = om1_loc * f17 + b2 * (ca + c3) + g2 * (fx3 + (3.0_dp * (-1.0_dp - uz) - 9.0_dp * c) * fz)
+          sim%fn(i, j, k, 18) = om1_loc * f18 + b2 * (ca - c3) + g2 * (fx3 + (3.0_dp * (1.0_dp - uz) - 9.0_dp * c) * fz)
         end if
       end do
     end do
@@ -711,14 +744,17 @@ contains
     end do
   end subroutine advect_dye_3d
 
-  !> Recompute volumetric visual scalar vis(nx, ny, nz) blending dye and |curl u|.
+  !> Recompute volumetric visual scalar vis(nx, ny, nz) blending dye, |curl u|, or Q-criterion.
   pure subroutine fluid3d_update_vis(sim)
     type(fluid3d_sim_t), intent(inout) :: sim
     integer :: nx, ny, nz, i, j, k, im, ip, jm, jp, km, kp
     real(sp) :: wx, wy, wz, wmag, d
+    real(sp) :: ux_x, ux_y, ux_z, uy_x, uy_y, uy_z, uz_x, uz_y, uz_z
+    real(sp) :: sxy, sxz, syz, s2, om2, qcrit
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
-    do concurrent (k = 1:nz, j = 1:ny) local(km, kp, jm, jp, i, im, ip, wx, wy, wz, wmag, d)
+    do concurrent (k = 1:nz, j = 1:ny) local(km, kp, jm, jp, i, im, ip, wx, wy, wz, wmag, d, &
+         ux_x, ux_y, ux_z, uy_x, uy_y, uy_z, uz_x, uz_y, uz_z, sxy, sxz, syz, s2, om2, qcrit)
       km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
       if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
         jm = max(1, j - 1); jp = min(ny, j + 1)
@@ -727,14 +763,29 @@ contains
       end if
       do i = 1, nx
         im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-        wx = 0.5_sp * real((sim%uz(i, jp, k) - sim%uz(i, jm, k)) - &
-                           (sim%uy(i, j, kp) - sim%uy(i, j, km)), sp)
-        wy = 0.5_sp * real((sim%ux(i, j, kp) - sim%ux(i, j, km)) - &
-                           (sim%uz(ip, j, k) - sim%uz(im, j, k)), sp)
-        wz = 0.5_sp * real((sim%uy(ip, j, k) - sim%uy(im, j, k)) - &
-                           (sim%ux(i, jp, k) - sim%ux(i, jm, k)), sp)
+        ux_x = 0.5_sp * real(sim%ux(ip, j, k) - sim%ux(im, j, k), sp)
+        ux_y = 0.5_sp * real(sim%ux(i, jp, k) - sim%ux(i, jm, k), sp)
+        ux_z = 0.5_sp * real(sim%ux(i, j, kp) - sim%ux(i, j, km), sp)
+        uy_x = 0.5_sp * real(sim%uy(ip, j, k) - sim%uy(im, j, k), sp)
+        uy_y = 0.5_sp * real(sim%uy(i, jp, k) - sim%uy(i, jm, k), sp)
+        uy_z = 0.5_sp * real(sim%uy(i, j, kp) - sim%uy(i, j, km), sp)
+        uz_x = 0.5_sp * real(sim%uz(ip, j, k) - sim%uz(im, j, k), sp)
+        uz_y = 0.5_sp * real(sim%uz(i, jp, k) - sim%uz(i, jm, k), sp)
+        uz_z = 0.5_sp * real(sim%uz(i, j, kp) - sim%uz(i, j, km), sp)
+        wx = uz_y - uy_z
+        wy = ux_z - uz_x
+        wz = uy_x - ux_y
         wmag = sqrt(wx * wx + wy * wy + wz * wz)
-        if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
+        if (sim%view_mode == FLUID3D_VIEW_QCRIT) then
+          ! Hunt-Wray-Moin Q-criterion: Q = 0.5*(||Omega||^2 - ||S||^2) isolates coherent vortex tubes.
+          sxy = 0.5_sp * (ux_y + uy_x)
+          sxz = 0.5_sp * (ux_z + uz_x)
+          syz = 0.5_sp * (uy_z + uz_y)
+          s2 = ux_x * ux_x + uy_y * uy_y + uz_z * uz_z + 2.0_sp * (sxy * sxy + sxz * sxz + syz * syz)
+          om2 = 0.5_sp * (wx * wx + wy * wy + wz * wz)
+          qcrit = max(0.0_sp, 0.5_sp * (om2 - s2))
+          sim%vis(i, j, k) = min(1.0_sp, sqrt(qcrit) * 38.0_sp)
+        else if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
           d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
           sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
         else if (sim%preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) then
@@ -810,6 +861,29 @@ contains
       if (ieee_is_finite(pos)) sim%cut_pos = max(-0.85_sp, min(0.85_sp, pos))
     end if
   end subroutine fluid3d_set_cutaway
+
+  !> Enable/disable local algebraic Smagorinsky LES subgrid eddy-viscosity model.
+  pure subroutine fluid3d_set_les(sim, enabled, cs)
+    type(fluid3d_sim_t), intent(inout) :: sim
+    logical, intent(in) :: enabled
+    real(dp), intent(in), optional :: cs
+    sim%use_les = enabled
+    if (present(cs)) then
+      if (ieee_is_finite(cs)) sim%smag_cs = max(0.0_dp, min(0.40_dp, cs))
+    end if
+  end subroutine fluid3d_set_les
+
+  !> Switch volumetric view mode (FLUID3D_VIEW_EMISSION or FLUID3D_VIEW_QCRIT).
+  pure subroutine fluid3d_set_view(sim, view_mode)
+    type(fluid3d_sim_t), intent(inout) :: sim
+    integer, intent(in) :: view_mode
+    if (view_mode == FLUID3D_VIEW_QCRIT) then
+      sim%view_mode = FLUID3D_VIEW_QCRIT
+    else
+      sim%view_mode = FLUID3D_VIEW_EMISSION
+    end if
+    if (allocated(sim%vis)) call fluid3d_update_vis(sim)
+  end subroutine fluid3d_set_view
 
   !> Exact double-precision pairwise diagnostics for mass, momentum, KE, and 3D enstrophy.
   subroutine fluid3d_diagnostics(sim, dg)
@@ -1303,12 +1377,25 @@ contains
               eb_c = real(lut%rgb(3, idx), sp)
             end if
 
-            alpha = 1.0_sp - exp(-5.4_sp * dens * (0.28_sp + 0.72_sp * dens) * ds)
-            gain = trans * alpha * shade * depth_c * 1.68_sp
-            acc_r = acc_r + gain * (er_c + 125.0_sp * spec + 28.0_sp * rim)
-            acc_g = acc_g + gain * (eg_c + 125.0_sp * spec + 36.0_sp * rim)
-            acc_b = acc_b + gain * (eb_c + 135.0_sp * spec + 48.0_sp * rim)
-            trans = trans * (1.0_sp - alpha)
+            if (sim%view_mode == FLUID3D_VIEW_QCRIT) then
+              ! Crisp glossy Blinn-Phong Q-criterion vortex-core isosurface shading.
+              er_c = 70.0_sp + 175.0_sp * dens
+              eg_c = 175.0_sp + 70.0_sp * dens
+              eb_c = 255.0_sp - 45.0_sp * dens
+              alpha = 1.0_sp - exp(-9.5_sp * max(0.0_sp, dens - 0.08_sp) * ds)
+              gain = trans * alpha * (0.45_sp + 0.95_sp * shade) * depth_c * 1.55_sp
+              acc_r = acc_r + gain * (er_c + 180.0_sp * spec + 48.0_sp * rim)
+              acc_g = acc_g + gain * (eg_c + 180.0_sp * spec + 58.0_sp * rim)
+              acc_b = acc_b + gain * (eb_c + 190.0_sp * spec + 72.0_sp * rim)
+              trans = trans * (1.0_sp - alpha)
+            else
+              alpha = 1.0_sp - exp(-5.4_sp * dens * (0.28_sp + 0.72_sp * dens) * ds)
+              gain = trans * alpha * shade * depth_c * 1.68_sp
+              acc_r = acc_r + gain * (er_c + 125.0_sp * spec + 28.0_sp * rim)
+              acc_g = acc_g + gain * (eg_c + 125.0_sp * spec + 36.0_sp * rim)
+              acc_b = acc_b + gain * (eb_c + 135.0_sp * spec + 48.0_sp * rim)
+              trans = trans * (1.0_sp - alpha)
+            end if
             step_sz = ds
           else
             prev_empty = (dens < 0.025_sp)

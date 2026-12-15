@@ -57,11 +57,14 @@ program swirltran_main
        lava_display_field, lava_render_rgb, lava_checksum
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_PRESET_VORTEX_RINGS, &
        FLUID3D_PRESET_PLUME, FLUID3D_PRESET_TAYLOR_GREEN, &
+       FLUID3D_VIEW_EMISSION, FLUID3D_VIEW_QCRIT, &
        fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
-       fluid3d_init_taylor_green, fluid3d_step, fluid3d_pulse, fluid3d_orbit, &
+       fluid3d_init_taylor_green, fluid3d_set_les, fluid3d_set_view, &
+       fluid3d_step, fluid3d_pulse, fluid3d_orbit, &
        fluid3d_zoom, fluid3d_set_cutaway, fluid3d_diagnostics, &
        fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb
+  use swirltran_netcdf, only: vtk_write_volume_3d
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -71,8 +74,9 @@ program swirltran_main
        shore_step, shore_inject_wave, shore_stir, shore_diagnostics, &
        shore_display_field, shore_render_rgb, shore_checksum
   use swirltran_euler, only: EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, &
+       EULER_PRESET_SHU_OSHER, EULER_RECON_WENO5Z, &
        EULER_VIEW_SCHLIEREN, EULER_VIEW_DENSITY, EULER_VIEW_MACH, EULER_VIEW_PRESSURE, &
-       euler_sim_t, euler_diag_t, euler_init, euler_destroy, &
+       euler_sim_t, euler_diag_t, euler_init, euler_destroy, euler_set_order, &
        euler_init_bow_shock, euler_init_preset, euler_preset_from_name, &
        euler_preset_name, euler_step, euler_pulse, euler_stir, &
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
@@ -172,7 +176,8 @@ program swirltran_main
   use swirltran_data_cli, only: data_cli_cfg_t, check_scene_selection, &
        load_any_grid_to_pack, run_verify_png_cli, run_analyze_pack_cli, &
        run_import_generic_cli, run_info_cli, run_stats_cli, run_diff_cli, &
-       run_slice_cli, run_spectrum_cli, run_export_cli
+       run_slice_cli, run_spectrum_cli, run_export_cli, &
+       run_helmholtz_cli, run_pod_cli
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli
   implicit none
@@ -192,6 +197,7 @@ program swirltran_main
   character(len=256) :: open_path, analyze_dir, verify_png_path
   character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
   character(len=256) :: slice_path, spectrum_path, export_path
+  character(len=256) :: helmholtz_path, pod_path, export_vtk_path
   character(len=64) :: nc_var_arg
   character(len=16) :: export_fmt_arg, raw_dtype_arg, raw_order_arg, raw_endian_arg, contract_arg
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
@@ -214,11 +220,12 @@ program swirltran_main
   logical :: json_out, csv_out, all_frames_on, all_fields_on, spectrum_hann
   logical :: index_space_on, force_overwrite_on
   logical :: has_diff_tol, has_slice_x, has_slice_y, has_probe, has_probe_ll
-  logical :: raw_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
+  logical :: raw_mode, fseq_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
+  logical :: les_on, qcrit_on, euler_order_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
-  integer :: query_ix, query_iy, replay_field, query_frame, u_field_idx, v_field_idx
+  integer :: query_ix, query_iy, replay_field, query_frame, u_field_idx, v_field_idx, pod_modes, euler_order
   integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val, nc_level_idx
   integer(i64) :: raw_skip_bytes
   real(sp) :: decay_lambda, afterglow_ms
@@ -286,6 +293,9 @@ program swirltran_main
   slice_path = ''
   spectrum_path = ''
   export_path = ''
+  helmholtz_path = ''
+  pod_path = ''
+  export_vtk_path = ''
   nc_var_arg = ''
   nc_level_idx = 1
   export_fmt_arg = ''
@@ -349,7 +359,8 @@ program swirltran_main
   all_fields_on = .false.; spectrum_hann = .false.; has_probe_ll = .false.
   contract_arg = ''; index_space_on = .false.; force_overwrite_on = .false.
   has_diff_tol = .false.; has_slice_x = .false.; has_slice_y = .false.; has_probe = .false.
-  raw_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
+  raw_mode = .false.; fseq_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
+  les_on = .false.; qcrit_on = .false.; euler_order_set = .false.
   log_scale_on = .false.; watch_mode = .false.; seed_set = .false.
   ra_set = .false.; pr_set = .false.; re_set = .false.
   ri_set = .false.; atwood_set = .false.
@@ -368,7 +379,7 @@ program swirltran_main
   query_iy = 1
   replay_field = 1
   query_frame = 1
-  u_field_idx = 0; v_field_idx = 0
+  u_field_idx = 0; v_field_idx = 0; pod_modes = 5; euler_order = 2
   raw_nx = 0; raw_ny = 0; raw_skip_bytes = 0_i64
   slice_x_idx = 1; slice_y_idx = 1; probe_ix = 1; probe_iy = 1
   probe_lat = 0.0_dp; probe_lon = 0.0_dp
@@ -463,6 +474,7 @@ program swirltran_main
           'shallow-water', 'swe', 'tsunami', 'runup', 'shoreline', 'lava', '3d', 'vortex3d', 'cube', 'plume3d', &
           'tg3d', 'taylor3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
+          'shuosher', 'shu-osher', 'shock-entropy', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
@@ -612,6 +624,16 @@ program swirltran_main
     stop
   end if
 
+  if (len_trim(helmholtz_path) > 0) then
+    call run_helmholtz_cli(trim(helmholtz_path), query_frame, make_data_cli_cfg())
+    stop
+  end if
+
+  if (len_trim(pod_path) > 0) then
+    call run_pod_cli(trim(pod_path), replay_field, trim(screenshot_path), make_data_cli_cfg())
+    stop
+  end if
+
   if (len_trim(export_path) > 0) then
     call run_export_cli(trim(export_path), trim(export_fmt_arg), trim(out_dir), &
          query_frame, replay_field, make_data_cli_cfg())
@@ -663,7 +685,8 @@ program swirltran_main
   ! switch live without ever restarting. Specialized solver flags bypass straight
   ! to the dedicated solver routine.
   has_specialized = ra_set .or. pr_set .or. re_set .or. beta_set .or. ri_set .or. &
-       atwood_set .or. adv_set .or. pres_set .or. (len_trim(terrain_path) > 0) .or. &
+       atwood_set .or. adv_set .or. pres_set .or. les_on .or. qcrit_on .or. euler_order_set .or. &
+       (len_trim(export_vtk_path) > 0) .or. (len_trim(terrain_path) > 0) .or. &
        (len_trim(scenario_path) > 0)
   if (continuous_vis .and. (.not. art_mode) .and. (.not. has_specialized)) then
     if (len_trim(preset_name) > 0) then
@@ -847,7 +870,9 @@ program swirltran_main
     else if (trim(preset_name) == 'euler' .or. trim(preset_name) == 'shock' .or. &
              trim(preset_name) == 'mach' .or. trim(preset_name) == 'schlieren' .or. &
              trim(preset_name) == 'bubble' .or. trim(preset_name) == 'blast' .or. &
-             trim(preset_name) == 'riemann' .or. trim(preset_name) == 'sod') then
+             trim(preset_name) == 'riemann' .or. trim(preset_name) == 'sod' .or. &
+             trim(preset_name) == 'shuosher' .or. trim(preset_name) == 'shu-osher' .or. &
+             trim(preset_name) == 'shock-entropy') then
       call run_euler_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
@@ -990,9 +1015,9 @@ contains
 
   !> Resolve the command first so positional open and --replay obey the same rules.
   subroutine validate_outputs()
-    character(len=280) :: outputs(6), inputs(20)
+    character(len=280) :: outputs(7), inputs(22)
     integer :: i, j
-    logical :: text_only, has_scene
+    logical :: text_only, has_scene, is_3d_scene
 
     if (has_query_ij .and. has_query_ll) then
       write(error_unit, '(a)') 'Choose one of --query and --query-latlon'
@@ -1006,8 +1031,8 @@ contains
       write(error_unit, '(a)') '--vmax must be strictly greater than --vmin'
       error stop 2
     end if
-    if (raw_mode .and. (.not. has_raw_shape)) then
-      write(error_unit, '(a)') '--raw requires --shape WxH'
+    if ((raw_mode .or. fseq_mode) .and. (.not. has_raw_shape)) then
+      write(error_unit, '(a)') '--raw and --fortran-seq require --shape WxH'
       error stop 2
     end if
     if (len_trim(slice_path) > 0 .and. (.not. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) then
@@ -1018,14 +1043,22 @@ contains
       write(error_unit, '(a)') 'export requires --format npy|csv|asc|vtk|nc and --out PATH'
       error stop 2
     end if
+    is_3d_scene = (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
+         trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d' .or. &
+         trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d')
+    if (len_trim(export_vtk_path) > 0 .and. (.not. is_3d_scene)) then
+      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, or tg3d)'
+      error stop 2
+    end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, &
-         jsonl_path, merge(out_dir, repeat(' ', len(out_dir)), out_dir_set)]
+         jsonl_path, merge(out_dir, repeat(' ', len(out_dir)), out_dir_set), export_vtk_path]
     if (all(outputs == '')) return
     inputs = [character(len=280) :: scenario_path, terrain_path, hurdat_path, replay_dir, replay_input_path, &
          earth_data_path, trim(replay_dir)//'/scene.nml', trim(replay_dir)//'/fields.bin', &
          trim(replay_dir)//'/provenance.nml', trim(earth_data_path)//'/scene.nml', &
          trim(earth_data_path)//'/fields.bin', trim(earth_data_path)//'/provenance.nml', &
-         export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, open_path]
+         export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, &
+         open_path, helmholtz_path, pod_path]
     do i = 1, size(outputs)
       if (outputs(i) == '') cycle
       if (index(outputs(i), '--') == 1) then
@@ -1056,7 +1089,8 @@ contains
          (solar_path /= '' .and. preset_name == '') .or. run_bench .or. bench_sweep .or. &
          capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
-         slice_path /= '' .or. spectrum_path /= '' .or. export_path /= ''
+         slice_path /= '' .or. spectrum_path /= '' .or. export_path /= '' .or. &
+         helmholtz_path /= '' .or. pod_path /= ''
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
@@ -1069,9 +1103,11 @@ contains
     end if
     if (screenshot_path /= '' .and. &
         (.not. (slice_path /= '' .and. all_frames_on .and. (has_slice_x .or. has_slice_y))) .and. &
+        (.not. (pod_path /= '')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, Hovmoller slice, palette, earth, quad or swirlmark'
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, pod, Hovmoller slice, ' // &
+           'palette, earth, quad or swirlmark'
       error stop 2
     end if
   end subroutine validate_outputs
@@ -1327,6 +1363,31 @@ contains
         watch_mode = .true.
       case ('--raw')
         raw_mode = .true.
+      case ('--fortran-seq', '--fseq')
+        fseq_mode = .true.
+      case ('--les')
+        les_on = .true.
+      case ('--qcrit', '--q-criterion')
+        qcrit_on = .true.
+      case ('--modes')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--modes requires an integer in 1..64'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, pod_modes, ok_num)
+        if (.not. ok_num .or. pod_modes < 1 .or. pod_modes > 64) then
+          write(error_unit, '(a)') '--modes must be in 1..64'
+          parsed_ok = .false.; return
+        end if
+      case ('--export-vtk')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--export-vtk requires an output .vtk path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, export_vtk_path)
       case ('--var')
         i = i + 1
         if (i > argc) then
@@ -1480,15 +1541,22 @@ contains
       case ('--order')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--order requires c|f'
+          write(error_unit, '(a)') '--order requires c|f (raw layout) or 2|5|muscl|weno5z (Euler spatial order)'
           parsed_ok = .false.; return
         end if
-        call get_command_argument(i, raw_order_arg)
-        raw_order_arg = to_lower_str(trim(raw_order_arg))
-        if (trim(raw_order_arg) /= 'c' .and. trim(raw_order_arg) /= 'f') then
-          write(error_unit, '(a)') '--order must be c or f'
+        call get_command_argument(i, val)
+        val = to_lower_str(trim(val))
+        select case (trim(val))
+        case ('c', 'f')
+          raw_order_arg = trim(val)
+        case ('2', 'muscl', 'hllc')
+          euler_order = 2; euler_order_set = .true.
+        case ('5', 'weno', 'weno5', 'weno5z')
+          euler_order = 5; euler_order_set = .true.
+        case default
+          write(error_unit, '(a)') '--order must be c|f (raw) or 2|5|muscl|weno5z (Euler)'
           parsed_ok = .false.; return
-        end if
+        end select
       case ('--endian')
         i = i + 1
         if (i > argc) then
@@ -2333,6 +2401,7 @@ contains
           'runup', 'shoreline', 'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d', &
           'tg3d', 'taylor3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
+          'shuosher', 'shu-osher', 'shock-entropy', &
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       preset_name = trim(low)
     case ('bench', 'benchmark')
@@ -2414,6 +2483,20 @@ contains
       end if
       arg_i = arg_i + 1
       call get_command_argument(arg_i, spectrum_path)
+    case ('helmholtz', 'hodge')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'helmholtz requires a multi-field input file or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, helmholtz_path)
+    case ('pod', 'eof')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'pod requires a multi-frame input file or scene pack'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, pod_path)
     case ('export', 'convert')
       if (arg_i >= argc) then
         write(error_unit, '(a)') 'export requires an input path plus --format and --out'
@@ -4631,10 +4714,13 @@ contains
     end if
 
     tau_3d = merge(0.512_dp, 0.62_dp, preset_kind == FLUID3D_PRESET_TAYLOR_GREEN)
+    if (les_on .and. preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) tau_3d = 0.502_dp
     call fluid3d_init(sim, n3d, n3d, n3d, tau_3d, FLUID3D_BC_PERIODIC, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
+    if (les_on) call fluid3d_set_les(sim, .true.)
+    if (qcrit_on) call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
     if (preset_kind == FLUID3D_PRESET_PLUME) then
       call fluid3d_init_plume(sim, fseed)
       p_title = '3D Thermal Plume'
@@ -4718,6 +4804,15 @@ contains
         sim%show_box = .not. sim%show_box
         solo_toast = merge('wireframe: on ', 'wireframe: off', sim%show_box)
         solo_toast_frames = 45
+      else if (xkey == iachar('m')) then
+        if (sim%view_mode == FLUID3D_VIEW_QCRIT) then
+          call fluid3d_set_view(sim, FLUID3D_VIEW_EMISSION)
+          solo_toast = 'view: volumetric emission'
+        else
+          call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
+          solo_toast = 'view: Q-criterion isosurface'
+        end if
+        solo_toast_frames = 55
       else if (xkey == iachar('=')) then
         call fluid3d_zoom(sim, 0.88_sp)
       else if (xkey == iachar('-') .or. xkey == iachar('_')) then
@@ -4776,9 +4871,11 @@ contains
             case (3); cut_lbl = 'Z   '
             case default; cut_lbl = 'off '
             end select
-            write(hud, '(a,i0,a,es8.1,a,a,a,i0,a)') &
-                 ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, '  cut=', trim(cut_lbl), &
-                 '  step=', steps_done, '  x:slice [/]:move =/-:zoom b:box'
+            write(hud, '(a,i0,a,es8.1,a,a,a,a,a,i0,a)') &
+                 ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, &
+                 merge(' LES', '    ', sim%use_les), &
+                 merge(' Q-iso', ' emiss', sim%view_mode == FLUID3D_VIEW_QCRIT), &
+                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:Q-iso x:slice b:box'
           end if
           if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
             call write_modern_frame(r, disp, output_unit, trim(p_title), &
@@ -4826,6 +4923,15 @@ contains
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
     call finish_scene_gif()
+    if (len_trim(export_vtk_path) > 0) then
+      call vtk_write_volume_3d(trim(export_vtk_path), sim%vis, sim%ux, sim%uy, sim%uz, &
+           sim%nx, sim%ny, sim%nz, rst)
+      if (.not. status_is_ok(rst)) then
+        call fluid3d_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
+    end if
     if (is_headless .or. print_stats) then
       call fluid3d_diagnostics(sim, dg)
       if (preset_kind == FLUID3D_PRESET_PLUME) then
@@ -4835,7 +4941,11 @@ contains
       else
         srec%scenario = 'preset_vortex3d'
       end if
-      srec%advection = 'd3q19_bgk_raymarch'
+      if (sim%use_les) then
+        srec%advection = 'd3q19_smagorinsky_les'
+      else
+        srec%advection = 'd3q19_bgk_raymarch'
+      end if
       srec%pressure = 'none_lbm'
       srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
       srec%max_div_sf = 0.0_dp
@@ -5813,12 +5923,17 @@ contains
     steps_done = 0
     pid = euler_preset_from_name(trim(p_tok))
     plabel = euler_preset_name(pid)
-    lx_dom = 2.0_dp
-    ly_dom = max(0.5_dp, 2.0_dp * real(h, dp) / real(max(1, w), dp))
+    lx_dom = merge(10.0_dp, 2.0_dp, pid == EULER_PRESET_SHU_OSHER)
+    ly_dom = max(0.5_dp, lx_dom * real(h, dp) / real(max(1, w), dp))
 
     call euler_init(sim, w, h, lx_dom, ly_dom, 1.4_dp, EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    if (euler_order_set) then
+      call euler_set_order(sim, euler_order)
+    else if (pid == EULER_PRESET_SHU_OSHER) then
+      call euler_set_order(sim, 5)
     end if
     call euler_init_preset(sim, pid)
     sim%view_mode = EULER_VIEW_SCHLIEREN
@@ -5933,8 +6048,13 @@ contains
     if (is_headless .or. print_stats) then
       call euler_diagnostics(sim, dg)
       srec%scenario = 'preset_euler'
-      srec%advection = 'muscl_hllc'
-      srec%pressure = 'ssprk2_cfl'
+      if (sim%recon_kind == EULER_RECON_WENO5Z) then
+        srec%advection = 'weno5z_glf'
+        srec%pressure = 'ssprk3_cfl'
+      else
+        srec%advection = 'muscl_hllc'
+        srec%pressure = 'ssprk2_cfl'
+      end if
       srec%nx = w; srec%ny = h; srec%steps = steps_done
       srec%max_div_sf = 0.0_dp
       srec%ke = dg%energy
@@ -6158,9 +6278,13 @@ contains
     cfg%nc_var         = nc_var_arg
     cfg%nc_level       = nc_level_idx
     cfg%raw_mode       = raw_mode
+    cfg%fseq_mode      = fseq_mode
     cfg%raw_nx         = raw_nx
     cfg%raw_ny         = raw_ny
     cfg%max_frames     = max_frames
+    cfg%u_field        = merge(u_field_idx, 1, u_field_idx > 0)
+    cfg%v_field        = merge(v_field_idx, 2, v_field_idx > 0)
+    cfg%pod_modes      = pod_modes
     cfg%raw_dtype      = raw_dtype_arg
     cfg%raw_order      = raw_order_arg
     cfg%raw_endian     = raw_endian_arg
@@ -7523,7 +7647,7 @@ contains
     character(len=256) :: line1, line2
     logical :: is_pack
 
-    if (raw_mode .or. ends_with_ci(path, '.nc') .or. ends_with_ci(path, '.cdf') .or. &
+    if (raw_mode .or. fseq_mode .or. ends_with_ci(path, '.nc') .or. ends_with_ci(path, '.cdf') .or. &
         ends_with_ci(path, '.vtk') .or. ends_with_ci(path, '.npy') .or. &
         ends_with_ci(path, '.csv') .or. ends_with_ci(path, '.tsv') .or. &
         ends_with_ci(path, '.asc')) then

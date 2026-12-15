@@ -359,6 +359,10 @@ Upgraded `swirltran_earth` with Spencer (1971) UTC solar terminator (`--utc`, `u
 
 Implemented the opt-in versioned `swirltran.data.v1` comparison contract (`--contract v1`, `--index-space`, `--force`) across `info`, `stats`, `diff`, and `export` in `swirltran_analysis`, `swirltran_netcdf`, and `swirltran_data_cli`, with distinct exit codes (`0..5`), non-inferential provenance disclosure, NetCDF-3 JSON schema inventory, no-clobber artifact protection separating `compute_ok` from `artifact.produced`, bundled sanitized fixtures (`scenarios/compare_fixtures/`), portable Agent Skill (`skills/swirltran-data-lab/SKILL.md`), 3-OS verification (`tools/check_data_contract.py`), and extraction of `app/swirltran_bench_cli.f90` from `app/main.f90`.
 
+### Wave 47. 3D Smagorinsky LES & Q-criterion, WENO5-Z + SSP-RK3, Helmholtz-Hodge & Snapshot POD, and Fortran binary reader (done)
+
+Upgraded `swirltran_3d` with local algebraic Smagorinsky LES (`--les`, verified `2.52x` enstrophy growth at `tau = 0.501`, `dM/M = 2.65e-14`), 3D Hunt-Wray-Moin Q-criterion glossy isosurface raymarching (`--qcrit`, live `m` toggle), and 3D ParaView VTK export (`--export-vtk`, `vtk_write_volume_3d`). Upgraded `swirltran_euler` with 5th-order Borges (2008) WENO5-Z + 3-stage SSP-RK3 (`--order 5`, Shu vortex `p = 4.37`, `dE/E < 1e-13`) and Shu-Osher shock-entropy preset (`swirltran shuosher`, `6` peaks, `amp = 1.011` vs `0.641` MUSCL). Added `fft_c2c_2d`, spectral 2D Helmholtz-Hodge decomposition (`swirltran helmholtz`, `ortho = 8.67e-17`), Sirovich Snapshot POD/EOF via pure-Fortran cyclic Jacobi eigensolver (`swirltran pod --modes N`, `|<EOF1,EOF2>| = 4.49e-16`), and native Fortran unformatted sequential binary ingestion (`--fortran-seq`).
+
 ### Distribution and future numerical work
 
 [Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. Wetting/drying coastal inundation is now implemented in `swirltran_shoreline` alongside the energy-conserving offshore Sadourny C-grid solver (`swirltran_swe`).

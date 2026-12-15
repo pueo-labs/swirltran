@@ -15,13 +15,17 @@ module swirltran_data_cli
   use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
        nc3_write_info, nc3_write_info_json, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
+       fseq_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   use swirltran_analysis, only: DATA_CONTRACT_SCHEMA, CMP_COMPARABLE, CMP_INCOMPATIBLE, &
        field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
+       helmholtz_2d_t, pod_result_t, &
        compute_field_stats, write_field_stats, write_field_stats_csv_row, &
        compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png, &
-       compute_radial_spectrum, write_radial_spectrum, write_slice_1d, &
-       write_probe_table, write_hovmoller, write_hovmoller_png, &
+       compute_radial_spectrum, write_radial_spectrum, &
+       compute_helmholtz_2d, write_helmholtz_2d, &
+       compute_snapshot_pod, pod_destroy, write_pod_result, write_pod_mode_png, &
+       write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png, &
        build_input_meta, evaluate_compare_contract, write_input_meta_json, &
        write_stats_contract_json, write_diff_contract_json, json_escape_ascii
   use swirltran_png, only: verify_png_file
@@ -35,7 +39,9 @@ module swirltran_data_cli
     character(len=64) :: nc_var = ''
     integer :: nc_level = 1
     logical :: raw_mode = .false.
+    logical :: fseq_mode = .false.
     integer :: raw_nx = 0, raw_ny = 0, max_frames = 0
+    integer :: u_field = 1, v_field = 2, pod_modes = 5
     character(len=16) :: raw_dtype = 'f32', raw_order = 'c', raw_endian = 'le'
     integer(i64) :: raw_skip_bytes = 0_i64
     logical :: json_out = .false., csv_out = .false., all_frames = .false.
@@ -56,6 +62,7 @@ module swirltran_data_cli
   public :: run_verify_png_cli, run_analyze_pack_cli, run_import_generic_cli
   public :: run_info_cli, run_stats_cli, run_diff_cli
   public :: run_slice_cli, run_spectrum_cli, run_export_cli
+  public :: run_helmholtz_cli, run_pod_cli
 
 contains
 
@@ -64,7 +71,9 @@ contains
     type(data_cli_cfg_t), intent(in) :: cfg
     character(len=16) :: fmt_s
 
-    if (cfg%raw_mode) then
+    if (cfg%fseq_mode) then
+      fmt_s = 'fseq'
+    else if (cfg%raw_mode) then
       fmt_s = 'raw'
     else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
       fmt_s = 'netcdf3'
@@ -181,7 +190,10 @@ contains
       ex_root = ''
     end if
 
-    if (cfg%raw_mode) then
+    if (cfg%fseq_mode) then
+      call fseq_read_to_scene_pack(trim(path), cfg%raw_nx, cfg%raw_ny, max(0, cfg%max_frames), &
+           trim(cfg%raw_dtype), trim(cfg%raw_endian) == 'be', sc, prov, rst)
+    else if (cfg%raw_mode) then
       raw_nt = max(1, merge(cfg%max_frames, 1, cfg%max_frames > 0))
       call raw_read_to_scene_pack(trim(path), cfg%raw_nx, cfg%raw_ny, raw_nt, trim(cfg%raw_dtype), &
            trim(cfg%raw_order) == 'f', trim(cfg%raw_endian) == 'be', cfg%raw_skip_bytes, sc, prov, rst)
@@ -784,5 +796,81 @@ contains
     write(output_unit, '(a,a,a,a,a,a)') 'exported ', trim(fmt), ' ', trim(path), ' -> ', trim(out_path)
     call scene_destroy(sc)
   end subroutine run_export_cli
+
+  !> Run spectral 2D Helmholtz-Hodge velocity decomposition (u = u_rot + u_div + u_mean).
+  subroutine run_helmholtz_cli(path, q_frame, cfg)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: q_frame
+    type(data_cli_cfg_t), intent(in) :: cfg
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(helmholtz_2d_t) :: hh
+    type(status_t) :: rst
+    integer :: uf, vf
+    character(len=96) :: lbl
+
+    call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    if (sc%nfields < 2) then
+      call scene_destroy(sc)
+      write(error_unit, '(a)') 'helmholtz requires a multi-field input with at least 2 velocity fields (u, v)'
+      stop 2, quiet=.true.
+    end if
+    uf = cfg%u_field; vf = cfg%v_field
+    call check_scene_selection(sc, q_frame, uf, path)
+    call check_scene_selection(sc, q_frame, vf, path)
+    call compute_helmholtz_2d(sc%data(:, :, uf, q_frame), sc%data(:, :, vf, q_frame), &
+         sc%nx, sc%ny, sc%nodata_value, hh, rst, dx_in=sc%dx_m, dy_in=sc%dy_m)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    write(lbl, '(a,a,a,a,i0)') trim(sc%field_names(uf)), ',', trim(sc%field_names(vf)), ' frame ', q_frame
+    call write_helmholtz_2d(output_unit, trim(lbl), hh, cfg%csv_out, cfg%json_out)
+    call scene_destroy(sc)
+  end subroutine run_helmholtz_cli
+
+  !> Run Sirovich (1987) Snapshot POD / EOF modal decomposition across frames.
+  subroutine run_pod_cli(path, field_idx, cap_path, cfg)
+    character(len=*), intent(in) :: path, cap_path
+    integer, intent(in) :: field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(pod_result_t) :: pod
+    type(status_t) :: rst
+    integer :: nm
+
+    call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    call check_scene_selection(sc, 1, field_idx, path)
+    if (sc%nt < 2) then
+      call scene_destroy(sc)
+      write(error_unit, '(a)') 'pod requires a multi-frame input (nt >= 2)'
+      stop 2, quiet=.true.
+    end if
+    nm = max(1, min(sc%nt, cfg%pod_modes))
+    call compute_snapshot_pod(sc%data(:, :, field_idx, 1:sc%nt), sc%nx, sc%ny, sc%nt, &
+         sc%nodata_value, nm, pod, rst)
+    if (.not. status_is_ok(rst)) then
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    call write_pod_result(output_unit, trim(sc%field_names(field_idx)), pod, cfg%csv_out, cfg%json_out)
+    if (len_trim(cap_path) > 0) then
+      call write_pod_mode_png(trim(cap_path), pod%modes(:, :, 1), sc%nx, sc%ny, rst)
+      if (.not. status_is_ok(rst)) then
+        call pod_destroy(pod); call scene_destroy(sc)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+        write(output_unit, '(a,a)') 'saved leading EOF #1 PNG: ', trim(cap_path)
+      end if
+    end if
+    call pod_destroy(pod)
+    call scene_destroy(sc)
+  end subroutine run_pod_cli
 
 end module swirltran_data_cli

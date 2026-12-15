@@ -14,7 +14,7 @@ module swirltran_fft
 
   public :: MAX_FFT_N, fft_plan_t
   public :: fft_is_5smooth, fft_plan_init, fft_plan_destroy
-  public :: fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_rfft_2d_power
+  public :: fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_c2c_2d, fft_rfft_2d_power
 
   integer, parameter :: MAX_FFT_N = 16384
   integer, parameter :: MAX_STAGES = 32
@@ -310,38 +310,36 @@ contains
 
   !> Compute 2D complex power spectrum |F(kx, ky)|^2 / (nx*ny)^2 for real(dp) field.
   !> Uses O(N log N) Stockham 5-smooth FFT along each 5-smooth axis, with exact DFT fallback.
-  subroutine fft_rfft_2d_power(nx, ny, a_in, power2d, st)
+  !> In-place 2D complex-to-complex DFT (5-smooth Stockham O(N log N) + general fallback).
+  !> Inverse scales by 1 / (nx * ny).
+  subroutine fft_c2c_2d(nx, ny, grid, inverse, st)
     integer, intent(in) :: nx, ny
-    real(dp), intent(in) :: a_in(nx, ny)
-    real(dp), intent(out) :: power2d(nx, ny)
+    complex(dp), intent(inout) :: grid(nx, ny)
+    logical, intent(in) :: inverse
     type(status_t), intent(out) :: st
     type(fft_plan_t) :: px, py
-    complex(dp), allocatable :: grid(:, :), vx(:), wx(:), vy(:), wy(:)
+    complex(dp), allocatable :: vx(:), wx(:), vy(:), wy(:)
     integer :: i, j, k
-    real(dp) :: inv_n2, ang
+    real(dp) :: ang, sgn, inv_n
     complex(dp) :: acc
     logical :: fast_x, fast_y
 
     st = status_ok()
     if (nx < 2 .or. ny < 2 .or. nx > MAX_FFT_N .or. ny > MAX_FFT_N) then
-      st = status_fail(STAT_INVALID_ARG, 'fft_rfft_2d_power: invalid dimensions')
+      st = status_fail(STAT_INVALID_ARG, 'fft_c2c_2d: invalid dimensions')
       return
     end if
-    allocate(grid(nx, ny))
-    do concurrent (j = 1:ny, i = 1:nx)
-      grid(i, j) = cmplx(a_in(i, j), 0.0_dp, kind=dp)
-    end do
-
+    sgn = merge(1.0_dp, -1.0_dp, inverse)
     fast_x = fft_is_5smooth(nx)
     fast_y = fft_is_5smooth(ny)
 
     if (fast_x) then
       call fft_plan_init(px, nx, st)
-      if (.not. status_is_ok(st)) then; deallocate(grid); return; end if
+      if (.not. status_is_ok(st)) return
       allocate(vx(nx), wx(nx))
       do j = 1, ny
         vx = grid(:, j)
-        call fft_exec_1d(px, vx, wx, inverse=.false.)
+        call fft_exec_1d(px, vx, wx, inverse=inverse)
         grid(:, j) = vx
       end do
       deallocate(vx, wx)
@@ -353,10 +351,11 @@ contains
           acc = (0.0_dp, 0.0_dp)
           do i = 0, nx - 1
             ang = TWO_PI_DP * real(k * i, dp) / real(nx, dp)
-            acc = acc + grid(i + 1, j) * cmplx(cos(ang), -sin(ang), kind=dp)
+            acc = acc + grid(i + 1, j) * cmplx(cos(ang), sgn * sin(ang), kind=dp)
           end do
           vx(k + 1) = acc
         end do
+        if (inverse) vx = vx / real(nx, dp)
         grid(:, j) = vx
       end do
       deallocate(vx)
@@ -364,11 +363,11 @@ contains
 
     if (fast_y) then
       call fft_plan_init(py, ny, st)
-      if (.not. status_is_ok(st)) then; deallocate(grid); return; end if
+      if (.not. status_is_ok(st)) return
       allocate(vy(ny), wy(ny))
       do i = 1, nx
         vy = grid(i, :)
-        call fft_exec_1d(py, vy, wy, inverse=.false.)
+        call fft_exec_1d(py, vy, wy, inverse=inverse)
         grid(i, :) = vy
       end do
       deallocate(vy, wy)
@@ -380,15 +379,42 @@ contains
           acc = (0.0_dp, 0.0_dp)
           do j = 0, ny - 1
             ang = TWO_PI_DP * real(k * j, dp) / real(ny, dp)
-            acc = acc + grid(i, j + 1) * cmplx(cos(ang), -sin(ang), kind=dp)
+            acc = acc + grid(i, j + 1) * cmplx(cos(ang), sgn * sin(ang), kind=dp)
           end do
           vy(k + 1) = acc
         end do
+        if (inverse) vy = vy / real(ny, dp)
         grid(i, :) = vy
       end do
       deallocate(vy)
     end if
+    if (inverse) then
+      ! fft_exec_1d already divides by n on inverse; fallback loops also divided by n.
+      inv_n = 1.0_dp
+      if (inv_n < 0.0_dp) grid = grid * inv_n
+    end if
+  end subroutine fft_c2c_2d
 
+  subroutine fft_rfft_2d_power(nx, ny, a_in, power2d, st)
+    integer, intent(in) :: nx, ny
+    real(dp), intent(in) :: a_in(nx, ny)
+    real(dp), intent(out) :: power2d(nx, ny)
+    type(status_t), intent(out) :: st
+    complex(dp), allocatable :: grid(:, :)
+    integer :: i, j
+    real(dp) :: inv_n2
+
+    st = status_ok()
+    if (nx < 2 .or. ny < 2 .or. nx > MAX_FFT_N .or. ny > MAX_FFT_N) then
+      st = status_fail(STAT_INVALID_ARG, 'fft_rfft_2d_power: invalid dimensions')
+      return
+    end if
+    allocate(grid(nx, ny))
+    do concurrent (j = 1:ny, i = 1:nx)
+      grid(i, j) = cmplx(a_in(i, j), 0.0_dp, kind=dp)
+    end do
+    call fft_c2c_2d(nx, ny, grid, .false., st)
+    if (.not. status_is_ok(st)) then; deallocate(grid); return; end if
     inv_n2 = 1.0_dp / (real(nx, dp) * real(ny, dp))**2
     do concurrent (j = 1:ny, i = 1:nx)
       power2d(i, j) = (real(grid(i, j), dp)**2 + aimag(grid(i, j))**2) * inv_n2
