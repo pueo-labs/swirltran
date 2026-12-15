@@ -689,7 +689,7 @@ jobs:
           run earth field.csv --headless --frames 1
           run earth scenarios/cascade_ridge.asc --headless --frames 1
           run play --headless --menu --frames 10 --size 64x32
-          run play --act-sec 2 --fps 10 --frames 320 --size 64x32 --headless --screenshot show.png
+          run play --act-sec 2 --fps 10 --frames 340 --size 64x32 --headless --screenshot show.png
           run smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 3
           run tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 3
           run smoke --advection bilinear --pressure sor --no-hud --frames 2 --size 64x32 --stats --color 256
@@ -697,7 +697,7 @@ jobs:
           for method in loop fft mg dct; do
             run smoke --pressure "$method" --frames 2 --headless --size 32x16
           done
-          for scene in smoke lbm clouds karman kh cyclone rt thermal fujiwhara gyre jupiter shallow-water tsunami euler noise play; do
+          for scene in smoke lbm clouds karman kh cyclone rt thermal fujiwhara gyre jupiter shallow-water tsunami euler mhd noise play; do
             run "$scene" --size 64x32 --frames 2 --fps 60 --color truecolor --stats --particles \
               --screenshot "$scene.png" --record-apng "$scene-anim.png"
             run --verify-png "$scene.png"
@@ -725,6 +725,10 @@ jobs:
           run runup --size 48x24 --frames 2 --color truecolor --no-alt --screenshot runup_w41.png
           run --verify-png runup_w41.png
           run euler --size 48x24 --frames 2 --color truecolor --no-alt --lic
+          run mhd --size 48x24 --frames 2 --color truecolor --no-alt --lic
+          run reconnection --solar scenarios/swpc_geomag_sample.txt --size 48x24 --frames 2 --headless --stats
+          run briowu --size 48x24 --frames 2 --headless --stats
+          run alfven --size 32x32 --frames 2 --headless --stats
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx sextant
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx kitty
           run info scene

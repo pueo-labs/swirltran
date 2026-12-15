@@ -701,6 +701,7 @@ contains
       write(unit_no, '(a)') '    swirltran earth                 3D Blue Marble Global Weather Viewer (p=map, l=layer)'
       write(unit_no, '(a)') '    swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
       write(unit_no, '(a)') '    swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
+      write(unit_no, '(a)') '    swirltran mhd                   2D compressible MHD plasma + Constrained Transport'
       write(unit_no, '(a)') '    swirltran lava                  Thermal two-phase Lava Lamp convection'
       write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
       write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K CPU & GPU fluid benchmark'
@@ -861,10 +862,11 @@ contains
     select case (trim(tlow))
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
-      write(unit_no, '(a)') '  play / studio           15-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  play / studio           16-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
       write(unit_no, '(a)') '  3d / vortex3d / plume3d 3D D3Q19 fluid cube + Beer-Lambert volumetric raymarcher'
       write(unit_no, '(a)') '  euler / shock / bubble  2D compressible Euler HLLC-MUSCL (bow shock, RM, blast, sod)'
+      write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
       write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
       write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
@@ -894,7 +896,7 @@ contains
       write(unit_no, '(a)') '  Left / Right  or  n     Switch to previous / next physics scene'
       write(unit_no, '(a)') '  t  /  d                 Cycle 7 OKLab palettes / 4 display optics profiles'
       write(unit_no, '(a)') '  o  /  l  /  c  /  e     Toggle RK2 drifters / flow LIC / contours / 2.5D relief'
-      write(unit_no, '(a)') '  v  /  m  /  r           Inject pulse / cycle view mode (smoke, euler) / reset'
+      write(unit_no, '(a)') '  v  /  m  /  r           Inject pulse / cycle view mode (smoke, euler, mhd) / reset'
       write(unit_no, '(a)') '  Space  /  .  /  [ ]     Pause / single-step / adjust live speed (10..60 fps)'
       write(unit_no, '(a)') '  s  /  ?  /  q           Save PNG snapshot / Controls help / clean quit'
       write(unit_no, '(a)') '  Mouse Left-Drag         Stir fluid or spin vortices live; click HUD buttons'
@@ -966,9 +968,9 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   15-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  play | studio | --art   16-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
-      write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, euler, gyre, rt, kh, smoke, clouds, thermal,'
+      write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, euler, mhd, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, runup, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
@@ -1011,11 +1013,12 @@ contains
     case default
       ! Breathable, 1-screen accessible quickstart grouped by human intent.
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
-      write(unit_no, '(a)') '  swirltran play                  15-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran play                  16-scene OLED/CRT studio (Tab = menu, h = HUD)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (+/- zoom, click=probe)'
       write(unit_no, '(a)') '  swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
       write(unit_no, '(a)') '  swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
+      write(unit_no, '(a)') '  swirltran mhd                   2D Orszag-Tang MHD plasma turbulence (div(B)=0 CT)'
       write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, lava, gyre, rt, kh, lbm...'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
@@ -1032,7 +1035,7 @@ contains
       write(unit_no, '(a)') '  Accessible: set NO_COLOR=1 or --plain for zero-ESC screen-reader prose.'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Topic Help (Focused Guides):')
-      write(unit_no, '(a)') '  swirltran help scenes           All 15 verified physics scenes'
+      write(unit_no, '(a)') '  swirltran help scenes           All 16 verified physics scenes'
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
       write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'
@@ -1045,12 +1048,14 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 48
+    integer, parameter :: N_CMDS = 54
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          '3d              ', 'vortex3d        ', 'plume3d         ', &
          'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
          'bubble          ', 'blast           ', 'riemann         ', 'sod             ', &
+         'mhd             ', 'plasma          ', 'orszag          ', 'reconnection    ', &
+         'briowu          ', 'alfven          ', &
          'quad            ', 'studio          ', 'jupiter         ', &
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
