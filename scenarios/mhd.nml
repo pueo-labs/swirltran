@@ -1,0 +1,13 @@
+! swirltran scenario namelist (format_version = 1)
+! Wave 43 2D Compressible MHD Orszag-Tang turbulence with Constrained Transport (div(B)=0).
+&swirltran_scenario
+  format_version = 1
+  mode           = 'mhd'
+  theme          = 'ice'
+  nx             = 160
+  ny             = 96
+  fps            = 30
+  frames         = 360
+  hysteresis     = 4
+  seed           = 42
+/

@@ -69,6 +69,7 @@ The [roadmap](../ROADMAP.md) links the solvers and their validation history. The
 | K19 | Boussinesq Rayleigh-Taylor plumes (`swirltran_rt`) | 21 | Chandrasekhar (1961) viscous growth | K5, K6, K8 |
 | K20 | Jovian Rhines banded zonal jets & Marcus Great Red Spot (`swirltran_jupiter`) | 22 | Biharmonic damping, Rossby phase, Rhines (1975) jets | K14 |
 | K21 | Prescribed spherical flow and geographic data display (`swirltran_earth`) | 24 to 27 | [Absolute vorticity transport and coverage](math/verification.md) | K2, K3 |
+| K22 | 2D compressible ideal/resistive MHD with staggered Constrained Transport (`swirltran_mhd`) | 43 | Toth (2000) oblique Alfven wave (`p=1.76`), Brio-Wu (1988), Orszag-Tang (1979), Harris reconnection (`divB_rel < 1e-14`) | K2, K9 |
 
 ## Numerical methods and scope
 

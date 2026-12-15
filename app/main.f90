@@ -79,6 +79,13 @@ program swirltran_main
        euler_init_bow_shock, euler_init_preset, euler_preset_from_name, &
        euler_preset_name, euler_step, euler_pulse, euler_stir, &
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum
+  use swirltran_mhd, only: MHD_BC_PERIODIC, MHD_BC_OUTFLOW, &
+       MHD_VIEW_PLASMA, MHD_VIEW_CURRENT, MHD_VIEW_BMAG, MHD_VIEW_DENSITY, &
+       mhd_sim_t, mhd_diag_t, mhd_init, mhd_destroy, &
+       mhd_init_orszag_tang, mhd_init_preset, mhd_apply_solar_kp, &
+       mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
+       mhd_step, mhd_pulse, mhd_stir, mhd_diagnostics, mhd_display_field, &
+       mhd_render_rgb, mhd_checksum
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -107,7 +114,8 @@ program swirltran_main
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_SMOKE, ART_ACT_KH, &
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
-       ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_CAPTION_OFF, &
+       ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
+       ART_ACT_MHD, ART_CAPTION_OFF, &
        ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
        scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
        art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
@@ -445,7 +453,8 @@ program swirltran_main
     select case (trim(scfg%mode))
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'fujiwhara', 'gyre', 'jupiter', &
           'shallow-water', 'swe', 'tsunami', 'runup', 'shoreline', 'lava', '3d', 'vortex3d', 'cube', 'plume3d', &
-          'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod')
+          'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -610,7 +619,7 @@ program swirltran_main
     stop
   end if
 
-  if (len_trim(solar_path) > 0) then
+  if (len_trim(solar_path) > 0 .and. len_trim(preset_name) == 0) then
     call run_solar_cli(trim(solar_path), examples)
     stop
   end if
@@ -832,6 +841,16 @@ program swirltran_main
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(preset_name))
       stop
+    else if (trim(preset_name) == 'mhd' .or. trim(preset_name) == 'plasma' .or. &
+             trim(preset_name) == 'orszag' .or. trim(preset_name) == 'reconnection' .or. &
+             trim(preset_name) == 'harris' .or. trim(preset_name) == 'briowu' .or. &
+             trim(preset_name) == 'brio-wu' .or. trim(preset_name) == 'alfven' .or. &
+             trim(preset_name) == 'flare') then
+      call run_mhd_preset(mode, merge(theme_id, THEME_ICE, theme_set), nx, ny, fps, seconds, &
+           max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
+           interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
+           trim(preset_name), trim(solar_path))
+      stop
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
       error stop 2
@@ -1022,7 +1041,8 @@ contains
     text_only = sha256_path /= '' .or. verify_png_path /= '' .or. import_asc_path /= '' .or. &
          import_npy_path /= '' .or. import_csv_path /= '' .or. import_nc_path /= '' .or. &
          import_vtk_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
-         solar_path /= '' .or. run_bench .or. bench_sweep .or. capture_readme .or. gen_case /= '' .or. &
+         (solar_path /= '' .and. preset_name == '') .or. run_bench .or. bench_sweep .or. &
+         capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
          slice_path /= '' .or. spectrum_path /= '' .or. export_path /= ''
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
@@ -2219,7 +2239,8 @@ contains
     case ('thermal', 'karman', 'cyclone', 'kh', 'rt', 'rayleigh-taylor', &
           'fujiwhara', 'gyre', 'jupiter', 'shallow-water', 'swe', 'tsunami', &
           'runup', 'shoreline', 'lava', 'lava-lamp', '3d', 'vortex3d', 'cube', 'plume3d', &
-          'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod')
+          'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -5782,6 +5803,206 @@ contains
     call euler_destroy(sim)
   end subroutine run_euler_preset
 
+  subroutine run_mhd_preset(color_mode, tid, w, h, target_fps, dur_sec, &
+       nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
+       live_keys, hyst, decay, cap_path, p_tok, dgd_path)
+    use swirltran_space, only: space_stats_t, space_analyze_file
+    integer, intent(in) :: color_mode, tid, w, h, target_fps, dur_sec, nframes_opt, hyst
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats, live_keys
+    real(sp), intent(in) :: decay
+    character(len=*), intent(in) :: cap_path, p_tok, dgd_path
+
+    type(mhd_sim_t) :: sim
+    type(mhd_diag_t) :: dg
+    type(space_stats_t) :: sp_st
+    type(palette_lut_t) :: lut
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(apng_writer_t) :: movie
+    type(status_t) :: rst, tty_st
+    type(run_summary_t) :: srec
+    real(sp), allocatable :: disp(:, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :)
+    character(len=160) :: hud
+    character(len=24) :: plabel
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn, pid, shot_w, shot_h
+    integer(i64) :: c_rate, c_run0, c_run1, c_target
+    real(dp) :: target_dt_s, dt_frame, lx_dom, ly_dom
+    real(sp) :: m_gx, m_gy
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    cur_tid = tid
+    cur_hud = hud_on
+    paused = .false.
+    quit_now = .false.
+    steps_done = 0
+    pid = mhd_preset_from_name(trim(p_tok))
+    plabel = mhd_preset_name(pid)
+    lx_dom = 1.0_dp
+    ly_dom = 1.0_dp
+
+    call mhd_init(sim, w, h, lx_dom, ly_dom, 5.0_dp / 3.0_dp, MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); error stop 1
+    end if
+    call mhd_init_preset(sim, pid)
+    if (len_trim(dgd_path) > 0) then
+      call space_analyze_file(trim(dgd_path), sp_st, rst, examples=examples)
+      if (.not. status_is_ok(rst)) then
+        call mhd_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); error stop 2
+      end if
+      call mhd_apply_solar_kp(sim, sp_st%peak_kp)
+      plabel = 'SWPC Solar MHD'
+    end if
+    sim%view_mode = MHD_VIEW_PLASMA
+    allocate(disp(w, h))
+    disp = 0.0_sp
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
+    dt_frame = 0.018_dp
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
+           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
+           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
+      if (.not. status_is_ok(rst)) then
+        call mhd_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+        if (live_keys) then
+          call tty_enter_raw(tty, tty_st)
+          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        end if
+      end if
+    end if
+
+    call system_clock(count_rate=c_rate)
+    if (c_rate <= 0_i64) c_rate = 1000_i64
+    target_dt_s = 1.0_dp / real(target_fps, dp)
+    plain_stride = max(1, target_fps)
+    call system_clock(c_run0)
+    c_target = c_run0
+
+    f = 0
+    do while ((continuous_vis .and. tty%raw_active) .or. f < nframes)
+      f = f + 1
+      call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
+           cur_hud, cur_tid, quit_now, pulse_req=pulse_req, &
+           w_grid=w, h_grid=h, mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, &
+           mouse_btn=m_btn, view_next=v_next)
+      if (quit_now) exit
+      if (v_next) then
+        sim%view_mode = mod(sim%view_mode, MHD_VIEW_DENSITY) + 1
+        solo_toast = 'mhd view: ' // trim(mhd_view_name(sim%view_mode))
+        solo_toast_frames = 40
+      end if
+      if (m_hit) call mhd_stir(sim, m_gx, 1.0_sp - m_gy, merge(-1.4_sp, 1.4_sp, iand(m_btn, 3) == 2))
+      if (pulse_req) call mhd_pulse(sim)
+      if (do_step) then
+        call mhd_step(sim, dt_frame)
+        steps_done = steps_done + 1
+      end if
+      if (color_mode == MODE_PLAIN .or. len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0 .or. &
+          gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+        call mhd_display_field(sim, disp)
+      end if
+      if (len_trim(apng_path) > 0 .or. len_trim(gif_path) > 0) then
+        call record_scene_frame(movie, disp, cur_tid, target_fps, tty)
+      end if
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
+            call plain_write_sentence(output_unit, f, disp, w, h)
+          end if
+        else
+          hud = ''
+          if (cur_hud) then
+            call mhd_diagnostics(sim, dg)
+            if (sim%solar_kp >= 0.0_dp) then
+              write(hud, '(a,a,a,f4.1,a,f5.1,a,es7.1,a,f4.2)') &
+                   ' ', trim(plabel), ' Kp=', sim%solar_kp, ' |Jz|=', dg%max_jz, &
+                   ' divB=', dg%max_div_b_rel, ' t=', sim%sim_time
+            else
+              write(hud, '(a,a,a,f5.1,a,es7.1,a,f5.2)') &
+                   ' ', trim(plabel), ' |Jz|=', dg%max_jz, &
+                   ' divB=', dg%max_div_b_rel, ' t=', sim%sim_time
+            end if
+          end if
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            if (lic_on) then
+              block
+                real(sp) :: bx_m(w, h), by_m(w, h)
+                integer :: lj
+                do lj = 1, h
+                  bx_m(:, h - lj + 1) =  real(sim%bx(:, lj), sp)
+                  by_m(:, h - lj + 1) = -real(sim%by(:, lj), sp)
+                end do
+                call write_modern_frame(r, disp, output_unit, trim(plabel), &
+                     trim(hud), cur_tid, cur_hud, paused, .false., rst, u_fld=bx_m, v_fld=by_m)
+              end block
+            else
+              call write_modern_frame(r, disp, output_unit, trim(plabel), &
+                   trim(hud), cur_tid, cur_hud, paused, .false., rst)
+            end if
+          else
+            call mhd_render_rgb(sim, r%plut, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, trim(plabel), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
+          if (.not. status_is_ok(rst)) exit
+        end if
+        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
+      end if
+    end do
+
+    call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+    end if
+    call finish_scene_movie(movie)
+    if (len_trim(cap_path) > 0) then
+      call palette_init(lut, cur_tid, rst)
+      shot_w = min(1600, max(640, 4 * w))
+      shot_h = min(1000, max(360, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call mhd_render_rgb(sim, lut, display_prof, rgb_shot, shot_w, shot_h)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran 2D Compressible MHD ' // trim(plabel) // ' (Constrained Transport div(B)=0)')
+      deallocate(rgb_shot)
+      if (.not. status_is_ok(rst)) then
+        call mhd_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+    if (is_headless .or. print_stats) then
+      call mhd_diagnostics(sim, dg)
+      srec%scenario = 'preset_mhd'
+      srec%advection = 'muscl_hlle'
+      srec%pressure = 'ct_ssprk2'
+      srec%nx = w; srec%ny = h; srec%steps = steps_done
+      srec%max_div_sf = dg%max_div_b_rel
+      srec%ke = dg%energy
+      srec%enstrophy = dg%max_jz
+      srec%nu_phys = sim%eta
+      srec%checksum = mhd_checksum(sim)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      write(output_unit, '(a,a,a,es12.5,a,es12.5,a,es9.2,a,f6.2,a,i0)') &
+           'MHD ', trim(plabel), ' mass=', dg%mass, ' E=', dg%energy, &
+           ' divB_rel=', dg%max_div_b_rel, ' max|Jz|=', dg%max_jz, ' repairs=', dg%floor_repairs
+      srec%passed = (dg%min_rho > 0.0_dp .and. dg%min_p > 0.0_dp .and. &
+                     dg%max_div_b_rel < 1.0e-13_dp .and. dg%floor_repairs == 0)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    deallocate(disp)
+    call mhd_destroy(sim)
+  end subroutine run_mhd_preset
+
   function make_data_cli_cfg() result(cfg)
     type(data_cli_cfg_t) :: cfg
     cfg%examples       = examples
@@ -6137,6 +6358,7 @@ contains
     type(lava_sim_t) :: s_lava
     type(fluid3d_sim_t) :: s_3d
     type(euler_sim_t) :: s_euler
+    type(mhd_sim_t) :: s_mhd
     type(particle_cloud_t) :: pc
     type(art_act_t) :: act
     type(activity_tracker_t) :: tr
@@ -6415,6 +6637,15 @@ contains
             call euler_step(s_euler, 0.020_dp)
           end do
         end if
+      case (ART_ACT_MHD)
+        call mhd_init(s_mhd, w, h, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
+        if (status_is_ok(rst)) then
+          call mhd_init_orszag_tang(s_mhd)
+          s_mhd%view_mode = MHD_VIEW_PLASMA
+          do ws = 1, w_steps
+            call mhd_step(s_mhd, 0.015_dp)
+          end do
+        end if
       end select
 
       if (.not. status_is_ok(rst)) then
@@ -6507,6 +6738,8 @@ contains
                     call fluid3d_orbit(s_3d, 0.16_sp * vx, 0.12_sp * vy)
                   case (ART_ACT_EULER)
                     call euler_stir(s_euler, gx, gy, merge(1.5_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_MHD)
+                    call mhd_stir(s_mhd, gx, 1.0_sp - gy, merge(-1.4_sp, 1.4_sp, iand(ev%mouse_btn, 3) == 2))
                   end select
                   prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
                 end if
@@ -6590,6 +6823,9 @@ contains
                 case (EULER_VIEW_MACH);      toast_msg = 'euler view: Mach'
                 case default;                toast_msg = 'euler view: Pressure'
                 end select
+              else if (act%solver_kind == ART_ACT_MHD) then
+                s_mhd%view_mode = mod(s_mhd%view_mode, MHD_VIEW_DENSITY) + 1
+                toast_msg = 'mhd view: ' // trim(mhd_view_name(s_mhd%view_mode))
               else
                 smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
                 toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
@@ -6669,6 +6905,10 @@ contains
                 call euler_pulse(s_euler)
                 toast_msg = 'supersonic blast pulsed'
                 toast_frames = 35
+              case (ART_ACT_MHD)
+                call mhd_pulse(s_mhd)
+                toast_msg = 'magnetic flux-rope pulsed'
+                toast_frames = 35
               end select
             else if (key_code == iachar('s')) then
               snap_req = .true.
@@ -6686,7 +6926,8 @@ contains
 
         act_is_rgb = (act%solver_kind == ART_ACT_LAVA .or. &
                       act%solver_kind == ART_ACT_VORTEX3D .or. &
-                      act%solver_kind == ART_ACT_EULER)
+                      act%solver_kind == ART_ACT_EULER .or. &
+                      act%solver_kind == ART_ACT_MHD)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -6784,6 +7025,9 @@ contains
         case (ART_ACT_EULER)
           if ((.not. paused) .or. single_step) call euler_step(s_euler, 0.020_dp)
           if (need_scalar) call euler_display_field(s_euler, disp)
+        case (ART_ACT_MHD)
+          if ((.not. paused) .or. single_step) call mhd_step(s_mhd, 0.015_dp)
+          if (need_scalar) call mhd_display_field(s_mhd, disp)
         end select
 
         ! Physics-adaptive early transition for transient climax acts: if a transient
@@ -6828,6 +7072,8 @@ contains
               call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_VORTEX3D)
               call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_MHD)
+              call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case default
               call euler_render_rgb(s_euler, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             end select
@@ -6922,6 +7168,8 @@ contains
                   call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
                 case (ART_ACT_VORTEX3D)
                   call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h)
+                case (ART_ACT_MHD)
+                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
                 case default
                   call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
                 end select
@@ -6937,6 +7185,11 @@ contains
                     do concurrent (lj = 1:h, li = 1:w)
                       u_tan(li, h - lj + 1) =  real(s_euler%mx(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
                       v_tan(li, h - lj + 1) = -real(s_euler%my(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
+                    end do
+                  else if (act%solver_kind == ART_ACT_MHD) then
+                    do concurrent (lj = 1:h, li = 1:w)
+                      u_tan(li, h - lj + 1) =  real(s_mhd%bx(li, lj), sp)
+                      v_tan(li, h - lj + 1) = -real(s_mhd%by(li, lj), sp)
                     end do
                   else
                     do concurrent (lj = 1:h, li = 1:w)
@@ -6991,6 +7244,7 @@ contains
       case (ART_ACT_LAVA);               call lava_destroy(s_lava)
       case (ART_ACT_VORTEX3D);           call fluid3d_destroy(s_3d)
       case (ART_ACT_EULER);              call euler_destroy(s_euler)
+      case (ART_ACT_MHD);                call mhd_destroy(s_mhd)
       end select
     end do
 
@@ -8861,14 +9115,14 @@ contains
   !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
        cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
-       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette, orbit_toggle)
+       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette, orbit_toggle, view_next)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
     logical, intent(inout) :: paused, cur_hud
     logical, intent(out) :: do_step, quit_now
     integer, intent(inout) :: cur_tid
-    logical, intent(out), optional :: pulse_req, mouse_hit
+    logical, intent(out), optional :: pulse_req, mouse_hit, view_next
     integer, intent(in), optional :: w_grid, h_grid
     real(sp), intent(out), optional :: mouse_gx, mouse_gy
     integer, intent(out), optional :: mouse_btn
@@ -8885,6 +9139,7 @@ contains
     do_step = .not. paused
     quit_now = .false.
     if (present(pulse_req)) pulse_req = .false.
+    if (present(view_next)) view_next = .false.
     if (present(mouse_hit)) mouse_hit = .false.
     if (present(mouse_gx)) mouse_gx = 0.5_sp
     if (present(mouse_gy)) mouse_gy = 0.5_sp
@@ -8977,6 +9232,8 @@ contains
           lic_on = .not. lic_on
           solo_toast = merge('flow LIC: on ', 'flow LIC: off', lic_on)
           solo_toast_frames = 45
+        else if (key_code == iachar('m')) then
+          if (present(view_next)) view_next = .true.
         else if (key_code == iachar('c')) then
           contours_on = .not. contours_on
           solo_toast = merge('contours: on ', 'contours: off', contours_on)

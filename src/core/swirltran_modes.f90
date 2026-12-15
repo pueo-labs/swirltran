@@ -27,7 +27,7 @@ module swirltran_modes
   public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_RT, &
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
-            ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER
+            ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
   public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
@@ -35,7 +35,7 @@ module swirltran_modes
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS      = 15
+  integer, parameter :: ART_NUM_ACTS      = 16
   integer, parameter :: ART_ACT_SMOKE     = 1
   integer, parameter :: ART_ACT_KH        = 2
   integer, parameter :: ART_ACT_CLOUDS    = 3
@@ -51,6 +51,7 @@ module swirltran_modes
   integer, parameter :: ART_ACT_LAVA      = 13
   integer, parameter :: ART_ACT_VORTEX3D  = 14
   integer, parameter :: ART_ACT_EULER     = 15
+  integer, parameter :: ART_ACT_MHD       = 16
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -317,7 +318,7 @@ contains
       act%category = '3D Volume'
       act%label = 'XIV. 3D Vortex Rings (D3Q19)'
       act%equation = 'f_q(x+c_q,t+1) = f_q + Omega_q  |  3D Raymarch'
-    case default
+    case (15)
       act%solver_kind = ART_ACT_EULER
       act%theme_id = THEME_THERMAL
       act%warmup_steps = 40
@@ -327,6 +328,16 @@ contains
       act%category = 'Supersonic'
       act%label = 'XV. Mach-3 Bow Shock (Euler)'
       act%equation = 'dU/dt + div F(U) = 0  |  HLLC Schlieren'
+    case default
+      act%solver_kind = ART_ACT_MHD
+      act%theme_id = THEME_ICE
+      act%warmup_steps = 20
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%slug = 'mhd'
+      act%category = 'Plasma'
+      act%label = 'XVI. Orszag-Tang MHD Turbulence'
+      act%equation = 'dB/dt = curl(u x B)  |  div(B) = 0 CT'
     end select
   end function art_get_act
 
@@ -356,6 +367,7 @@ contains
         trim(low) == 'd3q19') low = '3d'
     if (trim(low) == 'shock' .or. trim(low) == 'mach' .or. trim(low) == 'bow-shock' .or. &
         trim(low) == 'schlieren') low = 'euler'
+    if (trim(low) == 'plasma' .or. trim(low) == 'orszag') low = 'mhd'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)

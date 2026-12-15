@@ -29,7 +29,8 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 | `--preset lava` | 2D two-phase Cahn-Hilliard + Boussinesq thermal Lava Lamp (`scenarios/lava.nml`) | Immiscible wax phase-field `phi`, chemical potential `mu = 2*phi*(1-phi)*(1-2*phi) - eps^2 lap(phi)`, Korteweg surface tension, thermal buoyancy inversion, tapered hourglass glass vessel, interactive `v` heat pulse & drag stir |
 | `3d` / `plume3d` (`--preset vortex3d`) | True 3D weakly compressible Navier-Stokes + 3D dye advection (`scenarios/vortex3d.nml`) | Pull-fused SoA 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann, trilinear 3D semi-Lagrangian dye, Kay-Kajiya ray-box Beer-Lambert volumetric raymarcher with directional self-shadowing and wireframe cube, GPU/multi-core `bench 3d` |
 | `euler` / `shock` / `bubble` / `blast` / `riemann` / `sod` | 2D compressible ideal-gas Euler gas dynamics (`scenarios/euler.nml`) | 2nd-order primitive MUSCL minmod + Toro (1994) HLLC Riemann flux + SSP-RK2 adaptive CFL + reflective obstacle mask + optical Schlieren / Mach / Density / Pressure RGB renderer |
-| `--art` | Endless 15-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 15 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`) with 24-bit multi-material RGB rendering on Lava/3D/Euler acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
+| `mhd` / `orszag` / `reconnection` / `briowu` / `alfven` | 2D compressible ideal/resistive MHD plasma (`scenarios/mhd.nml`) | 8-var 2.5D HLLE + MUSCL minmod + Evans-Hawley/Toth staggered Constrained Transport (`div_h(B) < 1e-14`) + Ohmic Poynting flux + NOAA SWPC `--solar` Kp driving + 24-bit plasma / `|Jz|` current-sheet / B-LIC RGB renderer |
+| `--art` | Endless 16-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 16 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`, `mhd`) with 24-bit multi-material RGB rendering on Lava/3D/Euler/MHD acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
 | `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key, also supported in `&swirltran_scenario` namelists) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--hurdat2` / `--buoy` / `--solar` | Pure-Fortran NOAA HURDAT2, NDBC buoy & SWPC space weather lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG), NDBC ocean buoy telemetry (wave power kW/m, steepness, Beaufort), and SWPC `DGD.txt` geomagnetic indices (G1-G5 storm scale, Starkov auroral oval latitude) |
@@ -77,12 +78,13 @@ All 43 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_3d` | True 3D D3Q19 moments, 3D mass/momentum conservation, 3D shear-wave viscosity, 3D plane-Poiseuille, Kay-Kajiya ray-box & Beer-Lambert raymarching, peeled `lbm3d_bench_step_sp` parity & determinism | Mass `< 1e-13`, shear `nu` `1.42e-3`, 3D Poiseuille `relL2 = 3.67e-3` (`xz_span = 0.00`), bench parity `< 1e-5`, bit-exact |
 | `check_shoreline` | Emerging-island lake-at-rest, Ritter (1892) dry-bed dam break convergence, Thacker (1981) 2D parabolic oscillating shoreline, real Cascadia `.asc` coastal run-up, Manning friction & determinism | Lake-at-rest `1.11e-16`, Ritter `L1 = 7.68e-3`, Thacker `relL2 = 3.79e-2`, Cascadia `dM/M = 4.24e-16`, `floor_repairs = 0`, bit-exact |
 | `check_euler` | Exact 1D Sod (1978) shock tube, 2D Shu (1998) isentropic vortex 2nd-order convergence, 2D Sedov-Taylor point blast symmetry & `t^(1/2)` scaling, Mach-3 cylinder bow shock (Billig 1967) & obstacle-wake Schlieren oracle | Sod `L1(400) = 2.49e-3`, `dE/E = 2.02e-16`; Shu `p = 2.39/2.64`; Sedov `sym = 8.88e-15`; Bow Shock `delta/R = 0.521`, `repairs = 0` |
+| `check_mhd` | Oblique 45 deg circularly polarized Alfven wave (Toth 2000), Brio-Wu (1988) MHD shock tube, Orszag-Tang (1979) turbulence, resistive Harris reconnection & SWPC Kp drive | Alfven `p = 1.76`, `divB_rel = 5.19e-15`; Brio-Wu `max|divB| = 0.00`, `y_sym = 0.00`; Orszag-Tang `max|Jz| 5.27 -> 23.01`, `dE/E = 0.00`; Reconnection `dE/E = 1.18e-16` |
 | `check_fft` | 5-smooth mixed-radix (2, 3, 5) Stockham FFT & Makhoul DCT-II forward/inverse round-trip (even & odd `n`) | Machine-precision round-trip & orthonormal DCT-II parity (`<= 1e-12`) |
 | `check_netcdf` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, and raw binary read/write round-trip & fault rejection | Exact scalar/2D/record round-trips, signed `NC_BYTE`, path/bounds guards |
 | `check_analysis` | Field stats (quantiles, skew, histogram), `diff` metrics, 1D slices & 2D isotropic radial spectrum `E(k)` | Exact synthetic sine/Gaussian invariants and 3-panel diff PNG verification |
 | `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
 | `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
-| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 15-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 15 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
+| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 16-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 16 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
 | `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
@@ -91,12 +93,14 @@ All 43 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 # Install `swirltran` onto PATH (or prefix commands with `fpm run --profile release -- `)
 fpm install --profile release
 
-# Launch the 2026+ interactive 15-scene Phosphor Studio (auto-truecolor, auto-fitted)
+# Launch the 2026+ interactive 16-scene Phosphor Studio (auto-truecolor, auto-fitted)
 # Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, l LIC, c contours, e relief, s snap, ? help, q quit
 swirltran play
 
 # Jump directly into live solvers (locked in Studio with Tab menu always live)
 swirltran euler
+swirltran mhd
+swirltran reconnection --solar scenarios/swpc_geomag_sample.txt
 swirltran 3d
 swirltran lava
 swirltran jupiter
