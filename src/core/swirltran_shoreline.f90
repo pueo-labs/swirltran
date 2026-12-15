@@ -278,7 +278,7 @@ contains
     real(dp), intent(out) :: dhy(nx, ny), dey(nx, ny), duy(nx, ny), dvy(nx, ny)
     real(dp), intent(out) :: rh(nx, ny), rhu(nx, ny), rhv(nx, ny)
 
-    integer :: i, j, im, ip, jm, jp
+    integer :: i, j, im, ip, jm, jp, ib, i_hi
     real(dp) :: inv_dx, h_l, h_r, z_l, z_r, e_l, e_r, u_l, u_r, v_l, v_r
     real(dp) :: z_star, hl_s, hr_s, fh, fn, ft, f_minus_n, f_plus_n
     real(dp) :: hm, hp, zm, zp, half_g
@@ -435,10 +435,8 @@ contains
     end do
 
     ! 4. Y-direction hydrostatic-reconstructed HLL fluxes (32-col cache-tiled do concurrent).
-    block
-      integer :: ib, i_hi
-      do concurrent (ib = 1:nx:32) local(i_hi, i, j, h_l, e_l, z_l, u_l, v_l, h_r, e_r, z_r, u_r, v_r, &
-                                         z_star, hl_s, hr_s, fh, fn, ft, f_minus_n, f_plus_n)
+    do concurrent (ib = 1:nx:32) local(i_hi, i, j, h_l, e_l, z_l, u_l, v_l, h_r, e_r, z_r, u_r, v_r, &
+                                       z_star, hl_s, hr_s, fh, fn, ft, f_minus_n, f_plus_n)
         i_hi = min(nx, ib + 31)
         do j = 1, ny - 1
           do i = ib, i_hi
@@ -511,10 +509,9 @@ contains
             h_l = max(0.0_dp, h(i, ny))
             fn = wall_momentum_flux_1d(h_l, v(i, ny), g)
             rhv(i, ny) = rhv(i, ny) - fn * inv_dx
-          end if
-        end do
+        end if
       end do
-    end block
+    end do
 
     if (second_order) then
       do concurrent (j = 1:ny, i = 1:nx) local(hm, hp, zm, zp)
