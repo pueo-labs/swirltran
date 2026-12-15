@@ -1355,10 +1355,10 @@ contains
         w11 = merge(tx            * ty,            0.0_dp, ok11)
         wsum = w00 + w10 + w01 + w11
         if (wsum > 1.0e-9_dp) then
-          v00 = merge(real(grid(ix0, iy0), dp), 0.0_dp, ok00)
-          v10 = merge(real(grid(ix1, iy0), dp), 0.0_dp, ok10)
-          v01 = merge(real(grid(ix0, iy1), dp), 0.0_dp, ok01)
-          v11 = merge(real(grid(ix1, iy1), dp), 0.0_dp, ok11)
+          v00 = 0.0_dp; if (ok00) v00 = real(grid(ix0, iy0), dp)
+          v10 = 0.0_dp; if (ok10) v10 = real(grid(ix1, iy0), dp)
+          v01 = 0.0_dp; if (ok01) v01 = real(grid(ix0, iy1), dp)
+          v11 = 0.0_dp; if (ok11) v11 = real(grid(ix1, iy1), dp)
           vsum = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11
           val = vsum / wsum
           if (vmax > vmin) then
@@ -1477,7 +1477,8 @@ contains
     real(dp) :: dlat_m, dlon_m, lat_r, cphi, cphi_m, cphi_p, dy_m
 
     dlat_m = EARTH_RADIUS_M * (PI_DP / real(sim%nlat, dp))
-    do j = 1, sim%nlat
+    do concurrent (j = 1:sim%nlat, i = 1:sim%nlon) &
+         local(lat_r, cphi, dlon_m, jm, jp, cphi_m, cphi_p, dy_m, im, ip)
       lat_r = (90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD
       cphi = max(0.18_dp, cos(lat_r))
       dlon_m = EARTH_RADIUS_M * cphi * (2.0_dp * PI_DP / real(sim%nlon, dp))
@@ -1485,13 +1486,11 @@ contains
       cphi_m = cos((90.0_dp - (real(jm, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD)
       cphi_p = cos((90.0_dp - (real(jp, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD)
       dy_m = real(max(1, jp - jm), dp) * dlat_m * cphi
-      do i = 1, sim%nlon
-        im = merge(sim%nlon, i - 1, i == 1)
-        ip = merge(1, i + 1, i == sim%nlon)
-        sim%vort(i, j) = real( &
-             (real(sim%v_ms(ip, j), dp) - real(sim%v_ms(im, j), dp)) / (2.0_dp * dlon_m) - &
-             (real(sim%u_ms(i, jm), dp) * cphi_m - real(sim%u_ms(i, jp), dp) * cphi_p) / dy_m, sp)
-      end do
+      im = merge(sim%nlon, i - 1, i == 1)
+      ip = merge(1, i + 1, i == sim%nlon)
+      sim%vort(i, j) = real( &
+           (real(sim%v_ms(ip, j), dp) - real(sim%v_ms(im, j), dp)) / (2.0_dp * dlon_m) - &
+           (real(sim%u_ms(i, jm), dp) * cphi_m - real(sim%u_ms(i, jp), dp) * cphi_p) / dy_m, sp)
     end do
   end subroutine recompute_vort_from_wind
 
@@ -1610,16 +1609,14 @@ contains
     k1 = min(sim%atmo_nt, k0 + 1)
     a = real(sim%atmo_pos - real(k0, dp), sp)
     b = 1.0_sp - a
-    do j = 1, sim%nlat
-      do i = 1, sim%nlon
-        u_v = b * sim%atmo_u(i, j, k0) + a * sim%atmo_u(i, j, k1)
-        v_v = b * sim%atmo_v(i, j, k0) + a * sim%atmo_v(i, j, k1)
-        sim%u_ms(i, j)     = u_v
-        sim%v_ms(i, j)     = v_v
-        sim%speed_ms(i, j) = sqrt(u_v * u_v + v_v * v_v)
-        sim%clouds(i, j)   = b * sim%atmo_c(i, j, k0) + a * sim%atmo_c(i, j, k1)
-        sim%temp_c(i, j)   = b * sim%atmo_t(i, j, k0) + a * sim%atmo_t(i, j, k1)
-      end do
+    do concurrent (j = 1:sim%nlat, i = 1:sim%nlon) local(u_v, v_v)
+      u_v = b * sim%atmo_u(i, j, k0) + a * sim%atmo_u(i, j, k1)
+      v_v = b * sim%atmo_v(i, j, k0) + a * sim%atmo_v(i, j, k1)
+      sim%u_ms(i, j)     = u_v
+      sim%v_ms(i, j)     = v_v
+      sim%speed_ms(i, j) = sqrt(u_v * u_v + v_v * v_v)
+      sim%clouds(i, j)   = b * sim%atmo_c(i, j, k0) + a * sim%atmo_c(i, j, k1)
+      sim%temp_c(i, j)   = b * sim%atmo_t(i, j, k0) + a * sim%atmo_t(i, j, k1)
     end do
     call recompute_vort_from_wind(sim)
     sim%atmo_cur_utc = sim%atmo_times(min(sim%atmo_nt, nint(sim%atmo_pos)))
@@ -1883,10 +1880,11 @@ contains
     w11 = merge(tx            * ty,            0.0_dp, ok11)
     wsum = w00 + w10 + w01 + w11
     if (wsum > 1.0e-9_dp) then
-      vsum = w00 * merge(real(arr(ix0, iy0), dp), 0.0_dp, ok00) + &
-             w10 * merge(real(arr(ix1, iy0), dp), 0.0_dp, ok10) + &
-             w01 * merge(real(arr(ix0, iy1), dp), 0.0_dp, ok01) + &
-             w11 * merge(real(arr(ix1, iy1), dp), 0.0_dp, ok11)
+      vsum = 0.0_dp
+      if (ok00) vsum = vsum + w00 * real(arr(ix0, iy0), dp)
+      if (ok10) vsum = vsum + w10 * real(arr(ix1, iy0), dp)
+      if (ok01) vsum = vsum + w01 * real(arr(ix0, iy1), dp)
+      if (ok11) vsum = vsum + w11 * real(arr(ix1, iy1), dp)
       val = vsum / wsum
     else
       val = fallback
@@ -1908,6 +1906,7 @@ contains
     real(dp) :: dt_sec, dlon_deg, dlat_deg, u_m, v_m, u_b, v_b, cphi
     real(dp) :: src_i, src_j, u1, u2
     real(sp) :: cl_adv, cl_eq
+    real(sp), allocatable :: cl_swap(:, :)
 
     sim%step_count = sim%step_count + 1
     sim%sim_hours = sim%sim_hours + sim%dt_hours
@@ -1948,21 +1947,22 @@ contains
       call earth_recompute_atmosphere(sim, init_clouds=.false.)
 
       ! Semi-Lagrangian spherical cloud advection + ITCZ/cyclone condensation relaxation.
-      do j = 1, sim%nlat
+      do concurrent (j = 1:sim%nlat, i = 1:sim%nlon) &
+           local(cphi, dlon_deg, dlat_deg, src_i, src_j, cl_adv, cl_eq)
         cphi = max(0.18_dp, cos((90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / &
                    real(sim%nlat, dp)) * DEG2RAD))
-        do i = 1, sim%nlon
-          dlon_deg = (real(sim%u_ms(i, j), dp) * dt_sec * 3.0_dp) / &
-                     (EARTH_RADIUS_M * cphi) * RAD2DEG
-          dlat_deg = (real(sim%v_ms(i, j), dp) * dt_sec * 3.0_dp) / EARTH_RADIUS_M * RAD2DEG
-          src_i = real(i, dp) - dlon_deg * real(sim%nlon, dp) / 360.0_dp
-          src_j = real(j, dp) + dlat_deg * real(sim%nlat, dp) / 180.0_dp
-          cl_adv = sample_global_sp(sim%clouds, sim%nlon, sim%nlat, src_i, src_j)
-          cl_eq  = equilibrium_cloud_cell(sim, i, j)
-          sim%clouds_tmp(i, j) = max(0.0_sp, min(1.0_sp, 0.88_sp * cl_adv + 0.12_sp * cl_eq))
-        end do
+        dlon_deg = (real(sim%u_ms(i, j), dp) * dt_sec * 3.0_dp) / &
+                   (EARTH_RADIUS_M * cphi) * RAD2DEG
+        dlat_deg = (real(sim%v_ms(i, j), dp) * dt_sec * 3.0_dp) / EARTH_RADIUS_M * RAD2DEG
+        src_i = real(i, dp) - dlon_deg * real(sim%nlon, dp) / 360.0_dp
+        src_j = real(j, dp) + dlat_deg * real(sim%nlat, dp) / 180.0_dp
+        cl_adv = sample_global_sp(sim%clouds, sim%nlon, sim%nlat, src_i, src_j)
+        cl_eq  = equilibrium_cloud_cell(sim, i, j)
+        sim%clouds_tmp(i, j) = max(0.0_sp, min(1.0_sp, 0.88_sp * cl_adv + 0.12_sp * cl_eq))
       end do
-      sim%clouds = sim%clouds_tmp
+      call move_alloc(sim%clouds, cl_swap)
+      call move_alloc(sim%clouds_tmp, sim%clouds)
+      call move_alloc(cl_swap, sim%clouds_tmp)
     else if (sim%has_real_atmo .and. sim%atmo_nt > 1) then
       sim%atmo_pos = sim%atmo_pos + sim%atmo_step_rate
       if (sim%atmo_pos > real(sim%atmo_nt, dp)) then
@@ -2029,7 +2029,7 @@ contains
     integer :: p_p2, p_m2, q_p2, q_m2, p_p2d, p_m2d, q_p2d, q_m2d
     real(dp) :: sx, sy, c_lon, c_lat, s_lon, s_lat, vx, vy, vz, d_vis, x_p, y_p, d_r2
     real(dp) :: elev_v, gx_h, gy_h, hill_s, cl_v, cl_sh, cl_a, jet_a, sun_e, sun_n, glint
-    logical :: on_land, on_coast, on_grid, hi_res, draw_globe
+    logical :: on_land, on_coast, on_grid, hi_res, draw_globe, map_wraps
     logical, allocatable :: h_land(:, :)
     real(sp), allocatable :: h_elev(:, :)
     integer :: star_h, st_x, st_y, st_cls, cam_sx, cam_sy
@@ -2350,8 +2350,8 @@ contains
             end if
           end if
 
-          sh_di = -sun_e / max(0.30_dp, clat) * sh_lon_s
-          sh_dj =  sun_n * sh_lat_s
+          sh_di =  sun_e / max(0.30_dp, clat) * sh_lon_s
+          sh_dj = -sun_n * sh_lat_s
           cl_a = 0.0_dp
 
           if (sim%layer == EARTH_LAYER_WIND) then
@@ -2537,6 +2537,7 @@ contains
     else
       ! 2D Equirectangular World Map (full globe at zoom=1, centered regional window when zoomed).
       call map_view_bounds(sim, map_lon0, map_lat1, map_lon_sp, map_lat_sp)
+      map_wraps = (map_lon_sp >= 359.5_dp)
       if (hi_res) then
         allocate(h_land(out_w, out_h), h_elev(out_w, out_h))
         do concurrent (py = 1:out_h, px = 1:out_w) local(lat_d, lon_d)
@@ -2563,14 +2564,21 @@ contains
           if (h_land(px, py)) then
             h_elev(px, py) = real(earth_elevation_m(lon_d, lat_d, .true.), sp)
           else
-            p_p1  = modulo(px + r1_x  - 1, out_w) + 1; p_m1  = modulo(px - r1_x  - 1, out_w) + 1
-            q_p1  = min(out_h, py + r1_y);             q_m1  = max(1, py - r1_y)
-            p_p1d = modulo(px + r1d_x - 1, out_w) + 1; p_m1d = modulo(px - r1d_x - 1, out_w) + 1
-            q_p1d = min(out_h, py + r1d_y);            q_m1d = max(1, py - r1d_y)
-            p_p2  = modulo(px + r2_x  - 1, out_w) + 1; p_m2  = modulo(px - r2_x  - 1, out_w) + 1
-            q_p2  = min(out_h, py + r2_y);             q_m2  = max(1, py - r2_y)
-            p_p2d = modulo(px + r2d_x - 1, out_w) + 1; p_m2d = modulo(px - r2d_x - 1, out_w) + 1
-            q_p2d = min(out_h, py + r2d_y);            q_m2d = max(1, py - r2d_y)
+            if (map_wraps) then
+              p_p1  = modulo(px + r1_x  - 1, out_w) + 1; p_m1  = modulo(px - r1_x  - 1, out_w) + 1
+              p_p1d = modulo(px + r1d_x - 1, out_w) + 1; p_m1d = modulo(px - r1d_x - 1, out_w) + 1
+              p_p2  = modulo(px + r2_x  - 1, out_w) + 1; p_m2  = modulo(px - r2_x  - 1, out_w) + 1
+              p_p2d = modulo(px + r2d_x - 1, out_w) + 1; p_m2d = modulo(px - r2d_x - 1, out_w) + 1
+            else
+              p_p1  = min(out_w, px + r1_x);  p_m1  = max(1, px - r1_x)
+              p_p1d = min(out_w, px + r1d_x); p_m1d = max(1, px - r1d_x)
+              p_p2  = min(out_w, px + r2_x);  p_m2  = max(1, px - r2_x)
+              p_p2d = min(out_w, px + r2d_x); p_m2d = max(1, px - r2d_x)
+            end if
+            q_p1  = min(out_h, py + r1_y);  q_m1  = max(1, py - r1_y)
+            q_p1d = min(out_h, py + r1d_y); q_m1d = max(1, py - r1d_y)
+            q_p2  = min(out_h, py + r2_y);  q_m2  = max(1, py - r2_y)
+            q_p2d = min(out_h, py + r2d_y); q_m2d = max(1, py - r2d_y)
             h1 = merge(1, 0, h_land(p_p1, py))    + merge(1, 0, h_land(p_m1, py)) + &
                  merge(1, 0, h_land(px, q_p1))    + merge(1, 0, h_land(px, q_m1)) + &
                  merge(1, 0, h_land(p_p1d, q_p1d)) + merge(1, 0, h_land(p_m1d, q_p1d)) + &
@@ -2587,7 +2595,7 @@ contains
 
       do concurrent (py = 1:out_h, px = 1:out_w) &
            local(lat_d, lat_r, clat, slat, inv_clat, fj, jj, scan_f, lon_d, lon_r, ex, ey, ez, &
-                 fi, ii, on_land, on_coast, on_grid, elev_v, base_rgb, gx_h, gy_h, &
+                 fi, ii, p_m1, p_p1, on_land, on_coast, on_grid, elev_v, base_rgb, gx_h, gy_h, &
                  wf, kidx, w_rgb, sun_dot, sun_day, twi, sun_e, sun_n, sh_di, sh_dj, &
                  hill_s, shade, out_c, cl_v, cl_sh, cl_a, gl_val, jet_a)
         lat_d = map_lat1 - (real(py, dp) - 0.5_dp) * map_lat_sp / real(out_h, dp)
@@ -2605,17 +2613,24 @@ contains
         ii = modulo(nint(fi) - 1, sim%nlon) + 1
 
         if (hi_res) then
+          if (map_wraps) then
+            p_m1 = merge(out_w, px - 1, px == 1)
+            p_p1 = merge(1, px + 1, px == out_w)
+          else
+            p_m1 = max(1, px - 1)
+            p_p1 = min(out_w, px + 1)
+          end if
           on_land = h_land(px, py)
           on_coast = on_land .and. ( &
-               (.not. h_land(merge(out_w, px - 1, px == 1), py)) .or. &
-               (.not. h_land(merge(1, px + 1, px == out_w), py)) .or. &
+               (.not. h_land(p_m1, py)) .or. &
+               (.not. h_land(p_p1, py)) .or. &
                (.not. h_land(px, max(1, py - 1))) .or. &
                (.not. h_land(px, min(out_h, py + 1))) )
           elev_v = real(h_elev(px, py), dp)
           call earth_surface_rgb(lon_d, lat_d, on_land, elev_v, base_rgb)
           if (on_land) then
-            gx_h = real(max(0.0_sp, h_elev(merge(1, px + 1, px == out_w), py)) - &
-                        max(0.0_sp, h_elev(merge(out_w, px - 1, px == 1), py)), dp)
+            gx_h = real(max(0.0_sp, h_elev(p_p1, py)) - &
+                        max(0.0_sp, h_elev(p_m1, py)), dp)
             gy_h = real(max(0.0_sp, h_elev(px, max(1, py - 1))) - &
                         max(0.0_sp, h_elev(px, min(out_h, py + 1))), dp)
           else
@@ -2661,8 +2676,8 @@ contains
         out_c(2) = min(255, nint(real(base_rgb(2), dp) * shade +  5.0_dp * twi))
         out_c(3) = min(255, nint(real(base_rgb(3), dp) * shade))
 
-        sh_di = -sun_e / max(0.30_dp, clat) * sh_lon_s
-        sh_dj =  sun_n * sh_lat_s
+        sh_di =  sun_e / max(0.30_dp, clat) * sh_lon_s
+        sh_dj = -sun_n * sh_lat_s
 
         if (sim%layer == EARTH_LAYER_WIND) then
           cl_v  = real(sample_global_sp(sim%clouds, sim%nlon, sim%nlat, fi, fj), dp)
@@ -3803,7 +3818,9 @@ contains
     real(dp), intent(in) :: u_ms(nlon, nlat), v_ms(nlon, nlat), dt_sec
     real(dp), allocatable :: k1(:, :), k2(:, :), k3(:, :), k4(:, :), ztmp(:, :)
 
-    if (nlon < 4 .or. nlat < 4 .or. dt_sec <= 0.0_dp) return
+    if (nlon < 4 .or. nlat < 4) return
+    if (.not. ieee_is_finite(dt_sec)) return
+    if (dt_sec <= 0.0_dp) return
     allocate(k1(nlon, nlat), k2(nlon, nlat), k3(nlon, nlat), k4(nlon, nlat), ztmp(nlon, nlat))
     call barotropic_sphere_rhs(zeta, u_ms, v_ms, nlon, nlat, k1)
     ztmp = zeta + 0.5_dp * dt_sec * k1

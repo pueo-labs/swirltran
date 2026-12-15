@@ -700,6 +700,7 @@ contains
       write(unit_no, '(a)') '    swirltran play                  Interactive fluid studio (auto-hide HUD, Tab)'
       write(unit_no, '(a)') '    swirltran earth                 3D Blue Marble Global Weather Viewer (p=map, l=layer)'
       write(unit_no, '(a)') '    swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
+      write(unit_no, '(a)') '    swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
       write(unit_no, '(a)') '    swirltran lava                  Thermal two-phase Lava Lamp convection'
       write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
       write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K CPU & GPU fluid benchmark'
@@ -747,6 +748,8 @@ contains
          'swirltran earth', '3D Blue Marble Global Weather Viewer')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran 3d', '3D D3Q19 vortex rings & raymarcher')
+    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
+         'swirltran euler', 'Mach-3 Euler shock + Schlieren optics')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran lava', 'Thermal two-phase Lava Lamp convection')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
@@ -858,9 +861,10 @@ contains
     select case (trim(tlow))
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
-      write(unit_no, '(a)') '  play / studio           14-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  play / studio           15-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & NOAA storm tracks'
       write(unit_no, '(a)') '  3d / vortex3d / plume3d 3D D3Q19 fluid cube + Beer-Lambert volumetric raymarcher'
+      write(unit_no, '(a)') '  euler / shock / bubble  2D compressible Euler HLLC-MUSCL (bow shock, RM, blast, sod)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
       write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
       write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
@@ -889,7 +893,8 @@ contains
       write(unit_no, '(a)') '  h                       Cycle HUD: Auto-Hide (4s) -> Pinned -> Placard -> Zen'
       write(unit_no, '(a)') '  Left / Right  or  n     Switch to previous / next physics scene'
       write(unit_no, '(a)') '  t  /  d                 Cycle 7 OKLab palettes / 4 display optics profiles'
-      write(unit_no, '(a)') '  o  /  v  /  r           Toggle RK2 drifters / inject vortex pulse / reset'
+      write(unit_no, '(a)') '  o  /  l  /  c  /  e     Toggle RK2 drifters / flow LIC / contours / 2.5D relief'
+      write(unit_no, '(a)') '  v  /  m  /  r           Inject pulse / cycle view mode (smoke, euler) / reset'
       write(unit_no, '(a)') '  Space  /  .  /  [ ]     Pause / single-step / adjust live speed (10..60 fps)'
       write(unit_no, '(a)') '  s  /  ?  /  q           Save PNG snapshot / Controls help / clean quit'
       write(unit_no, '(a)') '  Mouse Left-Drag         Stir fluid or spin vortices live; click HUD buttons'
@@ -906,7 +911,7 @@ contains
       write(unit_no, '(a)') '  --scale S               tiny | retro | small | medium | large | ultra |'
       write(unit_no, '(a)') '                          720p | 1080p | 1440p | 4k | auto (fits terminal)'
       write(unit_no, '(a)') '  --gfx PROTO             auto | half | sextant | braille | sixel | kitty'
-      write(unit_no, '(a)') '  --contours / --shade    Anti-aliased iso-contours / 2.5D shaded relief'
+      write(unit_no, '(a)') '  --lic/--contours/--shade Live animated flow LIC / iso-contours / 2.5D shaded relief'
       write(unit_no, '(a)') '  --eco / --quant-step N  Low-CPU eco pacing / SSH bandwidth quantization (1..32)'
       write(unit_no, '(a)') '  --dither / --no-dither  Ordered Bayer dithering for 256-color/Sixel output'
       write(unit_no, '(a)') '  --4k PATH.png           Export smooth bicubic 3840x2160 4K UHD wallpaper PNG'
@@ -936,10 +941,12 @@ contains
       write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
       write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'
       write(unit_no, '(a)') '  swirltran info <path> [--json]    Inspect grid shape, fields, units, and SHA-256'
-      write(unit_no, '(a)') '  swirltran stats <path> [--json]   Min, quantiles, mean, std, RMS, skew, histogram'
-      write(unit_no, '(a)') '  swirltran diff <A> <B> [--tol R]  L1/L2/rel-L2/Linf/r diff (+ --screenshot diff.png)'
-      write(unit_no, '(a)') '  swirltran slice <path>            1D transect (--slice-x I|--slice-y J|--probe I,J)'
-      write(unit_no, '(a)') '  swirltran spectrum <path>         2D isotropic radial power spectrum E(k) (5-smooth FFT)'
+      write(unit_no, '(a)') '  swirltran stats <path> [--csv|--json] [--all-frames]  Summary stats & histogram'
+      write(unit_no, '(a)') '  swirltran diff <A> <B> [--tol R] [--all-frames] [--csv]  Field diff (+ --screenshot)'
+      write(unit_no, '(a)') '  swirltran slice <path>            1D transect, --probe I,J|--probe-latlon LAT,LON,'
+      write(unit_no, '(a)') '                                    --all-fields, or Hovmoller (--all-frames --screenshot)'
+      write(unit_no, '(a)') '  swirltran spectrum <path> [--window hann]  2D radial power spectrum E(k) (5-smooth FFT)'
+      write(unit_no, '(a)') '  swirltran open <file> --lic [--u-field U --v-field V]  Vector streamline LIC overlay'
       write(unit_no, '(a)') '  swirltran export <path> --format npy|csv|asc|vtk|nc --out FILE'
       write(unit_no, '(a)') '  swirltran import <file> --out DIR Compile .nc, .vtk, .npy, .csv, or .asc to SWRLPK01'
       write(unit_no, '(a)') '  swirltran hurdat2 [--storm NAME]  NOAA hurricane ACE, RI, Holland 1980 tracks'
@@ -990,8 +997,9 @@ contains
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
-      write(unit_no, '(a)') '  --json / --csv / --all-frames / --var NAME / --level N / --tol R / --format FMT'
-      write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --vmin V / --vmax V / --log / --watch'
+      write(unit_no, '(a)') '  --json / --csv / --all-frames / --all-fields / --window hann|none / --var NAME / --level N'
+      write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --probe-latlon LAT,LON / --u-field U / --v-field V'
+      write(unit_no, '(a)') '  --tol R / --format FMT / --vmin V / --vmax V / --log / --watch'
       write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 --order c|f --endian le|be --skip-bytes N'
       write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
       write(unit_no, '(a)') '  --replay DIR|F [--query IX,IY | --query-latlon LAT,LON] --analyze-pack DIR'
@@ -1037,11 +1045,12 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 44
+    integer, parameter :: N_CMDS = 48
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          '3d              ', 'vortex3d        ', 'plume3d         ', &
          'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
+         'bubble          ', 'blast           ', 'riemann         ', 'sod             ', &
          'quad            ', 'studio          ', 'jupiter         ', &
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &

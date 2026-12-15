@@ -314,6 +314,34 @@ contains
     call euler_init(bad, 16, 16, -1.0_dp, 1.0_dp, 1.4_dp, EULER_BC_WALL, EULER_BC_WALL, st)
     call expect(.not. status_is_ok(st), 'reject lx <= 0')
 
+    ! 5. Wave 42 regression: Schlieren y-gradient downstream of a solid obstacle cell must
+    !    NOT stay clamped to j across the wake (jm_c/jp_c must be per-cell).
+    block
+      type(euler_sim_t) :: sw
+      real(sp), allocatable :: sd(:, :)
+      integer :: ii, jj
+      call euler_init(sw, 24, 16, 2.0_dp, 1.0_dp, 1.4_dp, EULER_BC_WALL, EULER_BC_WALL, st)
+      call expect(status_is_ok(st), 'euler_init wake gradient regression grid')
+      sw%mask = 1
+      sw%mask(6, 8) = 0
+      do jj = 1, 16
+        do ii = 1, 24
+          sw%rho(ii, jj) = 1.0_dp + 0.25_dp * real(jj, dp)
+          sw%mx(ii, jj) = 0.0_dp; sw%my(ii, jj) = 0.0_dp
+          sw%en(ii, jj) = 1.0_dp / (sw%gamma - 1.0_dp)
+        end do
+      end do
+      allocate(sd(24, 16))
+      sw%view_mode = EULER_VIEW_SCHLIEREN
+      call euler_display_field(sw, sd)
+      ! Row jj=8 maps to sd(:, 16 - 8 + 1) = sd(:, 9). Upstream (ii=3) and downstream (ii=18)
+      ! both have identical drdy = 0.25/dy, so their Schlieren values must match!
+      call expect(abs(sd(3, 9) - sd(18, 9)) < 1.0e-5_sp .and. sd(18, 9) > 0.5_sp, &
+           'Schlieren y-gradient downstream of solid obstacle matches upstream (no wake smear)')
+      deallocate(sd)
+      call euler_destroy(sw)
+    end block
+
     call euler_destroy(sim)
     call euler_destroy(s1)
     call euler_destroy(s2)

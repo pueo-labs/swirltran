@@ -19,7 +19,7 @@ module swirltran_euler
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
-  use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  use swirltran_reduce, only: pairwise_sum_dp, bit_checksum_dp
   use swirltran_palette, only: palette_lut_t, DISPLAY_OLED, DISPLAY_CRT, &
        DISPLAY_VECTOR, DISPLAY_LCD
   implicit none
@@ -95,6 +95,9 @@ module swirltran_euler
     real(dp), allocatable :: sxr(:, :), sxu(:, :), sxv(:, :), sxp(:, :)
     real(dp), allocatable :: syr(:, :), syu(:, :), syv(:, :), syp(:, :)
     real(dp), allocatable :: fr(:, :), fmx(:, :), fmy(:, :), fen(:, :)
+    ! Preallocated visualization cache (refreshed on state updates; zero allocs per frame).
+    real(dp), allocatable :: vis_g(:, :), vis_m(:, :), vis_p(:, :)
+    real(dp) :: vis_gmax = 1.0e-12_dp
   end type euler_sim_t
 
   type :: euler_diag_t
@@ -134,11 +137,19 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'euler_init: grid must be in [8..2048] x [4..2048]')
       return
     end if
-    if (lx <= 0.0_dp .or. ly <= 0.0_dp .or. .not. ieee_is_finite(lx) .or. .not. ieee_is_finite(ly)) then
+    if (.not. ieee_is_finite(lx) .or. .not. ieee_is_finite(ly)) then
       st = status_fail(STAT_INVALID_ARG, 'euler_init: domain lengths must be positive finite')
       return
     end if
-    if (gamma_in <= 1.01_dp .or. gamma_in > 3.0_dp .or. .not. ieee_is_finite(gamma_in)) then
+    if (lx <= 0.0_dp .or. ly <= 0.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'euler_init: domain lengths must be positive finite')
+      return
+    end if
+    if (.not. ieee_is_finite(gamma_in)) then
+      st = status_fail(STAT_INVALID_ARG, 'euler_init: gamma must be in (1.01, 3.0]')
+      return
+    end if
+    if (gamma_in <= 1.01_dp .or. gamma_in > 3.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'euler_init: gamma must be in (1.01, 3.0]')
       return
     end if
@@ -163,6 +174,7 @@ contains
     allocate(sim%sxr(nx, ny), sim%sxu(nx, ny), sim%sxv(nx, ny), sim%sxp(nx, ny))
     allocate(sim%syr(nx, ny), sim%syu(nx, ny), sim%syv(nx, ny), sim%syp(nx, ny))
     allocate(sim%fr(nx, ny), sim%fmx(nx, ny), sim%fmy(nx, ny), sim%fen(nx, ny))
+    allocate(sim%vis_g(nx, ny), sim%vis_m(nx, ny), sim%vis_p(nx, ny))
 
     sim%mask = 1
     sim%rho = 1.0_dp; sim%mx = 0.0_dp; sim%my = 0.0_dp
@@ -172,6 +184,8 @@ contains
     sim%sxr = 0.0_dp; sim%sxu = 0.0_dp; sim%sxv = 0.0_dp; sim%sxp = 0.0_dp
     sim%syr = 0.0_dp; sim%syu = 0.0_dp; sim%syv = 0.0_dp; sim%syp = 0.0_dp
     sim%fr = 0.0_dp; sim%fmx = 0.0_dp; sim%fmy = 0.0_dp; sim%fen = 0.0_dp
+    sim%vis_g = 0.0_dp; sim%vis_m = 0.0_dp; sim%vis_p = 1.0_dp
+    sim%vis_gmax = 1.0e-12_dp
     call reset_clock(sim)
   end subroutine euler_init
 
@@ -184,6 +198,8 @@ contains
     if (allocated(sim%sxr))  deallocate(sim%sxr, sim%sxu, sim%sxv, sim%sxp)
     if (allocated(sim%syr))  deallocate(sim%syr, sim%syu, sim%syv, sim%syp)
     if (allocated(sim%fr))   deallocate(sim%fr, sim%fmx, sim%fmy, sim%fen)
+    if (allocated(sim%vis_g)) deallocate(sim%vis_g, sim%vis_m, sim%vis_p)
+    sim%vis_gmax = 1.0e-12_dp
     sim%nx = 0; sim%ny = 0
   end subroutine euler_destroy
 
@@ -293,7 +309,8 @@ contains
     real(dp), intent(in) :: my_i(sim%nx, sim%ny), en_i(sim%nx, sim%ny)
     real(dp), intent(out) :: fr_o(sim%nx, sim%ny), fmx_o(sim%nx, sim%ny)
     real(dp), intent(out) :: fmy_o(sim%nx, sim%ny), fen_o(sim%nx, sim%ny)
-    integer :: nx, ny, i, j, im, ip, jm, jp
+    integer, parameter :: YTILE = 32
+    integer :: nx, ny, i, j, im, ip, jm, jp, nb, ib, i0, i1
     real(dp) :: gam, gm1, th, inv_dx, inv_dy, r_c, u_c, v_c, p_c
     real(dp) :: rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e
 
@@ -304,31 +321,27 @@ contains
     inv_dy = 1.0_dp / sim%dy
 
     ! 1. Recover primitive variables (rho, u, v, p).
-    do j = 1, ny
-      do i = 1, nx
-        r_c = max(EULER_RHO_MIN, rho_i(i, j))
-        u_c = mx_i(i, j) / r_c
-        v_c = my_i(i, j) / r_c
-        p_c = max(EULER_P_MIN, gm1 * (en_i(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
-        sim%wr(i, j) = r_c; sim%wu(i, j) = u_c; sim%wv(i, j) = v_c; sim%wp(i, j) = p_c
-        fr_o(i, j) = 0.0_dp; fmx_o(i, j) = 0.0_dp; fmy_o(i, j) = 0.0_dp; fen_o(i, j) = 0.0_dp
-      end do
+    do concurrent (j = 1:ny, i = 1:nx) local(r_c, u_c, v_c, p_c)
+      r_c = max(EULER_RHO_MIN, rho_i(i, j))
+      u_c = mx_i(i, j) / r_c
+      v_c = my_i(i, j) / r_c
+      p_c = max(EULER_P_MIN, gm1 * (en_i(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+      sim%wr(i, j) = r_c; sim%wu(i, j) = u_c; sim%wv(i, j) = v_c; sim%wp(i, j) = p_c
+      fr_o(i, j) = 0.0_dp; fmx_o(i, j) = 0.0_dp; fmy_o(i, j) = 0.0_dp; fen_o(i, j) = 0.0_dp
     end do
 
     ! 2. Compute limited MUSCL primitive slopes (zero adjacent to solid obstacles).
-    do j = 1, ny
-      if (sim%bc_y == EULER_BC_PERIODIC) then
-        jm = merge(ny, j - 1, j == 1)
-        jp = merge(1,  j + 1, j == ny)
+    do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp)
+      if (sim%mask(i, j) == 0) then
+        sim%sxr(i, j) = 0.0_dp; sim%sxu(i, j) = 0.0_dp; sim%sxv(i, j) = 0.0_dp; sim%sxp(i, j) = 0.0_dp
+        sim%syr(i, j) = 0.0_dp; sim%syu(i, j) = 0.0_dp; sim%syv(i, j) = 0.0_dp; sim%syp(i, j) = 0.0_dp
       else
-        jm = max(1, j - 1)
-        jp = min(ny, j + 1)
-      end if
-      do i = 1, nx
-        if (sim%mask(i, j) == 0) then
-          sim%sxr(i, j) = 0.0_dp; sim%sxu(i, j) = 0.0_dp; sim%sxv(i, j) = 0.0_dp; sim%sxp(i, j) = 0.0_dp
-          sim%syr(i, j) = 0.0_dp; sim%syu(i, j) = 0.0_dp; sim%syv(i, j) = 0.0_dp; sim%syp(i, j) = 0.0_dp
-          cycle
+        if (sim%bc_y == EULER_BC_PERIODIC) then
+          jm = merge(ny, j - 1, j == 1)
+          jp = merge(1,  j + 1, j == ny)
+        else
+          jm = max(1, j - 1)
+          jp = min(ny, j + 1)
         end if
         if (sim%bc_x == EULER_BC_PERIODIC) then
           im = merge(nx, i - 1, i == 1)
@@ -364,21 +377,14 @@ contains
           sim%syp(i, j) = minmod3(th * (sim%wp(i, j) - sim%wp(i, jm)), &
                0.5_dp * (sim%wp(i, jp) - sim%wp(i, jm)), th * (sim%wp(i, jp) - sim%wp(i, j)))
         end if
-      end do
+      end if
     end do
 
-    ! 3. X-direction HLLC interface fluxes (faces i = 0 .. nx between cell i and i+1).
-    do j = 1, ny
-      ! Left domain boundary face (between ghost 0 and cell 1).
-      if (sim%mask(1, j) == 1) then
-        rR = sim%wr(1, j) - 0.5_dp * sim%sxr(1, j)
-        uR = sim%wu(1, j) - 0.5_dp * sim%sxu(1, j)
-        vR = sim%wv(1, j) - 0.5_dp * sim%sxv(1, j)
-        pR = sim%wp(1, j) - 0.5_dp * sim%sxp(1, j)
-        if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
-          rR = sim%wr(1, j); uR = sim%wu(1, j); vR = sim%wv(1, j); pR = sim%wp(1, j)
-        end if
-        if (sim%bc_x == EULER_BC_PERIODIC) then
+    ! 3. X-direction HLLC interface fluxes (independent rows j = 1..ny).
+    do concurrent (j = 1:ny) local(i, rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e)
+      ! Domain X boundary face(s), handling periodic + obstacle masks symmetrically.
+      if (sim%bc_x == EULER_BC_PERIODIC) then
+        if (sim%mask(nx, j) == 1 .and. sim%mask(1, j) == 1) then
           rL = sim%wr(nx, j) + 0.5_dp * sim%sxr(nx, j)
           uL = sim%wu(nx, j) + 0.5_dp * sim%sxu(nx, j)
           vL = sim%wv(nx, j) + 0.5_dp * sim%sxv(nx, j)
@@ -386,7 +392,46 @@ contains
           if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
             rL = sim%wr(nx, j); uL = sim%wu(nx, j); vL = sim%wv(nx, j); pL = sim%wp(nx, j)
           end if
-        else if (sim%bc_x == EULER_BC_WALL) then
+          rR = sim%wr(1, j) - 0.5_dp * sim%sxr(1, j)
+          uR = sim%wu(1, j) - 0.5_dp * sim%sxu(1, j)
+          vR = sim%wv(1, j) - 0.5_dp * sim%sxv(1, j)
+          pR = sim%wp(1, j) - 0.5_dp * sim%sxp(1, j)
+          if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
+            rR = sim%wr(1, j); uR = sim%wu(1, j); vR = sim%wv(1, j); pR = sim%wp(1, j)
+          end if
+          call hllc_flux_1d(rL, uL, vL, pL, rR, uR, vR, pR, gam, fl_r, fl_mx, fl_my, fl_e)
+          fr_o(1, j)   = fr_o(1, j)   + inv_dx * fl_r
+          fmx_o(1, j)  = fmx_o(1, j)  + inv_dx * fl_mx
+          fmy_o(1, j)  = fmy_o(1, j)  + inv_dx * fl_my
+          fen_o(1, j)  = fen_o(1, j)  + inv_dx * fl_e
+          fr_o(nx, j)  = fr_o(nx, j)  - inv_dx * fl_r
+          fmx_o(nx, j) = fmx_o(nx, j) - inv_dx * fl_mx
+          fmy_o(nx, j) = fmy_o(nx, j) - inv_dx * fl_my
+          fen_o(nx, j) = fen_o(nx, j) - inv_dx * fl_e
+        else if (sim%mask(1, j) == 1) then
+          rR = sim%wr(1, j); uR = sim%wu(1, j); vR = sim%wv(1, j); pR = sim%wp(1, j)
+          call hllc_flux_1d(rR, -uR, vR, pR, rR, uR, vR, pR, gam, fl_r, fl_mx, fl_my, fl_e)
+          fr_o(1, j)  = fr_o(1, j)  + inv_dx * fl_r
+          fmx_o(1, j) = fmx_o(1, j) + inv_dx * fl_mx
+          fmy_o(1, j) = fmy_o(1, j) + inv_dx * fl_my
+          fen_o(1, j) = fen_o(1, j) + inv_dx * fl_e
+        else if (sim%mask(nx, j) == 1) then
+          rL = sim%wr(nx, j); uL = sim%wu(nx, j); vL = sim%wv(nx, j); pL = sim%wp(nx, j)
+          call hllc_flux_1d(rL, uL, vL, pL, rL, -uL, vL, pL, gam, fl_r, fl_mx, fl_my, fl_e)
+          fr_o(nx, j)  = fr_o(nx, j)  - inv_dx * fl_r
+          fmx_o(nx, j) = fmx_o(nx, j) - inv_dx * fl_mx
+          fmy_o(nx, j) = fmy_o(nx, j) - inv_dx * fl_my
+          fen_o(nx, j) = fen_o(nx, j) - inv_dx * fl_e
+        end if
+      else if (sim%mask(1, j) == 1) then
+        rR = sim%wr(1, j) - 0.5_dp * sim%sxr(1, j)
+        uR = sim%wu(1, j) - 0.5_dp * sim%sxu(1, j)
+        vR = sim%wv(1, j) - 0.5_dp * sim%sxv(1, j)
+        pR = sim%wp(1, j) - 0.5_dp * sim%sxp(1, j)
+        if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
+          rR = sim%wr(1, j); uR = sim%wu(1, j); vR = sim%wv(1, j); pR = sim%wp(1, j)
+        end if
+        if (sim%bc_x == EULER_BC_WALL) then
           rL = rR; uL = -uR; vL = vR; pL = pR
         else if (sim%bc_x == EULER_BC_SUPERSONIC_IN) then
           rL = sim%in_rho; uL = sim%in_u; vL = sim%in_v; pL = sim%in_p
@@ -398,12 +443,6 @@ contains
         fmx_o(1, j) = fmx_o(1, j) + inv_dx * fl_mx
         fmy_o(1, j) = fmy_o(1, j) + inv_dx * fl_my
         fen_o(1, j) = fen_o(1, j) + inv_dx * fl_e
-        if (sim%bc_x == EULER_BC_PERIODIC .and. sim%mask(nx, j) == 1) then
-          fr_o(nx, j)  = fr_o(nx, j)  - inv_dx * fl_r
-          fmx_o(nx, j) = fmx_o(nx, j) - inv_dx * fl_mx
-          fmy_o(nx, j) = fmy_o(nx, j) - inv_dx * fl_my
-          fen_o(nx, j) = fen_o(nx, j) - inv_dx * fl_e
-        end if
       end if
 
       ! Interior X-faces between cell i and i + 1.
@@ -472,106 +511,145 @@ contains
       end if
     end do
 
-    ! 4. Y-direction HLLC interface fluxes (normal = v, tangential = u).
-    do i = 1, nx
-      ! Bottom domain boundary face (between ghost 0 and cell 1).
-      if (sim%mask(i, 1) == 1) then
-        rR = sim%wr(i, 1) - 0.5_dp * sim%syr(i, 1)
-        uR = sim%wu(i, 1) - 0.5_dp * sim%syu(i, 1)
-        vR = sim%wv(i, 1) - 0.5_dp * sim%syv(i, 1)
-        pR = sim%wp(i, 1) - 0.5_dp * sim%syp(i, 1)
-        if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
-          rR = sim%wr(i, 1); uR = sim%wu(i, 1); vR = sim%wv(i, 1); pR = sim%wp(i, 1)
-        end if
-        if (sim%bc_y == EULER_BC_PERIODIC) then
-          rL = sim%wr(i, ny) + 0.5_dp * sim%syr(i, ny)
-          uL = sim%wu(i, ny) + 0.5_dp * sim%syu(i, ny)
-          vL = sim%wv(i, ny) + 0.5_dp * sim%syv(i, ny)
-          pL = sim%wp(i, ny) + 0.5_dp * sim%syp(i, ny)
-          if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
-            rL = sim%wr(i, ny); uL = sim%wu(i, ny); vL = sim%wv(i, ny); pL = sim%wp(i, ny)
-          end if
-        else if (sim%bc_y == EULER_BC_WALL) then
-          rL = rR; uL = uR; vL = -vR; pL = pR
-        else
-          rL = rR; uL = uR; vL = vR; pL = pR
-        end if
-        call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
-        fr_o(i, 1)  = fr_o(i, 1)  + inv_dy * fl_r
-        fmx_o(i, 1) = fmx_o(i, 1) + inv_dy * fl_mx
-        fmy_o(i, 1) = fmy_o(i, 1) + inv_dy * fl_my
-        fen_o(i, 1) = fen_o(i, 1) + inv_dy * fl_e
-        if (sim%bc_y == EULER_BC_PERIODIC .and. sim%mask(i, ny) == 1) then
-          fr_o(i, ny)  = fr_o(i, ny)  - inv_dy * fl_r
-          fmx_o(i, ny) = fmx_o(i, ny) - inv_dy * fl_mx
-          fmy_o(i, ny) = fmy_o(i, ny) - inv_dy * fl_my
-          fen_o(i, ny) = fen_o(i, ny) - inv_dy * fl_e
-        end if
-      end if
+    ! 4. Y-direction HLLC interface fluxes (cache-tiled 32-column slabs for unit-stride memory).
+    nb = (nx + YTILE - 1) / YTILE
+    do concurrent (ib = 1:nb) &
+         local(i0, i1, i, j, rL, uL, vL, pL, rR, uR, vR, pR, fl_r, fl_mx, fl_my, fl_e)
+      i0 = (ib - 1) * YTILE + 1
+      i1 = min(nx, i0 + YTILE - 1)
 
-      ! Interior Y-faces between cell j and j + 1.
-      do j = 1, ny - 1
-        if (sim%mask(i, j) == 0 .and. sim%mask(i, j + 1) == 0) cycle
-        if (sim%mask(i, j) == 1 .and. sim%mask(i, j + 1) == 1) then
-          rL = sim%wr(i, j) + 0.5_dp * sim%syr(i, j)
-          uL = sim%wu(i, j) + 0.5_dp * sim%syu(i, j)
-          vL = sim%wv(i, j) + 0.5_dp * sim%syv(i, j)
-          pL = sim%wp(i, j) + 0.5_dp * sim%syp(i, j)
-          if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
-            rL = sim%wr(i, j); uL = sim%wu(i, j); vL = sim%wv(i, j); pL = sim%wp(i, j)
+      ! Bottom / periodic Y domain boundary face.
+      do i = i0, i1
+        if (sim%bc_y == EULER_BC_PERIODIC) then
+          if (sim%mask(i, ny) == 1 .and. sim%mask(i, 1) == 1) then
+            rL = sim%wr(i, ny) + 0.5_dp * sim%syr(i, ny)
+            uL = sim%wu(i, ny) + 0.5_dp * sim%syu(i, ny)
+            vL = sim%wv(i, ny) + 0.5_dp * sim%syv(i, ny)
+            pL = sim%wp(i, ny) + 0.5_dp * sim%syp(i, ny)
+            if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
+              rL = sim%wr(i, ny); uL = sim%wu(i, ny); vL = sim%wv(i, ny); pL = sim%wp(i, ny)
+            end if
+            rR = sim%wr(i, 1) - 0.5_dp * sim%syr(i, 1)
+            uR = sim%wu(i, 1) - 0.5_dp * sim%syu(i, 1)
+            vR = sim%wv(i, 1) - 0.5_dp * sim%syv(i, 1)
+            pR = sim%wp(i, 1) - 0.5_dp * sim%syp(i, 1)
+            if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
+              rR = sim%wr(i, 1); uR = sim%wu(i, 1); vR = sim%wv(i, 1); pR = sim%wp(i, 1)
+            end if
+            call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, 1)   = fr_o(i, 1)   + inv_dy * fl_r
+            fmx_o(i, 1)  = fmx_o(i, 1)  + inv_dy * fl_mx
+            fmy_o(i, 1)  = fmy_o(i, 1)  + inv_dy * fl_my
+            fen_o(i, 1)  = fen_o(i, 1)  + inv_dy * fl_e
+            fr_o(i, ny)  = fr_o(i, ny)  - inv_dy * fl_r
+            fmx_o(i, ny) = fmx_o(i, ny) - inv_dy * fl_mx
+            fmy_o(i, ny) = fmy_o(i, ny) - inv_dy * fl_my
+            fen_o(i, ny) = fen_o(i, ny) - inv_dy * fl_e
+          else if (sim%mask(i, 1) == 1) then
+            rR = sim%wr(i, 1); uR = sim%wu(i, 1); vR = sim%wv(i, 1); pR = sim%wp(i, 1)
+            call hllc_flux_1d(rR, -vR, uR, pR, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, 1)  = fr_o(i, 1)  + inv_dy * fl_r
+            fmx_o(i, 1) = fmx_o(i, 1) + inv_dy * fl_mx
+            fmy_o(i, 1) = fmy_o(i, 1) + inv_dy * fl_my
+            fen_o(i, 1) = fen_o(i, 1) + inv_dy * fl_e
+          else if (sim%mask(i, ny) == 1) then
+            rL = sim%wr(i, ny); uL = sim%wu(i, ny); vL = sim%wv(i, ny); pL = sim%wp(i, ny)
+            call hllc_flux_1d(rL, vL, uL, pL, rL, -vL, uL, pL, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, ny)  = fr_o(i, ny)  - inv_dy * fl_r
+            fmx_o(i, ny) = fmx_o(i, ny) - inv_dy * fl_mx
+            fmy_o(i, ny) = fmy_o(i, ny) - inv_dy * fl_my
+            fen_o(i, ny) = fen_o(i, ny) - inv_dy * fl_e
           end if
-          rR = sim%wr(i, j + 1) - 0.5_dp * sim%syr(i, j + 1)
-          uR = sim%wu(i, j + 1) - 0.5_dp * sim%syu(i, j + 1)
-          vR = sim%wv(i, j + 1) - 0.5_dp * sim%syv(i, j + 1)
-          pR = sim%wp(i, j + 1) - 0.5_dp * sim%syp(i, j + 1)
+        else if (sim%mask(i, 1) == 1) then
+          rR = sim%wr(i, 1) - 0.5_dp * sim%syr(i, 1)
+          uR = sim%wu(i, 1) - 0.5_dp * sim%syu(i, 1)
+          vR = sim%wv(i, 1) - 0.5_dp * sim%syv(i, 1)
+          pR = sim%wp(i, 1) - 0.5_dp * sim%syp(i, 1)
           if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
-            rR = sim%wr(i, j + 1); uR = sim%wu(i, j + 1); vR = sim%wv(i, j + 1); pR = sim%wp(i, j + 1)
+            rR = sim%wr(i, 1); uR = sim%wu(i, 1); vR = sim%wv(i, 1); pR = sim%wp(i, 1)
+          end if
+          if (sim%bc_y == EULER_BC_WALL) then
+            rL = rR; uL = uR; vL = -vR; pL = pR
+          else
+            rL = rR; uL = uR; vL = vR; pL = pR
           end if
           call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
-          fr_o(i, j)      = fr_o(i, j)      - inv_dy * fl_r
-          fmx_o(i, j)     = fmx_o(i, j)     - inv_dy * fl_mx
-          fmy_o(i, j)     = fmy_o(i, j)     - inv_dy * fl_my
-          fen_o(i, j)     = fen_o(i, j)     - inv_dy * fl_e
-          fr_o(i, j + 1)  = fr_o(i, j + 1)  + inv_dy * fl_r
-          fmx_o(i, j + 1) = fmx_o(i, j + 1) + inv_dy * fl_mx
-          fmy_o(i, j + 1) = fmy_o(i, j + 1) + inv_dy * fl_my
-          fen_o(i, j + 1) = fen_o(i, j + 1) + inv_dy * fl_e
-        else if (sim%mask(i, j) == 1) then
-          rL = sim%wr(i, j); uL = sim%wu(i, j); vL = sim%wv(i, j); pL = sim%wp(i, j)
-          call hllc_flux_1d(rL, vL, uL, pL, rL, -vL, uL, pL, gam, fl_r, fl_my, fl_mx, fl_e)
-          fr_o(i, j)  = fr_o(i, j)  - inv_dy * fl_r
-          fmx_o(i, j) = fmx_o(i, j) - inv_dy * fl_mx
-          fmy_o(i, j) = fmy_o(i, j) - inv_dy * fl_my
-          fen_o(i, j) = fen_o(i, j) - inv_dy * fl_e
-        else
-          rR = sim%wr(i, j + 1); uR = sim%wu(i, j + 1); vR = sim%wv(i, j + 1); pR = sim%wp(i, j + 1)
-          call hllc_flux_1d(rR, -vR, uR, pR, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
-          fr_o(i, j + 1)  = fr_o(i, j + 1)  + inv_dy * fl_r
-          fmx_o(i, j + 1) = fmx_o(i, j + 1) + inv_dy * fl_mx
-          fmy_o(i, j + 1) = fmy_o(i, j + 1) + inv_dy * fl_my
-          fen_o(i, j + 1) = fen_o(i, j + 1) + inv_dy * fl_e
+          fr_o(i, 1)  = fr_o(i, 1)  + inv_dy * fl_r
+          fmx_o(i, 1) = fmx_o(i, 1) + inv_dy * fl_mx
+          fmy_o(i, 1) = fmy_o(i, 1) + inv_dy * fl_my
+          fen_o(i, 1) = fen_o(i, 1) + inv_dy * fl_e
         end if
       end do
 
+      ! Interior Y-faces between row j and j + 1 (unit-stride inner i loop).
+      do j = 1, ny - 1
+        do i = i0, i1
+          if (sim%mask(i, j) == 0 .and. sim%mask(i, j + 1) == 0) cycle
+          if (sim%mask(i, j) == 1 .and. sim%mask(i, j + 1) == 1) then
+            rL = sim%wr(i, j) + 0.5_dp * sim%syr(i, j)
+            uL = sim%wu(i, j) + 0.5_dp * sim%syu(i, j)
+            vL = sim%wv(i, j) + 0.5_dp * sim%syv(i, j)
+            pL = sim%wp(i, j) + 0.5_dp * sim%syp(i, j)
+            if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
+              rL = sim%wr(i, j); uL = sim%wu(i, j); vL = sim%wv(i, j); pL = sim%wp(i, j)
+            end if
+            rR = sim%wr(i, j + 1) - 0.5_dp * sim%syr(i, j + 1)
+            uR = sim%wu(i, j + 1) - 0.5_dp * sim%syu(i, j + 1)
+            vR = sim%wv(i, j + 1) - 0.5_dp * sim%syv(i, j + 1)
+            pR = sim%wp(i, j + 1) - 0.5_dp * sim%syp(i, j + 1)
+            if (rR <= EULER_RHO_MIN .or. pR <= EULER_P_MIN) then
+              rR = sim%wr(i, j + 1); uR = sim%wu(i, j + 1); vR = sim%wv(i, j + 1); pR = sim%wp(i, j + 1)
+            end if
+            call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, j)      = fr_o(i, j)      - inv_dy * fl_r
+            fmx_o(i, j)     = fmx_o(i, j)     - inv_dy * fl_mx
+            fmy_o(i, j)     = fmy_o(i, j)     - inv_dy * fl_my
+            fen_o(i, j)     = fen_o(i, j)     - inv_dy * fl_e
+            fr_o(i, j + 1)  = fr_o(i, j + 1)  + inv_dy * fl_r
+            fmx_o(i, j + 1) = fmx_o(i, j + 1) + inv_dy * fl_mx
+            fmy_o(i, j + 1) = fmy_o(i, j + 1) + inv_dy * fl_my
+            fen_o(i, j + 1) = fen_o(i, j + 1) + inv_dy * fl_e
+          else if (sim%mask(i, j) == 1) then
+            rL = sim%wr(i, j); uL = sim%wu(i, j); vL = sim%wv(i, j); pL = sim%wp(i, j)
+            call hllc_flux_1d(rL, vL, uL, pL, rL, -vL, uL, pL, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, j)  = fr_o(i, j)  - inv_dy * fl_r
+            fmx_o(i, j) = fmx_o(i, j) - inv_dy * fl_mx
+            fmy_o(i, j) = fmy_o(i, j) - inv_dy * fl_my
+            fen_o(i, j) = fen_o(i, j) - inv_dy * fl_e
+          else
+            rR = sim%wr(i, j + 1); uR = sim%wu(i, j + 1); vR = sim%wv(i, j + 1); pR = sim%wp(i, j + 1)
+            call hllc_flux_1d(rR, -vR, uR, pR, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, j + 1)  = fr_o(i, j + 1)  + inv_dy * fl_r
+            fmx_o(i, j + 1) = fmx_o(i, j + 1) + inv_dy * fl_mx
+            fmy_o(i, j + 1) = fmy_o(i, j + 1) + inv_dy * fl_my
+            fen_o(i, j + 1) = fen_o(i, j + 1) + inv_dy * fl_e
+          end if
+        end do
+      end do
+
       ! Top domain boundary face (non-periodic).
-      if (sim%bc_y /= EULER_BC_PERIODIC .and. sim%mask(i, ny) == 1) then
-        rL = sim%wr(i, ny) + 0.5_dp * sim%syr(i, ny)
-        uL = sim%wu(i, ny) + 0.5_dp * sim%syu(i, ny)
-        vL = sim%wv(i, ny) + 0.5_dp * sim%syv(i, ny)
-        pL = sim%wp(i, ny) + 0.5_dp * sim%syp(i, ny)
-        if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
-          rL = sim%wr(i, ny); uL = sim%wu(i, ny); vL = sim%wv(i, ny); pL = sim%wp(i, ny)
-        end if
-        if (sim%bc_y == EULER_BC_WALL) then
-          rR = rL; uR = uL; vR = -vL; pR = pL
-        else
-          rR = rL; uR = uL; vR = vL; pR = pL
-        end if
-        call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
-        fr_o(i, ny)  = fr_o(i, ny)  - inv_dy * fl_r
-        fmx_o(i, ny) = fmx_o(i, ny) - inv_dy * fl_mx
-        fmy_o(i, ny) = fmy_o(i, ny) - inv_dy * fl_my
-        fen_o(i, ny) = fen_o(i, ny) - inv_dy * fl_e
+      if (sim%bc_y /= EULER_BC_PERIODIC) then
+        do i = i0, i1
+          if (sim%mask(i, ny) == 1) then
+            rL = sim%wr(i, ny) + 0.5_dp * sim%syr(i, ny)
+            uL = sim%wu(i, ny) + 0.5_dp * sim%syu(i, ny)
+            vL = sim%wv(i, ny) + 0.5_dp * sim%syv(i, ny)
+            pL = sim%wp(i, ny) + 0.5_dp * sim%syp(i, ny)
+            if (rL <= EULER_RHO_MIN .or. pL <= EULER_P_MIN) then
+              rL = sim%wr(i, ny); uL = sim%wu(i, ny); vL = sim%wv(i, ny); pL = sim%wp(i, ny)
+            end if
+            if (sim%bc_y == EULER_BC_WALL) then
+              rR = rL; uR = uL; vR = -vL; pR = pL
+            else
+              rR = rL; uR = uL; vR = vL; pR = pL
+            end if
+            call hllc_flux_1d(rL, vL, uL, pL, rR, vR, uR, pR, gam, fl_r, fl_my, fl_mx, fl_e)
+            fr_o(i, ny)  = fr_o(i, ny)  - inv_dy * fl_r
+            fmx_o(i, ny) = fmx_o(i, ny) - inv_dy * fl_mx
+            fmy_o(i, ny) = fmy_o(i, ny) - inv_dy * fl_my
+            fen_o(i, ny) = fen_o(i, ny) - inv_dy * fl_e
+          end if
+        end do
       end if
     end do
   end subroutine euler_rhs
@@ -629,36 +707,70 @@ contains
     end do
   end subroutine enforce_positivity
 
+  !> Refresh preallocated Schlieren gradient, Mach, and pressure caches.
+  pure subroutine refresh_euler_vis_cache(sim)
+    type(euler_sim_t), intent(inout) :: sim
+    integer :: i, j, im, ip, jm_c, jp_c, nx, ny
+    real(dp) :: drdx, drdy, gmag, r_c, u_c, v_c, p_c, c_s, gm1
+
+    nx = sim%nx; ny = sim%ny
+    gm1 = sim%gamma - 1.0_dp
+    do concurrent (j = 1:ny, i = 1:nx) &
+         local(im, ip, jm_c, jp_c, drdx, drdy, gmag, r_c, u_c, v_c, p_c, c_s)
+      if (sim%mask(i, j) == 0) then
+        sim%vis_g(i, j) = 0.0_dp
+        sim%vis_m(i, j) = 0.0_dp
+        sim%vis_p(i, j) = 1.0_dp
+      else
+        im = max(1, i - 1); ip = min(nx, i + 1)
+        jm_c = max(1, j - 1); jp_c = min(ny, j + 1)
+        if (sim%mask(im, j) == 0) im = i
+        if (sim%mask(ip, j) == 0) ip = i
+        if (sim%mask(i, jm_c) == 0) jm_c = j
+        if (sim%mask(i, jp_c) == 0) jp_c = j
+        drdx = (sim%rho(ip, j) - sim%rho(im, j)) / max(sim%dx, real(ip - im, dp) * sim%dx)
+        drdy = (sim%rho(i, jp_c) - sim%rho(i, jm_c)) / max(sim%dy, real(jp_c - jm_c, dp) * sim%dy)
+        gmag = sqrt(drdx * drdx + drdy * drdy)
+        sim%vis_g(i, j) = gmag
+        r_c = max(EULER_RHO_MIN, sim%rho(i, j))
+        u_c = sim%mx(i, j) / r_c
+        v_c = sim%my(i, j) / r_c
+        p_c = max(EULER_P_MIN, gm1 * (sim%en(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+        c_s = sqrt(sim%gamma * p_c / r_c)
+        sim%vis_m(i, j) = sqrt(u_c * u_c + v_c * v_c) / max(1.0e-12_dp, c_s)
+        sim%vis_p(i, j) = p_c
+      end if
+    end do
+    sim%vis_gmax = max(1.0e-12_dp, maxval(sim%vis_g))
+  end subroutine refresh_euler_vis_cache
+
   pure subroutine step_ssprk2(sim, dt)
     type(euler_sim_t), intent(inout) :: sim
     real(dp), intent(in) :: dt
     integer :: i, j
 
     call euler_rhs(sim, sim%rho, sim%mx, sim%my, sim%en, sim%fr, sim%fmx, sim%fmy, sim%fen)
-    do j = 1, sim%ny
-      do i = 1, sim%nx
-        if (sim%mask(i, j) == 0) then
-          sim%rho1(i, j) = sim%rho(i, j); sim%mx1(i, j) = 0.0_dp
-          sim%my1(i, j) = 0.0_dp; sim%en1(i, j) = sim%en(i, j)
-        else
-          sim%rho1(i, j) = sim%rho(i, j) + dt * sim%fr(i, j)
-          sim%mx1(i, j)  = sim%mx(i, j)  + dt * sim%fmx(i, j)
-          sim%my1(i, j)  = sim%my(i, j)  + dt * sim%fmy(i, j)
-          sim%en1(i, j)  = sim%en(i, j)  + dt * sim%fen(i, j)
-        end if
-      end do
+    do concurrent (j = 1:sim%ny, i = 1:sim%nx)
+      if (sim%mask(i, j) == 0) then
+        sim%rho1(i, j) = sim%rho(i, j); sim%mx1(i, j) = 0.0_dp
+        sim%my1(i, j) = 0.0_dp; sim%en1(i, j) = sim%en(i, j)
+      else
+        sim%rho1(i, j) = sim%rho(i, j) + dt * sim%fr(i, j)
+        sim%mx1(i, j)  = sim%mx(i, j)  + dt * sim%fmx(i, j)
+        sim%my1(i, j)  = sim%my(i, j)  + dt * sim%fmy(i, j)
+        sim%en1(i, j)  = sim%en(i, j)  + dt * sim%fen(i, j)
+      end if
     end do
     call enforce_positivity(sim, sim%rho1, sim%mx1, sim%my1, sim%en1)
 
     call euler_rhs(sim, sim%rho1, sim%mx1, sim%my1, sim%en1, sim%fr, sim%fmx, sim%fmy, sim%fen)
-    do j = 1, sim%ny
-      do i = 1, sim%nx
-        if (sim%mask(i, j) == 0) cycle
+    do concurrent (j = 1:sim%ny, i = 1:sim%nx)
+      if (sim%mask(i, j) /= 0) then
         sim%rho(i, j) = 0.5_dp * (sim%rho(i, j) + sim%rho1(i, j) + dt * sim%fr(i, j))
         sim%mx(i, j)  = 0.5_dp * (sim%mx(i, j)  + sim%mx1(i, j)  + dt * sim%fmx(i, j))
         sim%my(i, j)  = 0.5_dp * (sim%my(i, j)  + sim%my1(i, j)  + dt * sim%fmy(i, j))
         sim%en(i, j)  = 0.5_dp * (sim%en(i, j)  + sim%en1(i, j)  + dt * sim%fen(i, j))
-      end do
+      end if
     end do
     call enforce_positivity(sim, sim%rho, sim%mx, sim%my, sim%en)
 
@@ -673,6 +785,16 @@ contains
     real(dp), intent(in), optional :: dt_max
     real(dp) :: smax, dt_cfl
 
+    if (present(dt_max)) then
+      if (.not. ieee_is_finite(dt_max)) then
+        dt_used = 0.0_dp
+        return
+      end if
+      if (dt_max <= 0.0_dp) then
+        dt_used = 0.0_dp
+        return
+      end if
+    end if
     smax = max_inv_dt(sim)
     if (smax > 1.0e-12_dp) then
       dt_cfl = sim%cfl / smax
@@ -686,6 +808,7 @@ contains
     end if
     call step_ssprk2(sim, dt_used)
     sim%step_count = sim%step_count + 1
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_step_cfl
 
   !> Advance the Euler solver by exact physical interval dt_target via CFL substeps.
@@ -696,6 +819,7 @@ contains
     real(dp) :: rem, smax, dt_sub
     integer :: sub
 
+    if (.not. ieee_is_finite(dt_target)) return
     if (dt_target <= 0.0_dp) return
     rem = dt_target
     do sub = 1, MAX_SUBSTEPS
@@ -710,6 +834,7 @@ contains
       rem = rem - dt_sub
     end do
     sim%step_count = sim%step_count + 1
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_step
 
   !> Preset 1: Mach-3 Supersonic Flow Past a Rigid Cylinder (Detached Bow Shock).
@@ -757,6 +882,7 @@ contains
         end if
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_bow_shock
 
   !> Preset 2: Planar Mach-2.2 Shock Impacting a Dense Gas Bubble (Richtmyer-Meshkov).
@@ -809,6 +935,7 @@ contains
         sim%en(i, j) = total_energy(rr, uu, 0.0_dp, pp, g)
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_shock_bubble
 
   !> Preset 3: Lax & Liu (1998) 2D Four-Quadrant Riemann Problem (Configuration 3).
@@ -844,6 +971,7 @@ contains
         sim%en(i, j) = total_energy(rr, uu, vv, pp, sim%gamma)
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_riemann_2d
 
   !> Preset 4: 2D Cylindrical Sedov-Taylor Point Blast Wave.
@@ -889,6 +1017,7 @@ contains
         sim%en(i, j) = total_energy(1.0_dp, 0.0_dp, 0.0_dp, p_c, sim%gamma)
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_sedov
 
   !> Preset 5: Exact 1D Sod (1978) Shock Tube along x (uniform in y).
@@ -918,6 +1047,7 @@ contains
         sim%en(i, j) = total_energy(rr, 0.0_dp, 0.0_dp, pp, sim%gamma)
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_sod
 
   !> Analytical Verification Oracle: 2D Shu (1998) Isentropic Vortex on periodic [0, Lx] x [0, Ly].
@@ -945,6 +1075,7 @@ contains
         sim%en(i, j) = total_energy(rr, uu, vv, pp, sim%gamma)
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_init_shu_vortex
 
   !> Exact analytical solution for 2D Shu (1998) periodic isentropic vortex advected at (1, 1).
@@ -1129,17 +1260,18 @@ contains
         end if
       end do
     end do
+    call refresh_euler_vis_cache(sim)
   end subroutine euler_stir
 
-  !> Exact double-precision pairwise conservation & extrema diagnostics.
+  !> Exact double-precision pairwise conservation & extrema diagnostics (zero heap churn).
   pure subroutine euler_diagnostics(sim, diag)
     type(euler_sim_t), intent(in) :: sim
     type(euler_diag_t), intent(out) :: diag
     integer :: i, j
     real(dp) :: area, r_c, u_c, v_c, p_c, c_s, mach, gm1
-    real(dp), allocatable :: mr(:, :), mmx(:, :), mmy(:, :), men(:, :)
+    real(dp) :: row_r(sim%nx), row_mx(sim%nx), row_my(sim%nx), row_en(sim%nx)
+    real(dp) :: col_r(sim%ny), col_mx(sim%ny), col_my(sim%ny), col_en(sim%ny)
 
-    allocate(mr(sim%nx, sim%ny), mmx(sim%nx, sim%ny), mmy(sim%nx, sim%ny), men(sim%nx, sim%ny))
     area = sim%dx * sim%dy
     gm1 = sim%gamma - 1.0_dp
 
@@ -1153,7 +1285,7 @@ contains
     do j = 1, sim%ny
       do i = 1, sim%nx
         if (sim%mask(i, j) == 0) then
-          mr(i, j) = 0.0_dp; mmx(i, j) = 0.0_dp; mmy(i, j) = 0.0_dp; men(i, j) = 0.0_dp
+          row_r(i) = 0.0_dp; row_mx(i) = 0.0_dp; row_my(i) = 0.0_dp; row_en(i) = 0.0_dp
         else
           r_c = sim%rho(i, j)
           u_c = sim%mx(i, j) / max(EULER_RHO_MIN, r_c)
@@ -1166,77 +1298,78 @@ contains
           if (p_c < diag%min_p)   diag%min_p   = p_c
           if (p_c > diag%max_p)   diag%max_p   = p_c
           if (mach > diag%max_mach) diag%max_mach = mach
-          mr(i, j)  = r_c
-          mmx(i, j) = sim%mx(i, j)
-          mmy(i, j) = sim%my(i, j)
-          men(i, j) = sim%en(i, j)
+          row_r(i)  = r_c
+          row_mx(i) = sim%mx(i, j)
+          row_my(i) = sim%my(i, j)
+          row_en(i) = sim%en(i, j)
         end if
       end do
+      col_r(j)  = pairwise_sum_dp(row_r,  1, sim%nx)
+      col_mx(j) = pairwise_sum_dp(row_mx, 1, sim%nx)
+      col_my(j) = pairwise_sum_dp(row_my, 1, sim%nx)
+      col_en(j) = pairwise_sum_dp(row_en, 1, sim%nx)
     end do
 
-    diag%mass   = pairwise_sum2d_dp(mr)  * area
-    diag%mom_x  = pairwise_sum2d_dp(mmx) * area
-    diag%mom_y  = pairwise_sum2d_dp(mmy) * area
-    diag%energy = pairwise_sum2d_dp(men) * area
-    deallocate(mr, mmx, mmy, men)
+    diag%mass   = pairwise_sum_dp(col_r,  1, sim%ny) * area
+    diag%mom_x  = pairwise_sum_dp(col_mx, 1, sim%ny) * area
+    diag%mom_y  = pairwise_sum_dp(col_my, 1, sim%ny) * area
+    diag%energy = pairwise_sum_dp(col_en, 1, sim%ny) * area
   end subroutine euler_diagnostics
 
   !> Render 2D compressible flow into [0, 1] scalar (Schlieren, Density, Mach, or Pressure).
-  !> Top row (out_f(:, 1)) corresponds to physical y = Ly (j = ny).
+  !> Top row (out_f(:, 1)) corresponds to physical y = Ly (j = ny). Zero heap allocation.
   pure subroutine euler_display_field(sim, out_f)
     type(euler_sim_t), intent(in) :: sim
     real(sp), intent(out) :: out_f(sim%nx, sim%ny)
-    integer :: i, j, im, ip, jm, jp, nx, ny
+    integer :: i, j, im, ip, jm_c, jp_c, nx, ny
     real(dp) :: drdx, drdy, gmag, gmax, r_c, u_c, v_c, p_c, c_s, mach, gm1
     real(dp) :: vmin, vmax, span, val
-    real(dp), allocatable :: tmp(:, :)
 
     nx = sim%nx; ny = sim%ny
     gm1 = sim%gamma - 1.0_dp
-    allocate(tmp(nx, ny))
 
     if (sim%view_mode == EULER_VIEW_SCHLIEREN) then
       gmax = 1.0e-12_dp
       do j = 1, ny
-        jm = max(1, j - 1); jp = min(ny, j + 1)
         do i = 1, nx
-          if (sim%mask(i, j) == 0) then
-            tmp(i, j) = 0.0_dp
-            cycle
-          end if
+          if (sim%mask(i, j) == 0) cycle
           im = max(1, i - 1); ip = min(nx, i + 1)
+          jm_c = max(1, j - 1); jp_c = min(ny, j + 1)
           if (sim%mask(im, j) == 0) im = i
           if (sim%mask(ip, j) == 0) ip = i
-          if (sim%mask(i, jm) == 0) jm = j
-          if (sim%mask(i, jp) == 0) jp = j
+          if (sim%mask(i, jm_c) == 0) jm_c = j
+          if (sim%mask(i, jp_c) == 0) jp_c = j
           drdx = (sim%rho(ip, j) - sim%rho(im, j)) / max(sim%dx, real(ip - im, dp) * sim%dx)
-          drdy = (sim%rho(i, jp) - sim%rho(i, jm)) / max(sim%dy, real(jp - jm, dp) * sim%dy)
+          drdy = (sim%rho(i, jp_c) - sim%rho(i, jm_c)) / max(sim%dy, real(jp_c - jm_c, dp) * sim%dy)
           gmag = sqrt(drdx * drdx + drdy * drdy)
-          tmp(i, j) = gmag
           if (gmag > gmax) gmax = gmag
         end do
       end do
-      do j = 1, ny
-        do i = 1, nx
-          if (sim%mask(i, j) == 0) then
-            val = 0.06_dp
-          else
-            ! Inverted optical Schlieren: bright glowing shock sheets on deep OLED background.
-            val = 1.0_dp - exp(-5.5_dp * tmp(i, j) / gmax)
-            val = max(0.0_dp, min(1.0_dp, 0.04_dp + 0.96_dp * (val**0.82_dp)))
-          end if
-          out_f(i, ny - j + 1) = real(val, sp)
-        end do
+      do concurrent (j = 1:ny, i = 1:nx) &
+           local(im, ip, jm_c, jp_c, drdx, drdy, gmag, val)
+        if (sim%mask(i, j) == 0) then
+          val = 0.06_dp
+        else
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          jm_c = max(1, j - 1); jp_c = min(ny, j + 1)
+          if (sim%mask(im, j) == 0) im = i
+          if (sim%mask(ip, j) == 0) ip = i
+          if (sim%mask(i, jm_c) == 0) jm_c = j
+          if (sim%mask(i, jp_c) == 0) jp_c = j
+          drdx = (sim%rho(ip, j) - sim%rho(im, j)) / max(sim%dx, real(ip - im, dp) * sim%dx)
+          drdy = (sim%rho(i, jp_c) - sim%rho(i, jm_c)) / max(sim%dy, real(jp_c - jm_c, dp) * sim%dy)
+          gmag = sqrt(drdx * drdx + drdy * drdy)
+          val = 1.0_dp - exp(-5.5_dp * gmag / gmax)
+          val = max(0.0_dp, min(1.0_dp, 0.04_dp + 0.96_dp * (val**0.82_dp)))
+        end if
+        out_f(i, ny - j + 1) = real(val, sp)
       end do
     else
       vmin =  1.0e30_dp
       vmax = -1.0e30_dp
       do j = 1, ny
         do i = 1, nx
-          if (sim%mask(i, j) == 0) then
-            tmp(i, j) = 0.0_dp
-            cycle
-          end if
+          if (sim%mask(i, j) == 0) cycle
           r_c = max(EULER_RHO_MIN, sim%rho(i, j))
           u_c = sim%mx(i, j) / r_c
           v_c = sim%my(i, j) / r_c
@@ -1250,77 +1383,61 @@ contains
           else
             val = log10(max(1.0e-4_dp, p_c))
           end if
-          tmp(i, j) = val
           if (val < vmin) vmin = val
           if (val > vmax) vmax = val
         end do
       end do
       span = max(1.0e-6_dp, vmax - vmin)
-      do j = 1, ny
-        do i = 1, nx
-          if (sim%mask(i, j) == 0) then
-            val = 0.05_dp
+      do concurrent (j = 1:ny, i = 1:nx) local(r_c, u_c, v_c, p_c, c_s, mach, val)
+        if (sim%mask(i, j) == 0) then
+          val = 0.05_dp
+        else
+          r_c = max(EULER_RHO_MIN, sim%rho(i, j))
+          u_c = sim%mx(i, j) / r_c
+          v_c = sim%my(i, j) / r_c
+          p_c = max(EULER_P_MIN, gm1 * (sim%en(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
+          if (sim%view_mode == EULER_VIEW_DENSITY) then
+            val = r_c
+          else if (sim%view_mode == EULER_VIEW_MACH) then
+            c_s = sqrt(sim%gamma * p_c / r_c)
+            mach = sqrt(u_c * u_c + v_c * v_c) / max(1.0e-12_dp, c_s)
+            val = mach
           else
-            val = max(0.0_dp, min(1.0_dp, (tmp(i, j) - vmin) / span))
+            val = log10(max(1.0e-4_dp, p_c))
           end if
-          out_f(i, ny - j + 1) = real(val, sp)
-        end do
+          val = max(0.0_dp, min(1.0_dp, (val - vmin) / span))
+        end if
+        out_f(i, ny - j + 1) = real(val, sp)
       end do
     end if
-    deallocate(tmp)
   end subroutine euler_display_field
 
   !> Direct 24-bit RGB wind-tunnel optical Schlieren + Mach colorization renderer.
-  !> Bilinearly samples fluid fields for crisp HiDPI shock waves, Mach cones, and
-  !> metallic shaded solid obstacles across all 4 display optics profiles.
+  !> Uses preallocated gradient/Mach/pressure caches for zero per-frame heap allocation.
   pure subroutine euler_render_rgb(sim, lut, disp_prof, rgb, w_px, h_px)
     type(euler_sim_t), intent(in) :: sim
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
     integer :: px, py, i, j, im, ip, jm, jp, i0, i1, j0, j1, idx, nx, ny
-    real(dp) :: fx, fy, gx, gy, wx, wy, gmax, drdx, drdy, gmag, sch
-    real(dp) :: r_c, u_c, v_c, p_c, c_s, mach, gm1
+    real(dp) :: fx, fy, gx, gy, wx, wy, gmax, sch
+    real(dp) :: mach
     real(dp) :: cr, cg, cb, m_norm, shade, scan_m, g_b, r_b, m_b, p_b
     real(dp) :: w00, w10, w01, w11, wsum
     real(dp) :: x_phys, y_phys, d_cyl, px_sz, cyl_aa, rim_w, nx_c, ny_c, nz_c, spec_c
     real(dp) :: cr_cyl, cg_cyl, cb_cyl
-    real(dp), allocatable :: g_arr(:, :), m_arr(:, :), p_arr(:, :)
     logical :: is_edge, has_cyl
 
     nx = sim%nx; ny = sim%ny
-    gm1 = sim%gamma - 1.0_dp
     has_cyl = (sim%obs_rad > 1.0e-6_dp)
     px_sz = max(sim%lx / real(max(1, w_px), dp), sim%ly / real(max(1, h_px), dp))
-    allocate(g_arr(nx, ny), m_arr(nx, ny), p_arr(nx, ny))
-    gmax = 1.0e-12_dp
-    do j = 1, ny
-      jm = max(1, j - 1); jp = min(ny, j + 1)
-      do i = 1, nx
-        if (sim%mask(i, j) == 0) then
-          g_arr(i, j) = 0.0_dp; m_arr(i, j) = 0.0_dp; p_arr(i, j) = 1.0_dp; cycle
-        end if
-        im = max(1, i - 1); ip = min(nx, i + 1)
-        if (sim%mask(im, j) == 0) im = i
-        if (sim%mask(ip, j) == 0) ip = i
-        if (sim%mask(i, jm) == 0) jm = j
-        if (sim%mask(i, jp) == 0) jp = j
-        drdx = (sim%rho(ip, j) - sim%rho(im, j)) / max(sim%dx, real(ip - im, dp) * sim%dx)
-        drdy = (sim%rho(i, jp) - sim%rho(i, jm)) / max(sim%dy, real(jp - jm, dp) * sim%dy)
-        gmag = sqrt(drdx * drdx + drdy * drdy)
-        g_arr(i, j) = gmag
-        if (gmag > gmax) gmax = gmag
-        r_c = max(EULER_RHO_MIN, sim%rho(i, j))
-        u_c = sim%mx(i, j) / r_c
-        v_c = sim%my(i, j) / r_c
-        p_c = max(EULER_P_MIN, gm1 * (sim%en(i, j) - 0.5_dp * r_c * (u_c * u_c + v_c * v_c)))
-        c_s = sqrt(sim%gamma * p_c / r_c)
-        m_arr(i, j) = sqrt(u_c * u_c + v_c * v_c) / max(1.0e-12_dp, c_s)
-        p_arr(i, j) = p_c
-      end do
-    end do
+    gmax = max(1.0e-12_dp, sim%vis_gmax)
 
-    do py = 1, h_px
+    do concurrent (py = 1:h_px, px = 1:w_px) &
+         local(fy, gy, j, j0, j1, wy, jm, jp, scan_m, fx, gx, i, i0, i1, wx, im, ip, &
+               is_edge, shade, cr, cg, cb, w00, w10, w01, w11, wsum, g_b, r_b, m_b, p_b, &
+               mach, sch, m_norm, idx, x_phys, y_phys, d_cyl, cyl_aa, nx_c, ny_c, nz_c, &
+               spec_c, rim_w, cr_cyl, cg_cyl, cb_cyl)
       fy = 1.0_dp - (real(py, dp) - 0.5_dp) / real(max(1, h_px), dp)
       gy = max(1.0_dp, min(real(ny, dp), fy * real(ny, dp) + 0.5_dp))
       j = max(1, min(ny, nint(gy)))
@@ -1330,98 +1447,95 @@ contains
       if (disp_prof == DISPLAY_CRT .and. mod(py, 2) == 0) scan_m = 0.85_dp
       if (disp_prof == DISPLAY_VECTOR) scan_m = 1.12_dp
 
-      do px = 1, w_px
-        fx = (real(px, dp) - 0.5_dp) / real(max(1, w_px), dp)
-        gx = max(1.0_dp, min(real(nx, dp), fx * real(nx, dp) + 0.5_dp))
-        i = max(1, min(nx, nint(gx)))
-        i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, dp)
-        im = max(1, i - 1); ip = min(nx, i + 1)
+      fx = (real(px, dp) - 0.5_dp) / real(max(1, w_px), dp)
+      gx = max(1.0_dp, min(real(nx, dp), fx * real(nx, dp) + 0.5_dp))
+      i = max(1, min(nx, nint(gx)))
+      i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, dp)
+      im = max(1, i - 1); ip = min(nx, i + 1)
 
-        if ((.not. has_cyl) .and. sim%mask(i, j) == 0) then
-          ! Generic solid cell mask fallback.
-          is_edge = (sim%mask(im, j) == 1 .or. sim%mask(ip, j) == 1 .or. &
-                     sim%mask(i, jm) == 1 .or. sim%mask(i, jp) == 1)
-          shade = 0.55_dp + 0.45_dp * max(0.0_dp, 1.0_dp - 1.6_dp * abs(fy - 0.54_dp))
-          if (is_edge) then
-            cr = 185.0_dp; cg = 205.0_dp; cb = 225.0_dp
-          else
-            cr = 38.0_dp * shade; cg = 44.0_dp * shade; cb = 54.0_dp * shade
+      if ((.not. has_cyl) .and. sim%mask(i, j) == 0) then
+        ! Generic solid cell mask fallback.
+        is_edge = (sim%mask(im, j) == 1 .or. sim%mask(ip, j) == 1 .or. &
+                   sim%mask(i, jm) == 1 .or. sim%mask(i, jp) == 1)
+        shade = 0.55_dp + 0.45_dp * max(0.0_dp, 1.0_dp - 1.6_dp * abs(fy - 0.54_dp))
+        if (is_edge) then
+          cr = 185.0_dp; cg = 205.0_dp; cb = 225.0_dp
+        else
+          cr = 38.0_dp * shade; cg = 44.0_dp * shade; cb = 54.0_dp * shade
+        end if
+      else
+        ! Mask-aware bilinear interpolation across fluid neighbors (never bleeds solid cells).
+        w00 = (1.0_dp - wx) * (1.0_dp - wy) * real(sim%mask(i0, j0), dp)
+        w10 = wx            * (1.0_dp - wy) * real(sim%mask(i1, j0), dp)
+        w01 = (1.0_dp - wx) * wy            * real(sim%mask(i0, j1), dp)
+        w11 = wx            * wy            * real(sim%mask(i1, j1), dp)
+        wsum = w00 + w10 + w01 + w11
+        if (wsum > 1.0e-6_dp) then
+          g_b = (w00*sim%vis_g(i0,j0) + w10*sim%vis_g(i1,j0) + w01*sim%vis_g(i0,j1) + w11*sim%vis_g(i1,j1)) / wsum
+          r_b = (w00*sim%rho(i0,j0)   + w10*sim%rho(i1,j0)   + w01*sim%rho(i0,j1)   + w11*sim%rho(i1,j1))   / wsum
+          m_b = (w00*sim%vis_m(i0,j0) + w10*sim%vis_m(i1,j0) + w01*sim%vis_m(i0,j1) + w11*sim%vis_m(i1,j1)) / wsum
+          p_b = (w00*sim%vis_p(i0,j0) + w10*sim%vis_p(i1,j0) + w01*sim%vis_p(i0,j1) + w11*sim%vis_p(i1,j1)) / wsum
+        else
+          g_b = sim%vis_g(i, j); r_b = sim%rho(i, j); m_b = sim%vis_m(i, j); p_b = sim%vis_p(i, j)
+        end if
+        mach = m_b
+        sch = (1.0_dp - exp(-5.8_dp * g_b / gmax))**0.78_dp
+        m_norm = max(0.0_dp, min(1.0_dp, mach / 3.5_dp))
+
+        if (sim%view_mode == EULER_VIEW_SCHLIEREN) then
+          ! Deep slate-indigo supersonic Mach backdrop + incandescent amber/white Schlieren shocks.
+          idx = max(1, min(255, nint(min(1.0_dp, 0.10_dp + 0.90_dp * sch) * 255.0_dp)))
+          cr = 6.0_dp  + 22.0_dp * m_norm + 0.92_dp * sch * real(lut%rgb(1, idx), dp)
+          cg = 10.0_dp + 28.0_dp * (1.0_dp - abs(m_norm - 0.35_dp)) + 0.92_dp * sch * real(lut%rgb(2, idx), dp)
+          cb = 20.0_dp + 44.0_dp * (1.0_dp - 0.5_dp * m_norm) + 0.85_dp * sch * real(lut%rgb(3, idx), dp)
+          if (sch > 0.72_dp) then
+            cr = cr + 70.0_dp * (sch - 0.72_dp) / 0.28_dp
+            cg = cg + 60.0_dp * (sch - 0.72_dp) / 0.28_dp
+            cb = cb + 45.0_dp * (sch - 0.72_dp) / 0.28_dp
           end if
         else
-          ! Mask-aware bilinear interpolation across fluid neighbors (never bleeds solid cells).
-          w00 = (1.0_dp - wx) * (1.0_dp - wy) * real(sim%mask(i0, j0), dp)
-          w10 = wx            * (1.0_dp - wy) * real(sim%mask(i1, j0), dp)
-          w01 = (1.0_dp - wx) * wy            * real(sim%mask(i0, j1), dp)
-          w11 = wx            * wy            * real(sim%mask(i1, j1), dp)
-          wsum = w00 + w10 + w01 + w11
-          if (wsum > 1.0e-6_dp) then
-            g_b = (w00*g_arr(i0,j0) + w10*g_arr(i1,j0) + w01*g_arr(i0,j1) + w11*g_arr(i1,j1)) / wsum
-            r_b = (w00*sim%rho(i0,j0) + w10*sim%rho(i1,j0) + w01*sim%rho(i0,j1) + w11*sim%rho(i1,j1)) / wsum
-            m_b = (w00*m_arr(i0,j0) + w10*m_arr(i1,j0) + w01*m_arr(i0,j1) + w11*m_arr(i1,j1)) / wsum
-            p_b = (w00*p_arr(i0,j0) + w10*p_arr(i1,j0) + w01*p_arr(i0,j1) + w11*p_arr(i1,j1)) / wsum
+          if (sim%view_mode == EULER_VIEW_MACH) then
+            idx = max(1, min(255, nint(m_norm * 255.0_dp)))
+          else if (sim%view_mode == EULER_VIEW_DENSITY) then
+            idx = max(1, min(255, nint(max(0.0_dp, min(1.0_dp, (r_b - 0.1_dp) / 4.5_dp)) * 255.0_dp)))
           else
-            g_b = g_arr(i, j); r_b = sim%rho(i, j); m_b = m_arr(i, j); p_b = p_arr(i, j)
+            idx = max(1, min(255, nint(max(0.0_dp, min(1.0_dp, (log10(max(1.0e-3_dp, p_b)) + 1.2_dp) / 2.6_dp)) * 255.0_dp)))
           end if
-          mach = m_b
-          sch = (1.0_dp - exp(-5.8_dp * g_b / gmax))**0.78_dp
-          m_norm = max(0.0_dp, min(1.0_dp, mach / 3.5_dp))
-
-          if (sim%view_mode == EULER_VIEW_SCHLIEREN) then
-            ! Deep slate-indigo supersonic Mach backdrop + incandescent amber/white Schlieren shocks.
-            idx = max(1, min(255, nint(min(1.0_dp, 0.10_dp + 0.90_dp * sch) * 255.0_dp)))
-            cr = 6.0_dp  + 22.0_dp * m_norm + 0.92_dp * sch * real(lut%rgb(1, idx), dp)
-            cg = 10.0_dp + 28.0_dp * (1.0_dp - abs(m_norm - 0.35_dp)) + 0.92_dp * sch * real(lut%rgb(2, idx), dp)
-            cb = 20.0_dp + 44.0_dp * (1.0_dp - 0.5_dp * m_norm) + 0.85_dp * sch * real(lut%rgb(3, idx), dp)
-            if (sch > 0.72_dp) then
-              cr = cr + 70.0_dp * (sch - 0.72_dp) / 0.28_dp
-              cg = cg + 60.0_dp * (sch - 0.72_dp) / 0.28_dp
-              cb = cb + 45.0_dp * (sch - 0.72_dp) / 0.28_dp
-            end if
-          else
-            if (sim%view_mode == EULER_VIEW_MACH) then
-              idx = max(1, min(255, nint(m_norm * 255.0_dp)))
-            else if (sim%view_mode == EULER_VIEW_DENSITY) then
-              idx = max(1, min(255, nint(max(0.0_dp, min(1.0_dp, (r_b - 0.1_dp) / 4.5_dp)) * 255.0_dp)))
-            else
-              idx = max(1, min(255, nint(max(0.0_dp, min(1.0_dp, (log10(max(1.0e-3_dp, p_b)) + 1.2_dp) / 2.6_dp)) * 255.0_dp)))
-            end if
-            cr = real(lut%rgb(1, idx), dp) * (0.78_dp + 0.32_dp * sch)
-            cg = real(lut%rgb(2, idx), dp) * (0.78_dp + 0.32_dp * sch)
-            cb = real(lut%rgb(3, idx), dp) * (0.78_dp + 0.32_dp * sch)
-          end if
-          if (disp_prof == DISPLAY_LCD) then
-            cr = cr + 8.0_dp; cg = cg + 10.0_dp; cb = cb + 14.0_dp
-          end if
-
-          ! Sub-pixel anti-aliased brushed-titanium wind-tunnel cylinder model.
-          if (has_cyl) then
-            x_phys = fx * sim%lx
-            y_phys = fy * sim%ly
-            d_cyl = sqrt((x_phys - sim%obs_cx)**2 + (y_phys - sim%obs_cy)**2)
-            cyl_aa = max(0.0_dp, min(1.0_dp, (sim%obs_rad - d_cyl) / (1.35_dp * px_sz) + 0.5_dp))
-            if (cyl_aa > 0.0_dp) then
-              nx_c = (x_phys - sim%obs_cx) / max(1.0e-6_dp, sim%obs_rad)
-              ny_c = (y_phys - sim%obs_cy) / max(1.0e-6_dp, sim%obs_rad)
-              nz_c = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, nx_c * nx_c + ny_c * ny_c)))
-              shade = 0.28_dp + 0.62_dp * max(0.0_dp, -0.50_dp * nx_c + 0.55_dp * ny_c + 0.67_dp * nz_c)
-              spec_c = max(0.0_dp, -0.35_dp * nx_c + 0.45_dp * ny_c + 0.82_dp * nz_c)**14
-              rim_w = exp(-((d_cyl - (sim%obs_rad - 1.1_dp * px_sz)) / (1.4_dp * px_sz))**2)
-              cr_cyl = 34.0_dp * shade + 75.0_dp * spec_c + 150.0_dp * rim_w
-              cg_cyl = 40.0_dp * shade + 82.0_dp * spec_c + 165.0_dp * rim_w
-              cb_cyl = 52.0_dp * shade + 95.0_dp * spec_c + 185.0_dp * rim_w
-              cr = (1.0_dp - cyl_aa) * cr + cyl_aa * cr_cyl
-              cg = (1.0_dp - cyl_aa) * cg + cyl_aa * cg_cyl
-              cb = (1.0_dp - cyl_aa) * cb + cyl_aa * cb_cyl
-            end if
-          end if
+          cr = real(lut%rgb(1, idx), dp) * (0.78_dp + 0.32_dp * sch)
+          cg = real(lut%rgb(2, idx), dp) * (0.78_dp + 0.32_dp * sch)
+          cb = real(lut%rgb(3, idx), dp) * (0.78_dp + 0.32_dp * sch)
+        end if
+        if (disp_prof == DISPLAY_LCD) then
+          cr = cr + 8.0_dp; cg = cg + 10.0_dp; cb = cb + 14.0_dp
         end if
 
-        rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
-        rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
-        rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
-      end do
+        ! Sub-pixel anti-aliased brushed-titanium wind-tunnel cylinder model.
+        if (has_cyl) then
+          x_phys = fx * sim%lx
+          y_phys = fy * sim%ly
+          d_cyl = sqrt((x_phys - sim%obs_cx)**2 + (y_phys - sim%obs_cy)**2)
+          cyl_aa = max(0.0_dp, min(1.0_dp, (sim%obs_rad - d_cyl) / (1.35_dp * px_sz) + 0.5_dp))
+          if (cyl_aa > 0.0_dp) then
+            nx_c = (x_phys - sim%obs_cx) / max(1.0e-6_dp, sim%obs_rad)
+            ny_c = (y_phys - sim%obs_cy) / max(1.0e-6_dp, sim%obs_rad)
+            nz_c = sqrt(max(0.0_dp, 1.0_dp - min(1.0_dp, nx_c * nx_c + ny_c * ny_c)))
+            shade = 0.28_dp + 0.62_dp * max(0.0_dp, -0.50_dp * nx_c + 0.55_dp * ny_c + 0.67_dp * nz_c)
+            spec_c = max(0.0_dp, -0.35_dp * nx_c + 0.45_dp * ny_c + 0.82_dp * nz_c)**14
+            rim_w = exp(-((d_cyl - (sim%obs_rad - 1.1_dp * px_sz)) / (1.4_dp * px_sz))**2)
+            cr_cyl = 34.0_dp * shade + 75.0_dp * spec_c + 150.0_dp * rim_w
+            cg_cyl = 40.0_dp * shade + 82.0_dp * spec_c + 165.0_dp * rim_w
+            cb_cyl = 52.0_dp * shade + 95.0_dp * spec_c + 185.0_dp * rim_w
+            cr = (1.0_dp - cyl_aa) * cr + cyl_aa * cr_cyl
+            cg = (1.0_dp - cyl_aa) * cg + cyl_aa * cg_cyl
+            cb = (1.0_dp - cyl_aa) * cb + cyl_aa * cb_cyl
+          end if
+        end if
+      end if
+
+      rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
+      rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
+      rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
     end do
-    deallocate(g_arr, m_arr, p_arr)
   end subroutine euler_render_rgb
 
   !> Deterministic 32-bit raw IEEE bit checksum of conserved state (rho, mx, my, E).

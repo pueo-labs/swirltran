@@ -48,6 +48,8 @@ module swirltran_lava
     real(sp), allocatable :: bulb_y(:)       ! precomputed 1D display bulb glow in y
     real(sp), allocatable :: vessel(:, :)    ! 1 inside glass lamp, 0 outside
     real(sp), allocatable :: rim(:, :)       ! glass specular rim highlight
+    real(sp), allocatable :: gdx(:, :)       ! preallocated wax normal gradient x
+    real(sp), allocatable :: gdy(:, :)       ! preallocated wax normal gradient y
     real(sp) :: g_wax = 5.4_sp
     real(sp) :: g_fluid = 0.55_sp
     real(sp) :: t_neutral = 0.49_sp
@@ -118,7 +120,7 @@ contains
 
     allocate(sim%temp(nx, ny), sim%temp_tmp(nx, ny), sim%mu(nx, ny))
     allocate(sim%coil_x(nx), sim%coil_y(ny), sim%bulb_x(nx), sim%bulb_y(ny))
-    allocate(sim%vessel(nx, ny), sim%rim(nx, ny))
+    allocate(sim%vessel(nx, ny), sim%rim(nx, ny), sim%gdx(nx, ny), sim%gdy(nx, ny))
 
     do i = 1, nx
       xn = (real(i, dp) - 0.5_dp) / real(nx, dp) - 0.5_dp
@@ -193,6 +195,7 @@ contains
     sim%step_count = 0
     sim%heat_boost = 0.0_sp
     sim%init_wax_mass = pairwise_sum2d_sp(sim%grid%dye)
+    call refresh_lava_grad(sim)
   end subroutine lava_init
 
   subroutine lava_destroy(sim)
@@ -208,6 +211,7 @@ contains
     if (allocated(sim%bulb_y)) deallocate(sim%bulb_y)
     if (allocated(sim%vessel)) deallocate(sim%vessel)
     if (allocated(sim%rim)) deallocate(sim%rim)
+    if (allocated(sim%gdx)) deallocate(sim%gdx, sim%gdy)
     sim%step_count = 0
   end subroutine lava_destroy
 
@@ -348,6 +352,7 @@ contains
 
     sim%sim_time = sim%sim_time + real(dt_eff, dp)
     sim%step_count = sim%step_count + 1
+    call refresh_lava_grad(sim)
   end subroutine lava_step
 
   pure subroutine compute_chem_potential(phi, vessel, use_vessel, mu, nx, ny, inv_h2, eps2)
@@ -399,6 +404,7 @@ contains
       w = exp(-r2 / 0.018_sp)
       sim%grid%v(i, j) = sim%grid%v(i, j) + strength * dx * w
     end do
+    call refresh_lava_grad(sim)
   end subroutine lava_stir
 
   !> Pulse the bottom halogen coil (triggers a fresh plume of rising wax blobs).
@@ -449,30 +455,37 @@ contains
   !> Direct 24-bit RGB multi-material Lava Lamp renderer: obsidian exterior, cool
   !> specular glass hourglass walls, midnight liquid warmed by bottom halogen glow,
   !> and 3D glossy blackbody-lit rising/sinking molten wax blobs.
+  pure subroutine refresh_lava_grad(sim)
+    type(lava_sim_t), intent(inout) :: sim
+    integer :: nx, ny, i0, j0, im, ip, jm, jp
+
+    nx = sim%grid%nx; ny = sim%grid%ny
+    if (nx <= 0 .or. ny <= 0 .or. (.not. allocated(sim%gdx))) return
+    do concurrent (j0 = 1:ny, i0 = 1:nx) local(im, ip, jm, jp)
+      im = max(1, i0 - 1); ip = min(nx, i0 + 1)
+      jm = max(1, j0 - 1); jp = min(ny, j0 + 1)
+      sim%gdx(i0, j0) = (sim%grid%dye(ip, j0) - sim%grid%dye(im, j0)) * 2.4_sp
+      sim%gdy(i0, j0) = (sim%grid%dye(i0, jp) - sim%grid%dye(i0, jm)) * 2.4_sp
+    end do
+  end subroutine refresh_lava_grad
+
   pure subroutine lava_render_rgb(sim, disp_prof, rgb, w_px, h_px)
     type(lava_sim_t), intent(in) :: sim
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
-    integer :: nx, ny, px, py, i0, i1, j0, j1, im, ip, jm, jp
+    integer :: nx, ny, px, py, i0, i1, j0, j1
     real(sp) :: fx, fy, gx, gy, wx, wy, w00, w10, w01, w11
-    real(sp) :: phi, temp, vm, rim_v, bx, by, bulb, dpx, dpy, nz_w, ndot, spec_w
+    real(sp) :: phi, temp, t_q, t_g, t_b, vm, rim_v, bx, by, bulb, dpx, dpy, nz_w, ndot, spec_w
     real(sp) :: wr, wg, wb, lr, lg, lb, cr, cg, cb, wax_a, scan_m, rim_g, edge_s
     real(dp) :: aspect, hw_px, dx_c, dist_w
-    real(sp), allocatable :: gdx(:, :), gdy(:, :)
 
     nx = sim%grid%nx; ny = sim%grid%ny
     aspect = real(nx, dp) / real(max(1, ny), dp)
-    allocate(gdx(nx, ny), gdy(nx, ny))
-    do j0 = 1, ny
-      jm = max(1, j0 - 1); jp = min(ny, j0 + 1)
-      do i0 = 1, nx
-        im = max(1, i0 - 1); ip = min(nx, i0 + 1)
-        gdx(i0, j0) = (sim%grid%dye(ip, j0) - sim%grid%dye(im, j0)) * 2.4_sp
-        gdy(i0, j0) = (sim%grid%dye(i0, jp) - sim%grid%dye(i0, jm)) * 2.4_sp
-      end do
-    end do
 
-    do py = 1, h_px
+    do concurrent (py = 1:h_px, px = 1:w_px) &
+         local(fy, gy, j0, j1, wy, by, hw_px, scan_m, fx, gx, i0, i1, wx, w00, w10, w01, w11, &
+               phi, temp, t_q, t_g, t_b, dx_c, dist_w, vm, edge_s, rim_v, bx, bulb, &
+               lr, lg, lb, wax_a, dpx, dpy, nz_w, ndot, spec_w, wr, wg, wb, cr, cg, cb, rim_g)
       fy = 1.0_sp - (real(py, sp) - 0.5_sp) / real(max(1, h_px), sp)
       gy = max(1.0_sp, min(real(ny, sp), fy * real(ny, sp) + 0.5_sp))
       j0 = max(1, min(ny, int(gy))); j1 = min(ny, j0 + 1); wy = gy - real(j0, sp)
@@ -482,77 +495,73 @@ contains
       if (disp_prof == DISPLAY_CRT .and. mod(py, 2) == 0) scan_m = 0.86_sp
       if (disp_prof == DISPLAY_VECTOR) scan_m = 1.12_sp
 
-      do px = 1, w_px
-        fx = (real(px, sp) - 0.5_sp) / real(max(1, w_px), sp)
-        gx = max(1.0_sp, min(real(nx, sp), fx * real(nx, sp) + 0.5_sp))
-        i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, sp)
-        w00 = (1.0_sp - wx) * (1.0_sp - wy)
-        w10 = wx            * (1.0_sp - wy)
-        w01 = (1.0_sp - wx) * wy
-        w11 = wx            * wy
+      fx = (real(px, sp) - 0.5_sp) / real(max(1, w_px), sp)
+      gx = max(1.0_sp, min(real(nx, sp), fx * real(nx, sp) + 0.5_sp))
+      i0 = max(1, min(nx, int(gx))); i1 = min(nx, i0 + 1); wx = gx - real(i0, sp)
+      w00 = (1.0_sp - wx) * (1.0_sp - wy)
+      w10 = wx            * (1.0_sp - wy)
+      w01 = (1.0_sp - wx) * wy
+      w11 = wx            * wy
 
-        phi   = max(0.0_sp, min(1.0_sp, w00*sim%grid%dye(i0,j0) + w10*sim%grid%dye(i1,j0) + &
-                                         w01*sim%grid%dye(i0,j1) + w11*sim%grid%dye(i1,j1)))
-        temp  = max(0.0_sp, min(1.0_sp, w00*sim%temp(i0,j0) + w10*sim%temp(i1,j0) + &
-                                         w01*sim%temp(i0,j1) + w11*sim%temp(i1,j1)))
-        if (sim%show_vessel) then
-          ! Analytic sub-pixel glass vessel & specular rim at full output resolution.
-          dx_c = abs(real(fx, dp) - 0.5_dp)
-          if (fy >= 0.04_sp .and. fy <= 0.96_sp) then
-            dist_w = (hw_px - dx_c) / max(0.0025_dp, 1.5_dp / real(max(1, w_px), dp))
-            vm = real(max(0.0_dp, min(1.0_dp, 0.5_dp + 0.5_dp * tanh(dist_w))), sp)
-            edge_s = real(exp(-((dx_c - hw_px) / max(0.0038_dp, 2.2_dp / real(max(1, w_px), dp)))**2), sp)
-            rim_v = edge_s * min(1.0_sp, min((fy - 0.04_sp) * 35.0_sp, (0.96_sp - fy) * 35.0_sp))
-          else
-            vm = 0.0_sp; rim_v = 0.0_sp
-          end if
+      phi   = max(0.0_sp, min(1.0_sp, w00*sim%grid%dye(i0,j0) + w10*sim%grid%dye(i1,j0) + &
+                                       w01*sim%grid%dye(i0,j1) + w11*sim%grid%dye(i1,j1)))
+      temp  = max(0.0_sp, min(1.0_sp, w00*sim%temp(i0,j0) + w10*sim%temp(i1,j0) + &
+                                       w01*sim%temp(i0,j1) + w11*sim%temp(i1,j1)))
+      if (sim%show_vessel) then
+        dx_c = abs(real(fx, dp) - 0.5_dp)
+        if (fy >= 0.04_sp .and. fy <= 0.96_sp) then
+          dist_w = (hw_px - dx_c) / max(0.0025_dp, 1.5_dp / real(max(1, w_px), dp))
+          vm = real(max(0.0_dp, min(1.0_dp, 0.5_dp + 0.5_dp * tanh(dist_w))), sp)
+          edge_s = real(exp(-((dx_c - hw_px) / max(0.0038_dp, 2.2_dp / real(max(1, w_px), dp)))**2), sp)
+          rim_v = edge_s * min(1.0_sp, min((fy - 0.04_sp) * 35.0_sp, (0.96_sp - fy) * 35.0_sp))
         else
-          vm = 1.0_sp; rim_v = 0.0_sp
+          vm = 0.0_sp; rim_v = 0.0_sp
         end if
-        bx = (1.0_sp - wx) * sim%bulb_x(i0) + wx * sim%bulb_x(i1)
-        bulb = bx * by
+      else
+        vm = 1.0_sp; rim_v = 0.0_sp
+      end if
+      bx = (1.0_sp - wx) * sim%bulb_x(i0) + wx * sim%bulb_x(i1)
+      bulb = bx * by
 
-        ! Deep midnight-violet fluid warmed from below by bottom halogen lamp glow.
-        lr = 10.0_sp + 56.0_sp * bulb + 22.0_sp * temp * (0.3_sp + 0.7_sp * bulb)
-        lg = 12.0_sp + 26.0_sp * bulb + 10.0_sp * temp
-        lb = 34.0_sp + 24.0_sp * (1.0_sp - bulb) + 16.0_sp * bulb
+      lr = 10.0_sp + 56.0_sp * bulb + 22.0_sp * temp * (0.3_sp + 0.7_sp * bulb)
+      lg = 12.0_sp + 26.0_sp * bulb + 10.0_sp * temp
+      lb = 34.0_sp + 24.0_sp * (1.0_sp - bulb) + 16.0_sp * bulb
 
-        ! C0-smooth bilinear wax surface normals for glossy 3D blackbody-lit blobs.
-        wax_a = phi * phi * (3.0_sp - 2.0_sp * phi)
-        dpx = w00*gdx(i0,j0) + w10*gdx(i1,j0) + w01*gdx(i0,j1) + w11*gdx(i1,j1)
-        dpy = w00*gdy(i0,j0) + w10*gdy(i1,j0) + w01*gdy(i0,j1) + w11*gdy(i1,j1)
-        nz_w = 1.0_sp / sqrt(1.0_sp + dpx * dpx + dpy * dpy)
-        ndot = max(0.0_sp, (-0.42_sp * dpx + 0.52_sp * dpy + 0.74_sp) * nz_w)
-        spec_w = max(0.0_sp, (-0.30_sp * dpx + 0.45_sp * dpy + 0.84_sp) * nz_w)**14
+      wax_a = phi * phi * (3.0_sp - 2.0_sp * phi)
+      dpx = w00*sim%gdx(i0,j0) + w10*sim%gdx(i1,j0) + w01*sim%gdx(i0,j1) + w11*sim%gdx(i1,j1)
+      dpy = w00*sim%gdy(i0,j0) + w10*sim%gdy(i1,j0) + w01*sim%gdy(i0,j1) + w11*sim%gdy(i1,j1)
+      nz_w = 1.0_sp / sqrt(1.0_sp + dpx * dpx + dpy * dpy)
+      ndot = max(0.0_sp, (-0.42_sp * dpx + 0.52_sp * dpy + 0.74_sp) * nz_w)
+      spec_w = max(0.0_sp, (-0.30_sp * dpx + 0.45_sp * dpy + 0.84_sp) * nz_w)**14
 
-        wr = (168.0_sp + 87.0_sp * temp) * (0.48_sp + 0.58_sp * ndot) + 90.0_sp * spec_w + 30.0_sp * bulb
-        wg = ( 22.0_sp + 178.0_sp * (temp**1.25_sp)) * (0.42_sp + 0.62_sp * ndot) + 75.0_sp * spec_w + 26.0_sp * bulb
-        wb = ( 30.0_sp +  76.0_sp * (temp**2.20_sp)) * (0.38_sp + 0.55_sp * ndot) + 52.0_sp * spec_w
+      t_q = sqrt(sqrt(temp))
+      t_g = temp * t_q
+      t_b = temp * temp * t_q
+      wr = (168.0_sp + 87.0_sp * temp) * (0.48_sp + 0.58_sp * ndot) + 90.0_sp * spec_w + 30.0_sp * bulb
+      wg = ( 22.0_sp + 178.0_sp * t_g) * (0.42_sp + 0.62_sp * ndot) + 75.0_sp * spec_w + 26.0_sp * bulb
+      wb = ( 30.0_sp +  76.0_sp * t_b) * (0.38_sp + 0.55_sp * ndot) + 52.0_sp * spec_w
 
-        cr = (lr * (1.0_sp - wax_a) + wr * wax_a) * vm
-        cg = (lg * (1.0_sp - wax_a) + wg * wax_a) * vm
-        cb = (lb * (1.0_sp - wax_a) + wb * wax_a) * vm
+      cr = (lr * (1.0_sp - wax_a) + wr * wax_a) * vm
+      cg = (lg * (1.0_sp - wax_a) + wg * wax_a) * vm
+      cb = (lb * (1.0_sp - wax_a) + wb * wax_a) * vm
 
-        ! Cool specular glass hourglass wall highlight + warm bulb rim reflection.
-        if (rim_v > 0.005_sp) then
-          rim_g = rim_v * (0.45_sp + 0.55_sp * bulb)
-          cr = cr + 135.0_sp * rim_g + 48.0_sp * rim_v * bulb
-          cg = cg + 165.0_sp * rim_g + 28.0_sp * rim_v * bulb
-          cb = cb + 215.0_sp * rim_g
-        end if
+      if (rim_v > 0.005_sp) then
+        rim_g = rim_v * (0.45_sp + 0.55_sp * bulb)
+        cr = cr + 135.0_sp * rim_g + 48.0_sp * rim_v * bulb
+        cg = cg + 165.0_sp * rim_g + 28.0_sp * rim_v * bulb
+        cb = cb + 215.0_sp * rim_g
+      end if
 
-        if (disp_prof == DISPLAY_LCD) then
-          cr = cr + 8.0_sp * (1.0_sp - vm)
-          cg = cg + 10.0_sp * (1.0_sp - vm)
-          cb = cb + 14.0_sp * (1.0_sp - vm)
-        end if
+      if (disp_prof == DISPLAY_LCD) then
+        cr = cr + 8.0_sp * (1.0_sp - vm)
+        cg = cg + 10.0_sp * (1.0_sp - vm)
+        cb = cb + 14.0_sp * (1.0_sp - vm)
+      end if
 
-        rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
-        rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
-        rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
-      end do
+      rgb(1, px, py) = max(0, min(255, nint(cr * scan_m)))
+      rgb(2, px, py) = max(0, min(255, nint(cg * scan_m)))
+      rgb(3, px, py) = max(0, min(255, nint(cb * scan_m)))
     end do
-    deallocate(gdx, gdy)
   end subroutine lava_render_rgb
 
   pure integer(i64) function lava_checksum(sim) result(ck)

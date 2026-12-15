@@ -23,10 +23,11 @@ module swirltran_analysis
   private
 
   public :: field_stats_t, field_diff_t
-  public :: compute_field_stats, write_field_stats
-  public :: compute_field_diff, write_field_diff, write_diff_png
+  public :: compute_field_stats, write_field_stats, write_field_stats_csv_row
+  public :: compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png
   public :: compute_radial_spectrum, write_radial_spectrum
-  public :: write_slice_1d, json_escape_ascii
+  public :: write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
+  public :: json_escape_ascii
 
   type :: field_stats_t
     integer :: nx = 0
@@ -262,6 +263,23 @@ contains
     write(unit_no, '(a)') repeat('=', 72)
   end subroutine write_field_stats
 
+  !> Write one CSV row of per-frame field statistics (optional header row).
+  subroutine write_field_stats_csv_row(unit_no, frame_idx, valid_utc, s, write_hdr)
+    integer, intent(in) :: unit_no, frame_idx
+    character(len=*), intent(in) :: valid_utc
+    type(field_stats_t), intent(in) :: s
+    logical, intent(in) :: write_hdr
+
+    if (write_hdr) then
+      write(unit_no, '(a)') 'frame,valid_utc,n_valid,n_nodata,min,p05,p50,mean,std,p95,p99,max,rms,skew,checksum'
+    end if
+    write(unit_no, '(i0,a,a,a,i0,a,i0,10(a,es14.6),a,a)') &
+         frame_idx, ',', trim(valid_utc), ',', s%n_valid, ',', s%n_nodata, &
+         ',', s%vmin, ',', s%p05, ',', s%p50, ',', s%mean, ',', s%std, &
+         ',', s%p95, ',', s%p99, ',', s%vmax, ',', s%rms, ',', s%skewness, &
+         ',0x', s%checksum
+  end subroutine write_field_stats_csv_row
+
   !> Compare two co-located 2D fields A and B (L1, L2, rel-L2, RMSE, bias, Linf, Pearson r).
   subroutine compute_field_diff(a, b, nx, ny, nodata, diff, nodata_b)
     integer, intent(in) :: nx, ny
@@ -375,6 +393,21 @@ contains
     write(unit_no, '(a)') repeat('=', 72)
   end subroutine write_field_diff
 
+  !> Write one CSV row of per-frame field diff metrics (optional header row).
+  subroutine write_field_diff_csv_row(unit_no, frame_idx, d, write_hdr)
+    integer, intent(in) :: unit_no, frame_idx
+    type(field_diff_t), intent(in) :: d
+    logical, intent(in) :: write_hdr
+
+    if (write_hdr) then
+      write(unit_no, '(a)') 'frame,n_both,mask_mismatch,l1,l2,rel_l2,rmse,bias,linf,max_ix,max_iy,corr_r,bit_exact'
+    end if
+    write(unit_no, '(i0,a,i0,a,i0,6(a,es14.6),a,i0,a,i0,a,f10.6,a,a)') &
+         frame_idx, ',', d%n_both, ',', d%mask_mismatch, &
+         ',', d%l1, ',', d%l2, ',', d%rel_l2, ',', d%rmse, ',', d%bias, ',', d%linf, &
+         ',', d%max_ix, ',', d%max_iy, ',', d%corr_r, ',', trim(merge('true ', 'false', d%bit_exact))
+  end subroutine write_field_diff_csv_row
+
   !> Export a 3-panel side-by-side comparison PNG: [ A | B | (A - B) diverging ].
   subroutine write_diff_png(path, a, b, nx, ny, nodata, st, nodata_b)
     character(len=*), intent(in) :: path
@@ -469,19 +502,25 @@ contains
   end subroutine write_diff_png
 
   !> Compute 2D isotropic radial power spectrum E(k) using pure-Fortran 5-smooth FFT.
-  subroutine compute_radial_spectrum(field, nx, ny, nodata, e_k, n_bins, slope, st)
+  !> Optional use_hann applies a 2D separable Hann window to suppress non-periodic edge leakage.
+  subroutine compute_radial_spectrum(field, nx, ny, nodata, e_k, n_bins, slope, st, use_hann)
     integer, intent(in) :: nx, ny
     real(sp), intent(in) :: field(nx, ny), nodata
     real(dp), allocatable, intent(out) :: e_k(:)
     integer, intent(out) :: n_bins
     real(dp), intent(out) :: slope
     type(status_t), intent(out) :: st
-    real(dp), allocatable :: a_dp(:, :), p2d(:, :)
+    logical, intent(in), optional :: use_hann
+    real(dp), allocatable :: a_dp(:, :), p2d(:, :), wx(:), wy(:)
     integer :: i, j, nv, kx, ky, kb, k1, k2, cnt
-    real(dp) :: mean_v, sx, sy, sxx, sxy, lk, le, denom
+    real(dp) :: mean_v, sx, sy, sxx, sxy, lk, le, denom, w_norm, w_ij
+    real(dp), parameter :: TWO_PI = 6.28318530717958647692_dp
+    logical :: do_hann
 
     st = status_ok()
     slope = 0.0_dp
+    do_hann = .false.
+    if (present(use_hann)) do_hann = use_hann
     n_bins = max(1, min(nx, ny) / 2)
     allocate(e_k(n_bins), a_dp(nx, ny), p2d(nx, ny))
     e_k = 0.0_dp
@@ -496,15 +535,51 @@ contains
       end do
     end do
     if (nv > 0) mean_v = mean_v / real(nv, dp)
-    do j = 1, ny
+    if (do_hann) then
+      allocate(wx(nx), wy(ny))
       do i = 1, nx
-        if (scene_is_nodata(field(i, j), nodata)) then
-          a_dp(i, j) = 0.0_dp
+        if (nx > 1) then
+          wx(i) = 0.5_dp * (1.0_dp - cos(TWO_PI * real(i - 1, dp) / real(nx - 1, dp)))
         else
-          a_dp(i, j) = real(field(i, j), dp) - mean_v
+          wx(i) = 1.0_dp
         end if
       end do
-    end do
+      do j = 1, ny
+        if (ny > 1) then
+          wy(j) = 0.5_dp * (1.0_dp - cos(TWO_PI * real(j - 1, dp) / real(ny - 1, dp)))
+        else
+          wy(j) = 1.0_dp
+        end if
+      end do
+      w_norm = 0.0_dp
+      do j = 1, ny
+        do i = 1, nx
+          w_ij = wx(i) * wy(j)
+          w_norm = w_norm + w_ij * w_ij
+        end do
+      end do
+      w_norm = sqrt(real(nx * ny, dp) / max(1.0e-12_dp, w_norm))
+      do j = 1, ny
+        do i = 1, nx
+          if (scene_is_nodata(field(i, j), nodata)) then
+            a_dp(i, j) = 0.0_dp
+          else
+            a_dp(i, j) = (real(field(i, j), dp) - mean_v) * wx(i) * wy(j) * w_norm
+          end if
+        end do
+      end do
+      deallocate(wx, wy)
+    else
+      do j = 1, ny
+        do i = 1, nx
+          if (scene_is_nodata(field(i, j), nodata)) then
+            a_dp(i, j) = 0.0_dp
+          else
+            a_dp(i, j) = real(field(i, j), dp) - mean_v
+          end if
+        end do
+      end do
+    end if
 
     call fft_rfft_2d_power(nx, ny, a_dp, p2d, st)
     if (.not. status_is_ok(st)) then; deallocate(a_dp, p2d); return; end if
@@ -569,35 +644,272 @@ contains
   end subroutine write_radial_spectrum
 
   !> Write a 1D spatial transect or temporal probe series in table, CSV, or JSON format.
-  subroutine write_slice_1d(unit_no, label, vals, n, as_csv, as_json)
+  !> Optional nodata masks missing values to NaN/null; optional times adds UTC timestamps.
+  subroutine write_slice_1d(unit_no, label, vals, n, as_csv, as_json, nodata, times)
     integer, intent(in) :: unit_no, n
     character(len=*), intent(in) :: label
     real(sp), intent(in) :: vals(n)
     logical, intent(in) :: as_csv, as_json
+    real(sp), intent(in), optional :: nodata
+    character(len=*), intent(in), optional :: times(:)
     integer :: k
+    logical :: is_nd, has_t, has_nd
+
+    has_nd = present(nodata)
+    has_t = present(times)
+    if (has_t) has_t = (size(times) >= n)
 
     if (as_json) then
       write(unit_no, '(a,a,a,i0,a)', advance='no') '{"label":"', json_escape_ascii(label), '","n":', n, ',"values":['
       do k = 1, n
-        if (ieee_is_finite(vals(k))) then
+        is_nd = .not. ieee_is_finite(vals(k))
+        if ((.not. is_nd) .and. has_nd) is_nd = scene_is_nodata(vals(k), nodata)
+        if (.not. is_nd) then
           write(unit_no, '(es14.6)', advance='no') vals(k)
         else
           write(unit_no, '(a)', advance='no') 'null'
         end if
         if (k < n) write(unit_no, '(a)', advance='no') ','
       end do
+      if (has_t) then
+        write(unit_no, '(a)', advance='no') '],"times":['
+        do k = 1, n
+          write(unit_no, '(a,a,a)', advance='no') '"', json_escape_ascii(times(k)), '"'
+          if (k < n) write(unit_no, '(a)', advance='no') ','
+        end do
+      end if
       write(unit_no, '(a)') ']}'
     else if (as_csv) then
-      write(unit_no, '(a)') 'index,value'
+      if (has_t) then
+        write(unit_no, '(a)') 'index,valid_utc,value'
+      else
+        write(unit_no, '(a)') 'index,value'
+      end if
       do k = 1, n
-        write(unit_no, '(i0,a,es14.6)') k, ',', vals(k)
+        is_nd = .not. ieee_is_finite(vals(k))
+        if ((.not. is_nd) .and. has_nd) is_nd = scene_is_nodata(vals(k), nodata)
+        if (has_t) then
+          if (is_nd) then
+            write(unit_no, '(i0,a,a,a)') k, ',', trim(times(k)), ',NaN'
+          else
+            write(unit_no, '(i0,a,a,a,es14.6)') k, ',', trim(times(k)), ',', vals(k)
+          end if
+        else
+          if (is_nd) then
+            write(unit_no, '(i0,a)') k, ',NaN'
+          else
+            write(unit_no, '(i0,a,es14.6)') k, ',', vals(k)
+          end if
+        end if
       end do
     else
       write(unit_no, '(a,a,a,i0,a)') '1D SLICE ', trim(label), ' (n=', n, ')'
       do k = 1, n
-        write(unit_no, '(i5,2x,es14.6)') k, vals(k)
+        is_nd = .not. ieee_is_finite(vals(k))
+        if ((.not. is_nd) .and. has_nd) is_nd = scene_is_nodata(vals(k), nodata)
+        if (has_t) then
+          if (is_nd) then
+            write(unit_no, '(i5,2x,a24,2x,a)') k, trim(times(k)), 'NaN'
+          else
+            write(unit_no, '(i5,2x,a24,2x,es14.6)') k, trim(times(k)), vals(k)
+          end if
+        else
+          if (is_nd) then
+            write(unit_no, '(i5,2x,a)') k, 'NaN'
+          else
+            write(unit_no, '(i5,2x,es14.6)') k, vals(k)
+          end if
+        end if
       end do
     end if
   end subroutine write_slice_1d
+
+  !> Write a multi-field temporal probe table (frame, valid_utc, f1, f2, ...).
+  subroutine write_probe_table(unit_no, label, vals, nt, nf, fnames, nodata, times, as_csv, as_json)
+    integer, intent(in) :: unit_no, nt, nf
+    character(len=*), intent(in) :: label, fnames(nf), times(nt)
+    real(sp), intent(in) :: vals(nf, nt), nodata
+    logical, intent(in) :: as_csv, as_json
+    integer :: t, f
+    logical :: is_nd
+
+    if (as_json) then
+      write(unit_no, '(a,a,a,i0,a,i0,a)', advance='no') &
+           '{"label":"', json_escape_ascii(label), '","nt":', nt, ',"nfields":', nf, ',"fields":['
+      do f = 1, nf
+        write(unit_no, '(a,a,a)', advance='no') '"', json_escape_ascii(fnames(f)), '"'
+        if (f < nf) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)', advance='no') '],"rows":['
+      do t = 1, nt
+        write(unit_no, '(a,i0,a,a,a)', advance='no') '{"frame":', t, ',"valid_utc":"', &
+             json_escape_ascii(times(t)), '","values":['
+        do f = 1, nf
+          is_nd = scene_is_nodata(vals(f, t), nodata)
+          if (is_nd) then
+            write(unit_no, '(a)', advance='no') 'null'
+          else
+            write(unit_no, '(es14.6)', advance='no') vals(f, t)
+          end if
+          if (f < nf) write(unit_no, '(a)', advance='no') ','
+        end do
+        write(unit_no, '(a)', advance='no') ']}'
+        if (t < nt) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)') ']}'
+    else if (as_csv) then
+      write(unit_no, '(a)', advance='no') 'frame,valid_utc'
+      do f = 1, nf
+        write(unit_no, '(a,a)', advance='no') ',', trim(fnames(f))
+      end do
+      write(unit_no, '(a)') ''
+      do t = 1, nt
+        write(unit_no, '(i0,a,a)', advance='no') t, ',', trim(times(t))
+        do f = 1, nf
+          if (scene_is_nodata(vals(f, t), nodata)) then
+            write(unit_no, '(a)', advance='no') ',NaN'
+          else
+            write(unit_no, '(a,es14.6)', advance='no') ',', vals(f, t)
+          end if
+        end do
+        write(unit_no, '(a)') ''
+      end do
+    else
+      write(unit_no, '(a,a,a,i0,a,i0,a)') 'MULTI-FIELD PROBE ', trim(label), ' (nt=', nt, ', fields=', nf, ')'
+      do t = 1, nt
+        write(unit_no, '(i4,1x,a20)', advance='no') t, trim(times(t))
+        do f = 1, nf
+          if (scene_is_nodata(vals(f, t), nodata)) then
+            write(unit_no, '(2x,a,a)', advance='no') trim(fnames(f)), '=NaN'
+          else
+            write(unit_no, '(2x,a,a,es12.4)', advance='no') trim(fnames(f)), '=', vals(f, t)
+          end if
+        end do
+        write(unit_no, '(a)') ''
+      end do
+    end if
+  end subroutine write_probe_table
+
+  !> Write a space-time Hovmoller matrix hov(n_space, nt) in table, CSV, or JSON format.
+  subroutine write_hovmoller(unit_no, label, hov, ns, nt, nodata, times, as_csv, as_json)
+    integer, intent(in) :: unit_no, ns, nt
+    character(len=*), intent(in) :: label, times(nt)
+    real(sp), intent(in) :: hov(ns, nt), nodata
+    logical, intent(in) :: as_csv, as_json
+    integer :: t, s
+
+    if (as_json) then
+      write(unit_no, '(a,a,a,i0,a,i0,a)', advance='no') &
+           '{"label":"', json_escape_ascii(label), '","n_space":', ns, ',"nt":', nt, ',"frames":['
+      do t = 1, nt
+        write(unit_no, '(a,i0,a,a,a)', advance='no') '{"frame":', t, ',"valid_utc":"', &
+             json_escape_ascii(times(t)), '","values":['
+        do s = 1, ns
+          if (scene_is_nodata(hov(s, t), nodata)) then
+            write(unit_no, '(a)', advance='no') 'null'
+          else
+            write(unit_no, '(es14.6)', advance='no') hov(s, t)
+          end if
+          if (s < ns) write(unit_no, '(a)', advance='no') ','
+        end do
+        write(unit_no, '(a)', advance='no') ']}'
+        if (t < nt) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)') ']}'
+    else if (as_csv) then
+      write(unit_no, '(a)', advance='no') 'frame,valid_utc'
+      do s = 1, ns
+        write(unit_no, '(a,i0)', advance='no') ',s', s
+      end do
+      write(unit_no, '(a)') ''
+      do t = 1, nt
+        write(unit_no, '(i0,a,a)', advance='no') t, ',', trim(times(t))
+        do s = 1, ns
+          if (scene_is_nodata(hov(s, t), nodata)) then
+            write(unit_no, '(a)', advance='no') ',NaN'
+          else
+            write(unit_no, '(a,es14.6)', advance='no') ',', hov(s, t)
+          end if
+        end do
+        write(unit_no, '(a)') ''
+      end do
+    else
+      write(unit_no, '(a,a,a,i0,a,i0,a)') 'HOVMOLLER ', trim(label), ' (space=', ns, ', frames=', nt, ')'
+      do t = 1, nt
+        write(unit_no, '(i4,1x,a20,2x)', advance='no') t, trim(times(t))
+        do s = 1, min(ns, 8)
+          if (scene_is_nodata(hov(s, t), nodata)) then
+            write(unit_no, '(a12)', advance='no') '         NaN'
+          else
+            write(unit_no, '(es12.4)', advance='no') hov(s, t)
+          end if
+        end do
+        if (ns > 8) write(unit_no, '(a,i0,a)', advance='no') ' ... (+', ns - 8, ')'
+        write(unit_no, '(a)') ''
+      end do
+    end if
+  end subroutine write_hovmoller
+
+  !> Render a space-time Hovmoller matrix hov(n_space, nt) to a crisp RGB PNG heatmap.
+  subroutine write_hovmoller_png(path, hov, ns, nt, nodata, st)
+    character(len=*), intent(in) :: path
+    integer, intent(in) :: ns, nt
+    real(sp), intent(in) :: hov(ns, nt), nodata
+    type(status_t), intent(out) :: st
+    type(palette_lut_t) :: lut
+    integer, allocatable :: img(:, :, :)
+    integer :: sx_sc, sy_sc, pad, img_w, img_h, s, t, ox, oy, px, py, k
+    real(dp) :: lo, hi, span, v
+    logical :: has_v
+
+    st = status_ok()
+    call palette_init(lut, THEME_THERMAL, st)
+    if (.not. status_is_ok(st)) return
+
+    lo = 0.0_dp; hi = 1.0_dp; has_v = .false.
+    do t = 1, nt
+      do s = 1, ns
+        if (.not. scene_is_nodata(hov(s, t), nodata)) then
+          v = real(hov(s, t), dp)
+          if (.not. has_v) then
+            lo = v; hi = v; has_v = .true.
+          else
+            if (v < lo) lo = v
+            if (v > hi) hi = v
+          end if
+        end if
+      end do
+    end do
+    span = max(1.0e-12_dp, hi - lo)
+
+    sx_sc = max(1, min(8, 720 / max(1, ns)))
+    sy_sc = max(1, min(12, 420 / max(1, nt)))
+    pad = 8
+    img_w = 2 * pad + ns * sx_sc
+    img_h = 2 * pad + nt * sy_sc
+    allocate(img(3, img_w, img_h))
+    img(1, :, :) = 10; img(2, :, :) = 12; img(3, :, :) = 18
+
+    do t = 1, nt
+      do s = 1, ns
+        do oy = 1, sy_sc
+          py = pad + (t - 1) * sy_sc + oy
+          do ox = 1, sx_sc
+            px = pad + (s - 1) * sx_sc + ox
+            if (scene_is_nodata(hov(s, t), nodata)) then
+              img(:, px, py) = [54, 58, 66]
+            else
+              v = max(0.0_dp, min(1.0_dp, (real(hov(s, t), dp) - lo) / span))
+              k = max(0, min(255, nint(v * 255.0_dp)))
+              img(:, px, py) = lut%rgb(:, k)
+            end if
+          end do
+        end do
+      end do
+    end do
+
+    call write_rgb_png(path, img, img_w, img_h, st, description='swirltran Hovmoller space-time diagram')
+    deallocate(img)
+  end subroutine write_hovmoller_png
 
 end module swirltran_analysis

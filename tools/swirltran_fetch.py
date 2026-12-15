@@ -457,7 +457,10 @@ def _extract_hdf5_slice(
         if arr.ndim == 5:
             s_idx = min(sample_idx, arr.shape[0] - 1)
             t_use = min(max_frames, arr.shape[1])
-            sub = np.asarray(arr[s_idx, :t_use, :, :, 0], dtype=np.float32)
+            c_use = min(8, arr.shape[4])
+            sub = np.asarray(arr[s_idx, :t_use, :, :, :c_use], dtype=np.float32)
+            # Transpose (T, H, W, C) -> (T, C, H, W) so all channels are preserved in SWRLPK01.
+            sub = np.ascontiguousarray(np.transpose(sub, (0, 3, 1, 2)))
         elif arr.ndim == 4:
             s_idx = min(sample_idx, arr.shape[0] - 1)
             t_use = min(max_frames, arr.shape[1])
@@ -471,8 +474,14 @@ def _extract_hdf5_slice(
         nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
             tuple(int(d) for d in sub.shape), sub.ravel().tolist(), False, max_frames=max_frames
         )
-        short_name = chosen_name.split("/")[-1][:32]
-        return nx, ny, nt, nc, [short_name] * nc, slabs
+        short_name = chosen_name.split("/")[-1][:28]
+        if nc == 1:
+            fnames = [short_name]
+        elif nc == 2 and short_name.lower() in ("velocity", "vel", "wind"):
+            fnames = ["u", "v"]
+        else:
+            fnames = [f"{short_name}_{c + 1}"[:32] for c in range(nc)]
+        return nx, ny, nt, nc, fnames, slabs
 
 
 @register_adapter
@@ -530,10 +539,17 @@ class LocalHomeAdapter(DatasetAdapter):
                 ) from exc
             ds = xr.open_dataset(src)
             try:
+                if not ds.data_vars:
+                    raise ValueError(f"{src}: dataset contains no data variables")
                 var = args.field if (args.field and args.field in ds.data_vars) else next(iter(ds.data_vars))
                 da = ds[var]
+                lev_req = max(1, int(getattr(args, "level", 1) or 1))
                 while da.ndim > 3:
-                    da = da.isel({da.dims[1]: 0})
+                    nlev_d = int(da.shape[1])
+                    if lev_req > nlev_d:
+                        raise ValueError(f"--level {lev_req} exceeds dimension {da.dims[1]} length {nlev_d}")
+                    da = da.isel({da.dims[1]: lev_req - 1})
+                    lev_req = 1
                 if da.ndim == 3:
                     da = da.isel({da.dims[0]: slice(0, args.max_frames)})
                 arr = np.asarray(da.values, dtype=np.float32)
@@ -665,11 +681,18 @@ class WeatherBench2ERA5Adapter(DatasetAdapter):
 
         ds = xr.open_zarr(src) if src.suffix == ".zarr" or src.is_dir() else xr.open_dataset(src)
         try:
+            if not ds.data_vars:
+                raise ValueError(f"{src}: dataset contains no data variables")
             var = args.field if (args.field and args.field in ds.data_vars) else next(iter(ds.data_vars))
             da = ds[var]
             # Collapse extra vertical/ensemble dims cleanly to (time, lat, lon) or (lat, lon).
+            lev_req = max(1, int(getattr(args, "level", 1) or 1))
             while da.ndim > 3:
-                da = da.isel({da.dims[1]: 0})
+                nlev_d = int(da.shape[1])
+                if lev_req > nlev_d:
+                    raise ValueError(f"--level {lev_req} exceeds dimension {da.dims[1]} length {nlev_d}")
+                da = da.isel({da.dims[1]: lev_req - 1})
+                lev_req = 1
             if da.ndim == 3:
                 da = da.isel({da.dims[0]: slice(0, args.max_frames)})
             arr = np.asarray(da.values, dtype=np.float32)
@@ -745,10 +768,11 @@ class HuggingFaceGenericAdapter(DatasetAdapter):
         url = f"https://huggingface.co/datasets/{repo_q}/resolve/{rev}/{file_q}"
         data, sha = http_fetch_bytes(url)
         ext = Path(args.file).suffix.lower()
-        cache_file = out_path / Path(args.file).name if ext in (".npy", ".csv", ".tsv", ".h5", ".hdf5") else out_path
+        conv_exts = (".npy", ".npz", ".csv", ".tsv", ".h5", ".hdf5", ".nc", ".cdf")
+        cache_file = out_path / Path(args.file).name if ext in conv_exts else out_path
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         cache_file.write_bytes(data)
-        if ext in (".npy", ".csv", ".tsv", ".h5", ".hdf5"):
+        if ext in conv_exts:
             try:
                 msg = ADAPTERS["local"].convert(cache_file, out_path, args)
             finally:
@@ -1013,11 +1037,16 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                     times_raw = hr.get("time")
                     if not isinstance(times_raw, list) or len(times_raw) < nt:
                         continue
+                    rec_times = [
+                        datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                        for ts in times_raw[:nt]
+                    ]
                     if not valid_times:
-                        valid_times = [
-                            datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
-                            for ts in times_raw[:nt]
-                        ]
+                        valid_times = rec_times
+                    elif rec_times != valid_times:
+                        raise ValueError(
+                            f"Open-Meteo hourly timestamp drift across batches: {rec_times[0]} vs {valid_times[0]}"
+                        )
                     ws_a = hr.get("wind_speed_10m") or []
                     wd_a = hr.get("wind_direction_10m") or []
                     cc_a = hr.get("cloud_cover") or []
@@ -1067,6 +1096,10 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                     stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
                     if not valid_times:
                         valid_times = [stamp]
+                    elif stamp != valid_times[0]:
+                        raise ValueError(
+                            f"Open-Meteo current timestamp mismatch across batches: {stamp} vs {valid_times[0]}"
+                        )
                     ws = cur.get("wind_speed_10m")
                     wd = cur.get("wind_direction_10m")
                     cc = cur.get("cloud_cover")
@@ -1159,10 +1192,12 @@ class OpenMeteoMarineAdapter(DatasetAdapter):
         sp_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         sst_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         cur_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        cu_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        cv_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         valid_times: List[str] = []
         digest = hashlib.sha256()
         nbatches = (ny + rows_per_batch - 1) // rows_per_batch
-        m_vars = "wave_height,swell_wave_period,sea_surface_temperature,ocean_current_velocity"
+        m_vars = "wave_height,swell_wave_period,sea_surface_temperature,ocean_current_velocity,ocean_current_direction"
         for b0 in range(0, ny, rows_per_batch):
             if b0 > 0:
                 time.sleep(0.50)
@@ -1213,20 +1248,35 @@ class OpenMeteoMarineAdapter(DatasetAdapter):
                     times_raw = hr.get("time")
                     if not isinstance(times_raw, list) or len(times_raw) < nt:
                         continue
+                    rec_times = [
+                        datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                        for ts in times_raw[:nt]
+                    ]
                     if not valid_times:
-                        valid_times = [
-                            datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
-                            for ts in times_raw[:nt]
-                        ]
+                        valid_times = rec_times
+                    elif rec_times != valid_times:
+                        raise ValueError(
+                            f"Open-Meteo marine hourly timestamp drift: {rec_times[0]} vs {valid_times[0]}"
+                        )
                     wh_a = hr.get("wave_height") or []
                     sp_a = hr.get("swell_wave_period") or []
                     sst_a = hr.get("sea_surface_temperature") or []
                     cur_a = hr.get("ocean_current_velocity") or []
+                    cdir_a = hr.get("ocean_current_direction") or []
                     for t in range(nt):
                         for arr_in, slab in ((wh_a, wh_slabs), (sp_a, sp_slabs), (sst_a, sst_slabs), (cur_a, cur_slabs)):
                             v = arr_in[t] if t < len(arr_in) else None
                             if type(v) in (float, int) and math.isfinite(float(v)):
                                 slab[t][idx] = float(v)
+                        cs = cur_a[t] if t < len(cur_a) else None
+                        cd = cdir_a[t] if t < len(cdir_a) else None
+                        if type(cs) in (float, int) and type(cd) in (float, int):
+                            cs_f, cd_f = float(cs), float(cd)
+                            if math.isfinite(cs_f) and math.isfinite(cd_f):
+                                # Oceanographic current direction is direction of flow (toward), deg CW from N.
+                                rad = math.radians(cd_f)
+                                cu_slabs[t][idx] = cs_f * math.sin(rad)
+                                cv_slabs[t][idx] = cs_f * math.cos(rad)
                 else:
                     cur = rec.get("current")
                     if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
@@ -1234,6 +1284,10 @@ class OpenMeteoMarineAdapter(DatasetAdapter):
                     stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
                     if not valid_times:
                         valid_times = [stamp]
+                    elif stamp != valid_times[0]:
+                        raise ValueError(
+                            f"Open-Meteo marine current timestamp mismatch: {stamp} vs {valid_times[0]}"
+                        )
                     for key, slab in (
                         ("wave_height", wh_slabs),
                         ("swell_wave_period", sp_slabs),
@@ -1243,21 +1297,29 @@ class OpenMeteoMarineAdapter(DatasetAdapter):
                         v = cur.get(key)
                         if type(v) in (float, int) and math.isfinite(float(v)):
                             slab[0][idx] = float(v)
+                    cs = cur.get("ocean_current_velocity")
+                    cd = cur.get("ocean_current_direction")
+                    if type(cs) in (float, int) and type(cd) in (float, int):
+                        cs_f, cd_f = float(cs), float(cd)
+                        if math.isfinite(cs_f) and math.isfinite(cd_f):
+                            rad = math.radians(cd_f)
+                            cu_slabs[0][idx] = cs_f * math.sin(rad)
+                            cv_slabs[0][idx] = cs_f * math.cos(rad)
         if len(valid_times) != nt or (
             wh_slabs[0].count(NODATA) == len(wh_slabs[0]) and sst_slabs[0].count(NODATA) == len(sst_slabs[0])
         ):
             raise ValueError("Open-Meteo live marine feed has no sea coverage")
         all_slabs: List[List[float]] = []
         for t in range(nt):
-            all_slabs.extend([wh_slabs[t], sp_slabs[t], sst_slabs[t], cur_slabs[t]])
+            all_slabs.extend([wh_slabs[t], sp_slabs[t], sst_slabs[t], cur_slabs[t], cu_slabs[t], cv_slabs[t]])
         retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
             stage = Path(tmp) / "snapshot"
             ck = write_swrlpk01_pack(
                 stage, nx=nx, ny=ny, nt=nt,
-                field_names=["wave_h_m", "swell_s", "sst_c", "curr_ms"],
-                field_units=["m", "s", "C", "m/s"],
+                field_names=["wave_h_m", "swell_s", "sst_c", "curr_ms", "curr_u_ms", "curr_v_ms"],
+                field_units=["m", "s", "C", "m/s", "m/s", "m/s"],
                 slabs_col_major=all_slabs,
                 scene_id="open_meteo_marine", scene_kind="model",
                 title="Live Global Ocean State" if nt == 1 else f"Live Global Ocean State ({nt}h)",
@@ -1324,7 +1386,8 @@ class UsgsQuakesAdapter(DatasetAdapter):
         feed = (getattr(args, "feed", "") or "4.5_week").strip()
         if feed not in self.feeds:
             raise ValueError(f"Unsupported USGS feed {feed!r}; choose 4.5_week, 2.5_day, or significant_month")
-        min_mag = float(getattr(args, "min_mag", 4.5) or 4.5)
+        raw_mm = getattr(args, "min_mag", None)
+        min_mag = 4.5 if raw_mm is None else float(raw_mm)
         max_ev = max(1, min(32, int(getattr(args, "max_frames", 24) or 24)))
         raw, sha = http_fetch_bytes(self.feeds[feed], max_bytes=4 * 1024 * 1024)
         doc = json.loads(raw)
@@ -1493,6 +1556,7 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--field", default="", help="Dataset field/variable name hint")
     pc.add_argument("--units", default="1", help="Physical units label (default: 1)")
     pc.add_argument("--sample", type=int, default=0, help="Trajectory sample index for batched HDF5")
+    pc.add_argument("--level", type=int, default=1, help="1-based vertical level index for 4D NetCDF/Zarr (default: 1)")
     pc.add_argument("--max-frames", type=int, default=24, help="Max time frames to extract (default: 24)")
 
     pf = sub.add_parser("fetch", help="Fetch a verified public dataset slice (HF Hub or NOAA)")

@@ -519,6 +519,33 @@ program check_earth
     sim%cam_zoom = 1.0_dp
   end block
 
+  ! 11. Wave 42 regression: solar cloud drop shadow projects AWAY from the sun (west when sun is east).
+  block
+    integer :: sh_rgb(3, 180, 90), ci, cj, px_w, px_e, py_eq, lum_w, lum_e
+    sim%proj = EARTH_PROJ_MAP
+    sim%layer = EARTH_LAYER_CLOUDS
+    sim%cam_zoom = 1.0_dp
+    sim%show_grid = .false.
+    sim%show_drifters = .false.
+    sim%has_hurdat = .false.
+    sim%has_ext_data = .false.
+    sim%has_events = .false.
+    sim%sun_lon_deg = 45.0_dp    ! Sun is East of lon=0 over the Atlantic ocean (lon=0, lat=0)
+    sim%clouds = 0.0_sp
+    ! Place a dense localized cloud deck at lon=0 deg (Atlantic ocean), lat=0 deg.
+    ci = sim%nlon / 2
+    cj = sim%nlat / 2
+    sim%clouds(max(1, ci - 1):min(sim%nlon, ci + 1), max(1, cj - 1):min(sim%nlat, cj + 1)) = 1.0_sp
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, sh_rgb, 180, 90, 1.0_dp)
+    ! Just west of cloud (lon ~ -4 deg -> px=88) should be darkened by cloud shadow vs east (px=93).
+    py_eq = 45
+    px_w = 88
+    px_e = 93
+    lum_w = sum(sh_rgb(:, px_w, py_eq))
+    lum_e = sum(sh_rgb(:, px_e, py_eq))
+    call expect(lum_w < lum_e, 'cloud drop shadow falls away from east sun (west darker than east)')
+  end block
+
   deallocate(rgb, sc, ext_g)
   call earth_destroy(sim)
 

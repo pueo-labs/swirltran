@@ -689,7 +689,7 @@ jobs:
           run earth field.csv --headless --frames 1
           run earth scenarios/cascade_ridge.asc --headless --frames 1
           run play --headless --menu --frames 10 --size 64x32
-          run play --act-sec 2 --fps 10 --frames 275 --size 64x32 --headless --screenshot show.png
+          run play --act-sec 2 --fps 10 --frames 320 --size 64x32 --headless --screenshot show.png
           run smoke --terrain scenarios/cascade_ridge.asc --particles --headless --size 64x32 --frames 3
           run tsunami --terrain scenarios/cascadia_trench.asc --headless --size 64x32 --frames 3
           run smoke --advection bilinear --pressure sor --no-hud --frames 2 --size 64x32 --stats --color 256
@@ -730,6 +730,7 @@ jobs:
           run info scene
           run info scene --json
           run stats scene --all-frames
+          run stats scene --all-frames --csv
           run stats scene --json
           run export scene --format nc --out scene.nc
           run export scene --format vtk --out scene.vtk
@@ -739,16 +740,22 @@ jobs:
           run info scene.nc --json
           run diff scene scene.nc --tol 1e-6 --screenshot diff3.png --json
           run --verify-png diff3.png
+          run diff scene scene.nc --all-frames --tol 1e-6 --csv
           run slice scene.nc --slice-x 8 --csv
           run slice scene.nc --slice-y 6 --json
           run slice scene.nc --probe 8,6
+          run slice scenarios/global_weather_sample --probe-latlon 45.0,-120.0 --all-fields --csv
+          run slice scenarios/global_weather_sample --slice-y 6 --all-frames --csv --screenshot hov_w42.png
+          run --verify-png hov_w42.png
           run spectrum scene.nc --csv
-          run spectrum scene.nc --json
+          run spectrum scene.nc --window hann --json
           run info scene.nc
           run open scene.nc --headless --vmin -1.0 --vmax 1.0 --log --frames 1 --level 1
           run open scene.vtk --headless --watch --frames 2
+          run open scenarios/global_weather_sample --lic --headless --frames 1
           run earth scene.nc --headless --frames 1
           run import scene.nc --out nc_imp
+          run open nc_imp --headless --frames 1
           run import scene.vtk --out vtk_imp
           run --capture-readme
           for image in docs/media/*.png; do run --verify-png "$image"; done
@@ -765,7 +772,8 @@ jobs:
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
             disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
-            screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe format shape dtype \
+            screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
+            window u-field v-field format shape dtype \
             order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
             frames hysteresis decay afterglow size; do
             rc=0

@@ -450,6 +450,7 @@ class Snapshot(unittest.TestCase):
                         "swell_wave_period": None if idx % 3 == 0 else 11.5,
                         "sea_surface_temperature": None if idx % 3 == 0 else (24.0 - 0.35 * abs(lat)),
                         "ocean_current_velocity": None if idx % 3 == 0 else 0.45,
+                        "ocean_current_direction": None if idx % 3 == 0 else 90.0,
                     },
                 }
                 for idx, (lat, lon) in enumerate(zip(qlats, qlons))
@@ -461,12 +462,71 @@ class Snapshot(unittest.TestCase):
             rc_m = hub.main(["fetch", "open-meteo-marine", "--out", marine_pack.as_posix()])
         self.assertEqual(rc_m, 0)
         mdata = (marine_pack / "fields.bin").read_bytes()
-        self.assertEqual(struct.unpack("<8s8i", mdata[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 4, 4, 0))
-        self.assertIn("wave_h_m", (marine_pack / "scene.nml").read_text())
+        self.assertEqual(struct.unpack("<8s8i", mdata[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 6, 4, 0))
+        sc_txt = (marine_pack / "scene.nml").read_text()
+        self.assertIn("wave_h_m", sc_txt)
+        self.assertIn("curr_u_ms", sc_txt)
+        self.assertIn("curr_v_ms", sc_txt)
         res_m = subprocess.run([EXE, "open", marine_pack.as_posix(), "--headless"], text=True, capture_output=True)
         self.assertEqual(res_m.returncode, 0, res_m.stderr)
         self.assertIn("no_cov=96", res_m.stdout)
         self.assertIn("valid_range=2.40..2.40", res_m.stdout)
+        self.network.assert_not_called()
+
+    def test_usgs_min_mag_zero_and_open_meteo_time_mismatch(self):
+        quakes_zero = self.pack.parent / "quakes_zero.nml"
+        usgs_doc = {
+            "features": [
+                {
+                    "properties": {"mag": 0.4, "place": "Micro-swarm", "time": 1797240000000},
+                    "geometry": {"type": "Point", "coordinates": [-155.2, 19.4, 5.0]},
+                }
+            ]
+        }
+
+        def fake_usgs(url, **kwargs):
+            raw = json.dumps(usgs_doc).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", fake_usgs):
+            rc0 = hub.main(["fetch", "usgs-quakes", "--min-mag", "0", "--out", quakes_zero.as_posix()])
+        self.assertEqual(rc0, 0)
+        self.assertIn("n_events       = 1", quakes_zero.read_text())
+
+        # Cross-batch timestamp drift on open-meteo-earth must fail cleanly.
+        drift_pack = self.pack.parent / "earth_drift"
+        call_n = [0]
+
+        def drift_response(url, **kwargs):
+            call_n[0] += 1
+            params = parse_qs(urlsplit(url).query)
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            stamp = "2026-12-14T12:00" if call_n[0] == 1 else "2026-12-14T12:15"
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "current": {
+                        "time": stamp,
+                        "wind_speed_10m": 8.0,
+                        "wind_direction_10m": 270.0,
+                        "cloud_cover": 10.0,
+                        "temperature_2m": 15.0,
+                    },
+                }
+                for lat, lon in zip(qlats, qlons)
+            ]
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", drift_response), patch.object(hub.time, "sleep"):
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                rc_d = hub.main(["fetch", "open-meteo-earth", "--out", drift_pack.as_posix()])
+        self.assertEqual(rc_d, 2)
+        self.assertIn("timestamp mismatch", err.getvalue())
+        self.assertFalse(drift_pack.exists())
         self.network.assert_not_called()
 
 

@@ -13,7 +13,7 @@ module swirltran_netcdf
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG, STAT_IO_ERROR
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_compute_checksum, SCENE_MAX_DIM, SCENE_MAX_FRAMES
+       scene_compute_checksum, SCENE_MAX_DIM, SCENE_MAX_FRAMES, SCENE_MAX_FIELDS
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default
   use swirltran_scenario, only: is_safe_file_path
   use swirltran_sha256, only: sha256_file
@@ -262,11 +262,13 @@ contains
       block
         integer(int64) :: bits
         real(real64) :: dv
-        integer :: k
+        integer :: k, exp_bits
         bits = 0_int64
         do k = 1, 8
           bits = ior(shiftl(bits, 8), int(iachar(b8(k)), int64))
         end do
+        exp_bits = int(iand(shiftr(bits, 52), 2047_int64))
+        if (exp_bits == 2047) return
         dv = transfer(bits, 0.0_real64)
         if (ieee_is_finite(dv)) then
           val_dp = real(dv, dp); ok = .true.
@@ -433,13 +435,15 @@ contains
     integer, intent(in), optional :: level_idx
     integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt, nlev, req_lev
     integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
-    integer :: t_idx, j, i, j_dest, y_dim_id, lat_v
-    integer(i64) :: numrecs, tag, cnt, dlen, dim_len(MAX_NC_DIMS)
+    integer :: t_idx, j, i, j_dest, y_dim_id, x_dim_id, lat_v, lon_v, n_sel, f_idx, vid
+    integer :: sel_vars(SCENE_MAX_FIELDS)
+    integer(i64) :: numrecs, tag, cnt, dlen, dim_len(MAX_NC_DIMS), n_rec_steps, max_off
     integer(i64) :: v_vsize(MAX_NC_VARS), v_begin(MAX_NC_VARS), rec_stride, elem_pos, iv, plane_b
     logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), v_has_scale(MAX_NC_VARS), v_has_off(MAX_NC_VARS)
-    logical :: dummy_hf, dummy_hs, dummy_ho, ok_v, need_seek, flip_y, ok_l1, ok_l2
+    logical :: dummy_hf, dummy_hs, dummy_ho, ok_v, need_seek, flip_y, ok_l1, ok_l2, explicit_var, same_grid
     real(dp) :: v_fill(MAX_NC_VARS), v_scale(MAX_NC_VARS), v_off(MAX_NC_VARS)
-    real(dp) :: dummy_fv, dummy_sc, dummy_of, raw_dp, unpacked_dp, lat_first, lat_last
+    real(dp) :: dummy_fv, dummy_sc, dummy_of, raw_dp, unpacked_dp
+    real(dp) :: lat_first, lat_last, lon_first, lon_last, lat_lo, lat_hi, lon_lo, lon_hi
     real(sp) :: fval
     character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS), dummy_u
     character(len=4) :: magic
@@ -554,16 +558,16 @@ contains
       end do
     end if
 
-    ! Select requested variable or first 2D/3D/4D numeric grid variable.
+    ! Select requested variable or first 2D/3D/4D numeric grid variable (plus co-gridded peers).
+    explicit_var = .false.
+    if (present(var_name)) explicit_var = (len_trim(var_name) > 0)
     sel_v = 0
     do k = 1, nvars
       if (v_ndims(k) < 2 .or. v_ndims(k) > 4) cycle
       if (v_type(k) == NC_CHAR .or. nc_type_bytes(v_type(k)) <= 0 .or. v_type(k) == NC_UINT64) cycle
-      if (present(var_name)) then
-        if (len_trim(var_name) > 0) then
-          if (trim(v_names(k)) == trim(var_name)) then; sel_v = k; exit; end if
-          cycle
-        end if
+      if (explicit_var) then
+        if (trim(v_names(k)) == trim(var_name)) then; sel_v = k; exit; end if
+        cycle
       end if
       sel_v = k
       exit
@@ -573,6 +577,24 @@ contains
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'nc3_read: no supported 2D/3D/4D numeric variable found')
       return
+    end if
+
+    n_sel = 1
+    sel_vars(1) = sel_v
+    if (.not. explicit_var) then
+      do k = sel_v + 1, nvars
+        if (n_sel >= SCENE_MAX_FIELDS) exit
+        if (v_ndims(k) /= v_ndims(sel_v)) cycle
+        if (v_type(k) == NC_CHAR .or. nc_type_bytes(v_type(k)) <= 0 .or. v_type(k) == NC_UINT64) cycle
+        same_grid = .true.
+        do d = 1, v_ndims(sel_v)
+          if (v_dims(d, k) /= v_dims(d, sel_v)) then; same_grid = .false.; exit; end if
+        end do
+        if (same_grid) then
+          n_sel = n_sel + 1
+          sel_vars(n_sel) = k
+        end if
+      end do
     end if
 
     nlev = 1; req_lev = 1
@@ -595,6 +617,7 @@ contains
       end if
       nx = int(dim_len(v_dims(2, sel_v)))
       y_dim_id = v_dims(1, sel_v)
+      x_dim_id = v_dims(2, sel_v)
     else if (v_ndims(sel_v) == 3) then
       if (v_is_rec(sel_v)) then
         if (numrecs > int(SCENE_MAX_FRAMES, i64)) then
@@ -614,6 +637,7 @@ contains
       ny = int(dim_len(v_dims(2, sel_v)))
       nx = int(dim_len(v_dims(3, sel_v)))
       y_dim_id = v_dims(2, sel_v)
+      x_dim_id = v_dims(3, sel_v)
     else
       ! 4D atmospheric/oceanic variable (time, level, lat/y, lon/x): slice requested vertical level.
       if (v_is_rec(sel_v)) then
@@ -636,6 +660,7 @@ contains
       ny = int(dim_len(v_dims(3, sel_v)))
       nx = int(dim_len(v_dims(4, sel_v)))
       y_dim_id = v_dims(3, sel_v)
+      x_dim_id = v_dims(4, sel_v)
       if (req_lev < 1 .or. req_lev > nlev) then
         close(u, iostat=cios)
         st = status_fail(STAT_INVALID_ARG, 'nc3_read: --level out of range for 4D variable')
@@ -643,7 +668,7 @@ contains
       end if
     end if
     if (nx < 2 .or. ny < 2 .or. nt < 1 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
-        nt > SCENE_MAX_FRAMES .or. int(nx, i64) * int(ny, i64) * int(nt, i64) > NC_MAX_ELEMS) then
+        nt > SCENE_MAX_FRAMES .or. int(nx, i64) * int(ny, i64) * int(nt, i64) * int(n_sel, i64) > NC_MAX_ELEMS) then
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'nc3_read: variable shape exceeds scene pack bounds')
       return
@@ -654,42 +679,117 @@ contains
       return
     end if
 
-    ! Auto-detect 1D latitude coordinate orientation: ascending S->N needs no flip;
-    ! descending N->S (or absent coordinate var) flips j_dest = ny - j + 1.
-    flip_y = .true.
-    lat_v = 0
-    do k = 1, nvars
-      if (v_ndims(k) /= 1) cycle
-      if (v_dims(1, k) /= y_dim_id .or. v_is_rec(k)) cycle
-      if (trim(v_names(k)) == trim(dim_names(y_dim_id)) .or. &
-          trim(v_names(k)) == 'lat' .or. trim(v_names(k)) == 'latitude' .or. &
-          trim(v_names(k)) == 'LAT' .or. trim(v_names(k)) == 'LATITUDE') then
-        lat_v = k; exit
+    ! Guard 64-bit byte-offset arithmetic against overflow before seeking.
+    n_rec_steps = merge(int(ny - 1, i64), int(nt - 1, i64), v_ndims(sel_v) == 2)
+    do f_idx = 1, n_sel
+      vid = sel_vars(f_idx)
+      plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(vid)), i64)
+      if (v_is_rec(vid)) then
+        if (n_rec_steps > 0_i64) then
+          if (rec_stride > (huge(1_i64) - v_begin(vid) - 1_i64) / n_rec_steps) then
+            close(u, iostat=cios)
+            st = status_fail(STAT_INVALID_ARG, 'nc3_read: record offset overflow')
+            return
+          end if
+          max_off = v_begin(vid) + n_rec_steps * rec_stride
+        else
+          max_off = v_begin(vid)
+        end if
+        if (v_ndims(vid) == 4) then
+          if (int(req_lev - 1, i64) * plane_b > huge(1_i64) - max_off - 1_i64) then
+            close(u, iostat=cios)
+            st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D level offset overflow')
+            return
+          end if
+        end if
+      else
+        if (int(nt, i64) * int(nlev, i64) > (huge(1_i64) - v_begin(vid) - 1_i64) / max(1_i64, plane_b)) then
+          close(u, iostat=cios)
+          st = status_fail(STAT_INVALID_ARG, 'nc3_read: variable byte offset overflow')
+          return
+        end if
       end if
     end do
+
+    ! Auto-detect 1D latitude/longitude coordinate orientation and geographic bounding box.
+    flip_y = .true.
+    lat_v = 0; lon_v = 0
+    lat_lo = 0.0_dp; lat_hi = 0.0_dp; lon_lo = 0.0_dp; lon_hi = 0.0_dp
+    do k = 1, nvars
+      if (v_ndims(k) /= 1 .or. v_is_rec(k)) cycle
+      if (lat_v == 0 .and. v_dims(1, k) == y_dim_id) then
+        if (trim(v_names(k)) == trim(dim_names(y_dim_id)) .or. &
+            trim(v_names(k)) == 'lat' .or. trim(v_names(k)) == 'latitude' .or. &
+            trim(v_names(k)) == 'LAT' .or. trim(v_names(k)) == 'LATITUDE') then
+          lat_v = k
+        end if
+      end if
+      if (lon_v == 0 .and. v_dims(1, k) == x_dim_id) then
+        if (trim(v_names(k)) == trim(dim_names(x_dim_id)) .or. &
+            trim(v_names(k)) == 'lon' .or. trim(v_names(k)) == 'longitude' .or. &
+            trim(v_names(k)) == 'LON' .or. trim(v_names(k)) == 'LONGITUDE') then
+          lon_v = k
+        end if
+      end if
+    end do
+    ok_l1 = .false.; ok_l2 = .false.
     if (lat_v > 0) then
       if (v_type(lat_v) /= NC_CHAR .and. nc_type_bytes(v_type(lat_v)) > 0) then
         call read_nc_scalar_dp(u, v_type(lat_v), lat_first, ok_l1, ios, pos_opt=v_begin(lat_v) + 1_i64)
         if (ios == 0 .and. ok_l1) then
           call read_nc_scalar_dp(u, v_type(lat_v), lat_last, ok_l2, ios, &
                pos_opt=v_begin(lat_v) + int(ny - 1, i64) * int(nc_type_bytes(v_type(lat_v)), i64) + 1_i64)
-          if (ios == 0 .and. ok_l2 .and. lat_first < lat_last) flip_y = .false.
+          if (ios == 0 .and. ok_l2) then
+            if (lat_first < lat_last) flip_y = .false.
+            lat_lo = min(lat_first, lat_last)
+            lat_hi = max(lat_first, lat_last)
+          end if
         end if
         ios = 0
       end if
     end if
+    if (lon_v > 0 .and. ok_l1 .and. ok_l2) then
+      if (v_type(lon_v) /= NC_CHAR .and. nc_type_bytes(v_type(lon_v)) > 0) then
+        block
+          logical :: ok_x1, ok_x2
+          call read_nc_scalar_dp(u, v_type(lon_v), lon_first, ok_x1, ios, pos_opt=v_begin(lon_v) + 1_i64)
+          if (ios == 0 .and. ok_x1) then
+            call read_nc_scalar_dp(u, v_type(lon_v), lon_last, ok_x2, ios, &
+                 pos_opt=v_begin(lon_v) + int(nx - 1, i64) * int(nc_type_bytes(v_type(lon_v)), i64) + 1_i64)
+            if (ios == 0 .and. ok_x2) then
+              lon_lo = min(lon_first, lon_last)
+              lon_hi = max(lon_first, lon_last)
+              if (lon_lo >= 0.0_dp .and. lon_hi > 180.0_dp .and. lon_hi <= 360.0_dp) then
+                lon_lo = lon_lo - 180.0_dp
+                lon_hi = lon_hi - 180.0_dp
+              end if
+              if (lon_lo >= -180.0_dp .and. lon_hi <= 180.0_dp .and. lon_hi > lon_lo .and. &
+                  lat_lo >= -90.0_dp .and. lat_hi <= 90.0_dp .and. lat_hi > lat_lo) then
+                prov%has_bbox = .true.
+                prov%lon_min = lon_lo; prov%lon_max = lon_hi
+                prov%lat_min = lat_lo; prov%lat_max = lat_hi
+              end if
+            end if
+          end if
+          ios = 0
+        end block
+      end if
+    end if
 
-    call scene_init(spk, nx, ny, nt, 1, st)
+    call scene_init(spk, nx, ny, nt, n_sel, st)
     if (.not. status_is_ok(st)) then; close(u, iostat=cios); return; end if
     spk%scene_kind = 'model'
     spk%scene_id = trim(v_names(sel_v))
     spk%title = 'NetCDF-3 ' // trim(v_names(sel_v))
-    spk%field_names(1) = trim(v_names(sel_v))
-    if (len_trim(v_units(sel_v)) > 0) then
-      spk%field_units(1) = trim(v_units(sel_v))
-    else
-      spk%field_units(1) = '1'
-    end if
+    do f_idx = 1, n_sel
+      vid = sel_vars(f_idx)
+      spk%field_names(f_idx) = trim(v_names(vid))
+      if (len_trim(v_units(vid)) > 0) then
+        spk%field_units(f_idx) = trim(v_units(vid))
+      else
+        spk%field_units(f_idx) = '1'
+      end if
+    end do
     spk%nodata_value = NC_NODATA
     if (v_ndims(sel_v) == 4) then
       write(spk%source_desc, '(a,a,a,a,a,i0,a,i0,a,a)') 'NetCDF-3 4D (', trim(v_names(sel_v)), &
@@ -705,49 +805,52 @@ contains
       spk%source_desc = 'NetCDF-3: ' // trim(path)
     end if
 
-    plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(sel_v)), i64)
-    do t_idx = 1, nt
-      if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 4) then
-        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * rec_stride + int(req_lev - 1, i64) * plane_b + 1_i64
-      else if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 3) then
-        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * rec_stride + 1_i64
-      else if (.not. v_is_rec(sel_v) .and. v_ndims(sel_v) == 4) then
-        elem_pos = v_begin(sel_v) + (int(t_idx - 1, i64) * int(nlev, i64) + int(req_lev - 1, i64)) * plane_b + 1_i64
-      else if (.not. v_is_rec(sel_v)) then
-        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * plane_b + 1_i64
-      end if
-      do j = 1, ny
-        j_dest = merge(ny - j + 1, j, flip_y)
-        if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2) then
-          elem_pos = v_begin(sel_v) + int(j - 1, i64) * rec_stride + 1_i64
+    do f_idx = 1, n_sel
+      vid = sel_vars(f_idx)
+      plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(vid)), i64)
+      do t_idx = 1, nt
+        if (v_is_rec(vid) .and. v_ndims(vid) == 4) then
+          elem_pos = v_begin(vid) + int(t_idx - 1, i64) * rec_stride + int(req_lev - 1, i64) * plane_b + 1_i64
+        else if (v_is_rec(vid) .and. v_ndims(vid) == 3) then
+          elem_pos = v_begin(vid) + int(t_idx - 1, i64) * rec_stride + 1_i64
+        else if (.not. v_is_rec(vid) .and. v_ndims(vid) == 4) then
+          elem_pos = v_begin(vid) + (int(t_idx - 1, i64) * int(nlev, i64) + int(req_lev - 1, i64)) * plane_b + 1_i64
+        else if (.not. v_is_rec(vid)) then
+          elem_pos = v_begin(vid) + int(t_idx - 1, i64) * plane_b + 1_i64
         end if
-        do i = 1, nx
-          need_seek = (i == 1 .and. (j == 1 .or. (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2)))
-          if (need_seek) then
-            call read_nc_scalar_dp(u, v_type(sel_v), raw_dp, ok_v, ios, pos_opt=elem_pos)
-          else
-            call read_nc_scalar_dp(u, v_type(sel_v), raw_dp, ok_v, ios)
+        do j = 1, ny
+          j_dest = merge(ny - j + 1, j, flip_y)
+          if (v_is_rec(vid) .and. v_ndims(vid) == 2) then
+            elem_pos = v_begin(vid) + int(j - 1, i64) * rec_stride + 1_i64
           end if
-          if (ios /= 0) then
-            close(u, iostat=cios); call scene_destroy(spk)
-            st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated variable payload'); return
-          end if
-          if (ok_v .and. v_has_fill(sel_v)) then
-            if (abs(raw_dp - v_fill(sel_v)) <= max(1.0e-5_dp, 1.0e-5_dp * abs(v_fill(sel_v)))) ok_v = .false.
-          end if
-          if (ok_v) then
-            unpacked_dp = raw_dp
-            if (v_has_scale(sel_v)) unpacked_dp = unpacked_dp * v_scale(sel_v)
-            if (v_has_off(sel_v))   unpacked_dp = unpacked_dp + v_off(sel_v)
-            if (ieee_is_finite(unpacked_dp) .and. abs(unpacked_dp) <= real(huge(1.0_sp), dp)) then
-              fval = real(unpacked_dp, sp)
+          do i = 1, nx
+            need_seek = (i == 1 .and. (j == 1 .or. (v_is_rec(vid) .and. v_ndims(vid) == 2)))
+            if (need_seek) then
+              call read_nc_scalar_dp(u, v_type(vid), raw_dp, ok_v, ios, pos_opt=elem_pos)
             else
-              ok_v = .false.; fval = NC_NODATA
+              call read_nc_scalar_dp(u, v_type(vid), raw_dp, ok_v, ios)
             end if
-          else
-            fval = NC_NODATA
-          end if
-          spk%data(i, j_dest, 1, t_idx) = merge(fval, NC_NODATA, ok_v)
+            if (ios /= 0) then
+              close(u, iostat=cios); call scene_destroy(spk)
+              st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated variable payload'); return
+            end if
+            if (ok_v .and. v_has_fill(vid)) then
+              if (abs(raw_dp - v_fill(vid)) <= max(1.0e-5_dp, 1.0e-5_dp * abs(v_fill(vid)))) ok_v = .false.
+            end if
+            if (ok_v) then
+              unpacked_dp = raw_dp
+              if (v_has_scale(vid)) unpacked_dp = unpacked_dp * v_scale(vid)
+              if (v_has_off(vid))   unpacked_dp = unpacked_dp + v_off(vid)
+              if (ieee_is_finite(unpacked_dp) .and. abs(unpacked_dp) <= real(huge(1.0_sp), dp)) then
+                fval = real(unpacked_dp, sp)
+              else
+                ok_v = .false.; fval = NC_NODATA
+              end if
+            else
+              fval = NC_NODATA
+            end if
+            spk%data(i, j_dest, f_idx, t_idx) = merge(fval, NC_NODATA, ok_v)
+          end do
         end do
       end do
     end do
@@ -792,12 +895,21 @@ contains
       close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: not NetCDF-3'); return
     end if
     cdf_ver = iachar(magic(4:4))
+    if (cdf_ver /= 1 .and. cdf_ver /= 2 .and. cdf_ver /= 5) then
+      close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: unsupported CDF version'); return
+    end if
     call read_nc_len(u, cdf_ver, numrecs, ios)
+    if (ios /= 0 .or. numrecs < 0_i64) then
+      close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_write_info: bad record count'); return
+    end if
     ndims = 0
     if (ios == 0) call read_be32(u, tag, ios)
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
     if (ios == 0 .and. tag == int(NC_DIMENSION, i64)) then
-      ndims = int(min(cnt, int(MAX_NC_DIMS, i64)))
+      if (cnt < 0_i64 .or. cnt > int(MAX_NC_DIMS, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: invalid dim count'); return
+      end if
+      ndims = int(cnt)
       do k = 1, ndims
         call read_nc_string(u, cdf_ver, dim_names(k), ios)
         if (ios == 0) call read_nc_len(u, cdf_ver, dim_len(k), ios)
@@ -809,7 +921,10 @@ contains
     if (ios == 0) call read_be32(u, tag, ios)
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
     if (ios == 0 .and. tag == int(NC_VARIABLE, i64)) then
-      nvars = int(min(cnt, int(MAX_NC_VARS, i64)))
+      if (cnt < 0_i64 .or. cnt > int(MAX_NC_VARS, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: invalid var count'); return
+      end if
+      nvars = int(cnt)
       do k = 1, nvars
         call read_nc_string(u, cdf_ver, v_names(k), ios)
         if (ios == 0) call read_nc_len(u, cdf_ver, dlen, ios)
@@ -891,6 +1006,11 @@ contains
       header_sz = header_sz + (4_i64 + name_pad) + 4_i64 + 12_i64 + 8_i64 + &
            (12_i64 + 8_i64 + unit_pad) + (16_i64 + 8_i64 + 4_i64) + 12_i64
     end do
+    if (vsize_f > 2147483647_i64 .or. header_sz > 2147483647_i64 .or. &
+        int(n_f, i64) * vsize_f > 2147483647_i64 - header_sz) then
+      st = status_fail(STAT_INVALID_ARG, 'nc3_write: payload exceeds CDF-1 2 GiB offset limit')
+      return
+    end if
 
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
          action='write', status='replace', iostat=ios)
@@ -1010,17 +1130,83 @@ contains
     if (ios /= 0 .or. cios /= 0) st = status_fail(STAT_IO_ERROR, 'vtk_write: I/O error')
   end subroutine vtk_write_scene_pack
 
+  !> Strict token-based numeric reader for ASCII VTK payloads (never leaves v uninitialized on '/').
+  subroutine vtk_next_real(u, buf, pos, blen, val, ok_v, ios)
+    integer, intent(in) :: u
+    character(len=1024), intent(inout) :: buf
+    integer, intent(inout) :: pos, blen
+    real(sp), intent(out) :: val
+    logical, intent(out) :: ok_v
+    integer, intent(out) :: ios
+    integer :: t0, t1, tios
+    character(len=64) :: tok, low
+    integer :: c, ic
+
+    val = NC_NODATA; ok_v = .false.; ios = 0
+    do
+      do while (pos <= blen)
+        if (buf(pos:pos) /= ' ' .and. buf(pos:pos) /= achar(9) .and. buf(pos:pos) /= achar(13)) exit
+        pos = pos + 1
+      end do
+      if (pos <= blen) exit
+      read(u, '(a)', iostat=ios) buf
+      if (ios /= 0) return
+      blen = len_trim(buf)
+      pos = 1
+    end do
+    t0 = pos
+    do while (pos <= blen)
+      if (buf(pos:pos) == ' ' .or. buf(pos:pos) == achar(9) .or. buf(pos:pos) == achar(13)) exit
+      pos = pos + 1
+    end do
+    t1 = pos - 1
+    if (t1 - t0 + 1 > len(tok)) then
+      ios = 1; return
+    end if
+    tok = buf(t0:t1)
+    if (index(tok, '/') > 0 .or. index(tok, ',') > 0) then
+      ios = 1; return
+    end if
+    low = ''
+    do c = 1, min(len_trim(tok), 16)
+      ic = iachar(tok(c:c))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(c:c) = achar(ic + 32)
+      else
+        low(c:c) = tok(c:c)
+      end if
+    end do
+    if (trim(low) == 'nan' .or. trim(low) == '+nan' .or. trim(low) == '-nan' .or. &
+        trim(low) == 'inf' .or. trim(low) == '+inf' .or. trim(low) == '-inf' .or. &
+        trim(low) == 'infinity' .or. trim(low) == '-infinity') then
+      val = NC_NODATA; ok_v = .false.; ios = 0; return
+    end if
+    val = 0.0_sp
+    read(tok, *, iostat=tios) val
+    if (tios /= 0) then
+      ios = 1; val = NC_NODATA; return
+    end if
+    ok_v = ieee_is_finite(val)
+    if (.not. ok_v) val = NC_NODATA
+  end subroutine vtk_next_real
+
   !> Read a Legacy ASCII VTK Structured Points (.vtk) file into scene_pack_t.
-  subroutine vtk_read_to_scene_pack(path, spk, prov, st)
+  !> Supports POINT_DATA and CELL_DATA, multiple SCALARS blocks, and 3D level_idx slicing.
+  subroutine vtk_read_to_scene_pack(path, spk, prov, st, level_idx)
     character(len=*), intent(in) :: path
     type(scene_pack_t), intent(out) :: spk
     type(scene_prov_t), intent(out) :: prov
     type(status_t), intent(out) :: st
-    integer :: u, ios, cios, nx, ny, nz, i, j, idx
-    character(len=256) :: line, kw, sname
+    integer, intent(in), optional :: level_idx
+    integer :: u, ios, cios, nx, ny, nz, gx, gy, gz, req_lev, i, j, k, f, idx, n_sc
+    integer :: pos, blen
+    character(len=256) :: line, kw
+    character(len=1024) :: buf
+    character(len=32) :: snames(SCENE_MAX_FIELDS)
     character(len=64) :: sha_hex
     real(sp) :: v
-    logical :: found_dims, found_scalars
+    real(dp) :: spx, spy, spz
+    logical :: found_dims, is_cell_data, ok_v, have_spacing
 
     st = status_ok()
     call scene_prov_init_default(prov)
@@ -1031,8 +1217,12 @@ contains
     if (ios /= 0) then
       st = status_fail(STAT_IO_ERROR, 'vtk_read: cannot open ' // trim(path)); return
     end if
+
+    ! Pass 1: inspect header geometry, POINT_DATA/CELL_DATA, and count SCALARS blocks.
     nx = 0; ny = 0; nz = 1
-    found_dims = .false.; found_scalars = .false.; sname = 'vtk_field'
+    spx = 1.0_dp; spy = 1.0_dp; spz = 1.0_dp
+    found_dims = .false.; is_cell_data = .false.; have_spacing = .false.
+    n_sc = 0; snames = 'vtk_field'
     do
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) exit
@@ -1044,43 +1234,96 @@ contains
       else if (index(kw, 'DIMENSIONS ') == 1) then
         read(kw(12:), *, iostat=ios) nx, ny, nz
         if (ios == 0) found_dims = .true.
+      else if (index(kw, 'SPACING ') == 1) then
+        read(kw(9:), *, iostat=ios) spx, spy, spz
+        if (ios == 0 .and. ieee_is_finite(spx) .and. ieee_is_finite(spy) .and. spx > 0.0_dp .and. spy > 0.0_dp) then
+          have_spacing = .true.
+        end if
+      else if (index(kw, 'CELL_DATA ') == 1) then
+        is_cell_data = .true.
+      else if (index(kw, 'POINT_DATA ') == 1) then
+        is_cell_data = .false.
       else if (index(kw, 'SCALARS ') == 1) then
-        idx = index(kw(9:), ' ')
-        if (idx > 1) sname = kw(9:8 + idx - 1)
-        found_scalars = .true.
-      else if (index(kw, 'LOOKUP_TABLE') == 1) then
-        exit
+        if (n_sc < SCENE_MAX_FIELDS) then
+          n_sc = n_sc + 1
+          idx = index(kw(9:), ' ')
+          if (idx > 1) then
+            snames(n_sc) = kw(9:min(8 + idx - 1, 8 + 32))
+          else
+            snames(n_sc) = trim(kw(9:min(len_trim(kw), 8 + 32)))
+          end if
+        end if
       end if
     end do
-    if (.not. found_dims .or. .not. found_scalars .or. nx < 2 .or. ny < 2 .or. nz < 1 .or. &
-        nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM) then
+
+    if (is_cell_data) then
+      gx = nx - 1; gy = ny - 1; gz = max(1, nz - 1)
+    else
+      gx = nx; gy = ny; gz = nz
+    end if
+    req_lev = 1
+    if (present(level_idx)) req_lev = level_idx
+    if (.not. found_dims .or. n_sc < 1 .or. gx < 2 .or. gy < 2 .or. gz < 1 .or. &
+        gx > SCENE_MAX_DIM .or. gy > SCENE_MAX_DIM .or. req_lev < 1 .or. req_lev > gz) then
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'vtk_read: invalid or unsupported VTK STRUCTURED_POINTS header')
       return
     end if
 
-    call scene_init(spk, nx, ny, 1, 1, st)
+    call scene_init(spk, gx, gy, 1, n_sc, st)
     if (.not. status_is_ok(st)) then; close(u, iostat=cios); return; end if
     spk%scene_kind = 'model'
-    spk%scene_id = trim(sname)
-    spk%title = 'VTK ' // trim(sname)
-    spk%field_names(1) = trim(sname)
-    spk%field_units(1) = '1'
+    spk%scene_id = trim(snames(1))
+    spk%title = 'VTK ' // trim(snames(1))
+    do f = 1, n_sc
+      spk%field_names(f) = trim(snames(f))
+      spk%field_units(f) = '1'
+    end do
+    if (have_spacing) then
+      spk%dx_m = spx; spk%dy_m = spy
+    end if
     spk%nodata_value = NC_NODATA
     spk%source_desc = 'VTK: ' // trim(path)
 
-    do j = 1, ny
-      do i = 1, nx
-        read(u, *, iostat=ios) v
-        if (ios /= 0) then
+    ! Pass 2: read each SCALARS block strictly via token parser.
+    rewind(u, iostat=ios)
+    if (ios /= 0) then
+      close(u, iostat=cios); call scene_destroy(spk)
+      st = status_fail(STAT_IO_ERROR, 'vtk_read: rewind failed'); return
+    end if
+    do f = 1, n_sc
+      ! Advance to next LOOKUP_TABLE line following SCALARS.
+      block
+        logical :: saw_sc, saw_lt
+        saw_sc = .false.; saw_lt = .false.
+        do
+          read(u, '(a)', iostat=ios) line
+          if (ios /= 0) exit
+          kw = adjustl(line)
+          if (index(kw, 'SCALARS ') == 1) saw_sc = .true.
+          if (saw_sc .and. index(kw, 'LOOKUP_TABLE') == 1) then
+            saw_lt = .true.; exit
+          end if
+        end do
+        if (.not. saw_lt) then
           close(u, iostat=cios); call scene_destroy(spk)
-          st = status_fail(STAT_IO_ERROR, 'vtk_read: truncated scalar payload'); return
+          st = status_fail(STAT_IO_ERROR, 'vtk_read: missing LOOKUP_TABLE for SCALARS block'); return
         end if
-        if (ieee_is_finite(v)) then
-          spk%data(i, j, 1, 1) = v
-        else
-          spk%data(i, j, 1, 1) = NC_NODATA
-        end if
+      end block
+      buf = ''; pos = 1; blen = 0
+      do k = 1, gz
+        do j = 1, gy
+          do i = 1, gx
+            call vtk_next_real(u, buf, pos, blen, v, ok_v, ios)
+            if (ios /= 0) then
+              close(u, iostat=cios); call scene_destroy(spk)
+              st = status_fail(STAT_IO_ERROR, 'vtk_read: truncated or invalid scalar payload'); return
+            end if
+            if (k == req_lev) then
+              spk%data(i, j, f, 1) = merge(v, NC_NODATA, ok_v)
+            end if
+          end do
+        end do
       end do
     end do
     close(u, iostat=cios)
@@ -1088,7 +1331,7 @@ contains
     call sha256_file(trim(path), sha_hex, st)
     if (.not. status_is_ok(st)) then; st = status_ok(); sha_hex = repeat('0', 64); end if
     prov%loaded = .true.
-    prov%product_id = trim(sname)
+    prov%product_id = trim(snames(1))
     prov%archive_object = trim(path)
     prov%archive_sha256 = sha_hex
     prov%n_times = 1
