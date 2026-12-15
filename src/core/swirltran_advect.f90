@@ -329,7 +329,12 @@ contains
       u_lo(i, j) = lo
       u_hi(i, j) = hi
     end do
-    if (bc == BC_PERIODIC) u_hat(0, :) = u_hat(nx, :)
+    if (bc == BC_PERIODIC) then
+      u_hat(0, :) = u_hat(nx, :)
+    else
+      u_hat(0, :) = u_in(0, :)
+      u_hat(nx, :) = u_in(nx, :)
+    end if
 
     ! Forward SL pass for v faces.
     v_hat = 0.0_sp; v_lo = 0.0_sp; v_hi = 0.0_sp
@@ -350,7 +355,12 @@ contains
       v_lo(i, j) = lo
       v_hi(i, j) = hi
     end do
-    if (bc == BC_PERIODIC) v_hat(:, 0) = v_hat(:, ny)
+    if (bc == BC_PERIODIC) then
+      v_hat(:, 0) = v_hat(:, ny)
+    else
+      v_hat(:, 0) = v_in(:, 0)
+      v_hat(:, ny) = v_in(:, ny)
+    end if
 
     if (scheme == ADV_BILINEAR) then
       u_out = u_hat

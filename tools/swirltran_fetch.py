@@ -518,8 +518,45 @@ class LocalHomeAdapter(DatasetAdapter):
                 tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
             )
             fnames, funits = [key[:32]] * nc, [units] * nc
+        elif ext in (".nc", ".cdf"):
+            try:
+                import numpy as np  # type: ignore
+                import xarray as xr  # type: ignore
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Converting .nc/.cdf via Python requires optional `xarray` and `numpy` "
+                    "(or open/import NetCDF-3 directly in pure Fortran with zero Python: "
+                    "`swirltran open <file.nc>` / `swirltran import <file.nc> --out <dir>`)."
+                ) from exc
+            ds = xr.open_dataset(src)
+            try:
+                var = args.field if (args.field and args.field in ds.data_vars) else next(iter(ds.data_vars))
+                da = ds[var]
+                while da.ndim > 3:
+                    da = da.isel({da.dims[1]: 0})
+                if da.ndim == 3:
+                    da = da.isel({da.dims[0]: slice(0, args.max_frames)})
+                arr = np.asarray(da.values, dtype=np.float32)
+                lat_k = next((k for k in ("latitude", "lat") if k in ds.coords), None)
+                lon_k = next((k for k in ("longitude", "lon") if k in ds.coords), None)
+                if lon_k:
+                    lons = np.asarray(ds.coords[lon_k].values, dtype=np.float64)
+                    if lons.ndim == 1 and lons.size == arr.shape[-1] and np.max(lons) > 180.0:
+                        order = np.argsort(((lons + 180.0) % 360.0) - 180.0)
+                        arr = np.take(arr, order, axis=-1)
+                if lat_k:
+                    lats = np.asarray(ds.coords[lat_k].values, dtype=np.float64)
+                    if lats.ndim == 1 and lats.size == arr.shape[-2] and lats[0] < lats[-1]:
+                        arr = np.flip(arr, axis=-2)
+                nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+                    tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
+                )
+                fnames = [str(var)[:32]] * nc
+                funits = [str(da.attrs.get("units", units))[:16]] * nc
+            finally:
+                ds.close()
         else:
-            raise ValueError(f"Unsupported local extension {ext} (use .npy, .npz, .csv, .tsv, .h5)")
+            raise ValueError(f"Unsupported local extension {ext} (use .npy, .npz, .csv, .tsv, .h5, .nc)")
 
         ck = write_swrlpk01_pack(
             out_dir,
@@ -636,23 +673,31 @@ class WeatherBench2ERA5Adapter(DatasetAdapter):
             if da.ndim == 3:
                 da = da.isel({da.dims[0]: slice(0, args.max_frames)})
             arr = np.asarray(da.values, dtype=np.float32)
-            nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
-                tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
-            )
             bbox = None
             lat_k = next((k for k in ("latitude", "lat") if k in ds.coords), None)
             lon_k = next((k for k in ("longitude", "lon") if k in ds.coords), None)
             if lat_k and lon_k:
                 lats = np.asarray(ds.coords[lat_k].values, dtype=np.float64)
                 lons = np.asarray(ds.coords[lon_k].values, dtype=np.float64)
-                if np.max(lons) > 180.0:
+                if lons.ndim == 1 and lons.size == arr.shape[-1] and np.max(lons) > 180.0:
+                    lons_w = ((lons + 180.0) % 360.0) - 180.0
+                    order = np.argsort(lons_w)
+                    arr = np.take(arr, order, axis=-1)
+                    lons = lons_w[order]
+                elif np.max(lons) > 180.0:
                     lons = ((lons + 180.0) % 360.0) - 180.0
+                if lats.ndim == 1 and lats.size == arr.shape[-2] and lats[0] < lats[-1]:
+                    arr = np.flip(arr, axis=-2)
+                    lats = lats[::-1]
                 lat_lo = max(-90.0, float(np.min(lats)))
                 lat_hi = min(90.0, float(np.max(lats)))
                 lon_lo = max(-180.0, float(np.min(lons)))
                 lon_hi = min(180.0, float(np.max(lons)))
                 if lon_hi > lon_lo and lat_hi > lat_lo:
                     bbox = (lon_lo, lon_hi, lat_lo, lat_hi)
+            nx, ny, nt, nc, slabs = tensor_to_col_major_slabs(
+                tuple(int(d) for d in arr.shape), arr.ravel().tolist(), False, max_frames=args.max_frames
+            )
             units = str(da.attrs.get("units", args.units or "1"))[:16]
         finally:
             ds.close()
@@ -882,6 +927,7 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         hours = int(getattr(args, "hours", 0) or 0)
         if hours != 0 and not (2 <= hours <= 48):
             raise ValueError("open-meteo-earth --hours must be 0 (current) or in 2..48")
+        upper_air = bool(getattr(args, "upper_air", False))
         grid_spec = (getattr(args, "grid", "") or "24x12").lower().strip()
         if grid_spec == "24x12":
             nx, ny, rows_per_batch = 24, 12, 3
@@ -896,13 +942,23 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         lons = [-180.0 + 0.5 * dlon + dlon * i for i in range(nx)]
         lats = [90.0 - 0.5 * dlat - dlat * j for j in range(ny)]
         nt = hours if hours >= 2 else 1
+        use_hourly = (hours >= 2) or upper_air
         u_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         v_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         c_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         t_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        u250_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
+        v250_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
+        mslp_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
+        z500_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
         valid_times: List[str] = []
         digest = hashlib.sha256()
         nbatches = (ny + rows_per_batch - 1) // rows_per_batch
+        base_vars = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
+        req_vars = (
+            base_vars + ",wind_speed_250hPa,wind_direction_250hPa,pressure_msl,geopotential_height_500hPa"
+            if upper_air else base_vars
+        )
         # Batch <= 96 points per HTTP call with polite spacing so Open-Meteo's free tier
         # serves the entire planet without rate-limiting.
         for b0 in range(0, ny, rows_per_batch):
@@ -925,11 +981,11 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                 "timezone": "GMT",
                 "cell_selection": "nearest",
             }
-            if hours >= 2:
-                query["hourly"] = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
-                query["forecast_hours"] = str(hours)
+            if use_hourly:
+                query["hourly"] = req_vars
+                query["forecast_hours"] = str(nt)
             else:
-                query["current"] = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
+                query["current"] = req_vars
             params = urllib.parse.urlencode(query, safe=",")
             url = f"{self.endpoint}?{params}"
             raw = b""
@@ -950,7 +1006,7 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                 if not isinstance(rec, dict):
                     continue
                 idx = (ny - 1 - j) * nx + i
-                if hours >= 2:
+                if use_hourly:
                     hr = rec.get("hourly")
                     if not isinstance(hr, dict):
                         continue
@@ -966,6 +1022,10 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                     wd_a = hr.get("wind_direction_10m") or []
                     cc_a = hr.get("cloud_cover") or []
                     tc_a = hr.get("temperature_2m") or []
+                    ws2_a = (hr.get("wind_speed_250hPa") or []) if upper_air else []
+                    wd2_a = (hr.get("wind_direction_250hPa") or []) if upper_air else []
+                    p_a = (hr.get("pressure_msl") or []) if upper_air else []
+                    z5_a = (hr.get("geopotential_height_500hPa") or []) if upper_air else []
                     for t in range(nt):
                         ws = ws_a[t] if t < len(ws_a) else None
                         wd = wd_a[t] if t < len(wd_a) else None
@@ -985,6 +1045,21 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                             tc_f = float(tc)
                             if math.isfinite(tc_f):
                                 t_slabs[t][idx] = tc_f
+                        if upper_air:
+                            ws2 = ws2_a[t] if t < len(ws2_a) else None
+                            wd2 = wd2_a[t] if t < len(wd2_a) else None
+                            pv = p_a[t] if t < len(p_a) else None
+                            z5 = z5_a[t] if t < len(z5_a) else None
+                            if type(ws2) in (float, int) and type(wd2) in (float, int):
+                                ws2_f, wd2_f = float(ws2), float(wd2)
+                                if math.isfinite(ws2_f) and math.isfinite(wd2_f):
+                                    rad2 = math.radians(wd2_f)
+                                    u250_slabs[t][idx] = -ws2_f * math.sin(rad2)
+                                    v250_slabs[t][idx] = -ws2_f * math.cos(rad2)
+                            if type(pv) in (float, int) and math.isfinite(float(pv)):
+                                mslp_slabs[t][idx] = float(pv)
+                            if type(z5) in (float, int) and math.isfinite(float(z5)):
+                                z500_slabs[t][idx] = float(z5)
                 else:
                     cur = rec.get("current")
                     if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
@@ -1015,14 +1090,21 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         all_slabs: List[List[float]] = []
         for t in range(nt):
             all_slabs.extend([u_slabs[t], v_slabs[t], c_slabs[t], t_slabs[t]])
+            if upper_air:
+                all_slabs.extend([u250_slabs[t], v250_slabs[t], mslp_slabs[t], z500_slabs[t]])
+        fnames = ["u_ms", "v_ms", "clouds", "temp_c"]
+        funits = ["m/s", "m/s", "1", "C"]
+        if upper_air:
+            fnames.extend(["u250_ms", "v250_ms", "mslp_hpa", "z500_m"])
+            funits.extend(["m/s", "m/s", "hPa", "m"])
         retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         out_dir.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
             stage = Path(tmp) / "snapshot"
             ck = write_swrlpk01_pack(
                 stage, nx=nx, ny=ny, nt=nt,
-                field_names=["u_ms", "v_ms", "clouds", "temp_c"],
-                field_units=["m/s", "m/s", "1", "C"],
+                field_names=fnames,
+                field_units=funits,
                 slabs_col_major=all_slabs,
                 scene_id="open_meteo_earth", scene_kind="model",
                 title="Live Global Atmosphere" if nt == 1 else f"Live Global Atmosphere ({nt}h)",
@@ -1039,7 +1121,160 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
             )
             stage.rename(out_dir)
         span_note = f" ({nt}h loop)" if nt > 1 else ""
-        return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T{span_note}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
+        air_note = "+250hPa/MSLP/Z500" if upper_air else ""
+        return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T{air_note}{span_note}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
+
+
+@register_adapter
+class OpenMeteoMarineAdapter(DatasetAdapter):
+    name = "open-meteo-marine"
+    category = "Live Global Ocean"
+    summary = "Live Open-Meteo global sea state (wave height, swell period, SST, currents -> SWRLPK01)"
+    homepage = "https://open-meteo.com/en/docs/marine-weather-api"
+    scale_note = "Zero API key global marine pack (land points marked NODATA); open via `swirltran earth <dir>` or `swirltran open <dir>`."
+    example_cmd = "python tools/swirltran_fetch.py fetch open-meteo-marine --out data/marine_live"
+    endpoint = "https://marine-api.open-meteo.com/v1/marine"
+
+    def fetch(self, out_dir: Path, args: argparse.Namespace) -> str:
+        if out_dir.exists() or out_dir.is_symlink():
+            raise ValueError("Choose a new snapshot directory")
+        hours = int(getattr(args, "hours", 0) or 0)
+        if hours != 0 and not (2 <= hours <= 48):
+            raise ValueError("open-meteo-marine --hours must be 0 (current) or in 2..48")
+        grid_spec = (getattr(args, "grid", "") or "24x12").lower().strip()
+        if grid_spec == "24x12":
+            nx, ny, rows_per_batch = 24, 12, 3
+        elif grid_spec == "36x18":
+            nx, ny, rows_per_batch = 36, 18, 2
+        elif grid_spec == "48x24":
+            nx, ny, rows_per_batch = 48, 24, 2
+        else:
+            raise ValueError("open-meteo-marine --grid supports 24x12, 36x18, or 48x24")
+        dlon = 360.0 / nx
+        dlat = 180.0 / ny
+        lons = [-180.0 + 0.5 * dlon + dlon * i for i in range(nx)]
+        lats = [90.0 - 0.5 * dlat - dlat * j for j in range(ny)]
+        nt = hours if hours >= 2 else 1
+        wh_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        sp_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        sst_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        cur_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
+        valid_times: List[str] = []
+        digest = hashlib.sha256()
+        nbatches = (ny + rows_per_batch - 1) // rows_per_batch
+        m_vars = "wave_height,swell_wave_period,sea_surface_temperature,ocean_current_velocity"
+        for b0 in range(0, ny, rows_per_batch):
+            if b0 > 0:
+                time.sleep(0.50)
+            batch_rows = range(b0, min(ny, b0 + rows_per_batch))
+            q_lats: List[str] = []
+            q_lons: List[str] = []
+            coords: List[Tuple[int, int]] = []
+            for j in batch_rows:
+                lat = lats[j]
+                for i, lon in enumerate(lons):
+                    q_lats.append(f"{lat:.1f}")
+                    q_lons.append(f"{lon:.1f}")
+                    coords.append((i, j))
+            query: Dict[str, Any] = {
+                "latitude": ",".join(q_lats),
+                "longitude": ",".join(q_lons),
+                "timezone": "GMT",
+                "cell_selection": "sea",
+            }
+            if hours >= 2:
+                query["hourly"] = m_vars
+                query["forecast_hours"] = str(nt)
+            else:
+                query["current"] = m_vars
+            url = f"{self.endpoint}?{urllib.parse.urlencode(query, safe=',')}"
+            raw = b""
+            for attempt in range(4):
+                try:
+                    raw, _ = http_fetch_bytes(url, max_bytes=8 * 1024 * 1024)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429 and attempt < 3:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    raise
+            digest.update(raw)
+            items = json.loads(raw)
+            if not isinstance(items, list) or len(items) != len(coords):
+                raise ValueError(f"Expected {len(coords)} marine locations in batch starting at row {b0}")
+            for (i, j), rec in zip(coords, items):
+                if not isinstance(rec, dict):
+                    continue
+                idx = (ny - 1 - j) * nx + i
+                if hours >= 2:
+                    hr = rec.get("hourly")
+                    if not isinstance(hr, dict):
+                        continue
+                    times_raw = hr.get("time")
+                    if not isinstance(times_raw, list) or len(times_raw) < nt:
+                        continue
+                    if not valid_times:
+                        valid_times = [
+                            datetime.strptime(str(ts), "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                            for ts in times_raw[:nt]
+                        ]
+                    wh_a = hr.get("wave_height") or []
+                    sp_a = hr.get("swell_wave_period") or []
+                    sst_a = hr.get("sea_surface_temperature") or []
+                    cur_a = hr.get("ocean_current_velocity") or []
+                    for t in range(nt):
+                        for arr_in, slab in ((wh_a, wh_slabs), (sp_a, sp_slabs), (sst_a, sst_slabs), (cur_a, cur_slabs)):
+                            v = arr_in[t] if t < len(arr_in) else None
+                            if type(v) in (float, int) and math.isfinite(float(v)):
+                                slab[t][idx] = float(v)
+                else:
+                    cur = rec.get("current")
+                    if not isinstance(cur, dict) or not isinstance(cur.get("time"), str):
+                        continue
+                    stamp = datetime.strptime(cur["time"], "%Y-%m-%dT%H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+                    if not valid_times:
+                        valid_times = [stamp]
+                    for key, slab in (
+                        ("wave_height", wh_slabs),
+                        ("swell_wave_period", sp_slabs),
+                        ("sea_surface_temperature", sst_slabs),
+                        ("ocean_current_velocity", cur_slabs),
+                    ):
+                        v = cur.get(key)
+                        if type(v) in (float, int) and math.isfinite(float(v)):
+                            slab[0][idx] = float(v)
+        if len(valid_times) != nt or (
+            wh_slabs[0].count(NODATA) == len(wh_slabs[0]) and sst_slabs[0].count(NODATA) == len(sst_slabs[0])
+        ):
+            raise ValueError("Open-Meteo live marine feed has no sea coverage")
+        all_slabs: List[List[float]] = []
+        for t in range(nt):
+            all_slabs.extend([wh_slabs[t], sp_slabs[t], sst_slabs[t], cur_slabs[t]])
+        retrieved = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out_dir.parent) as tmp:
+            stage = Path(tmp) / "snapshot"
+            ck = write_swrlpk01_pack(
+                stage, nx=nx, ny=ny, nt=nt,
+                field_names=["wave_h_m", "swell_s", "sst_c", "curr_ms"],
+                field_units=["m", "s", "C", "m/s"],
+                slabs_col_major=all_slabs,
+                scene_id="open_meteo_marine", scene_kind="model",
+                title="Live Global Ocean State" if nt == 1 else f"Live Global Ocean State ({nt}h)",
+                source_desc=f"Open-Meteo Marine wave height, swell, SST, and currents retrieved {retrieved}",
+                product_id="Open-Meteo Marine", source_url=self.endpoint,
+                archive_sha256=digest.hexdigest(),
+                archive_object=f"{nbatches} global marine batches ({nx}x{ny}x{nt}) retrieved {retrieved}",
+                source_geometry=f"{nx}x{ny} WGS84 cell centers at {dlon:g} degrees, south to north (land=NODATA)",
+                missingness_policy="NODATA for land and absent ocean cells",
+                redistribution="Open-Meteo CC BY 4.0, see provider terms",
+                valid_times=valid_times,
+                bbox=(-180, 180, -90, 90), dx_m=111194.93 * dlon, dy_m=111194.93 * dlat,
+                dt_s=3600 if nt > 1 else 900,
+            )
+            stage.rename(out_dir)
+        span_note = f" ({nt}h loop)" if nt > 1 else ""
+        return f"Live global ocean ({nx}x{ny} waves,swell,SST,currents{span_note}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
 
 
 def write_earth_events_nml(
@@ -1268,8 +1503,9 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--revision", default="main", help="Hugging Face git revision (default: main)")
     pf.add_argument("--station", default="46041", help="NOAA NDBC buoy station ID")
     pf.add_argument("--basin", default="atlantic", help="NOAA HURDAT2 basin (atlantic|pacific)")
-    pf.add_argument("--grid", default="24x12", help="Global grid resolution for open-meteo-earth (24x12|36x18|48x24)")
-    pf.add_argument("--hours", type=int, default=0, help="Animated forecast hours for open-meteo-earth (0=current, 2..48=loop)")
+    pf.add_argument("--grid", default="24x12", help="Global grid resolution for open-meteo-earth/marine (24x12|36x18|48x24)")
+    pf.add_argument("--hours", type=int, default=0, help="Animated forecast hours for open-meteo-earth/marine (0=current, 2..48=loop)")
+    pf.add_argument("--upper-air", action="store_true", help="Include 250 hPa jet, MSLP, and 500 hPa height in open-meteo-earth")
     pf.add_argument("--feed", default="4.5_week", help="USGS earthquake feed (4.5_week|2.5_day|significant_month)")
     pf.add_argument("--min-mag", type=float, default=4.5, help="Minimum earthquake magnitude for usgs-quakes")
     pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")

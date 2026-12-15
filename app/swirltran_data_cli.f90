@@ -11,7 +11,7 @@ module swirltran_data_cli
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_destroy, &
        npy_read_to_scene_pack, csv_read_to_scene_pack, &
        radar_stats_t, analyze_scene_pack, write_radar_analysis
-  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
+  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   use swirltran_analysis, only: field_stats_t, field_diff_t, &
@@ -27,6 +27,7 @@ module swirltran_data_cli
   type, public :: data_cli_cfg_t
     character(len=:), allocatable :: examples
     character(len=64) :: nc_var = ''
+    integer :: nc_level = 1
     logical :: raw_mode = .false.
     integer :: raw_nx = 0, raw_ny = 0, max_frames = 0
     character(len=16) :: raw_dtype = 'f32', raw_order = 'c', raw_endian = 'le'
@@ -139,9 +140,9 @@ contains
            trim(cfg%raw_order) == 'f', trim(cfg%raw_endian) == 'be', cfg%raw_skip_bytes, sc, prov, rst)
     else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
       if (len_trim(cfg%nc_var) > 0) then
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var))
+        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var), level_idx=cfg%nc_level)
       else
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst)
+        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
       end if
     else if (ends_with_ci(trim(path), '.vtk')) then
       call vtk_read_to_scene_pack(trim(path), sc, prov, rst)
@@ -258,6 +259,10 @@ contains
       write(output_unit, '(a,a)') 'source   : ', scene_sanitize_ascii(sc%source_desc)
       if (len_trim(prov%archive_sha256) > 0) then
         write(output_unit, '(a,a)') 'sha256   : ', trim(prov%archive_sha256)
+      end if
+      if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
+        write(output_unit, '(a)') repeat('-', 72)
+        call nc3_write_info(output_unit, trim(path), rst)
       end if
       write(output_unit, '(a)') repeat('=', 72)
     end if

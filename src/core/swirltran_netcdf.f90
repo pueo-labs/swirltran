@@ -20,7 +20,7 @@ module swirltran_netcdf
   implicit none
   private
 
-  public :: nc3_read_to_scene_pack, nc3_write_scene_pack
+  public :: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info
   public :: vtk_read_to_scene_pack, vtk_write_scene_pack
   public :: raw_read_to_scene_pack
   public :: npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
@@ -236,19 +236,130 @@ contains
     b = [be(4), be(3), be(2), be(1)]
   end subroutine encode_le_f32
 
-  !> Skip a NetCDF attribute list while optionally capturing _FillValue and units.
-  subroutine read_nc_att_list(u, cdf_ver, has_fill, fill_val, units_out, ios)
+  !> Decode a single big-endian NetCDF-3 numeric scalar into real(dp) at current stream position.
+  subroutine read_nc_scalar_dp(u, ntype, val_dp, ok, ios, pos_opt)
+    integer, intent(in) :: u, ntype
+    real(dp), intent(out) :: val_dp
+    logical, intent(out) :: ok
+    integer, intent(out) :: ios
+    integer(i64), intent(in), optional :: pos_opt
+    character(len=1) :: b1, b2(2), b4(4), b8(8)
+    real(sp) :: f32
+    integer :: i8, i16
+    integer(i64) :: iv
+    integer(int64) :: i64v
+
+    val_dp = 0.0_dp; ok = .false.; ios = 0
+    select case (ntype)
+    case (NC_FLOAT)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b4; else; read(u, iostat=ios) b4; end if
+      if (ios /= 0) return
+      call decode_be_f32(b4, f32, ok)
+      if (ok) val_dp = real(f32, dp)
+    case (NC_DOUBLE)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b8; else; read(u, iostat=ios) b8; end if
+      if (ios /= 0) return
+      block
+        integer(int64) :: bits
+        real(real64) :: dv
+        integer :: k
+        bits = 0_int64
+        do k = 1, 8
+          bits = ior(shiftl(bits, 8), int(iachar(b8(k)), int64))
+        end do
+        dv = transfer(bits, 0.0_real64)
+        if (ieee_is_finite(dv)) then
+          val_dp = real(dv, dp); ok = .true.
+        end if
+      end block
+    case (NC_INT)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b4; else; read(u, iostat=ios) b4; end if
+      if (ios /= 0) return
+      iv = ior(ior(shiftl(int(iachar(b4(1)), i64), 24), shiftl(int(iachar(b4(2)), i64), 16)), &
+               ior(shiftl(int(iachar(b4(3)), i64), 8), int(iachar(b4(4)), i64)))
+      if (iv >= 2147483648_i64) iv = iv - 4294967296_i64
+      val_dp = real(iv, dp); ok = .true.
+    case (NC_UINT)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b4; else; read(u, iostat=ios) b4; end if
+      if (ios /= 0) return
+      iv = ior(ior(shiftl(int(iachar(b4(1)), i64), 24), shiftl(int(iachar(b4(2)), i64), 16)), &
+               ior(shiftl(int(iachar(b4(3)), i64), 8), int(iachar(b4(4)), i64)))
+      val_dp = real(iv, dp); ok = .true.
+    case (NC_SHORT)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b2; else; read(u, iostat=ios) b2; end if
+      if (ios /= 0) return
+      i16 = iachar(b2(1)) * 256 + iachar(b2(2))
+      if (i16 >= 32768) i16 = i16 - 65536
+      val_dp = real(i16, dp); ok = .true.
+    case (NC_USHORT)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b2; else; read(u, iostat=ios) b2; end if
+      if (ios /= 0) return
+      i16 = iachar(b2(1)) * 256 + iachar(b2(2))
+      val_dp = real(i16, dp); ok = .true.
+    case (NC_BYTE)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b1; else; read(u, iostat=ios) b1; end if
+      if (ios /= 0) return
+      i8 = iachar(b1)
+      if (i8 >= 128) i8 = i8 - 256
+      val_dp = real(i8, dp); ok = .true.
+    case (NC_UBYTE)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b1; else; read(u, iostat=ios) b1; end if
+      if (ios /= 0) return
+      val_dp = real(iachar(b1), dp); ok = .true.
+    case (NC_INT64)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b8; else; read(u, iostat=ios) b8; end if
+      if (ios /= 0) return
+      i64v = 0_int64
+      block
+        integer :: k
+        do k = 1, 8
+          i64v = ior(shiftl(i64v, 8), int(iachar(b8(k)), int64))
+        end do
+      end block
+      val_dp = real(i64v, dp); ok = .true.
+    case default
+      ios = 1
+    end select
+  end subroutine read_nc_scalar_dp
+
+  pure function nc_type_name(ntype) result(nm)
+    integer, intent(in) :: ntype
+    character(len=8) :: nm
+    select case (ntype)
+    case (NC_BYTE);   nm = 'int8'
+    case (NC_CHAR);   nm = 'char'
+    case (NC_SHORT);  nm = 'int16'
+    case (NC_INT);    nm = 'int32'
+    case (NC_FLOAT);  nm = 'float32'
+    case (NC_DOUBLE); nm = 'float64'
+    case (NC_UBYTE);  nm = 'uint8'
+    case (NC_USHORT); nm = 'uint16'
+    case (NC_UINT);   nm = 'uint32'
+    case (NC_INT64);  nm = 'int64'
+    case (NC_UINT64); nm = 'uint64'
+    case default;     nm = 'unknown'
+    end select
+  end function nc_type_name
+
+  !> Read a NetCDF attribute list capturing CF-1.8 _FillValue/missing_value (any numeric type),
+  !> scale_factor, add_offset, units, and long_name.
+  subroutine read_nc_att_list(u, cdf_ver, has_fill, fill_val_dp, has_scale, scale_fac, &
+       has_offset, add_off, units_out, ios)
     integer, intent(in) :: u, cdf_ver
-    logical, intent(out) :: has_fill
-    real(sp), intent(out) :: fill_val
+    logical, intent(out) :: has_fill, has_scale, has_offset
+    real(dp), intent(out) :: fill_val_dp, scale_fac, add_off
     character(len=*), intent(out) :: units_out
     integer, intent(out) :: ios
     integer(i64) :: tag, natt, ntype, nelems, elem_b, nbytes, pad, k, j
     character(len=64) :: aname
-    character(len=1) :: b4(4), b8(8), ch
+    character(len=1) :: ch
+    real(dp) :: sval
     logical :: ok_f
 
-    has_fill = .false.; fill_val = NC_NODATA; units_out = ''
+    has_fill = .false.; fill_val_dp = real(NC_NODATA, dp)
+    has_scale = .false.; scale_fac = 1.0_dp
+    has_offset = .false.; add_off = 0.0_dp
+    units_out = ''
     call read_be32(u, tag, ios)
     if (ios /= 0) return
     call read_nc_len(u, cdf_ver, natt, ios)
@@ -270,24 +381,28 @@ contains
       end if
       nbytes = nelems * elem_b
       pad = mod(4_i64 - mod(nbytes, 4_i64), 4_i64)
-      if ((trim(aname) == '_FillValue' .or. trim(aname) == 'missing_value') .and. nelems == 1_i64) then
-        if (int(ntype) == NC_FLOAT) then
-          read(u, iostat=ios) b4
-          if (ios /= 0) return
-          call decode_be_f32(b4, fill_val, ok_f)
-          if (ok_f) has_fill = .true.
-          call skip_bytes(u, pad, ios)
-          if (ios /= 0) return
-          cycle
-        else if (int(ntype) == NC_DOUBLE) then
-          read(u, iostat=ios) b8
-          if (ios /= 0) return
-          call decode_be_f64(b8, fill_val, ok_f)
-          if (ok_f) has_fill = .true.
-          call skip_bytes(u, pad, ios)
-          if (ios /= 0) return
-          cycle
-        end if
+      if ((trim(aname) == '_FillValue' .or. trim(aname) == 'missing_value') .and. &
+          nelems == 1_i64 .and. int(ntype) /= NC_CHAR) then
+        call read_nc_scalar_dp(u, int(ntype), sval, ok_f, ios)
+        if (ios /= 0) return
+        if (ok_f) then; fill_val_dp = sval; has_fill = .true.; end if
+        call skip_bytes(u, pad, ios)
+        if (ios /= 0) return
+        cycle
+      else if (trim(aname) == 'scale_factor' .and. nelems == 1_i64 .and. int(ntype) /= NC_CHAR) then
+        call read_nc_scalar_dp(u, int(ntype), sval, ok_f, ios)
+        if (ios /= 0) return
+        if (ok_f) then; scale_fac = sval; has_scale = .true.; end if
+        call skip_bytes(u, pad, ios)
+        if (ios /= 0) return
+        cycle
+      else if (trim(aname) == 'add_offset' .and. nelems == 1_i64 .and. int(ntype) /= NC_CHAR) then
+        call read_nc_scalar_dp(u, int(ntype), sval, ok_f, ios)
+        if (ios /= 0) return
+        if (ok_f) then; add_off = sval; has_offset = .true.; end if
+        call skip_bytes(u, pad, ios)
+        if (ios /= 0) return
+        cycle
       else if (trim(aname) == 'units' .and. int(ntype) == NC_CHAR .and. nelems > 0_i64 .and. nelems <= 64_i64) then
         units_out = ''
         do j = 1_i64, nelems
@@ -306,23 +421,28 @@ contains
     end do
   end subroutine read_nc_att_list
 
-  !> Read a 2D (y, x) or 3D (t, y, x) variable from a NetCDF-3 (CDF-1/2/5) file into scene_pack_t.
-  subroutine nc3_read_to_scene_pack(path, spk, prov, st, var_name)
+  !> Read a 2D (y, x), 3D (t, y, x), or 4D (t, level, y, x) CF-1.8 variable from a
+  !> NetCDF-3 (CDF-1/2/5) file into scene_pack_t with scale_factor/add_offset unpacking,
+  !> typed _FillValue masking, and automatic 1D lat coordinate orientation detection.
+  subroutine nc3_read_to_scene_pack(path, spk, prov, st, var_name, level_idx)
     character(len=*), intent(in) :: path
     type(scene_pack_t), intent(out) :: spk
     type(scene_prov_t), intent(out) :: prov
     type(status_t), intent(out) :: st
     character(len=*), intent(in), optional :: var_name
-    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt
-    integer :: dim_len(MAX_NC_DIMS), v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS)
-    integer :: v_type(MAX_NC_VARS), t_idx, j, i, j_dest, i16, i8
-    integer(i64) :: numrecs, tag, cnt, dlen, v_vsize(MAX_NC_VARS), v_begin(MAX_NC_VARS)
-    integer(i64) :: rec_stride, elem_pos, iv
-    logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), dummy_hf, ok_v, need_seek
-    real(sp) :: v_fill(MAX_NC_VARS), dummy_fv, fval
+    integer, intent(in), optional :: level_idx
+    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt, nlev, req_lev
+    integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
+    integer :: t_idx, j, i, j_dest, y_dim_id, lat_v
+    integer(i64) :: numrecs, tag, cnt, dlen, dim_len(MAX_NC_DIMS)
+    integer(i64) :: v_vsize(MAX_NC_VARS), v_begin(MAX_NC_VARS), rec_stride, elem_pos, iv, plane_b
+    logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), v_has_scale(MAX_NC_VARS), v_has_off(MAX_NC_VARS)
+    logical :: dummy_hf, dummy_hs, dummy_ho, ok_v, need_seek, flip_y, ok_l1, ok_l2
+    real(dp) :: v_fill(MAX_NC_VARS), v_scale(MAX_NC_VARS), v_off(MAX_NC_VARS)
+    real(dp) :: dummy_fv, dummy_sc, dummy_of, raw_dp, unpacked_dp, lat_first, lat_last
+    real(sp) :: fval
     character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS), dummy_u
     character(len=4) :: magic
-    character(len=1) :: b1, b2(2), b4(4), b8(8)
     character(len=64) :: sha_hex
 
     st = status_ok()
@@ -354,7 +474,7 @@ contains
       close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated header'); return
     end if
 
-    ! Dimensions.
+    ! Dimensions (allow arbitrary unused dimension sizes; validate selected variable bounds later).
     ndims = 0
     call read_be32(u, tag, ios)
     if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
@@ -367,15 +487,15 @@ contains
       do k = 1, ndims
         call read_nc_string(u, cdf_ver, dim_names(k), ios)
         if (ios == 0) call read_nc_len(u, cdf_ver, dlen, ios)
-        if (ios /= 0 .or. dlen < 0_i64 .or. dlen > int(max(SCENE_MAX_DIM, SCENE_MAX_FRAMES), i64)) then
+        if (ios /= 0 .or. dlen < 0_i64) then
           close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad dim entry'); return
         end if
-        dim_len(k) = int(dlen)
+        dim_len(k) = dlen
       end do
     end if
 
     ! Global attributes.
-    call read_nc_att_list(u, cdf_ver, dummy_hf, dummy_fv, dummy_u, ios)
+    call read_nc_att_list(u, cdf_ver, dummy_hf, dummy_fv, dummy_hs, dummy_sc, dummy_ho, dummy_of, dummy_u, ios)
     if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad global attributes'); return; end if
 
     ! Variables.
@@ -404,7 +524,8 @@ contains
           end if
           v_dims(d, k) = int(iv) + 1
         end do
-        call read_nc_att_list(u, cdf_ver, v_has_fill(k), v_fill(k), v_units(k), ios)
+        call read_nc_att_list(u, cdf_ver, v_has_fill(k), v_fill(k), v_has_scale(k), v_scale(k), &
+             v_has_off(k), v_off(k), v_units(k), ios)
         if (ios /= 0) then; close(u, iostat=cios); st = status_fail(STAT_IO_ERROR, 'nc3_read: bad var attrs'); return; end if
         call read_be32(u, iv, ios); v_type(k) = int(iv)
         if (ios == 0) call read_nc_len(u, cdf_ver, v_vsize(k), ios)
@@ -421,7 +542,7 @@ contains
         v_is_rec(k) = .false.
         if (v_ndims(k) >= 1) then
           if (v_dims(1, k) >= 1 .and. v_dims(1, k) <= ndims) then
-            v_is_rec(k) = (dim_len(v_dims(1, k)) == 0)
+            v_is_rec(k) = (dim_len(v_dims(1, k)) == 0_i64)
           end if
         end if
         if (v_is_rec(k)) then
@@ -433,12 +554,11 @@ contains
       end do
     end if
 
-    ! Select requested variable or first 2D/3D numeric grid variable.
+    ! Select requested variable or first 2D/3D/4D numeric grid variable.
     sel_v = 0
     do k = 1, nvars
-      if (v_ndims(k) /= 2 .and. v_ndims(k) /= 3) cycle
-      if (v_type(k) /= NC_FLOAT .and. v_type(k) /= NC_DOUBLE .and. &
-          v_type(k) /= NC_INT .and. v_type(k) /= NC_SHORT .and. v_type(k) /= NC_BYTE) cycle
+      if (v_ndims(k) < 2 .or. v_ndims(k) > 4) cycle
+      if (v_type(k) == NC_CHAR .or. nc_type_bytes(v_type(k)) <= 0 .or. v_type(k) == NC_UINT64) cycle
       if (present(var_name)) then
         if (len_trim(var_name) > 0) then
           if (trim(v_names(k)) == trim(var_name)) then; sel_v = k; exit; end if
@@ -451,10 +571,12 @@ contains
 
     if (sel_v == 0) then
       close(u, iostat=cios)
-      st = status_fail(STAT_INVALID_ARG, 'nc3_read: no supported 2D/3D numeric variable found')
+      st = status_fail(STAT_INVALID_ARG, 'nc3_read: no supported 2D/3D/4D numeric variable found')
       return
     end if
 
+    nlev = 1; req_lev = 1
+    if (present(level_idx)) req_lev = level_idx
     if (v_ndims(sel_v) == 2) then
       nt = 1
       if (v_is_rec(sel_v)) then
@@ -463,20 +585,62 @@ contains
         end if
         ny = int(numrecs)
       else
-        ny = dim_len(v_dims(1, sel_v))
+        if (dim_len(v_dims(1, sel_v)) > int(SCENE_MAX_DIM, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: ny exceeds max'); return
+        end if
+        ny = int(dim_len(v_dims(1, sel_v)))
       end if
-      nx = dim_len(v_dims(2, sel_v))
-    else
+      if (dim_len(v_dims(2, sel_v)) > int(SCENE_MAX_DIM, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: nx exceeds max'); return
+      end if
+      nx = int(dim_len(v_dims(2, sel_v)))
+      y_dim_id = v_dims(1, sel_v)
+    else if (v_ndims(sel_v) == 3) then
       if (v_is_rec(sel_v)) then
         if (numrecs > int(SCENE_MAX_FRAMES, i64)) then
           close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: record count exceeds max frames'); return
         end if
         nt = int(numrecs)
       else
-        nt = dim_len(v_dims(1, sel_v))
+        if (dim_len(v_dims(1, sel_v)) > int(SCENE_MAX_FRAMES, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: nt exceeds max frames'); return
+        end if
+        nt = int(dim_len(v_dims(1, sel_v)))
       end if
-      ny = dim_len(v_dims(2, sel_v))
-      nx = dim_len(v_dims(3, sel_v))
+      if (dim_len(v_dims(2, sel_v)) > int(SCENE_MAX_DIM, i64) .or. &
+          dim_len(v_dims(3, sel_v)) > int(SCENE_MAX_DIM, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: 3D grid exceeds max dim'); return
+      end if
+      ny = int(dim_len(v_dims(2, sel_v)))
+      nx = int(dim_len(v_dims(3, sel_v)))
+      y_dim_id = v_dims(2, sel_v)
+    else
+      ! 4D atmospheric/oceanic variable (time, level, lat/y, lon/x): slice requested vertical level.
+      if (v_is_rec(sel_v)) then
+        if (numrecs > int(SCENE_MAX_FRAMES, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D record count exceeds max frames'); return
+        end if
+        nt = int(numrecs)
+      else
+        if (dim_len(v_dims(1, sel_v)) > int(SCENE_MAX_FRAMES, i64)) then
+          close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D nt exceeds max frames'); return
+        end if
+        nt = int(dim_len(v_dims(1, sel_v)))
+      end if
+      if (dim_len(v_dims(2, sel_v)) < 1_i64 .or. dim_len(v_dims(2, sel_v)) > 4096_i64 .or. &
+          dim_len(v_dims(3, sel_v)) > int(SCENE_MAX_DIM, i64) .or. &
+          dim_len(v_dims(4, sel_v)) > int(SCENE_MAX_DIM, i64)) then
+        close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D variable shape out of bounds'); return
+      end if
+      nlev = int(dim_len(v_dims(2, sel_v)))
+      ny = int(dim_len(v_dims(3, sel_v)))
+      nx = int(dim_len(v_dims(4, sel_v)))
+      y_dim_id = v_dims(3, sel_v)
+      if (req_lev < 1 .or. req_lev > nlev) then
+        close(u, iostat=cios)
+        st = status_fail(STAT_INVALID_ARG, 'nc3_read: --level out of range for 4D variable')
+        return
+      end if
     end if
     if (nx < 2 .or. ny < 2 .or. nt < 1 .or. nx > SCENE_MAX_DIM .or. ny > SCENE_MAX_DIM .or. &
         nt > SCENE_MAX_FRAMES .or. int(nx, i64) * int(ny, i64) * int(nt, i64) > NC_MAX_ELEMS) then
@@ -488,6 +652,31 @@ contains
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'nc3_read: invalid record stride')
       return
+    end if
+
+    ! Auto-detect 1D latitude coordinate orientation: ascending S->N needs no flip;
+    ! descending N->S (or absent coordinate var) flips j_dest = ny - j + 1.
+    flip_y = .true.
+    lat_v = 0
+    do k = 1, nvars
+      if (v_ndims(k) /= 1) cycle
+      if (v_dims(1, k) /= y_dim_id .or. v_is_rec(k)) cycle
+      if (trim(v_names(k)) == trim(dim_names(y_dim_id)) .or. &
+          trim(v_names(k)) == 'lat' .or. trim(v_names(k)) == 'latitude' .or. &
+          trim(v_names(k)) == 'LAT' .or. trim(v_names(k)) == 'LATITUDE') then
+        lat_v = k; exit
+      end if
+    end do
+    if (lat_v > 0) then
+      if (v_type(lat_v) /= NC_CHAR .and. nc_type_bytes(v_type(lat_v)) > 0) then
+        call read_nc_scalar_dp(u, v_type(lat_v), lat_first, ok_l1, ios, pos_opt=v_begin(lat_v) + 1_i64)
+        if (ios == 0 .and. ok_l1) then
+          call read_nc_scalar_dp(u, v_type(lat_v), lat_last, ok_l2, ios, &
+               pos_opt=v_begin(lat_v) + int(ny - 1, i64) * int(nc_type_bytes(v_type(lat_v)), i64) + 1_i64)
+          if (ios == 0 .and. ok_l2 .and. lat_first < lat_last) flip_y = .false.
+        end if
+        ios = 0
+      end if
     end if
 
     call scene_init(spk, nx, ny, nt, 1, st)
@@ -502,7 +691,10 @@ contains
       spk%field_units(1) = '1'
     end if
     spk%nodata_value = NC_NODATA
-    if (v_ndims(sel_v) == 3 .and. v_dims(1, sel_v) >= 1 .and. v_dims(2, sel_v) >= 1 .and. &
+    if (v_ndims(sel_v) == 4) then
+      write(spk%source_desc, '(a,a,a,a,a,i0,a,i0,a,a)') 'NetCDF-3 4D (', trim(v_names(sel_v)), &
+           ', ', trim(dim_names(v_dims(2, sel_v))), '=', req_lev, '/', nlev, '): ', trim(path)
+    else if (v_ndims(sel_v) == 3 .and. v_dims(1, sel_v) >= 1 .and. v_dims(2, sel_v) >= 1 .and. &
         v_dims(3, sel_v) >= 1) then
       spk%source_desc = 'NetCDF-3 (' // trim(dim_names(v_dims(1, sel_v))) // ',' // &
            trim(dim_names(v_dims(2, sel_v))) // ',' // trim(dim_names(v_dims(3, sel_v))) // '): ' // trim(path)
@@ -513,76 +705,47 @@ contains
       spk%source_desc = 'NetCDF-3: ' // trim(path)
     end if
 
+    plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(sel_v)), i64)
     do t_idx = 1, nt
-      if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 3) then
+      if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 4) then
+        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * rec_stride + int(req_lev - 1, i64) * plane_b + 1_i64
+      else if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 3) then
         elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * rec_stride + 1_i64
+      else if (.not. v_is_rec(sel_v) .and. v_ndims(sel_v) == 4) then
+        elem_pos = v_begin(sel_v) + (int(t_idx - 1, i64) * int(nlev, i64) + int(req_lev - 1, i64)) * plane_b + 1_i64
       else if (.not. v_is_rec(sel_v)) then
-        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * int(nx, i64) * int(ny, i64) * &
-             int(nc_type_bytes(v_type(sel_v)), i64) + 1_i64
+        elem_pos = v_begin(sel_v) + int(t_idx - 1, i64) * plane_b + 1_i64
       end if
       do j = 1, ny
-        j_dest = ny - j + 1
+        j_dest = merge(ny - j + 1, j, flip_y)
         if (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2) then
           elem_pos = v_begin(sel_v) + int(j - 1, i64) * rec_stride + 1_i64
         end if
         do i = 1, nx
           need_seek = (i == 1 .and. (j == 1 .or. (v_is_rec(sel_v) .and. v_ndims(sel_v) == 2)))
-          select case (v_type(sel_v))
-          case (NC_FLOAT)
-            if (need_seek) then
-              read(u, pos=elem_pos, iostat=ios) b4
-            else
-              read(u, iostat=ios) b4
-            end if
-            if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
-                 st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated float payload'); return; end if
-            call decode_be_f32(b4, fval, ok_v)
-          case (NC_DOUBLE)
-            if (need_seek) then
-              read(u, pos=elem_pos, iostat=ios) b8
-            else
-              read(u, iostat=ios) b8
-            end if
-            if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
-                 st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated double payload'); return; end if
-            call decode_be_f64(b8, fval, ok_v)
-          case (NC_INT)
-            if (need_seek) then
-              read(u, pos=elem_pos, iostat=ios) b4
-            else
-              read(u, iostat=ios) b4
-            end if
-            if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
-                 st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated int payload'); return; end if
-            iv = ior(ior(shiftl(int(iachar(b4(1)), i64), 24), shiftl(int(iachar(b4(2)), i64), 16)), &
-                     ior(shiftl(int(iachar(b4(3)), i64), 8), int(iachar(b4(4)), i64)))
-            if (iv >= 2147483648_i64) iv = iv - 4294967296_i64
-            fval = real(iv, sp); ok_v = .true.
-          case (NC_SHORT)
-            if (need_seek) then
-              read(u, pos=elem_pos, iostat=ios) b2
-            else
-              read(u, iostat=ios) b2
-            end if
-            if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
-                 st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated short payload'); return; end if
-            i16 = iachar(b2(1)) * 256 + iachar(b2(2))
-            if (i16 >= 32768) i16 = i16 - 65536
-            fval = real(i16, sp); ok_v = .true.
-          case default
-            if (need_seek) then
-              read(u, pos=elem_pos, iostat=ios) b1
-            else
-              read(u, iostat=ios) b1
-            end if
-            if (ios /= 0) then; close(u, iostat=cios); call scene_destroy(spk); &
-                 st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated byte payload'); return; end if
-            i8 = iachar(b1)
-            if (i8 >= 128) i8 = i8 - 256
-            fval = real(i8, sp); ok_v = .true.
-          end select
+          if (need_seek) then
+            call read_nc_scalar_dp(u, v_type(sel_v), raw_dp, ok_v, ios, pos_opt=elem_pos)
+          else
+            call read_nc_scalar_dp(u, v_type(sel_v), raw_dp, ok_v, ios)
+          end if
+          if (ios /= 0) then
+            close(u, iostat=cios); call scene_destroy(spk)
+            st = status_fail(STAT_IO_ERROR, 'nc3_read: truncated variable payload'); return
+          end if
           if (ok_v .and. v_has_fill(sel_v)) then
-            if (abs(fval - v_fill(sel_v)) <= max(1.0e-5_sp, 1.0e-5_sp * abs(v_fill(sel_v)))) ok_v = .false.
+            if (abs(raw_dp - v_fill(sel_v)) <= max(1.0e-5_dp, 1.0e-5_dp * abs(v_fill(sel_v)))) ok_v = .false.
+          end if
+          if (ok_v) then
+            unpacked_dp = raw_dp
+            if (v_has_scale(sel_v)) unpacked_dp = unpacked_dp * v_scale(sel_v)
+            if (v_has_off(sel_v))   unpacked_dp = unpacked_dp + v_off(sel_v)
+            if (ieee_is_finite(unpacked_dp) .and. abs(unpacked_dp) <= real(huge(1.0_sp), dp)) then
+              fval = real(unpacked_dp, sp)
+            else
+              ok_v = .false.; fval = NC_NODATA
+            end if
+          else
+            fval = NC_NODATA
           end if
           spk%data(i, j_dest, 1, t_idx) = merge(fval, NC_NODATA, ok_v)
         end do
@@ -604,6 +767,96 @@ contains
       write(prov%valid_utc(t_idx), '(a,i4.4)') 'NC3-FRAME-', t_idx
     end do
   end subroutine nc3_read_to_scene_pack
+
+  !> Write an ncdump -h style schema inventory of all dimensions and variables in a NetCDF-3 file.
+  subroutine nc3_write_info(unit_no, path, st)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: path
+    type(status_t), intent(out) :: st
+    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d
+    integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
+    integer(i64) :: numrecs, tag, cnt, dlen, dim_len(MAX_NC_DIMS), iv, dummy_sz, dummy_bg
+    logical :: v_hf(MAX_NC_VARS), v_hs(MAX_NC_VARS), v_ho(MAX_NC_VARS), d1, d2, d3
+    real(dp) :: v_fv(MAX_NC_VARS), v_sc(MAX_NC_VARS), v_of(MAX_NC_VARS), f1, f2, f3
+    character(len=64) :: dim_names(MAX_NC_DIMS), v_names(MAX_NC_VARS), v_units(MAX_NC_VARS), du
+    character(len=4) :: magic
+
+    st = status_ok()
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: unsafe path'); return
+    end if
+    open(newunit=u, file=trim(path), access='stream', form='unformatted', action='read', status='old', iostat=ios)
+    if (ios /= 0) then; st = status_fail(STAT_IO_ERROR, 'nc3_write_info: cannot open file'); return; end if
+    read(u, iostat=ios) magic
+    if (ios /= 0 .or. magic(1:3) /= 'CDF') then
+      close(u, iostat=cios); st = status_fail(STAT_INVALID_ARG, 'nc3_write_info: not NetCDF-3'); return
+    end if
+    cdf_ver = iachar(magic(4:4))
+    call read_nc_len(u, cdf_ver, numrecs, ios)
+    ndims = 0
+    if (ios == 0) call read_be32(u, tag, ios)
+    if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
+    if (ios == 0 .and. tag == int(NC_DIMENSION, i64)) then
+      ndims = int(min(cnt, int(MAX_NC_DIMS, i64)))
+      do k = 1, ndims
+        call read_nc_string(u, cdf_ver, dim_names(k), ios)
+        if (ios == 0) call read_nc_len(u, cdf_ver, dim_len(k), ios)
+        if (ios /= 0) exit
+      end do
+    end if
+    if (ios == 0) call read_nc_att_list(u, cdf_ver, d1, f1, d2, f2, d3, f3, du, ios)
+    nvars = 0
+    if (ios == 0) call read_be32(u, tag, ios)
+    if (ios == 0) call read_nc_len(u, cdf_ver, cnt, ios)
+    if (ios == 0 .and. tag == int(NC_VARIABLE, i64)) then
+      nvars = int(min(cnt, int(MAX_NC_VARS, i64)))
+      do k = 1, nvars
+        call read_nc_string(u, cdf_ver, v_names(k), ios)
+        if (ios == 0) call read_nc_len(u, cdf_ver, dlen, ios)
+        if (ios /= 0 .or. dlen < 0_i64 .or. dlen > 8_i64) then; ios = 1; exit; end if
+        v_ndims(k) = int(dlen)
+        do d = 1, v_ndims(k)
+          call read_be32(u, iv, ios); v_dims(d, k) = int(iv) + 1
+        end do
+        if (ios == 0) call read_nc_att_list(u, cdf_ver, v_hf(k), v_fv(k), v_hs(k), v_sc(k), v_ho(k), v_of(k), v_units(k), ios)
+        if (ios == 0) then; call read_be32(u, iv, ios); v_type(k) = int(iv); end if
+        if (ios == 0) call read_nc_len(u, cdf_ver, dummy_sz, ios)
+        if (ios == 0) then
+          if (cdf_ver == 1) then; call read_be32(u, dummy_bg, ios); else; call read_be64(u, dummy_bg, ios); end if
+        end if
+        if (ios /= 0) exit
+      end do
+    end if
+    close(u, iostat=cios)
+    if (ios /= 0) then; st = status_fail(STAT_IO_ERROR, 'nc3_write_info: header parse error'); return; end if
+
+    write(unit_no, '(a,i0,a,i0,a,i0,a,i0)') 'NetCDF-3 CDF-', cdf_ver, '  dims=', ndims, &
+         '  vars=', nvars, '  unlimited_records=', numrecs
+    do k = 1, ndims
+      if (dim_len(k) == 0_i64) then
+        write(unit_no, '(a,a,a,i0,a)') '  dim  ', trim(dim_names(k)), ' = UNLIMITED (', numrecs, ')'
+      else
+        write(unit_no, '(a,a,a,i0)') '  dim  ', trim(dim_names(k)), ' = ', dim_len(k)
+      end if
+    end do
+    do k = 1, nvars
+      write(unit_no, '(a,a8,1x,a,a)', advance='no') '  var  ', nc_type_name(v_type(k)), trim(v_names(k)), '('
+      do d = 1, v_ndims(k)
+        if (v_dims(d, k) >= 1 .and. v_dims(d, k) <= ndims) then
+          write(unit_no, '(a)', advance='no') trim(dim_names(v_dims(d, k)))
+        else
+          write(unit_no, '(a)', advance='no') '?'
+        end if
+        if (d < v_ndims(k)) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)', advance='no') ')'
+      if (len_trim(v_units(k)) > 0) write(unit_no, '(a,a,a)', advance='no') ' [', trim(v_units(k)), ']'
+      if (v_hs(k) .or. v_ho(k)) write(unit_no, '(a,es9.2,a,es9.2)', advance='no') &
+           ' scale=', v_sc(k), ' offset=', v_of(k)
+      if (v_hf(k)) write(unit_no, '(a,es10.3)', advance='no') ' fill=', v_fv(k)
+      write(unit_no, '(a)') ''
+    end do
+  end subroutine nc3_write_info
 
   !> Write a spec-compliant NetCDF-3 Classic (CDF-1) file from a scene_pack_t.
   subroutine nc3_write_scene_pack(path, spk, st)
@@ -784,7 +1037,11 @@ contains
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) exit
       kw = adjustl(line)
-      if (index(kw, 'DIMENSIONS ') == 1) then
+      if (trim(kw) == 'BINARY') then
+        close(u, iostat=cios)
+        st = status_fail(STAT_INVALID_ARG, 'vtk_read: BINARY VTK files are not supported (use ASCII STRUCTURED_POINTS)')
+        return
+      else if (index(kw, 'DIMENSIONS ') == 1) then
         read(kw(12:), *, iostat=ios) nx, ny, nz
         if (ios == 0) found_dims = .true.
       else if (index(kw, 'SCALARS ') == 1) then
@@ -883,7 +1140,10 @@ contains
       st = status_fail(STAT_IO_ERROR, 'raw_read: cannot open ' // trim(path)); return
     end if
     if (skip_b > 0_i64) then
-      call skip_bytes(u, skip_b, ios)
+      block
+        character(len=1) :: dummy_b
+        read(u, pos=skip_b, iostat=ios) dummy_b
+      end block
       if (ios /= 0) then
         close(u, iostat=cios)
         st = status_fail(STAT_IO_ERROR, 'raw_read: failed to seek past skip offset'); return

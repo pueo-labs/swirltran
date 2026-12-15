@@ -327,7 +327,7 @@ contains
     call compute_divergence(sim%grid%u, sim%grid%v, sim%grid%mask, sim%grid%div, nx, ny, h)
     sim%grid%div = sim%grid%div / dt
     umax = max_velocity(sim%grid%u, sim%grid%v, nx, ny)
-    res_tol = 1.0e-5_dp * max(umax, 1.0e-9_dp) / (real(dt, dp) * real(h, dp))
+    res_tol = 5.0e-6_dp * max(umax, 1.0e-9_dp) / (real(dt, dp) * real(h, dp))
     call pressure_solve(sim%pres, sim%grid%div, sim%grid%mask, sim%grid%p, res_tol)
     call subtract_karman_pressure_grad(sim%grid%u, sim%grid%v, sim%grid%p, sim%grid%mask, &
          nx, ny, h, dt)

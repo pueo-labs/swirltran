@@ -13,8 +13,10 @@
 module swirltran_gyre
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_reduce, only: pairwise_sum2d_dp, bit_checksum_dp
+  use swirltran_fft, only: MAX_FFT_N, fft_plan_t, fft_is_5smooth, fft_plan_init, &
+       fft_plan_destroy, fft_dst1_1d
   implicit none
   private
 
@@ -62,11 +64,15 @@ module swirltran_gyre
     real(dp), allocatable :: zeta(:, :)
     real(dp), allocatable :: psi(:, :)
     real(dp), allocatable :: forcing(:, :)
-    ! Precomputed exact orthonormal DST-I transform matrices and inverse Laplacian eigenvalues.
+    ! Precomputed exact orthonormal DST-I transform plans (O(N log N) when 2*(N+1) is 5-smooth)
+    ! or dense matrices fallback, plus inverse Laplacian eigenvalues.
+    logical :: use_fft_x = .false., use_fft_y = .false.
+    type(fft_plan_t) :: plan_x, plan_y
     real(dp), allocatable :: sx(:, :), sy(:, :), inv_eig(:, :)
     ! Preallocated RK4 and spectral scratch buffers (zero per-step heap allocation).
     real(dp), allocatable :: k1(:, :), k2(:, :), k3(:, :), k4(:, :)
     real(dp), allocatable :: ztmp(:, :), ptmp(:, :), wspec(:, :)
+    complex(dp), allocatable :: cx1(:), cx2(:), cy1(:), cy2(:)
   end type gyre_sim_t
 
 contains
@@ -114,27 +120,50 @@ contains
     sim%step_count = 0
     sim%sim_time = 0.0_dp
     sim%forcing_kind = GYRE_FORCING_DOUBLE
-    if (present(forcing_kind)) sim%forcing_kind = forcing_kind
+    if (present(forcing_kind)) then
+      if (forcing_kind /= GYRE_FORCING_DOUBLE .and. forcing_kind /= GYRE_FORCING_STOMMEL) then
+        st = status_fail(STAT_INVALID_ARG, 'gyre_init: unknown forcing_kind')
+        return
+      end if
+      sim%forcing_kind = forcing_kind
+    end if
     sim%nonlinear = .true.
     if (present(nonlinear)) sim%nonlinear = nonlinear
 
     allocate(sim%zeta(nx, ny), sim%psi(nx, ny), sim%forcing(nx, ny))
-    allocate(sim%sx(nx, nx), sim%sy(ny, ny), sim%inv_eig(nx, ny))
+    allocate(sim%inv_eig(nx, ny))
     allocate(sim%k1(nx, ny), sim%k2(nx, ny), sim%k3(nx, ny), sim%k4(nx, ny))
     allocate(sim%ztmp(nx, ny), sim%ptmp(nx, ny), sim%wspec(nx, ny))
 
-    scale_x = sqrt(2.0_dp / real(nx + 1, dp))
-    do k = 1, nx
-      do i = 1, nx
-        sim%sx(i, k) = scale_x * sin(PI_DP * real(i * k, dp) / real(nx + 1, dp))
+    sim%use_fft_x = (2 * (nx + 1) <= MAX_FFT_N .and. fft_is_5smooth(2 * (nx + 1)))
+    if (sim%use_fft_x) then
+      call fft_plan_init(sim%plan_x, 2 * (nx + 1), st)
+      if (.not. status_is_ok(st)) then; call gyre_destroy(sim); return; end if
+      allocate(sim%cx1(2 * (nx + 1)), sim%cx2(2 * (nx + 1)))
+    else
+      allocate(sim%sx(nx, nx))
+      scale_x = sqrt(2.0_dp / real(nx + 1, dp))
+      do k = 1, nx
+        do i = 1, nx
+          sim%sx(i, k) = scale_x * sin(PI_DP * real(i * k, dp) / real(nx + 1, dp))
+        end do
       end do
-    end do
-    scale_y = sqrt(2.0_dp / real(ny + 1, dp))
-    do l = 1, ny
-      do j = 1, ny
-        sim%sy(j, l) = scale_y * sin(PI_DP * real(j * l, dp) / real(ny + 1, dp))
+    end if
+
+    sim%use_fft_y = (2 * (ny + 1) <= MAX_FFT_N .and. fft_is_5smooth(2 * (ny + 1)))
+    if (sim%use_fft_y) then
+      call fft_plan_init(sim%plan_y, 2 * (ny + 1), st)
+      if (.not. status_is_ok(st)) then; call gyre_destroy(sim); return; end if
+      allocate(sim%cy1(2 * (ny + 1)), sim%cy2(2 * (ny + 1)))
+    else
+      allocate(sim%sy(ny, ny))
+      scale_y = sqrt(2.0_dp / real(ny + 1, dp))
+      do l = 1, ny
+        do j = 1, ny
+          sim%sy(j, l) = scale_y * sin(PI_DP * real(j * l, dp) / real(ny + 1, dp))
+        end do
       end do
-    end do
+    end if
 
     do l = 1, ny
       ky_eig = -4.0_dp * sin(0.5_dp * PI_DP * real(l, dp) / real(ny + 1, dp))**2 / (sim%h * sim%h)
@@ -175,19 +204,70 @@ contains
     if (allocated(sim%ztmp)) deallocate(sim%ztmp)
     if (allocated(sim%ptmp)) deallocate(sim%ptmp)
     if (allocated(sim%wspec)) deallocate(sim%wspec)
+    if (allocated(sim%cx1)) deallocate(sim%cx1)
+    if (allocated(sim%cx2)) deallocate(sim%cx2)
+    if (allocated(sim%cy1)) deallocate(sim%cy1)
+    if (allocated(sim%cy2)) deallocate(sim%cy2)
+    call fft_plan_destroy(sim%plan_x)
+    call fft_plan_destroy(sim%plan_y)
+    sim%use_fft_x = .false.
+    sim%use_fft_y = .false.
   end subroutine gyre_destroy
 
-  !> Exact Dirichlet Poisson solver lap(psi) = zeta via orthonormal DST-I matmul.
-  pure subroutine gyre_solve_psi(sx, sy, inv_eig, zeta, wspec, psi)
-    real(dp), intent(in) :: sx(:, :), sy(:, :), inv_eig(:, :), zeta(:, :)
-    real(dp), intent(out) :: wspec(:, :), psi(:, :)
+  !> Exact Dirichlet Poisson solver lap(psi) = zeta via O(N log N) 5-smooth FFT DST-I
+  !> (when 2*(N+1) is 5-smooth) or exact orthonormal DST-I matrix multiply fallback.
+  pure subroutine gyre_solve_psi_sim(sim, zeta_in, psi_out)
+    type(gyre_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: zeta_in(sim%nx, sim%ny)
+    real(dp), intent(out) :: psi_out(sim%nx, sim%ny)
+    integer :: i, j, nx, ny
+    real(dp), allocatable :: col(:)
 
-    wspec = matmul(sx, zeta)
-    psi = matmul(wspec, sy)
-    psi = psi * inv_eig
-    wspec = matmul(sx, psi)
-    psi = matmul(wspec, sy)
-  end subroutine gyre_solve_psi
+    nx = sim%nx; ny = sim%ny
+    ! Forward DST-I along X: zeta_in -> wspec.
+    if (sim%use_fft_x) then
+      sim%wspec = zeta_in
+      do j = 1, ny
+        call fft_dst1_1d(sim%plan_x, sim%wspec(:, j), nx, sim%cx1, sim%cx2)
+      end do
+    else
+      sim%wspec = matmul(sim%sx, zeta_in)
+    end if
+    ! Forward DST-I along Y: wspec -> psi_out.
+    if (sim%use_fft_y) then
+      allocate(col(ny))
+      do i = 1, nx
+        col = sim%wspec(i, :)
+        call fft_dst1_1d(sim%plan_y, col, ny, sim%cy1, sim%cy2)
+        psi_out(i, :) = col
+      end do
+    else
+      psi_out = matmul(sim%wspec, sim%sy)
+    end if
+
+    psi_out = psi_out * sim%inv_eig
+
+    ! Inverse DST-I along X (DST-I is involutory): psi_out -> wspec.
+    if (sim%use_fft_x) then
+      sim%wspec = psi_out
+      do j = 1, ny
+        call fft_dst1_1d(sim%plan_x, sim%wspec(:, j), nx, sim%cx1, sim%cx2)
+      end do
+    else
+      sim%wspec = matmul(sim%sx, psi_out)
+    end if
+    ! Inverse DST-I along Y: wspec -> psi_out.
+    if (sim%use_fft_y) then
+      do i = 1, nx
+        col = sim%wspec(i, :)
+        call fft_dst1_1d(sim%plan_y, col, ny, sim%cy1, sim%cy2)
+        psi_out(i, :) = col
+      end do
+      deallocate(col)
+    else
+      psi_out = matmul(sim%wspec, sim%sy)
+    end if
+  end subroutine gyre_solve_psi_sim
 
   !> Arakawa (1966) 2nd-order Jacobian + beta-plane Rossby drift + Ekman drag +
   !> lateral viscosity + wind-stress curl on a closed Dirichlet basin (psi=zeta=0 on walls).
@@ -275,22 +355,22 @@ contains
          sim%beta, sim%r_drag, sim%nu, sim%nonlinear, sim%k1)
 
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k1
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%ztmp, sim%wspec, sim%ptmp)
+    call gyre_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call gyre_rhs(sim%ztmp, sim%ptmp, sim%forcing, sim%nx, sim%ny, sim%h, &
          sim%beta, sim%r_drag, sim%nu, sim%nonlinear, sim%k2)
 
     sim%ztmp = sim%zeta + 0.5_dp * dt * sim%k2
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%ztmp, sim%wspec, sim%ptmp)
+    call gyre_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call gyre_rhs(sim%ztmp, sim%ptmp, sim%forcing, sim%nx, sim%ny, sim%h, &
          sim%beta, sim%r_drag, sim%nu, sim%nonlinear, sim%k3)
 
     sim%ztmp = sim%zeta + dt * sim%k3
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%ztmp, sim%wspec, sim%ptmp)
+    call gyre_solve_psi_sim(sim, sim%ztmp, sim%ptmp)
     call gyre_rhs(sim%ztmp, sim%ptmp, sim%forcing, sim%nx, sim%ny, sim%h, &
          sim%beta, sim%r_drag, sim%nu, sim%nonlinear, sim%k4)
 
     sim%zeta = sim%zeta + (dt / 6.0_dp) * (sim%k1 + 2.0_dp * sim%k2 + 2.0_dp * sim%k3 + sim%k4)
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%zeta, sim%wspec, sim%psi)
+    call gyre_solve_psi_sim(sim, sim%zeta, sim%psi)
     sim%step_count = sim%step_count + 1
     sim%sim_time = sim%sim_time + dt
   end subroutine gyre_step
@@ -318,7 +398,7 @@ contains
              1.2_dp * sin(2.0_dp * PI_DP * y / sim%ly) * sin(PI_DP * x / sim%lx)
       end do
     end do
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%zeta, sim%wspec, sim%psi)
+    call gyre_solve_psi_sim(sim, sim%zeta, sim%psi)
     sim%step_count = 0
     sim%sim_time = 0.0_dp
   end subroutine gyre_init_double_gyre
@@ -410,7 +490,7 @@ contains
         end if
       end do
     end do
-    call gyre_solve_psi(sim%sx, sim%sy, sim%inv_eig, sim%zeta, sim%wspec, sim%psi)
+    call gyre_solve_psi_sim(sim, sim%zeta, sim%psi)
   end subroutine gyre_stir
 
   !> Compute kinetic energy, enstrophy, and western vs eastern boundary current asymmetry.

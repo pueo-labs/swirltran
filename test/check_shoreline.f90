@@ -296,6 +296,34 @@ contains
     call expect(minval(disp) >= 0.0_sp .and. maxval(disp) <= 1.0_sp, 'display field in [0, 1]')
     call expect(maxval(disp) - minval(disp) > 0.3_sp, 'display field has strong ocean/land contrast')
 
+    ! Wave 38 regression: North-up display orientation + nodata & preserve_sea_level DEM guard.
+    block
+      real(sp) :: dem(16, 12), d_out(16, 12)
+      type(shore_sim_t) :: sd
+      integer :: ii, jj
+      do jj = 1, 12
+        do ii = 1, 16
+          ! Physical j=ny (North) is dry land (+40 m), j=1 (South) is deep ocean (-100 m).
+          if (jj >= 8) then
+            dem(ii, jj) = 40.0_sp
+          else
+            dem(ii, jj) = -100.0_sp
+          end if
+        end do
+      end do
+      dem(2, 10) = -9999.0_sp
+      call shore_init(sd, 16, 12, 10.0_dp, 9.81_dp, 0.0_dp, SHORE_BC_WALL, SHORE_BC_WALL, st)
+      call shore_init_terrain(sd, dem, wave_amp=0.0_dp, nodata=-9999.0_sp, preserve_sea_level=.true.)
+      call expect(sd%h(8, 12) <= 1.0e-12_dp .and. sd%z(8, 12) > 0.3_dp .and. sd%h(8, 1) > 0.5_dp, &
+           'preserve_sea_level keeps z>0 dry at North (j=ny) and z<0 wet at South (j=1)')
+      call expect(sd%z(2, 10) < 0.0_dp .and. abs(sd%z(2, 10) + 1.10_dp) < 1.0e-6_dp, &
+           'nodata cell falls back to emin without corrupting elevation scale')
+      call shore_display_field(sd, d_out)
+      ! Renderer places display row 1 at top (North, dim dry land) and row ny at bottom (South, brighter ocean).
+      call expect(d_out(8, 1) < d_out(8, 12), 'shore_display_field maps physical North (j=ny) to top row 1')
+      call shore_destroy(sd)
+    end block
+
     deallocate(disp)
     call shore_destroy(s1)
     call shore_destroy(s2)

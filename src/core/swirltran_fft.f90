@@ -14,7 +14,7 @@ module swirltran_fft
 
   public :: MAX_FFT_N, fft_plan_t
   public :: fft_is_5smooth, fft_plan_init, fft_plan_destroy
-  public :: fft_exec_1d, fft_dct2_1d, fft_rfft_2d_power
+  public :: fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_rfft_2d_power
 
   integer, parameter :: MAX_FFT_N = 16384
   integer, parameter :: MAX_STAGES = 32
@@ -282,6 +282,31 @@ contains
       if (mod(n, 2) == 1) x(n) = real(c1(half + 1), dp)
     end if
   end subroutine fft_dct2_1d
+
+  !> Exact O(N log N) orthonormal DST-I (involutory: forward == inverse) for any N
+  !> whose extended length M = 2*(N + 1) is 5-smooth (plan must be initialized for M).
+  pure subroutine fft_dst1_1d(plan, x, n, c1, c2)
+    type(fft_plan_t), intent(in) :: plan
+    integer, intent(in) :: n
+    real(dp), intent(inout) :: x(n)
+    complex(dp), intent(inout) :: c1(plan%n), c2(plan%n)
+    integer :: m, j
+    real(dp) :: scale
+
+    m = plan%n
+    if (n < 1 .or. m /= 2 * (n + 1)) return
+    c1(1) = (0.0_dp, 0.0_dp)
+    c1(n + 2) = (0.0_dp, 0.0_dp)
+    do j = 1, n
+      c1(j + 1) = cmplx(x(j), 0.0_dp, kind=dp)
+      c1(m - j + 1) = cmplx(-x(j), 0.0_dp, kind=dp)
+    end do
+    call fft_exec_1d(plan, c1, c2, inverse=.false.)
+    scale = -0.5_dp * sqrt(2.0_dp / real(n + 1, dp))
+    do j = 1, n
+      x(j) = scale * aimag(c1(j + 1))
+    end do
+  end subroutine fft_dst1_1d
 
   !> Compute 2D complex power spectrum |F(kx, ky)|^2 / (nx*ny)^2 for real(dp) field.
   !> Uses O(N log N) Stockham 5-smooth FFT along each 5-smooth axis, with exact DFT fallback.

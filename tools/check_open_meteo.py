@@ -390,6 +390,85 @@ class Snapshot(unittest.TestCase):
         self.assertIn("EVENTS(2)", re.stdout)
         self.network.assert_not_called()
 
+    def test_open_meteo_earth_upper_air_and_marine_adapters(self):
+        upper_pack = self.pack.parent / "earth_upper"
+        marine_pack = self.pack.parent / "marine_live"
+
+        def upper_response(url, **kwargs):
+            params = parse_qs(urlsplit(url).query)
+            self.assertIn("wind_speed_250hPa", params["hourly"][0])
+            self.assertIn("geopotential_height_500hPa", params["hourly"][0])
+            self.assertEqual(params["forecast_hours"], ["1"])
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "hourly": {
+                        "time": ["2026-12-14T12:00"],
+                        "wind_speed_10m": [10.0],
+                        "wind_direction_10m": [270.0],
+                        "cloud_cover": [30.0],
+                        "temperature_2m": [18.0 - 0.3 * abs(lat)],
+                        "wind_speed_250hPa": [42.0],
+                        "wind_direction_250hPa": [265.0],
+                        "pressure_msl": [1013.25 - 0.1 * abs(lat)],
+                        "geopotential_height_500hPa": [5600.0 - 4.0 * abs(lat)],
+                    },
+                }
+                for lat, lon in zip(qlats, qlons)
+            ]
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", upper_response), patch.object(hub.time, "sleep"):
+            rc = hub.main(["fetch", "open-meteo-earth", "--upper-air", "--out", upper_pack.as_posix()])
+        self.assertEqual(rc, 0)
+        data = (upper_pack / "fields.bin").read_bytes()
+        self.assertEqual(struct.unpack("<8s8i", data[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 8, 4, 0))
+        self.assertIn("z500_m", (upper_pack / "scene.nml").read_text())
+        res_u = subprocess.run([EXE, "open", upper_pack.as_posix(), "--field", "8", "--headless"],
+                               text=True, capture_output=True)
+        self.assertEqual(res_u.returncode, 0, res_u.stderr)
+        self.assertIn("valid_range=5270.00..5570.00", res_u.stdout)
+
+        def marine_response(url, **kwargs):
+            self.assertIn("marine-api.open-meteo.com", url)
+            params = parse_qs(urlsplit(url).query)
+            qlats = [float(x) for x in params["latitude"][0].split(",")]
+            qlons = [float(x) for x in params["longitude"][0].split(",")]
+            items = [
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "utc_offset_seconds": 0,
+                    "current": {
+                        "time": "2026-12-14T12:00",
+                        "wave_height": None if idx % 3 == 0 else 2.4,
+                        "swell_wave_period": None if idx % 3 == 0 else 11.5,
+                        "sea_surface_temperature": None if idx % 3 == 0 else (24.0 - 0.35 * abs(lat)),
+                        "ocean_current_velocity": None if idx % 3 == 0 else 0.45,
+                    },
+                }
+                for idx, (lat, lon) in enumerate(zip(qlats, qlons))
+            ]
+            raw = json.dumps(items).encode()
+            return raw, hashlib.sha256(raw).hexdigest()
+
+        with patch.object(hub, "http_fetch_bytes", marine_response), patch.object(hub.time, "sleep"):
+            rc_m = hub.main(["fetch", "open-meteo-marine", "--out", marine_pack.as_posix()])
+        self.assertEqual(rc_m, 0)
+        mdata = (marine_pack / "fields.bin").read_bytes()
+        self.assertEqual(struct.unpack("<8s8i", mdata[:40]), (b"SWRLPK01", 1, 0x01020304, 24, 12, 1, 4, 4, 0))
+        self.assertIn("wave_h_m", (marine_pack / "scene.nml").read_text())
+        res_m = subprocess.run([EXE, "open", marine_pack.as_posix(), "--headless"], text=True, capture_output=True)
+        self.assertEqual(res_m.returncode, 0, res_m.stderr)
+        self.assertIn("no_cov=96", res_m.stdout)
+        self.assertIn("valid_range=2.40..2.40", res_m.stdout)
+        self.network.assert_not_called()
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

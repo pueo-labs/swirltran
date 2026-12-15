@@ -116,7 +116,7 @@ program swirltran_main
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, &
        asc_destroy, asc_import_to_scene_pack, &
        npy_import_to_scene_pack, csv_import_to_scene_pack, &
-       asc_to_bathymetry, asc_to_obstacle_mask
+       asc_resample_bilinear, asc_to_bathymetry, asc_to_obstacle_mask
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
        hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
        hurdat_synthesize_frame, hurdat_overlay_track
@@ -198,7 +198,7 @@ program swirltran_main
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame
-  integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val
+  integer :: raw_nx, raw_ny, slice_x_idx, slice_y_idx, probe_ix, probe_iy, seed_val, nc_level_idx
   integer(i64) :: raw_skip_bytes
   real(sp) :: decay_lambda, afterglow_ms
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
@@ -266,6 +266,7 @@ program swirltran_main
   spectrum_path = ''
   export_path = ''
   nc_var_arg = ''
+  nc_level_idx = 1
   export_fmt_arg = ''
   raw_dtype_arg = 'f32'
   raw_order_arg = 'c'
@@ -1216,6 +1217,18 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, nc_var_arg)
+      case ('--level')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--level requires a positive 1-based vertical level index'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, val)
+        call parse_cli_int(val, nc_level_idx, ok_num)
+        if (.not. ok_num .or. nc_level_idx < 1) then
+          write(error_unit, '(a)') '--level must be an integer >= 1'
+          parsed_ok = .false.; return
+        end if
       case ('--tol')
         i = i + 1
         if (i > argc) then
@@ -5287,9 +5300,12 @@ contains
         call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       allocate(b_terr(w, h), elev_sp(w, h))
-      call asc_to_bathymetry(ag, w, h, 1.0_dp, b_terr)
+      block
+        real(dp) :: t_vmin, t_vmax
+        call asc_resample_bilinear(ag, w, h, b_terr, t_vmin, t_vmax)
+      end block
       elev_sp = real(b_terr, sp)
-      call shore_init_terrain(sim, elev_sp)
+      call shore_init_terrain(sim, elev_sp, nodata=ag%nodata, preserve_sea_level=.true.)
       deallocate(b_terr, elev_sp)
       call asc_destroy(ag)
     else
@@ -5406,6 +5422,7 @@ contains
     type(data_cli_cfg_t) :: cfg
     cfg%examples       = examples
     cfg%nc_var         = nc_var_arg
+    cfg%nc_level       = nc_level_idx
     cfg%raw_mode       = raw_mode
     cfg%raw_nx         = raw_nx
     cfg%raw_ny         = raw_ny
