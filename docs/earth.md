@@ -25,6 +25,12 @@ swirltran earth --4k earth_4k.png                 # export 3840x2160 3D Earth wa
 swirltran earth my_era5_grid.npy                  # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
 ```
 
+## Prognostic Global Spherical Shallow-Water Atmosphere (Wave 48)
+
+![Prognostic spherical shallow-water Galewsky 2004 barotropic jet roll-up on the 3D Blue Marble globe](media/swirltran-earth-prognostic.png)
+
+Run `swirltran earth --prognostic galewsky` (or `williamson2`, `williamson5`, `williamson6`, or `scenarios/global_weather_sample --prognostic open-meteo`) to integrate a true global Sadourny (1975) energy-conserving Arakawa C-grid shallow-water atmosphere directly on the sphere with 5-smooth FFT zonal polar filtering and RK4 time stepping (`src/core/swirltran_sphere_swe.f90`, Suite #45 `test/check_sphere_swe.f90`). Press `w` live in `swirltran earth` to cycle prognostic cases.
+
 ## Live 24-Hour Animated Global Weather, USGS Quakes & NASA EONET Hazards (Wave 36)
 
 ![3D Blue Marble Earth with live Open-Meteo global weather and real seismic/volcanic hazard beacons](media/swirltran-earth-events.png)

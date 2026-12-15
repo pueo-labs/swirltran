@@ -2170,14 +2170,15 @@ contains
       case ('--solver')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler'
+          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|mhd|fft'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
         if (trim(solver_arg) /= 'mac' .and. trim(solver_arg) /= 'lbm' .and. &
             trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
-            trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler') then
-          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, or euler'
+            trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler' .and. &
+            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'fft') then
+          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, euler, mhd, or fft'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2564,6 +2565,12 @@ contains
           arg_i = arg_i + 1
         else if (trim(nxt) == 'euler') then
           solver_arg = 'euler'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'mhd') then
+          solver_arg = 'mhd'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'fft') then
+          solver_arg = 'fft'
           arg_i = arg_i + 1
         end if
       end if
@@ -8927,6 +8934,11 @@ contains
       call earth_hurdat_subtitle(sim, subtitle)
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
            trim(subtitle), 'Holland 1980 vortex ~ NOAA Best Track', st)
+    else if (sim%use_prog_swe) then
+      title = 'EARTH ~ Prognostic Spherical SWE ~ ' // trim(earth_layer_name(sim%layer))
+      subtitle = trim(earth_prognostic_subtitle(sim))
+      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+           trim(subtitle), 'Sadourny C-grid ~ RK4 + 5-smooth polar FFT', st)
     else if (sim%has_real_atmo) then
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       subtitle = trim(data_details)

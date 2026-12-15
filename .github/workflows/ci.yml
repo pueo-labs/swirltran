@@ -672,7 +672,10 @@ jobs:
           run --verify-png v3d_anim.png
           run plume3d --scale tiny --frames 2 --color truecolor --no-alt
           run 3d --scale tiny --frames 2 --plain
-          run bench 3d --size 16x16 --steps 4 --reps 5
+          run bench 3d --size 16x16 --steps 4 --reps 5 --jsonl bench3d.jsonl
+          run bench euler --size 48x48 --steps 4 --reps 5 --jsonl bencheuler.jsonl
+          run bench mhd --size 48x48 --steps 4 --reps 5 --jsonl benchmhd.jsonl
+          run bench fft --size 48x30 --steps 4 --reps 5 --jsonl benchfft.jsonl
           run runup --size 48x32 --frames 4 --headless --stats --screenshot runup.png --record-apng runup_anim.png
           run --verify-png runup.png
           run --verify-png runup_anim.png

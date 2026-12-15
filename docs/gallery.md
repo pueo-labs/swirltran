@@ -72,9 +72,9 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran 2D compressible Euler Mach-3 bow shock Optical Schlieren](media/swirltran-euler.png) | ![swirltran thermal two-phase Cahn-Hilliard lava lamp](media/swirltran-lava.png) |
 
-| Global weather + live seismic/volcanic hazard beacons (`swirltran earth --events`) |
-|---|
-| ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) |
+| Global weather + live seismic/volcanic hazard beacons (`swirltran earth --events`) | Prognostic spherical SWE Galewsky jet roll-up (`swirltran earth --prognostic galewsky`) |
+|---|---|
+| ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) | ![swirltran prognostic spherical shallow-water Galewsky 2004 barotropic jet on 3D globe](media/swirltran-earth-prognostic.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 

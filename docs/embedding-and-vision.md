@@ -14,7 +14,7 @@ With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (
 ```toml
 # In your project's fpm.toml
 [dependencies]
-swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v1.8.0" }
+swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.0.0" }
 ```
 
 ```fortran
@@ -57,8 +57,10 @@ program monitor_my_solver
 end program monitor_my_solver
 ```
 
-### B. Direct-From-Fortran Publication PNG & Animated PNG Export (Zero `libpng` / Zero Python)
-Instead of writing raw binary dumps and maintaining separate Python post-processing scripts just to inspect an experiment, any Fortran code can call `swirl_save_png` / `swirl_movie_*` (or low-level `swirltran_png`) to emit RFC-compliant, perceptually uniform **24-bit OKLab PNG snapshots** and **looping Animated PNG (APNG) movies** directly from the solver loop, plus verify its own output CRCs with `verify_png_file`:
+### B. Direct-From-Fortran Publication PNG, APNG & 3D Volumetric Raymarching (Zero `libpng` / Zero OpenGL / Zero Python)
+Instead of writing raw binary dumps and maintaining separate Python or ParaView post-processing scripts just to inspect an experiment, any Fortran code can call `swirl_save_png` / `swirl_movie_*` (or low-level `swirltran_png`) to emit RFC-compliant, perceptually uniform **24-bit OKLab PNG snapshots** and **looping Animated PNG (APNG) movies** directly from the solver loop, plus verify its own output CRCs with `verify_png_file`.
+
+For 3D solvers, [example/embed_3d_raymarch.f90](../example/embed_3d_raymarch.f90) (`fpm run --profile release --example embed_3d_raymarch`) shows how any external 3D Fortran scalar field can be passed directly into `fluid3d_render_rgb` + `write_rgb_png` (zero D3Q19 lattice allocation required) to render a 24-bit volumetric Beer-Lambert raymarched PNG with tetrahedral Blinn-Phong normals and optional cutaway slicing in under 60 lines of standard Fortran 2018.
 
 ```fortran
 use swirltran_png, only: write_field_png, apng_writer_t, apng_begin, &

@@ -925,17 +925,17 @@ contains
       return
 
     case ('bench', 'swirlmark', 'ladder')
-      call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and kernel benchmarks:')
+      call write_section_hdr(unit_no, color_mode, acc, 'SwirlMark and 6-archetype Roofline benchmarks:')
       write(unit_no, '(a)') '  swirltran swirlmark               6-tier Retro (160x96) -> 4K UHD (3840x2160) ladder'
       write(unit_no, '(a)') '  swirltran swirlmark --max-tier 4  Run up to 1080p FHD (1=Retro..6=4K)'
       write(unit_no, '(a)') '  swirltran swirlmark --compare-cpu Compare target throughput against 1T CPU baseline'
       write(unit_no, '(a)') '  swirltran swirlmark --screenshot F Export Benchmark Scorecard PNG'
       write(unit_no, '(a)') '  swirltran swirlmark --jsonl F      Export machine-readable JSONL rows'
-      write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run full-rig CPU 1T + CPU Multi-Core + GPU ladder'
-      write(unit_no, '(a)') '  swirltran bench 3d                3D D3Q19 volumetric LBM throughput benchmark'
+      write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run 6-archetype CPU 1T + Multi-Core + GPU rig suite'
+      write(unit_no, '(a)') '  swirltran bench 3d | euler | mhd | fft   3D LBM, Euler HLLC, Flux-CT MHD, 5-smooth FFT'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
-      write(unit_no, '(a)') '  Options: --solver mac|lbm|both  --steps N  --reps N (>= 5)  --size WxH'
+      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|mhd|fft  --steps N  --reps N  --size WxH'
       return
 
     case ('data', 'open', 'datasets')

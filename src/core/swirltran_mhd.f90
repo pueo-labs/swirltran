@@ -41,6 +41,7 @@ module swirltran_mhd
   public :: mhd_diagnostics, mhd_display_field, mhd_render_rgb, mhd_checksum
   public :: mhd_alfven_exact
   public :: mhd_preset_from_name, mhd_preset_name, mhd_view_name
+  public :: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
 
   integer, parameter :: MHD_BC_PERIODIC = 0
   integer, parameter :: MHD_BC_OUTFLOW  = 1
@@ -1532,9 +1533,8 @@ contains
     inv_dr = 1.0_dp / max(1.0e-6_dp, sim%vis_rhomax - sim%vis_rhomin)
     log_denom = log(13.0_dp)
 
-    do concurrent (py = 1:h_px, px = 1:w_px) local( &
-         fx, fy, jz_v, jz_n, bm_v, bm_n, rn, sx, sy, bx_s, by_s, b2_s, inv_bs, &
-         lic_acc, lic_w, lic_v, n_s, s_step, dir_s, rr, gg, bb, lum, jz_glow, jz_core, cr, cg, cb)
+    do py = 1, h_px
+      do px = 1, w_px
       ! Row py=1 is top of image -> y = ny (matches standard Swirltran vertical convention).
       fx = 1.0_dp + (real(px, dp) - 0.5_dp) / real(max(1, w_px), dp) * real(nx - 1, dp)
       fy = real(ny, dp) - (real(py, dp) - 0.5_dp) / real(max(1, h_px), dp) * real(ny - 1, dp)
@@ -1636,6 +1636,7 @@ contains
       rgb(1, px, py) = max(0, min(255, nint(rr)))
       rgb(2, px, py) = max(0, min(255, nint(gg)))
       rgb(3, px, py) = max(0, min(255, nint(bb)))
+      end do
     end do
   end subroutine mhd_render_rgb
 
@@ -1685,5 +1686,366 @@ contains
     case default;            name = 'plasma'
     end select
   end function mhd_view_name
+
+  !> Odd multiple of 32 real32 floats (128 B cache line) >= nx for GPU/SIMD MHD bench SoA.
+  pure integer function mhd_bench_ldx(nx) result(ldx)
+    integer, intent(in) :: nx
+    ldx = ((max(1, nx) + 31) / 32) * 32
+    if (mod(ldx / 32, 2) == 0) ldx = ldx + 32
+  end function mhd_bench_ldx
+
+  !> Initialize smooth periodic 2D Orszag-Tang MHD vortex in flat real32 SoA + staggered B.
+  pure subroutine mhd_bench_init_sp(u, bxf, byf, nx, ny, ldx, gam)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: gam
+    real(sp), intent(out) :: u(ldx, 8, ny), bxf(ldx, ny), byf(ldx, ny)
+    integer :: i, j, im, jm
+    real(dp) :: x, y, b0, r0, p0, vx, vy, bxc, byc, inv_gm1, tpi
+
+    tpi = 2.0_dp * PI_DP
+    b0 = 1.0_dp / sqrt(4.0_dp * PI_DP)
+    r0 = 25.0_dp / (36.0_dp * PI_DP)
+    p0 = 5.0_dp / (12.0_dp * PI_DP)
+    inv_gm1 = 1.0_dp / (real(gam, dp) - 1.0_dp)
+
+    do concurrent (j = 1:ny, i = 1:ldx) local(x, y)
+      if (i <= nx) then
+        y = tpi * (real(j, dp) - 0.5_dp) / real(ny, dp)
+        bxf(i, j) = real(-b0 * sin(y), sp)
+        x = tpi * (real(i, dp) - 0.5_dp) / real(nx, dp)
+        byf(i, j) = real(b0 * sin(2.0_dp * x), sp)
+      else
+        bxf(i, j) = 0.0_sp; byf(i, j) = 0.0_sp
+      end if
+    end do
+    do concurrent (j = 1:ny, i = 1:ldx) local(im, jm, x, y, vx, vy, bxc, byc)
+      if (i <= nx) then
+        im = merge(nx, i - 1, i == 1)
+        jm = merge(ny, j - 1, j == 1)
+        x = tpi * (real(i, dp) - 0.5_dp) / real(nx, dp)
+        y = tpi * (real(j, dp) - 0.5_dp) / real(ny, dp)
+        vx = -sin(y); vy = sin(x)
+        bxc = 0.5_dp * (real(bxf(im, j), dp) + real(bxf(i, j), dp))
+        byc = 0.5_dp * (real(byf(i, jm), dp) + real(byf(i, j), dp))
+        u(i, 1, j) = real(r0, sp)
+        u(i, 2, j) = real(r0 * vx, sp)
+        u(i, 3, j) = real(r0 * vy, sp)
+        u(i, 4, j) = 0.0_sp
+        u(i, 5, j) = real(p0 * inv_gm1 + 0.5_dp * r0 * (vx * vx + vy * vy) + 0.5_dp * (bxc * bxc + byc * byc), sp)
+        u(i, 6, j) = real(bxc, sp)
+        u(i, 7, j) = real(byc, sp)
+        u(i, 8, j) = 0.0_sp
+      else
+        u(i, 1, j) = 1.0_sp; u(i, 2:8, j) = 0.0_sp
+      end if
+    end do
+  end subroutine mhd_bench_init_sp
+
+  pure real(sp) function mhd_cf_sp(rho, p, bn, bt1, bt2, gam) result(cf)
+    real(sp), intent(in) :: rho, p, bn, bt1, bt2, gam
+    real(sp) :: a2, b2, bn2, disc
+    a2 = gam * p / rho
+    b2 = (bn * bn + bt1 * bt1 + bt2 * bt2) / rho
+    bn2 = (bn * bn) / rho
+    disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+    cf = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+  end function mhd_cf_sp
+
+  !> Single-precision HLLE 1D MHD Riemann flux + face electric field emf_out = -(vn*Bt - vt*Bn).
+  pure subroutine hlle_mhd_flux_sp(rL, vnL, vtL, vzL, pL, bnL, btL, bzL, &
+       rR, vnR, vtR, vzR, pR, bnR, btR, bzR, gam, f1, f2, f3, f4, f5, f6, f7, f8)
+    real(sp), intent(in) :: rL, vnL, vtL, vzL, pL, bnL, btL, bzL
+    real(sp), intent(in) :: rR, vnR, vtR, vzR, pR, bnR, btR, bzR, gam
+    real(sp), intent(out) :: f1, f2, f3, f4, f5, f6, f7, f8
+    real(sp) :: inv_gm1, cfL, cfR, sL, sR, inv_ds, bn
+    real(sp) :: b2L, ptL, eL, vdbL, b2R, ptR, eR, vdbR
+    real(sp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8, fr1, fr2, fr3, fr4, fr5, fr7, fr8
+
+    inv_gm1 = 1.0_sp / (gam - 1.0_sp)
+    bn = 0.5_sp * (bnL + bnR)
+    cfL = mhd_cf_sp(rL, pL, bn, btL, bzL, gam)
+    cfR = mhd_cf_sp(rR, pR, bn, btR, bzR, gam)
+    sL = min(vnL - cfL, vnR - cfR)
+    sR = max(vnL + cfL, vnR + cfR)
+
+    b2L = bn * bn + btL * btL + bzL * bzL
+    ptL = pL + 0.5_sp * b2L
+    eL  = pL * inv_gm1 + 0.5_sp * rL * (vnL * vnL + vtL * vtL + vzL * vzL) + 0.5_sp * b2L
+    vdbL = vnL * bn + vtL * btL + vzL * bzL
+    fl1 = rL * vnL
+    fl2 = rL * vnL * vnL + ptL - bn * bn
+    fl3 = rL * vnL * vtL - bn * btL
+    fl4 = rL * vnL * vzL - bn * bzL
+    fl5 = (eL + ptL) * vnL - bn * vdbL
+    fl7 = vnL * btL - vtL * bn
+    fl8 = vnL * bzL - vzL * bn
+
+    if (sL >= 0.0_sp) then
+      f1 = fl1; f2 = fl2; f3 = fl3; f4 = fl4; f5 = fl5; f6 = 0.0_sp; f7 = fl7; f8 = fl8
+      return
+    end if
+
+    b2R = bn * bn + btR * btR + bzR * bzR
+    ptR = pR + 0.5_sp * b2R
+    eR  = pR * inv_gm1 + 0.5_sp * rR * (vnR * vnR + vtR * vtR + vzR * vzR) + 0.5_sp * b2R
+    vdbR = vnR * bn + vtR * btR + vzR * bzR
+    fr1 = rR * vnR
+    fr2 = rR * vnR * vnR + ptR - bn * bn
+    fr3 = rR * vnR * vtR - bn * btR
+    fr4 = rR * vnR * vzR - bn * bzR
+    fr5 = (eR + ptR) * vnR - bn * vdbR
+    fr7 = vnR * btR - vtR * bn
+    fr8 = vnR * bzR - vzR * bn
+
+    if (sR <= 0.0_sp) then
+      f1 = fr1; f2 = fr2; f3 = fr3; f4 = fr4; f5 = fr5; f6 = 0.0_sp; f7 = fr7; f8 = fr8
+      return
+    end if
+
+    inv_ds = 1.0_sp / max(1.0e-12_sp, sR - sL)
+    f1 = (sR * fl1 - sL * fr1 + sL * sR * (rR - rL)) * inv_ds
+    f2 = (sR * fl2 - sL * fr2 + sL * sR * (rR * vnR - rL * vnL)) * inv_ds
+    f3 = (sR * fl3 - sL * fr3 + sL * sR * (rR * vtR - rL * vtL)) * inv_ds
+    f4 = (sR * fl4 - sL * fr4 + sL * sR * (rR * vzR - rL * vzL)) * inv_ds
+    f5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+    f6 = 0.0_sp
+    f7 = (sR * fl7 - sL * fr7 + sL * sR * (btR - btL)) * inv_ds
+    f8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR - bzL)) * inv_ds
+  end subroutine hlle_mhd_flux_sp
+
+  pure subroutine mhd_bench_face_fluxes_sp(w, bxf, byf, fx, fy, nx, ny, ldx, i, j, gam)
+    integer, intent(in) :: nx, ny, ldx, i, j
+    real(sp), intent(in) :: w(ldx, 8, ny), bxf(ldx, ny), byf(ldx, ny), gam
+    real(sp), intent(inout) :: fx(ldx, 8, ny), fy(ldx, 8, ny)
+    integer :: ip, jp
+    real(sp) :: f1, f2, f3, f4, f5, f6, f7, f8
+
+    ip = merge(1, i + 1, i == nx)
+    jp = merge(1, j + 1, j == ny)
+    call hlle_mhd_flux_sp(w(i, 1, j), w(i, 2, j), w(i, 3, j), w(i, 4, j), w(i, 5, j), &
+         bxf(i, j), w(i, 7, j), w(i, 8, j), &
+         w(ip, 1, j), w(ip, 2, j), w(ip, 3, j), w(ip, 4, j), w(ip, 5, j), &
+         bxf(i, j), w(ip, 7, j), w(ip, 8, j), gam, f1, f2, f3, f4, f5, f6, f7, f8)
+    fx(i, 1, j) = f1; fx(i, 2, j) = f2; fx(i, 3, j) = f3; fx(i, 4, j) = f4
+    fx(i, 5, j) = f5; fx(i, 6, j) = f6; fx(i, 7, j) = f7; fx(i, 8, j) = f8
+
+    call hlle_mhd_flux_sp(w(i, 1, j), w(i, 3, j), w(i, 2, j), w(i, 4, j), w(i, 5, j), &
+         byf(i, j), w(i, 6, j), w(i, 8, j), &
+         w(i, 1, jp), w(i, 3, jp), w(i, 2, jp), w(i, 4, jp), w(i, 5, jp), &
+         byf(i, j), w(i, 6, jp), w(i, 8, jp), gam, f1, f2, f3, f4, f5, f6, f7, f8)
+    fy(i, 1, j) = f1; fy(i, 2, j) = f3; fy(i, 3, j) = f2; fy(i, 4, j) = f4
+    fy(i, 5, j) = f5; fy(i, 6, j) = f7; fy(i, 7, j) = f6; fy(i, 8, j) = f8
+  end subroutine mhd_bench_face_fluxes_sp
+
+  !> Flat-array GPU/multi-core-offloadable 2.5D Flux-CT MHD step (SSP-RK2, div(B)=0).
+  pure subroutine mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+       nx, ny, ldx, gam, dt_dx, use_dc)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: gam, dt_dx
+    logical, intent(in) :: use_dc
+    real(sp), intent(inout) :: u(ldx, 8, ny), u1(ldx, 8, ny), w(ldx, 8, ny)
+    real(sp), intent(inout) :: fx(ldx, 8, ny), fy(ldx, 8, ny)
+    real(sp), intent(inout) :: bxf(ldx, ny), byf(ldx, ny), bxf1(ldx, ny), byf1(ldx, ny), ezc(ldx, ny)
+    real(sp), parameter :: RMIN = 1.0e-5_sp, PMIN = 1.0e-5_sp
+    real(sp) :: gm1, inv_gm1, rc, vx, vy, vz, bx, by, bz, pc, ke, me, emin
+    real(sp) :: d1, d2, d3, d4, d5, d8
+    integer :: stg, i, j, im, ip, jm, jp
+
+    gm1 = gam - 1.0_sp
+    inv_gm1 = 1.0_sp / gm1
+
+    do stg = 1, 2
+      if (use_dc) then
+        if (stg == 1) then
+          do concurrent (j = 1:ny, i = 1:nx) local(rc, vx, vy, vz, bx, by, bz, pc)
+            rc = max(RMIN, u(i, 1, j))
+            vx = u(i, 2, j) / rc; vy = u(i, 3, j) / rc; vz = u(i, 4, j) / rc
+            bx = u(i, 6, j); by = u(i, 7, j); bz = u(i, 8, j)
+            pc = max(PMIN, gm1 * (u(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                  0.5_sp * (bx * bx + by * by + bz * bz)))
+            w(i, 1, j) = rc; w(i, 2, j) = vx; w(i, 3, j) = vy; w(i, 4, j) = vz
+            w(i, 5, j) = pc; w(i, 6, j) = bx; w(i, 7, j) = by; w(i, 8, j) = bz
+          end do
+          do concurrent (j = 1:ny, i = 1:nx)
+            call mhd_bench_face_fluxes_sp(w, bxf, byf, fx, fy, nx, ny, ldx, i, j, gam)
+          end do
+        else
+          do concurrent (j = 1:ny, i = 1:nx) local(rc, vx, vy, vz, bx, by, bz, pc)
+            rc = max(RMIN, u1(i, 1, j))
+            vx = u1(i, 2, j) / rc; vy = u1(i, 3, j) / rc; vz = u1(i, 4, j) / rc
+            bx = u1(i, 6, j); by = u1(i, 7, j); bz = u1(i, 8, j)
+            pc = max(PMIN, gm1 * (u1(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                  0.5_sp * (bx * bx + by * by + bz * bz)))
+            w(i, 1, j) = rc; w(i, 2, j) = vx; w(i, 3, j) = vy; w(i, 4, j) = vz
+            w(i, 5, j) = pc; w(i, 6, j) = bx; w(i, 7, j) = by; w(i, 8, j) = bz
+          end do
+          do concurrent (j = 1:ny, i = 1:nx)
+            call mhd_bench_face_fluxes_sp(w, bxf1, byf1, fx, fy, nx, ny, ldx, i, j, gam)
+          end do
+        end if
+
+        ! Flux-CT corner electric field Ez(i+1/2, j+1/2) = 0.25*(-Fx7_j - Fx7_jp + Fy6_i + Fy6_ip).
+        do concurrent (j = 1:ny, i = 1:nx) local(ip, jp)
+          ip = merge(1, i + 1, i == nx); jp = merge(1, j + 1, j == ny)
+          ezc(i, j) = 0.25_sp * (-fx(i, 7, j) - fx(i, 7, jp) + fy(i, 6, j) + fy(ip, 6, j))
+        end do
+
+        if (stg == 1) then
+          do concurrent (j = 1:ny, i = 1:nx) local(im, jm)
+            im = merge(nx, i - 1, i == 1); jm = merge(ny, j - 1, j == 1)
+            bxf1(i, j) = bxf(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm))
+            byf1(i, j) = byf(i, j) + dt_dx * (ezc(i, j) - ezc(im, j))
+          end do
+          do concurrent (j = 1:ny, i = 1:nx) local(im, jm, d1, d2, d3, d4, d5, d8, bx, by, bz, ke, me, emin)
+            im = merge(nx, i - 1, i == 1); jm = merge(ny, j - 1, j == 1)
+            d1 = max(RMIN, u(i, 1, j) - dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm))))
+            d2 = u(i, 2, j) - dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm)))
+            d3 = u(i, 3, j) - dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm)))
+            d4 = u(i, 4, j) - dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm)))
+            d5 = u(i, 5, j) - dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm)))
+            d8 = u(i, 8, j) - dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm)))
+            bx = 0.5_sp * (bxf1(im, j) + bxf1(i, j))
+            by = 0.5_sp * (byf1(i, jm) + byf1(i, j))
+            bz = d8
+            ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+            me = 0.5_sp * (bx * bx + by * by + bz * bz)
+            emin = ke + me + PMIN * inv_gm1
+            u1(i, 1, j) = d1; u1(i, 2, j) = d2; u1(i, 3, j) = d3; u1(i, 4, j) = d4
+            u1(i, 5, j) = max(emin, d5); u1(i, 6, j) = bx; u1(i, 7, j) = by; u1(i, 8, j) = bz
+          end do
+        else
+          do concurrent (j = 1:ny, i = 1:nx) local(im, jm)
+            im = merge(nx, i - 1, i == 1); jm = merge(ny, j - 1, j == 1)
+            bxf(i, j) = 0.5_sp * (bxf(i, j) + bxf1(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm)))
+            byf(i, j) = 0.5_sp * (byf(i, j) + byf1(i, j) + dt_dx * (ezc(i, j) - ezc(im, j)))
+          end do
+          do concurrent (j = 1:ny, i = 1:nx) local(im, jm, d1, d2, d3, d4, d5, d8, bx, by, bz, ke, me, emin)
+            im = merge(nx, i - 1, i == 1); jm = merge(ny, j - 1, j == 1)
+            d1 = max(RMIN, 0.5_sp * (u(i, 1, j) + u1(i, 1, j) - &
+                 dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm)))))
+            d2 = 0.5_sp * (u(i, 2, j) + u1(i, 2, j) - &
+                 dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm))))
+            d3 = 0.5_sp * (u(i, 3, j) + u1(i, 3, j) - &
+                 dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm))))
+            d4 = 0.5_sp * (u(i, 4, j) + u1(i, 4, j) - &
+                 dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm))))
+            d5 = 0.5_sp * (u(i, 5, j) + u1(i, 5, j) - &
+                 dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm))))
+            d8 = 0.5_sp * (u(i, 8, j) + u1(i, 8, j) - &
+                 dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm))))
+            bx = 0.5_sp * (bxf(im, j) + bxf(i, j))
+            by = 0.5_sp * (byf(i, jm) + byf(i, j))
+            bz = d8
+            ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+            me = 0.5_sp * (bx * bx + by * by + bz * bz)
+            emin = ke + me + PMIN * inv_gm1
+            u(i, 1, j) = d1; u(i, 2, j) = d2; u(i, 3, j) = d3; u(i, 4, j) = d4
+            u(i, 5, j) = max(emin, d5); u(i, 6, j) = bx; u(i, 7, j) = by; u(i, 8, j) = bz
+          end do
+        end if
+      else
+        do j = 1, ny
+          do i = 1, nx
+            if (stg == 1) then
+              rc = max(RMIN, u(i, 1, j))
+              vx = u(i, 2, j) / rc; vy = u(i, 3, j) / rc; vz = u(i, 4, j) / rc
+              bx = u(i, 6, j); by = u(i, 7, j); bz = u(i, 8, j)
+              pc = max(PMIN, gm1 * (u(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                    0.5_sp * (bx * bx + by * by + bz * bz)))
+            else
+              rc = max(RMIN, u1(i, 1, j))
+              vx = u1(i, 2, j) / rc; vy = u1(i, 3, j) / rc; vz = u1(i, 4, j) / rc
+              bx = u1(i, 6, j); by = u1(i, 7, j); bz = u1(i, 8, j)
+              pc = max(PMIN, gm1 * (u1(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                    0.5_sp * (bx * bx + by * by + bz * bz)))
+            end if
+            w(i, 1, j) = rc; w(i, 2, j) = vx; w(i, 3, j) = vy; w(i, 4, j) = vz
+            w(i, 5, j) = pc; w(i, 6, j) = bx; w(i, 7, j) = by; w(i, 8, j) = bz
+          end do
+        end do
+        do j = 1, ny
+          do i = 1, nx
+            if (stg == 1) then
+              call mhd_bench_face_fluxes_sp(w, bxf, byf, fx, fy, nx, ny, ldx, i, j, gam)
+            else
+              call mhd_bench_face_fluxes_sp(w, bxf1, byf1, fx, fy, nx, ny, ldx, i, j, gam)
+            end if
+          end do
+        end do
+        do j = 1, ny
+          jp = merge(1, j + 1, j == ny)
+          do i = 1, nx
+            ip = merge(1, i + 1, i == nx)
+            ezc(i, j) = 0.25_sp * (-fx(i, 7, j) - fx(i, 7, jp) + fy(i, 6, j) + fy(ip, 6, j))
+          end do
+        end do
+        if (stg == 1) then
+          do j = 1, ny
+            jm = merge(ny, j - 1, j == 1)
+            do i = 1, nx
+              im = merge(nx, i - 1, i == 1)
+              bxf1(i, j) = bxf(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm))
+              byf1(i, j) = byf(i, j) + dt_dx * (ezc(i, j) - ezc(im, j))
+            end do
+          end do
+          do j = 1, ny
+            jm = merge(ny, j - 1, j == 1)
+            do i = 1, nx
+              im = merge(nx, i - 1, i == 1)
+              d1 = max(RMIN, u(i, 1, j) - dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm))))
+              d2 = u(i, 2, j) - dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm)))
+              d3 = u(i, 3, j) - dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm)))
+              d4 = u(i, 4, j) - dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm)))
+              d5 = u(i, 5, j) - dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm)))
+              d8 = u(i, 8, j) - dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm)))
+              bx = 0.5_sp * (bxf1(im, j) + bxf1(i, j))
+              by = 0.5_sp * (byf1(i, jm) + byf1(i, j))
+              bz = d8
+              ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+              me = 0.5_sp * (bx * bx + by * by + bz * bz)
+              emin = ke + me + PMIN * inv_gm1
+              u1(i, 1, j) = d1; u1(i, 2, j) = d2; u1(i, 3, j) = d3; u1(i, 4, j) = d4
+              u1(i, 5, j) = max(emin, d5); u1(i, 6, j) = bx; u1(i, 7, j) = by; u1(i, 8, j) = bz
+            end do
+          end do
+        else
+          do j = 1, ny
+            jm = merge(ny, j - 1, j == 1)
+            do i = 1, nx
+              im = merge(nx, i - 1, i == 1)
+              bxf(i, j) = 0.5_sp * (bxf(i, j) + bxf1(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm)))
+              byf(i, j) = 0.5_sp * (byf(i, j) + byf1(i, j) + dt_dx * (ezc(i, j) - ezc(im, j)))
+            end do
+          end do
+          do j = 1, ny
+            jm = merge(ny, j - 1, j == 1)
+            do i = 1, nx
+              im = merge(nx, i - 1, i == 1)
+              d1 = max(RMIN, 0.5_sp * (u(i, 1, j) + u1(i, 1, j) - &
+                   dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm)))))
+              d2 = 0.5_sp * (u(i, 2, j) + u1(i, 2, j) - &
+                   dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm))))
+              d3 = 0.5_sp * (u(i, 3, j) + u1(i, 3, j) - &
+                   dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm))))
+              d4 = 0.5_sp * (u(i, 4, j) + u1(i, 4, j) - &
+                   dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm))))
+              d5 = 0.5_sp * (u(i, 5, j) + u1(i, 5, j) - &
+                   dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm))))
+              d8 = 0.5_sp * (u(i, 8, j) + u1(i, 8, j) - &
+                   dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm))))
+              bx = 0.5_sp * (bxf(im, j) + bxf(i, j))
+              by = 0.5_sp * (byf(i, jm) + byf(i, j))
+              bz = d8
+              ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+              me = 0.5_sp * (bx * bx + by * by + bz * bz)
+              emin = ke + me + PMIN * inv_gm1
+              u(i, 1, j) = d1; u(i, 2, j) = d2; u(i, 3, j) = d3; u(i, 4, j) = d4
+              u(i, 5, j) = max(emin, d5); u(i, 6, j) = bx; u(i, 7, j) = by; u(i, 8, j) = bz
+            end do
+          end do
+        end if
+      end if
+    end do
+  end subroutine mhd_bench_step_sp
 
 end module swirltran_mhd
