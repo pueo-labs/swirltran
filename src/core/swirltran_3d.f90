@@ -96,6 +96,8 @@ module swirltran_3d
     real(dp), allocatable :: uz(:, :, :)
     real(sp), allocatable :: dye(:, :, :)
     real(sp), allocatable :: dye_tmp(:, :, :)
+    real(sp), allocatable :: dye2(:, :, :)
+    real(sp), allocatable :: dye2_tmp(:, :, :)
     real(sp), allocatable :: vis(:, :, :)
   end type fluid3d_sim_t
 
@@ -172,7 +174,8 @@ contains
 
     allocate(sim%f(nx, ny, nz, 0:18), sim%fn(nx, ny, nz, 0:18))
     allocate(sim%rho(nx, ny, nz), sim%ux(nx, ny, nz), sim%uy(nx, ny, nz), sim%uz(nx, ny, nz))
-    allocate(sim%dye(nx, ny, nz), sim%dye_tmp(nx, ny, nz), sim%vis(nx, ny, nz))
+    allocate(sim%dye(nx, ny, nz), sim%dye_tmp(nx, ny, nz), sim%dye2(nx, ny, nz), &
+         sim%dye2_tmp(nx, ny, nz), sim%vis(nx, ny, nz))
 
     do k = 1, nz; do j = 1, ny; do i = 1, nx
       sim%rho(i, j, k) = 1.0_dp
@@ -181,6 +184,8 @@ contains
       sim%uz(i, j, k) = 0.0_dp
       sim%dye(i, j, k) = 0.0_sp
       sim%dye_tmp(i, j, k) = 0.0_sp
+      sim%dye2(i, j, k) = 0.0_sp
+      sim%dye2_tmp(i, j, k) = 0.0_sp
       sim%vis(i, j, k) = 0.0_sp
     end do; end do; end do
     do q = 0, 18
@@ -200,9 +205,11 @@ contains
     if (allocated(sim%ux))      deallocate(sim%ux)
     if (allocated(sim%uy))      deallocate(sim%uy)
     if (allocated(sim%uz))      deallocate(sim%uz)
-    if (allocated(sim%dye))     deallocate(sim%dye)
-    if (allocated(sim%dye_tmp)) deallocate(sim%dye_tmp)
-    if (allocated(sim%vis))     deallocate(sim%vis)
+    if (allocated(sim%dye))      deallocate(sim%dye)
+    if (allocated(sim%dye_tmp))  deallocate(sim%dye_tmp)
+    if (allocated(sim%dye2))     deallocate(sim%dye2)
+    if (allocated(sim%dye2_tmp)) deallocate(sim%dye2_tmp)
+    if (allocated(sim%vis))      deallocate(sim%vis)
     sim%nx = 0; sim%ny = 0; sim%nz = 0
     sim%step_count = 0
   end subroutine fluid3d_destroy
@@ -292,7 +299,8 @@ contains
       sim%ux(i, j, k) = ux
       sim%uy(i, j, k) = uy
       sim%uz(i, j, k) = uz
-      sim%dye(i, j, k) = real(min(1.0_dp, 1.05_dp * (w1 + w2)), sp)
+      sim%dye(i, j, k)  = real(min(1.0_dp, 1.05_dp * w1), sp)
+      sim%dye2(i, j, k) = real(min(1.0_dp, 1.05_dp * w2), sp)
       call lbm3d_eq_single(1.0_dp, ux, uy, uz, feq)
       sim%f(i, j, k, :) = feq
       sim%fn(i, j, k, :) = feq
@@ -329,7 +337,8 @@ contains
       sim%ux(i, j, k) = 0.008_dp * puff * sin(3.0_dp * y + ph)
       sim%uy(i, j, k) = 0.008_dp * puff * cos(3.0_dp * x - ph)
       sim%uz(i, j, k) = uz
-      sim%dye(i, j, k) = real(puff, sp)
+      sim%dye(i, j, k)  = real(puff, sp)
+      sim%dye2(i, j, k) = 0.0_sp
       call lbm3d_eq_single(1.0_dp, sim%ux(i, j, k), sim%uy(i, j, k), uz, feq)
       sim%f(i, j, k, :) = feq
       sim%fn(i, j, k, :) = feq
@@ -556,10 +565,21 @@ contains
         end if
       end if
       sim%dye_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, val))
+
+      if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) then
+        c00 = sim%dye2(i0, j0, k0) * (1.0_sp - fx) + sim%dye2(i1, j0, k0) * fx
+        c10 = sim%dye2(i0, j1, k0) * (1.0_sp - fx) + sim%dye2(i1, j1, k0) * fx
+        c01 = sim%dye2(i0, j0, k1) * (1.0_sp - fx) + sim%dye2(i1, j0, k1) * fx
+        c11 = sim%dye2(i0, j1, k1) * (1.0_sp - fx) + sim%dye2(i1, j1, k1) * fx
+        c0 = c00 * (1.0_sp - fy) + c10 * fy
+        c1 = c01 * (1.0_sp - fy) + c11 * fy
+        sim%dye2_tmp(i, j, k) = max(0.0_sp, min(1.0_sp, (c0 * (1.0_sp - fz) + c1 * fz) * damp))
+      end if
     end do; end do; end do
 
     do k = 1, nz; do j = 1, ny; do i = 1, nx
       sim%dye(i, j, k) = sim%dye_tmp(i, j, k)
+      if (sim%preset_kind == FLUID3D_PRESET_VORTEX_RINGS) sim%dye2(i, j, k) = sim%dye2_tmp(i, j, k)
     end do; end do; end do
   end subroutine advect_dye_3d
 
@@ -586,7 +606,10 @@ contains
       wz = 0.5_sp * real((sim%uy(ip, j, k) - sim%uy(im, j, k)) - &
                          (sim%ux(i, jp, k) - sim%ux(i, jm, k)), sp)
       wmag = sqrt(wx * wx + wy * wy + wz * wz)
-      d = sim%dye(i, j, k)
+      d = max(sim%dye(i, j, k), sim%dye2(i, j, k))
+      if (sim%preset_kind /= FLUID3D_PRESET_VORTEX_RINGS) then
+        sim%dye2(i, j, k) = min(1.0_sp, wmag * 16.0_sp)
+      end if
       sim%vis(i, j, k) = max(0.0_sp, min(1.0_sp, 0.85_sp * d + 0.70_sp * min(1.0_sp, wmag * 14.0_sp)))
     end do; end do; end do
   end subroutine fluid3d_update_vis
@@ -867,19 +890,21 @@ contains
     end do; end do
   end subroutine fluid3d_render_scalar
 
-  !> Raymarch the 3D fluid volume directly to an sRGB image (3, out_w, out_h)
-  !> using the active OKLab palette LUT and display optics profile.
+  !> Raymarch the 3D fluid volume directly to a dual-channel 24-bit RGB image (3, out_w, out_h)
+  !> with amber-gold Ring 1 / thermal core vs electric ice-cyan Ring 2 / vorticity halo,
+  !> 3D density-gradient Blinn-Phong specular shading, depth fog, and glass cube wireframe.
   pure subroutine fluid3d_render_rgb(sim, lut, disp_prof, rgb, out_w, out_h)
     type(fluid3d_sim_t), intent(in) :: sim
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: disp_prof, out_w, out_h
     integer, intent(out) :: rgb(3, out_w, out_h)
-    integer, parameter :: N_STEPS = 44
+    integer, parameter :: N_STEPS = 60
     real(sp), parameter :: LIGHT_DIR(3) = [0.5145_sp, 0.5145_sp, 0.6860_sp]
     real(sp) :: cam_pos(3), fwd(3), right(3), up(3), aspect, fov_s
-    real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, ds, jitter, t
-    real(sp) :: p(3), p_lit(3), dens, dens_lit, shade, alpha, trans, edge_v
-    real(sp) :: acc_r, acc_g, acc_b, scan_m, gain
+    real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, ds, jitter, t, eps_g
+    real(sp) :: p(3), p_lit(3), dens, dens_lit, c1, c2, shade, alpha, trans, edge_v
+    real(sp) :: gx_d, gy_d, gz_d, gnrm, nx_d, ny_d, nz_d, hx, hy, hz, hlen, spec, rim
+    real(sp) :: w_ch1, w_ch2, w_sum, er_c, eg_c, eb_c, depth_c, acc_r, acc_g, acc_b, scan_m, gain
     logical :: hit
     integer :: px, py, s, nx, ny, nz, idx, er, eg, eb
 
@@ -892,7 +917,10 @@ contains
     call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up)
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
-    er = lut%rgb(1, 128); eg = lut%rgb(2, 128); eb = lut%rgb(3, 128)
+    eps_g = 2.0_sp / real(max(8, min(nx, min(ny, nz))), sp)
+    er = (lut%rgb(1, 140) + 90) / 2
+    eg = (lut%rgb(2, 140) + 125) / 2
+    eb = (lut%rgb(3, 140) + 165) / 2
 
     do py = 1, out_h; do px = 1, out_w
       u_ndc = (2.0_sp * (real(px, sp) - 0.5_sp) / real(out_w, sp) - 1.0_sp) * aspect * fov_s
@@ -917,29 +945,66 @@ contains
         trans = 1.0_sp
         edge_v = 0.0_sp
         if (sim%show_box) then
-          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_far * rd) * 0.50_sp)
+          edge_v = max(cube_edge_glow(cam_pos + t0 * rd), cube_edge_glow(cam_pos + t_far * rd) * 0.48_sp)
         end if
 
         do s = 0, N_STEPS - 1
           t = t0 + (real(s, sp) + jitter) * ds
           p = cam_pos + t * rd
           dens = sample_vol_trilin(sim%vis, nx, ny, nz, p)
-          if (dens > 0.06_sp) then
+          if (dens > 0.055_sp) then
+            c1 = sample_vol_trilin(sim%dye,  nx, ny, nz, p)
+            c2 = sample_vol_trilin(sim%dye2, nx, ny, nz, p)
             p_lit = p + 0.14_sp * LIGHT_DIR
             if (maxval(abs(p_lit)) <= 1.0_sp) then
               dens_lit = sample_vol_trilin(sim%vis, nx, ny, nz, p_lit)
             else
               dens_lit = 0.0_sp
             end if
-            shade = 0.60_sp + 0.75_sp * max(0.0_sp, min(1.0_sp, 0.58_sp + (dens - dens_lit) * 1.8_sp))
-            alpha = 1.0_sp - exp(-5.2_sp * dens * (0.30_sp + 0.70_sp * dens) * ds)
-            idx = max(1, min(255, nint(min(1.0_sp, dens * 1.25_sp) * 255.0_sp)))
-            gain = trans * alpha * shade * 1.75_sp
-            acc_r = acc_r + gain * real(lut%rgb(1, idx), sp)
-            acc_g = acc_g + gain * real(lut%rgb(2, idx), sp)
-            acc_b = acc_b + gain * real(lut%rgb(3, idx), sp)
+
+            ! 3D density-gradient normal for Blinn-Phong specular highlights & silhouette rim glow.
+            gx_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) + eps_g, p(2), p(3)]) - &
+                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1) - eps_g, p(2), p(3)])
+            gy_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2) + eps_g, p(3)]) - &
+                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2) - eps_g, p(3)])
+            gz_d = sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2), p(3) + eps_g]) - &
+                   sample_vol_trilin(sim%vis, nx, ny, nz, [p(1), p(2), p(3) - eps_g])
+            gnrm = sqrt(gx_d * gx_d + gy_d * gy_d + gz_d * gz_d)
+            spec = 0.0_sp; rim = 0.0_sp
+            if (gnrm > 1.0e-3_sp) then
+              nx_d = -gx_d / gnrm; ny_d = -gy_d / gnrm; nz_d = -gz_d / gnrm
+              hx = LIGHT_DIR(1) - rd(1); hy = LIGHT_DIR(2) - rd(2); hz = LIGHT_DIR(3) - rd(3)
+              hlen = max(1.0e-6_sp, sqrt(hx * hx + hy * hy + hz * hz))
+              spec = max(0.0_sp, (nx_d * hx + ny_d * hy + nz_d * hz) / hlen)**16
+              rim = (1.0_sp - abs(nx_d * rd(1) + ny_d * rd(2) + nz_d * rd(3)))**2
+            end if
+
+            shade = 0.56_sp + 0.72_sp * max(0.0_sp, min(1.0_sp, 0.56_sp + (dens - dens_lit) * 1.9_sp))
+            depth_c = 0.78_sp + 0.22_sp * max(0.0_sp, 1.0_sp - (t - t0) / max(0.1_sp, t_far - t0))
+
+            ! Dual-material emission: Ring 1 / thermal core = luminous amber-gold;
+            ! Ring 2 / shear vorticity shell = electric sapphire-cyan; smooth blend at collision.
+            w_sum = c1 + c2
+            if (w_sum > 0.04_sp) then
+              w_ch1 = c1 / w_sum
+              w_ch2 = c2 / w_sum
+              er_c = w_ch1 * (255.0_sp) + w_ch2 * (52.0_sp + 140.0_sp * dens)
+              eg_c = w_ch1 * (155.0_sp + 82.0_sp * dens) + w_ch2 * (198.0_sp + 48.0_sp * dens)
+              eb_c = w_ch1 * ( 42.0_sp + 120.0_sp * dens * dens) + w_ch2 * (255.0_sp)
+            else
+              idx = max(1, min(255, nint(min(1.0_sp, dens * 1.25_sp) * 255.0_sp)))
+              er_c = real(lut%rgb(1, idx), sp)
+              eg_c = real(lut%rgb(2, idx), sp)
+              eb_c = real(lut%rgb(3, idx), sp)
+            end if
+
+            alpha = 1.0_sp - exp(-5.4_sp * dens * (0.28_sp + 0.72_sp * dens) * ds)
+            gain = trans * alpha * shade * depth_c * 1.68_sp
+            acc_r = acc_r + gain * (er_c + 125.0_sp * spec + 28.0_sp * rim)
+            acc_g = acc_g + gain * (eg_c + 125.0_sp * spec + 36.0_sp * rim)
+            acc_b = acc_b + gain * (eb_c + 135.0_sp * spec + 48.0_sp * rim)
             trans = trans * (1.0_sp - alpha)
-            if (trans < 0.025_sp) exit
+            if (trans < 0.020_sp) exit
           end if
         end do
 
@@ -957,6 +1022,11 @@ contains
           acc_g = acc_g + 10.0_sp * trans
           acc_b = acc_b + 14.0_sp * trans
         end if
+
+        ! Soft filmic shoulder to preserve glowing cores without flat RGB clipping.
+        acc_r = 255.0_sp * (acc_r / (255.0_sp + 0.28_sp * max(0.0_sp, acc_r - 190.0_sp)))
+        acc_g = 255.0_sp * (acc_g / (255.0_sp + 0.28_sp * max(0.0_sp, acc_g - 190.0_sp)))
+        acc_b = 255.0_sp * (acc_b / (255.0_sp + 0.28_sp * max(0.0_sp, acc_b - 190.0_sp)))
 
         rgb(1, px, py) = max(0, min(255, nint(acc_r * scan_m)))
         rgb(2, px, py) = max(0, min(255, nint(acc_g * scan_m)))

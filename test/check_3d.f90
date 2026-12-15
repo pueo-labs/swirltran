@@ -249,6 +249,9 @@ contains
     call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb, 80, 48)
     call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. maxval(rgb) > 100 .and. &
                 all(rgb(:, 1, 1) == 0), 'OLED 3D RGB raymarch preserves true [0,0,0] space')
+    ! Dual-channel vortex rings produce both warm-amber (R > B) and cool-cyan (B > R) regions.
+    call expect(any(rgb(1, :, :) > rgb(3, :, :) + 25) .and. any(rgb(3, :, :) > rgb(1, :, :) + 25), &
+         'dual-channel 3D RGB raymarch separates warm amber and electric cyan vortex rings')
     call fluid3d_render_rgb(sim, lut, DISPLAY_CRT, rgb, 80, 48)
     call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'CRT 3D RGB raymarch bounded')
     call fluid3d_render_rgb(sim, lut, DISPLAY_VECTOR, rgb, 80, 48)
@@ -258,9 +261,10 @@ contains
          'LCD 3D RGB raymarch applies backlight toe cleanly')
     deallocate(sc, rgb)
 
-    ! 3. 3D buoyant plume preset stays finite, active, and conserves total vertical momentum.
+    ! 3. 3D buoyant plume preset stays finite, active, renders RGB, and conserves vertical momentum.
     block
       real(dp) :: pz0, pz1
+      integer :: prgb(3, 40, 24)
       call fluid3d_init_plume(sim, 7_i64)
       pz0 = sum(sim%rho * sim%uz)
       do s = 1, 40
@@ -270,6 +274,9 @@ contains
       call expect(all(ieee_is_finite(sim%vis)) .and. maxval(sim%vis) > 0.4_sp .and. &
                   abs(pz1 - pz0) < 1.0e-9_dp, &
            '3D buoyant thermal plume evolves cleanly with zero net vertical momentum drift')
+      call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, prgb, 40, 24)
+      call expect(minval(prgb) >= 0 .and. maxval(prgb) <= 255 .and. maxval(prgb) > 80, &
+           '3D buoyant plume RGB raymarch renders glowing thermal column')
     end block
 
     ! 4. Peeled real32 benchmark kernel parity against reference real64 fluid3d_step.

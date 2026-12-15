@@ -3,8 +3,10 @@ program check_lava
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
+  use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_LCD
   use swirltran_lava, only: lava_sim_t, lava_diag_t, lava_init, lava_destroy, &
-       lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, lava_display_field, lava_checksum
+       lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, lava_display_field, &
+       lava_render_rgb, lava_checksum
   implicit none
 
   type(lava_sim_t) :: sim, sim2
@@ -42,6 +44,22 @@ program check_lava
   call lava_display_field(sim, disp)
   call expect(minval(disp) >= 0.0_sp .and. maxval(disp) <= 1.0_sp .and. maxval(disp) > 0.65_sp, &
        'lava_display_field stays in [0, 1] with luminous wax cores')
+  block
+    integer, allocatable :: rgb(:, :, :)
+    allocate(rgb(3, 96, 72))
+    call lava_render_rgb(sim, DISPLAY_OLED, rgb, 96, 72)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. maxval(rgb) > 180, &
+         'lava_render_rgb OLED produces luminous blackbody wax blobs')
+    call expect(rgb(1, 1, 1) < 20 .and. rgb(2, 1, 1) < 20 .and. rgb(3, 1, 1) < 25, &
+         'lava_render_rgb keeps obsidian exterior outside glass vessel dark')
+    call expect(any(rgb(1, :, :) > rgb(3, :, :) + 80), &
+         'lava_render_rgb distinguishes warm crimson-gold wax from midnight-violet fluid')
+    call lava_render_rgb(sim, DISPLAY_CRT, rgb, 96, 72)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'lava_render_rgb CRT bounded')
+    call lava_render_rgb(sim, DISPLAY_LCD, rgb, 96, 72)
+    call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'lava_render_rgb LCD bounded')
+    deallocate(rgb)
+  end block
   deallocate(disp)
   call lava_destroy(sim)
 

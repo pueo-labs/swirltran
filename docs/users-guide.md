@@ -80,7 +80,7 @@ All 42 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_analysis` | Field stats (quantiles, skew, histogram), `diff` metrics, 1D slices & 2D isotropic radial spectrum `E(k)` | Exact synthetic sine/Gaussian invariants and 3-panel diff PNG verification |
 | `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
 | `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
-| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 14-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 14 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
+| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 15-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 15 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
 | `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
@@ -89,12 +89,14 @@ All 42 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 # Install `swirltran` onto PATH (or prefix commands with `fpm run --profile release -- `)
 fpm install --profile release
 
-# Launch the 2026+ interactive 14-scene Phosphor Studio (auto-truecolor, auto-fitted)
-# Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, s snap, ? help, q quit
+# Launch the 2026+ interactive 15-scene Phosphor Studio (auto-truecolor, auto-fitted)
+# Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, l LIC, c contours, e relief, s snap, ? help, q quit
 swirltran play
 
 # Jump directly into live solvers (locked in Studio with Tab menu always live)
+swirltran euler
 swirltran 3d
+swirltran lava
 swirltran jupiter
 swirltran gyre --theme thermal
 swirltran kh --theme p31 --display vector

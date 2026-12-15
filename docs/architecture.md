@@ -54,6 +54,7 @@ src/
     swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
     swirltran_earth.f90          ! 3D Blue Marble Earth, spherical wind, real Open-Meteo & NOAA HURDAT2 overlays
+    swirltran_euler.f90          ! 2D Compressible Euler MUSCL-HLLC shock solver + Optical Schlieren RGB renderer
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
@@ -75,7 +76,7 @@ example/
   embed_heat_demo.f90            ! Runnable 3-line external Fortran embedding example
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA HURDAT2, NDBC & SWPC samples
 test/
-  check*.f90                     ! 42 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 43 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 

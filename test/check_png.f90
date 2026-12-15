@@ -8,7 +8,8 @@ program check_png
   use swirltran_png, only: crc32_bytes, adler32_bytes, encode_rgb_png_bytes, write_rgb_png, &
        write_field_png, write_palette_sheet_png, write_cinema_png, &
        write_bench_card_png, MAX_PNG_DIM, &
-       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, &
+       apng_finish, verify_png_file
   implicit none
 
   integer :: failures, i, u, ios, fsize, vw, vh, vframes, mem_len
@@ -151,6 +152,31 @@ program check_png
   call expect(ios == 0 .and. fsize > 800, 'streaming delta GIF has valid byte size')
   open(newunit=u, file='swirltran_test_stream.gif', status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
+
+  ! 7c. Direct 24-bit RGB APNG streaming frames via apng_add_rgb_frame.
+  block
+    type(apng_writer_t) :: aw_rgb
+    integer :: frgb(3, 8, 6), bad_rgb(3, 4, 4), kf
+    call apng_begin(aw_rgb, TMP_PNG, 8, 6, 1, 10, st, pad=0)
+    call expect(status_is_ok(st), 'apng_begin 8x6 RGB stream succeeded')
+    bad_rgb = 0
+    call apng_add_rgb_frame(aw_rgb, bad_rgb, st)
+    call expect(.not. status_is_ok(st), 'apng_add_rgb_frame rejects mismatched canvas size')
+    do kf = 1, 3
+      frgb(1, :, :) = 40 * kf
+      frgb(2, :, :) = 255 - 30 * kf
+      frgb(3, :, :) = 80
+      call apng_add_rgb_frame(aw_rgb, frgb, st)
+      call expect(status_is_ok(st), 'apng_add_rgb_frame succeeded')
+    end do
+    call apng_finish(aw_rgb, st)
+    call expect(status_is_ok(st), 'apng_finish finalized 3-frame RGB APNG')
+    call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+    call expect(status_is_ok(st) .and. vw == 8 .and. vh == 6 .and. vframes == 3, &
+         'verify_png_file validates 3-frame direct RGB APNG')
+    open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete', iostat=ios)
+  end block
 
   b_names = ['Retro CRT       ', '4K UHD          ']
   b_nx = [160, 3840]; b_ny = [96, 2160]
