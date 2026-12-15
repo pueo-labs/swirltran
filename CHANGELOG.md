@@ -5,6 +5,30 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.6.0] - 2026-12-15
+
+### Wave 33: Blue Marble Earth, Real Weather & Katrina Tracks, Lava Lamp, and Mountain-Valley Tiling
+- Upgraded `swirltran_earth` with natural Blue Marble biomes, 3D hillshaded topography, ocean bathymetry, real Open-Meteo global atmosphere replay (`scenarios/global_weather_sample`), and single-disaster real NOAA NHC HURDAT2 tracks (`swirltran earth --storm KATRINA`).
+- Added coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (`src/core/swirltran_lava.f90`, Studio Act XIII, `test/check_lava.f90` #40) and unified CPU + GPU `tools/swirlmark.sh` runner.
+- Added Mountain-Valley Diamond-Tiled Split Red/Black MAC (`steps_diamond_dc_f32`) and low-VGPR device-resident LBM (`lbm_dc_opt_sp`), reaching `8328` CPU Multi-Core SwirlMark (`180.9 FPS` at 4K MAC on 16C Zen 5).
+
+### Wave 34: True 3D D3Q19 Lattice Boltzmann Fluid Solver & Volumetric Raymarcher
+- Added `src/core/swirltran_3d.f90`: full 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann solver (`vortex_rings`, `plume`, `shear_wave`, `poiseuille`), trilinear 3D semi-Lagrangian dye advection, 3D vorticity magnitude `|curl u|`, and Kay-Kajiya Beer-Lambert volumetric raymarcher with directional self-shadowing and wireframe cube.
+- Wired `swirltran 3d` / `plume3d` / `bench 3d`, Studio Act XIV (`ART_ACT_VORTEX3D`), `scenarios/vortex3d.nml`, `docs/media/swirltran-3d.png`, and `test/check_3d.f90` (#41). Measured `852.37 MLUPS` (`3,251.5 FPS`, `50.5x` vs 1T) at `64^3` and `582.25 MLUPS` (`82.3 FPS`) at `192^3` (7.08M voxels) on AMD GPU `gfx1151`.
+
+### Wave 35: Audusse (2004) Well-Balanced Wetting/Drying Shoreline & Coastal Tsunami Run-Up
+- Added `src/core/swirltran_shoreline.f90`: 2D finite-volume shallow-water solver with Audusse et al. (2004) Hydrostatic Reconstruction, MUSCL minmod slopes on wet interiors, HLL Riemann flux with dry-bed wave speeds, SSP-RK2 (Heun) adaptive CFL preserving strict `h >= 0` with zero artificial floor, and semi-implicit Manning bed friction.
+- Wired `swirltran runup` / `shoreline` (including `--terrain FILE.asc`), `scenarios/runup.nml`, `docs/media/swirltran-runup.png`, and `test/check_shoreline.f90` (#42: emerging dry island lake-at-rest `1.11e-16`, Ritter 1892, Thacker 1981 bowl, and Cascadia `.asc` coastal run-up).
+
+### Wave 36: 24h Animated Live Global Weather, USGS/NASA EONET Hazard Beacons & Spherical Barotropic Step
+- Upgraded `tools/swirltran_fetch.py` with `open-meteo-earth --hours 2..48` multi-frame forecast loops (`SWRLPK01`, `nt = hours`, `dt_s = 3600`) plus zero-API-key `usgs-quakes` (USGS M4.5+ GeoJSON) and `nasa-eonet` (NASA EONET v3 volcanoes, severe storms, wildfires) adapters writing Fortran `&earth_events` namelists.
+- Upgraded `src/core/swirltran_earth.f90` with smooth linear time-interpolated `earth_attach_atmosphere_series`, pure-Fortran `earth_read_events_nml` / `--events` pulsing beacon overlays (`scenarios/global_events_sample.nml`, `docs/media/swirltran-earth-events.png`), and prognostic RK2 spherical barotropic transport (`earth_step_barotropic`, 2nd-order ratio `3.98`).
+
+### Wave 37: Bit-Exact GPU VGPR-Wavefront MAC, Kitty Animation Frames, Sixel Palette Reuse & Modular App CLI
+- Added cache-aware bit-exact (`0.00E+00` drift) pure-scalar `W = 2` Overlapped 2.5D VGPR-Wavefront RB-SOR (`sor_gpu_scalar_w2_f32`) in `src/core/swirltran_bench.f90` for out-of-cache GPU grids (`>= 4.5M` cells), eliminating the 4K cache cliff on AMD `gfx1151` (`484.7` -> `760.64 MCUPS` / `91.7 FPS`, `106% BW`, `16.59x` vs CPU 1T) and setting a new AMD GPU SwirlMark record of `7639` (`7.07x` vs CPU 1T).
+- Upgraded `src/term/swirltran_gfx.f90` with Kitty native in-place root animation frame replacement (`a=f,r=1,X=1`) and animation control (`gfx_build_kitty_anim_ctrl`), dense Sixel color register compaction (`0..n_used-1`), and persistent Sixel palette reuse (`gfx_build_sixel_palette_init` + `emit_palette=.false.`).
+- Modularized `app/main.f90` by extracting cohesive standard Fortran 2018 CLI modules: `app/swirltran_cli_util.f90`, `app/swirltran_data_cli.f90`, and `app/swirltran_noaa_cli.f90`.
+
 ## [1.5.0] - 2026-12-14
 
 ### Wave 29: Low-Power Pacing, SSH Bandwidth Governor, OKLab Optics & Pure-Fortran DEFLATE PNG / Delta GIF

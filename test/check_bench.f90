@@ -6,7 +6,8 @@ program check_bench
        measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
        run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
        swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, &
-       swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64
+       swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64, &
+       sor_gpu_scalar_w2_f32
   implicit none
 
   integer :: failures, k, u, ios
@@ -119,6 +120,46 @@ program check_bench
     call rbsor_wavefront_f64(p64, d64, 32, 24, 0.01_dp, 1.5_dp, 10, pr64, pb64, dr64, db64)
     call expect(maxval(abs(real(p32, dp) - p64)) < 1.0e-5_dp .and. maxval(abs(p64)) > 1.0e-4_dp, &
          'preallocated rbsor_wavefront f32 and f64 agree closely')
+    ! Also verify Wave 37 GPU W=2 VGPR-wavefront RB-SOR matches rbsor_wavefront_f32 bit-for-bit!
+    block
+      real(sp) :: gr1(16, 24), gb1(16, 24), gr2(16, 24), gb2(16, 24)
+      real(sp) :: gdr(16, 24), gdb(16, 24), p_g(32, 24)
+      integer :: ig, jg, pg
+      gr1 = 0.0_sp; gb1 = 0.0_sp; gr2 = 0.0_sp; gb2 = 0.0_sp
+      do jg = 1, 24
+        do ig = 1, 16
+          if (iand(jg, 1) == 0) then
+            gdb(ig, jg) = 0.01_sp * d32(2 * ig - 1, jg)
+            gdr(ig, jg) = 0.01_sp * d32(2 * ig,     jg)
+          else
+            gdr(ig, jg) = 0.01_sp * d32(2 * ig - 1, jg)
+            gdb(ig, jg) = 0.01_sp * d32(2 * ig,     jg)
+          end if
+        end do
+      end do
+      ! Run 5 passes of W=2 = 10 RB-SOR sweeps!
+      do pg = 1, 5
+        if (mod(pg, 2) == 1) then
+          call sor_gpu_scalar_w2_f32(gr1, gb1, gr2, gb2, gdr, gdb, 16, 24, 3, -0.5_sp, 0.375_sp)
+        else
+          call sor_gpu_scalar_w2_f32(gr2, gb2, gr1, gb1, gdr, gdb, 16, 24, 3, -0.5_sp, 0.375_sp)
+        end if
+      end do
+      p_g = 0.0_sp
+      do jg = 2, 23
+        do ig = 1, 16
+          if (iand(jg, 1) == 0) then
+            p_g(2 * ig - 1, jg) = merge(gb2(ig, jg), gr2(1, jg), ig > 1)
+            p_g(2 * ig,     jg) = merge(gr2(ig, jg), gb2(16, jg), ig < 16)
+          else
+            p_g(2 * ig - 1, jg) = merge(gr2(ig, jg), gb2(1, jg), ig > 1)
+            p_g(2 * ig,     jg) = merge(gb2(ig, jg), gr2(16, jg), ig < 16)
+          end if
+        end do
+      end do
+      call expect(maxval(abs(p_g(2:31, 2:23) - p32(2:31, 2:23))) == 0.0_sp, &
+           'Wave 37 GPU W=2 VGPR-wavefront matches rbsor_wavefront_f32 bit-for-bit (0.00E+00)')
+    end block
   end block
 
   if (failures > 0) then

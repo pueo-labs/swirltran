@@ -22,7 +22,8 @@ module swirltran_gfx
   public :: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, NUM_GFX_PROTOCOLS
   public :: gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol
   public :: gfx_base64_encode
-  public :: gfx_build_kitty_png, gfx_build_sixel
+  public :: gfx_build_kitty_png, gfx_build_kitty_anim_ctrl
+  public :: gfx_build_sixel, gfx_build_sixel_palette_init
   public :: gfx_build_sextant_frame, gfx_build_braille_frame
   public :: gfx_write_bytes
 
@@ -238,22 +239,30 @@ contains
     end do
   end subroutine gfx_base64_encode
 
-  !> Build a Kitty Graphics Protocol frame (compressed PNG f=100, replace image i=1, quiet q=2).
-  subroutine gfx_build_kitty_png(rgb, w, h, buf, out_len, st, use_sync)
+  !> Build a Kitty Graphics Protocol frame (compressed PNG f=100, quiet q=2).
+  !> For frame_no <= 1 (default), emits universal transmit+display a=T,i=<id>,p=1.
+  !> For frame_no > 1, emits native Kitty animation root-frame replacement a=f,r=1,X=1,i=<id>
+  !> to update the GPU image texture in-place with zero re-placement flicker.
+  subroutine gfx_build_kitty_png(rgb, w, h, buf, out_len, st, use_sync, frame_no, image_id)
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb(3, w, h)
     character(len=:), allocatable, intent(out) :: buf
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync
+    integer, intent(in), optional :: frame_no, image_id
     character(len=1), allocatable :: png_b(:)
     character(len=:), allocatable :: b64
-    integer :: png_n, b64_n, nchunks, cap, pos, off, clen, m_flag
+    integer :: png_n, b64_n, nchunks, cap, pos, off, clen, m_flag, fno, img_id
     integer, parameter :: CHUNK_SZ = 4096
     logical :: do_sync
 
     do_sync = .true.
     if (present(use_sync)) do_sync = use_sync
+    fno = 1
+    if (present(frame_no)) fno = max(1, frame_no)
+    img_id = 1
+    if (present(image_id)) img_id = max(1, image_id)
     out_len = 0
     call encode_rgb_png_bytes(rgb, w, h, png_b, png_n, st)
     if (.not. status_is_ok(st)) then
@@ -264,18 +273,26 @@ contains
     deallocate(png_b)
 
     nchunks = max(1, (b64_n + CHUNK_SZ - 1) / CHUNK_SZ)
-    cap = b64_n + nchunks * 48 + 64
+    cap = b64_n + nchunks * 64 + 64
     allocate(character(len=cap) :: buf)
     pos = 0
     if (do_sync) call put_s(buf, pos, sync_start())
-    call put_s(buf, pos, cursor_home())
+    if (fno <= 1) call put_s(buf, pos, cursor_home())
 
     off = 1
     do while (off <= b64_n)
       clen = min(CHUNK_SZ, b64_n - off + 1)
       m_flag = merge(1, 0, off + clen <= b64_n)
       if (off == 1) then
-        call put_s(buf, pos, ESC // '_Ga=T,f=100,i=1,p=1,q=2,m=')
+        if (fno <= 1) then
+          call put_s(buf, pos, ESC // '_Ga=T,f=100,i=')
+          call put_u(buf, pos, img_id)
+          call put_s(buf, pos, ',p=1,q=2,m=')
+        else
+          call put_s(buf, pos, ESC // '_Ga=f,r=1,X=1,f=100,i=')
+          call put_u(buf, pos, img_id)
+          call put_s(buf, pos, ',q=2,m=')
+        end if
       else
         call put_s(buf, pos, ESC // '_Gm=')
       end if
@@ -290,22 +307,87 @@ contains
     deallocate(b64)
   end subroutine gfx_build_kitty_png
 
+  !> Build a Kitty Graphics Protocol animation control command (a=a).
+  !> anim_state: 1=stop, 2=loading, 3=run (default 3).
+  pure subroutine gfx_build_kitty_anim_ctrl(image_id, frame_idx, gap_ms, buf, out_len, anim_state)
+    integer, intent(in) :: image_id, frame_idx, gap_ms
+    character(len=:), allocatable, intent(out) :: buf
+    integer, intent(out) :: out_len
+    integer, intent(in), optional :: anim_state
+    integer :: pos, st_code, img_id, f_idx, z_ms
+
+    st_code = 3
+    if (present(anim_state)) st_code = max(1, min(3, anim_state))
+    img_id = max(1, image_id)
+    f_idx = max(1, frame_idx)
+    z_ms = max(0, gap_ms)
+
+    allocate(character(len=96) :: buf)
+    pos = 0
+    call put_s(buf, pos, ESC // '_Ga=a,i=')
+    call put_u(buf, pos, img_id)
+    call put_s(buf, pos, ',s=')
+    call put_u(buf, pos, st_code)
+    call put_s(buf, pos, ',r=')
+    call put_u(buf, pos, f_idx)
+    if (z_ms > 0) then
+      call put_s(buf, pos, ',z=')
+      call put_u(buf, pos, z_ms)
+    end if
+    call put_s(buf, pos, ',q=2;' // ESC // '\')
+    out_len = pos
+  end subroutine gfx_build_kitty_anim_ctrl
+
+  !> Prime a terminal's shared Sixel color registers (CSI ? 1070 l + fixed 232-color palette)
+  !> so subsequent gfx_build_sixel(..., emit_palette=.false.) frames skip the palette header.
+  pure subroutine gfx_build_sixel_palette_init(buf, out_len)
+    character(len=:), allocatable, intent(out) :: buf
+    integer, intent(out) :: out_len
+    integer, parameter :: N_COL = 232
+    integer :: c, ir, ig, ib, rv, gv, bv, pos
+
+    allocate(character(len=64 + N_COL * 24) :: buf)
+    pos = 0
+    ! Disable private Sixel color registers so registers 0..231 persist across DCS frames.
+    call put_s(buf, pos, ESC // '[?1070l')
+    call put_s(buf, pos, ESC // 'P0;1;0q')
+    do c = 0, N_COL - 1
+      if (c < 216) then
+        ir = c / 36
+        ig = mod(c / 6, 6)
+        ib = mod(c, 6)
+        rv = ir * 20; gv = ig * 20; bv = ib * 20
+      else
+        rv = ((c - 216) * 100 + 7) / 15
+        gv = rv; bv = rv
+      end if
+      call put_s(buf, pos, '#'); call put_u(buf, pos, c)
+      call put_s(buf, pos, ';2;'); call put_u(buf, pos, rv)
+      call put_s(buf, pos, ';'); call put_u(buf, pos, gv)
+      call put_s(buf, pos, ';'); call put_u(buf, pos, bv)
+    end do
+    call put_s(buf, pos, ESC // '\')
+    out_len = pos
+  end subroutine gfx_build_sixel_palette_init
+
   !> Build a DEC Sixel graphics frame (216-color 6x6x6 RGB cube + 16 greys, Bayer dither + RLE).
-  subroutine gfx_build_sixel(rgb, w, h, buf, out_len, st, use_sync)
+  !> When emit_palette=.true. (default), compacts active colors to dense 0..n_used-1 registers.
+  !> When emit_palette=.false., reuses persistent 0..231 registers primed by gfx_build_sixel_palette_init.
+  subroutine gfx_build_sixel(rgb, w, h, buf, out_len, st, use_sync, emit_palette)
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb(3, w, h)
     character(len=:), allocatable, intent(out) :: buf
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
-    logical, intent(in), optional :: use_sync
+    logical, intent(in), optional :: use_sync, emit_palette
     integer, parameter :: N_COL = 232
     integer, allocatable :: qidx(:, :)
     integer(int8), allocatable :: band_masks(:, :)
     logical :: used(0:N_COL - 1)
-    integer :: col_slot(0:N_COL - 1), active_cols(N_COL)
-    integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, mask, prev_m, run_len
+    integer :: reg_map(0:N_COL - 1), col_slot(0:N_COL - 1), active_cols(N_COL)
+    integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, reg_id, n_reg, mask, prev_m, run_len
     integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m
-    logical :: do_sync
+    logical :: do_sync, do_pal
 
     st = status_ok()
     out_len = 0
@@ -316,6 +398,8 @@ contains
     end if
     do_sync = .true.
     if (present(use_sync)) do_sync = use_sync
+    do_pal = .true.
+    if (present(emit_palette)) do_pal = emit_palette
 
     allocate(qidx(w, h), band_masks(w, N_COL))
     do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, lum, ir, ig, ib, idx)
@@ -334,16 +418,10 @@ contains
       end if
       qidx(x, y) = idx
     end do
-    used = .false.
-    do y = 1, h
-      do x = 1, w
-        used(qidx(x, y)) = .true.
-      end do
-    end do
 
     ! Worst-case buffer estimate: palette header + active colors per band + guaranteed trailer.
     ! Reserve 32 trailing bytes so closing ESC \ and sync_end() are never truncated.
-    cap = 64 + N_COL * 24 + ((h + 5) / 6) * (w * 7 + N_COL * 8) + 64
+    cap = 64 + merge(N_COL * 24, 0, do_pal) + ((h + 5) / 6) * (w * 7 + N_COL * 8) + 64
     allocate(character(len=cap) :: buf)
     pos = 0
     if (do_sync) call put_s(buf, pos, sync_start())
@@ -351,23 +429,40 @@ contains
     call put_s(buf, pos, ESC // 'P0;1;0q"1;1;')
     call put_u(buf, pos, w); call put_s(buf, pos, ';'); call put_u(buf, pos, h)
 
-    ! Define only used color registers (RGB 0..100%).
-    do c = 0, N_COL - 1
-      if (.not. used(c)) cycle
-      if (c < 216) then
-        ir = c / 36
-        ig = mod(c / 6, 6)
-        ib = mod(c, 6)
-        rv = ir * 20; gv = ig * 20; bv = ib * 20
-      else
-        rv = ((c - 216) * 100 + 7) / 15
-        gv = rv; bv = rv
-      end if
-      call put_s(buf, pos, '#'); call put_u(buf, pos, c)
-      call put_s(buf, pos, ';2;'); call put_u(buf, pos, rv)
-      call put_s(buf, pos, ';'); call put_u(buf, pos, gv)
-      call put_s(buf, pos, ';'); call put_u(buf, pos, bv)
-    end do
+    if (do_pal) then
+      used = .false.
+      do y = 1, h
+        do x = 1, w
+          used(qidx(x, y)) = .true.
+        end do
+      end do
+      ! Compact active colors into dense 0..n_reg-1 register IDs for shorter #id band prefixes.
+      n_reg = 0
+      reg_map = 0
+      do c = 0, N_COL - 1
+        if (.not. used(c)) cycle
+        reg_id = n_reg
+        reg_map(c) = reg_id
+        n_reg = n_reg + 1
+        if (c < 216) then
+          ir = c / 36
+          ig = mod(c / 6, 6)
+          ib = mod(c, 6)
+          rv = ir * 20; gv = ig * 20; bv = ib * 20
+        else
+          rv = ((c - 216) * 100 + 7) / 15
+          gv = rv; bv = rv
+        end if
+        call put_s(buf, pos, '#'); call put_u(buf, pos, reg_id)
+        call put_s(buf, pos, ';2;'); call put_u(buf, pos, rv)
+        call put_s(buf, pos, ';'); call put_u(buf, pos, gv)
+        call put_s(buf, pos, ';'); call put_u(buf, pos, bv)
+      end do
+    else
+      do c = 0, N_COL - 1
+        reg_map(c) = c
+      end do
+    end if
 
     ! Emit 6-row Sixel bands via 1-pass unit-stride mask accumulation + !count RLE.
     col_slot = 0
@@ -396,7 +491,7 @@ contains
         c = active_cols(slot)
         if (pos > cap - 32) exit
         if (slot > 1) call put_s(buf, pos, '$')
-        call put_s(buf, pos, '#'); call put_u(buf, pos, c)
+        call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
         prev_m = -1; run_len = 0
         do x = 1, w
           mask = int(band_masks(x, slot))
