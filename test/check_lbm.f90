@@ -14,14 +14,15 @@
 !>      do_concurrent) in f32/f64, determinism, and invalid-arg rejection.
 program check_lbm
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use swirltran_kinds, only: dp, i64
+  use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_convect, only: discrete_mac_rac
   use swirltran_lbm, only: LBM_BC_PERIODIC, LBM_BC_CHANNEL, LBM_BC_CAVITY_THERMAL, &
        CX9, CY9, CX5, CY5, lbm_sim_t, lbm_eq9_dp, lbm_eq5_dp, &
        lbm_init, lbm_destroy, lbm_init_taylor_green, lbm_init_poiseuille, &
        lbm_init_rb_eigenmode, lbm_step, lbm_total_mass, lbm_total_momentum, &
-       lbm_kinetic_energy, lbm_checksum
+       lbm_kinetic_energy, lbm_checksum, lbm_bench_step_sp, lbm_bundled_ldx, &
+       lbm_bench_step_bundled_sp
   use swirltran_bench, only: bench_row_t, run_lbm_bench_case
   implicit none
 
@@ -277,6 +278,50 @@ contains
 
     call lbm_init(sbad, 32, 32, 0.50_dp, LBM_BC_PERIODIC, st)
     call expect(.not. status_is_ok(st), 'lbm_init rejects unstable tau_f <= 0.502')
+
+    ! Wave 39 Row-Bundled Padded SoA 2D LBM parity (CPU & GPU paths vs explicit_loop).
+    block
+      integer :: ldx2, i2, j2, p2
+      real(sp), allocatable :: f2(:, :, :), fn2(:, :, :), g2(:, :, :), gn2(:, :, :)
+      real(sp), allocatable :: q2(:, :, :), qc(:, :, :), qg(:, :, :)
+      real(sp) :: max_c, max_g, max_cg
+      ldx2 = lbm_bundled_ldx(64)
+      call expect(ldx2 == 96, 'lbm_bundled_ldx(64) pads to odd cacheline stride 96')
+      allocate(f2(64, 32, 0:8), fn2(64, 32, 0:8), g2(64, 32, 0:4), gn2(64, 32, 0:4))
+      allocate(q2(ldx2, 0:13, 32), qc(ldx2, 0:13, 32), qg(ldx2, 0:13, 32))
+      q2 = 0.0_sp; qc = 0.0_sp; qg = 0.0_sp
+      do j2 = 1, 32
+        do i2 = 1, 64
+          do p2 = 0, 8
+            f2(i2, j2, p2) = 0.1_sp + 0.002_sp * sin(real(i2 + 2 * j2 + p2, sp))
+            q2(i2, p2, j2) = f2(i2, j2, p2)
+          end do
+          do p2 = 0, 4
+            g2(i2, j2, p2) = 0.1_sp + 0.003_sp * cos(real(i2 - j2 + p2, sp))
+            q2(i2, 9 + p2, j2) = g2(i2, j2, p2)
+          end do
+        end do
+      end do
+      call lbm_bench_step_sp(f2, fn2, g2, gn2, 64, 32, 1.3333_sp, 1.25_sp, 1.0e-4_sp, 1)
+      call lbm_bench_step_bundled_sp(q2, qc, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .false.)
+      call lbm_bench_step_bundled_sp(q2, qg, 64, 32, ldx2, 1.3333_sp, 1.25_sp, 1.0e-4_sp, .true.)
+      max_c = 0.0_sp; max_g = 0.0_sp; max_cg = 0.0_sp
+      do j2 = 1, 32
+        do p2 = 0, 8
+          max_c  = max(max_c,  maxval(abs(qc(1:64, p2, j2) - fn2(1:64, j2, p2))))
+          max_g  = max(max_g,  maxval(abs(qg(1:64, p2, j2) - fn2(1:64, j2, p2))))
+          max_cg = max(max_cg, maxval(abs(qc(1:64, p2, j2) - qg(1:64, p2, j2))))
+        end do
+        do p2 = 0, 4
+          max_c  = max(max_c,  maxval(abs(qc(1:64, 9 + p2, j2) - gn2(1:64, j2, p2))))
+          max_g  = max(max_g,  maxval(abs(qg(1:64, 9 + p2, j2) - gn2(1:64, j2, p2))))
+          max_cg = max(max_cg, maxval(abs(qc(1:64, 9 + p2, j2) - qg(1:64, 9 + p2, j2))))
+        end do
+      end do
+      call expect(max_c < 1.0e-6_sp .and. max_g < 1.0e-6_sp .and. max_cg < 1.0e-6_sp, &
+           'Row-Bundled Padded SoA 2D LBM CPU & GPU paths match explicit_loop (<1e-6)')
+      deallocate(f2, fn2, g2, gn2, q2, qc, qg)
+    end block
   end subroutine test_variants_and_guards
 
   subroutine expect(ok, what)

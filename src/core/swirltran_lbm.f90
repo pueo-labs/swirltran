@@ -28,6 +28,7 @@ module swirltran_lbm
   public :: lbm_step, lbm_macro_fields, lbm_display_field, lbm_checksum
   public :: lbm_total_mass, lbm_total_momentum, lbm_kinetic_energy
   public :: lbm_bench_step_sp, lbm_bench_step_dp
+  public :: lbm_bundled_ldx, lbm_bench_step_bundled_sp
 
   integer, parameter :: LBM_BC_PERIODIC       = 0
   integer, parameter :: LBM_BC_CHANNEL        = 1
@@ -1348,5 +1349,237 @@ contains
       fn(i, j, 8) = om_f * f8 + r_wd * (bm + uxm) + gp_wd * (f6u - f3y - f9x)
     end do
   end subroutine lbm_dc_opt_dp
+
+  !> Odd multiple of 32 real32 floats (128 B cache line) >= nx to eliminate L1D/L2/MALL
+  !> power-of-2 set-associative aliasing across Row-Bundled Padded SoA planes q(ldx, 0:13, ny).
+  pure integer function lbm_bundled_ldx(nx) result(ldx)
+    integer, intent(in) :: nx
+    ldx = ((max(1, nx) + 31) / 32) * 32
+    if (mod(ldx / 32, 2) == 0) ldx = ldx + 32
+  end function lbm_bundled_ldx
+
+  !> Wave 39 Roofline-tuned 2D D2Q9+D2Q5 thermal LBM step on Row-Bundled Padded SoA
+  !> q(ldx, 0:13, ny) (planes 0:8 = fluid f, planes 9:13 = thermal g).
+  !> - GPU path (is_gpu=.true.): single full-domain aligned do concurrent (j=1:ny, i=1:nx),
+  !>   zero 2nd boundary kernel launch, 14x lower TLB pressure, pair-wise low-VGPR register release.
+  !> - CPU path (is_gpu=.false.): 1D outer do concurrent (j=1:ny) with L1D-blocked (IB=256)
+  !>   unit-stride sequential interior loop so 16-wide AVX-512 vectorization runs at full width.
+  pure subroutine lbm_bench_step_bundled_sp(q, qn, nx, ny, ldx, inv_tau_f, inv_tau_t, g_alpha, is_gpu)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: q(ldx, 0:13, ny)
+    real(sp), intent(out) :: qn(ldx, 0:13, ny)
+    real(sp), intent(in) :: inv_tau_f, inv_tau_t, g_alpha
+    logical, intent(in) :: is_gpu
+    integer, parameter :: IB = 256
+    integer :: i, j, i0, i1, im, ip, jm, jp
+    real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8
+    real(sp) :: g0, g1, g2, g3, g4
+    real(sp) :: rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, base_u
+    real(sp) :: bb, f3y, f6u, f9x, s_m3uy
+    real(sp) :: r_w0, r_wa, r_wd, t_a, gp, om_f, om_t
+    real(sp) :: itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd
+    real(sp), parameter :: W0 = 4.0_sp / 9.0_sp, WA = 1.0_sp / 9.0_sp, WD = 1.0_sp / 36.0_sp
+    real(sp), parameter :: T0 = 1.0_sp / 3.0_sp, TA = 1.0_sp / 6.0_sp
+
+    om_f   = 1.0_sp - inv_tau_f
+    om_t   = 1.0_sp - inv_tau_t
+    gp     = 1.0_sp - 0.5_sp * inv_tau_f
+    itf_w0 = inv_tau_f * W0
+    itf_wa = inv_tau_f * WA
+    itf_wd = inv_tau_f * WD
+    itt_t0 = inv_tau_t * T0
+    itt_ta = inv_tau_t * TA
+    gp_w0  = gp * W0
+    gp_wa  = gp * WA
+    gp_wd  = gp * WD
+
+    if (is_gpu) then
+      ! Single full-domain 128B-aligned GPU kernel (zero 2nd boundary launch, <=96 VGPRs).
+      do concurrent (j = 1:ny, i = 1:nx) local( &
+           im, ip, jm, jp, f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
+           rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, base_u, bb, &
+           f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+        im = merge(nx, i - 1, i == 1)
+        ip = merge(1,  i + 1, i == nx)
+        jm = merge(ny, j - 1, j == 1)
+        jp = merge(1,  j + 1, j == ny)
+
+        g0 = q(i,  9,  j);  g1 = q(im, 10, j);  g2 = q(i,  11, jm)
+        g3 = q(ip, 12, j);  g4 = q(i,  13, jp)
+        tc = g0 + g1 + g2 + g3 + g4
+        qn(i, 9, j) = om_t * g0 + itt_t0 * tc
+
+        f0 = q(i,  0, j);  f1 = q(im, 1, j);  f2 = q(i,  2, jm)
+        f3 = q(ip, 3, j);  f4 = q(i,  4, jp); f5 = q(im, 5, jm)
+        f6 = q(ip, 6, jm); f7 = q(ip, 7, jp); f8 = q(im, 8, jp)
+
+        rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
+        inv_rho = 1.0_sp / rho
+        fy      = g_alpha * (tc - 0.5_sp)
+        ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
+        uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
+        ux3     = 3.0_sp * ux
+        uy3     = 3.0_sp * uy
+
+        t_a = itt_ta * tc
+        qn(i, 10, j) = om_t * g1 + t_a * (1.0_sp + ux3)
+        qn(i, 11, j) = om_t * g2 + t_a * (1.0_sp + uy3)
+        qn(i, 12, j) = om_t * g3 + t_a * (1.0_sp - ux3)
+        qn(i, 13, j) = om_t * g4 + t_a * (1.0_sp - uy3)
+
+        base_u = 1.0_sp - 1.5_sp * (ux * ux + uy * uy)
+        r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
+        f3y    = 3.0_sp * fy;  f6u  = 6.0_sp * uy * fy; f9x = 9.0_sp * ux * fy
+        s_m3uy = -0.5_sp * f6u
+
+        qn(i, 0, j) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
+
+        bb = base_u + 0.5_sp * ux3 * ux3
+        qn(i, 1, j) = om_f * f1 + r_wa * (bb + ux3) + gp_wa * s_m3uy
+        qn(i, 3, j) = om_f * f3 + r_wa * (bb - ux3) + gp_wa * s_m3uy
+
+        bb = base_u + 0.5_sp * uy3 * uy3
+        qn(i, 2, j) = om_f * f2 + r_wa * (bb + uy3) + gp_wa * (f3y + f6u)
+        qn(i, 4, j) = om_f * f4 + r_wa * (bb - uy3) + gp_wa * (f6u - f3y)
+
+        uxp = ux3 + uy3
+        bb  = base_u + 0.5_sp * uxp * uxp
+        qn(i, 5, j) = om_f * f5 + r_wd * (bb + uxp) + gp_wd * (f3y + f9x + f6u)
+        qn(i, 7, j) = om_f * f7 + r_wd * (bb - uxp) + gp_wd * (f9x + f6u - f3y)
+
+        uxm = ux3 - uy3
+        bb  = base_u + 0.5_sp * uxm * uxm
+        qn(i, 6, j) = om_f * f6 + r_wd * (bb - uxm) + gp_wd * (f3y - f9x + f6u)
+        qn(i, 8, j) = om_f * f8 + r_wd * (bb + uxm) + gp_wd * (f6u - f3y - f9x)
+      end do
+    else
+      ! CPU 1D row-parallel AVX-512 kernel with L1D blocking (IB=256) and peeled x-boundaries.
+      do concurrent (j = 1:ny) local( &
+           jm, jp, i0, i1, i, f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4, &
+           rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, base_u, bb, &
+           f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy)
+        jm = merge(ny, j - 1, j == 1)
+        jp = merge(1,  j + 1, j == ny)
+
+        ! Left boundary i = 1.
+        call lbm_bundled_cell_sp(q, qn, ldx, ny, 1, j, nx, min(nx, 2), jm, jp, &
+             om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
+
+        ! L1D-blocked branch-free SIMD interior (i = 2 .. nx - 1).
+        do i0 = 2, nx - 1, IB
+          i1 = min(nx - 1, i0 + IB - 1)
+          do i = i0, i1
+            g0 = q(i,     9,  j);  g1 = q(i - 1, 10, j);  g2 = q(i,     11, jm)
+            g3 = q(i + 1, 12, j);  g4 = q(i,     13, jp)
+            tc = g0 + g1 + g2 + g3 + g4
+            qn(i, 9, j) = om_t * g0 + itt_t0 * tc
+
+            f0 = q(i,     0, j);  f1 = q(i - 1, 1, j);  f2 = q(i,     2, jm)
+            f3 = q(i + 1, 3, j);  f4 = q(i,     4, jp); f5 = q(i - 1, 5, jm)
+            f6 = q(i + 1, 6, jm); f7 = q(i + 1, 7, jp); f8 = q(i - 1, 8, jp)
+
+            rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
+            inv_rho = 1.0_sp / rho
+            fy      = g_alpha * (tc - 0.5_sp)
+            ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
+            uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
+            ux3     = 3.0_sp * ux
+            uy3     = 3.0_sp * uy
+
+            t_a = itt_ta * tc
+            qn(i, 10, j) = om_t * g1 + t_a * (1.0_sp + ux3)
+            qn(i, 11, j) = om_t * g2 + t_a * (1.0_sp + uy3)
+            qn(i, 12, j) = om_t * g3 + t_a * (1.0_sp - ux3)
+            qn(i, 13, j) = om_t * g4 + t_a * (1.0_sp - uy3)
+
+            base_u = 1.0_sp - 1.5_sp * (ux * ux + uy * uy)
+            r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
+            f3y    = 3.0_sp * fy;  f6u  = 6.0_sp * uy * fy; f9x = 9.0_sp * ux * fy
+            s_m3uy = -0.5_sp * f6u
+
+            qn(i, 0, j) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
+
+            bb = base_u + 0.5_sp * ux3 * ux3
+            qn(i, 1, j) = om_f * f1 + r_wa * (bb + ux3) + gp_wa * s_m3uy
+            qn(i, 3, j) = om_f * f3 + r_wa * (bb - ux3) + gp_wa * s_m3uy
+
+            bb = base_u + 0.5_sp * uy3 * uy3
+            qn(i, 2, j) = om_f * f2 + r_wa * (bb + uy3) + gp_wa * (f3y + f6u)
+            qn(i, 4, j) = om_f * f4 + r_wa * (bb - uy3) + gp_wa * (f6u - f3y)
+
+            uxp = ux3 + uy3
+            bb  = base_u + 0.5_sp * uxp * uxp
+            qn(i, 5, j) = om_f * f5 + r_wd * (bb + uxp) + gp_wd * (f3y + f9x + f6u)
+            qn(i, 7, j) = om_f * f7 + r_wd * (bb - uxp) + gp_wd * (f9x + f6u - f3y)
+
+            uxm = ux3 - uy3
+            bb  = base_u + 0.5_sp * uxm * uxm
+            qn(i, 6, j) = om_f * f6 + r_wd * (bb - uxm) + gp_wd * (f3y - f9x + f6u)
+            qn(i, 8, j) = om_f * f8 + r_wd * (bb + uxm) + gp_wd * (f6u - f3y - f9x)
+          end do
+        end do
+
+        ! Right boundary i = nx.
+        if (nx > 1) then
+          call lbm_bundled_cell_sp(q, qn, ldx, ny, nx, j, nx - 1, 1, jm, jp, &
+               om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
+        end if
+      end do
+    end if
+  end subroutine lbm_bench_step_bundled_sp
+
+  pure subroutine lbm_bundled_cell_sp(q, qn, ldx, ny, i, j, im, ip, jm, jp, &
+       om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta, gp_w0, gp_wa, gp_wd, g_alpha)
+    integer, intent(in) :: ldx, ny, i, j, im, ip, jm, jp
+    real(sp), intent(in) :: q(ldx, 0:13, ny)
+    real(sp), intent(inout) :: qn(ldx, 0:13, ny)
+    real(sp), intent(in) :: om_f, om_t, itf_w0, itf_wa, itf_wd, itt_t0, itt_ta
+    real(sp), intent(in) :: gp_w0, gp_wa, gp_wd, g_alpha
+    real(sp) :: f0, f1, f2, f3, f4, f5, f6, f7, f8, g0, g1, g2, g3, g4
+    real(sp) :: rho, inv_rho, ux, uy, ux3, uy3, uxp, uxm, tc, fy, base_u, bb
+    real(sp) :: f3y, f6u, f9x, r_w0, r_wa, r_wd, t_a, s_m3uy
+
+    g0 = q(i,  9,  j);  g1 = q(im, 10, j);  g2 = q(i,  11, jm)
+    g3 = q(ip, 12, j);  g4 = q(i,  13, jp)
+    tc = g0 + g1 + g2 + g3 + g4
+    qn(i, 9, j) = om_t * g0 + itt_t0 * tc
+
+    f0 = q(i,  0, j);  f1 = q(im, 1, j);  f2 = q(i,  2, jm)
+    f3 = q(ip, 3, j);  f4 = q(i,  4, jp); f5 = q(im, 5, jm)
+    f6 = q(ip, 6, jm); f7 = q(ip, 7, jp); f8 = q(im, 8, jp)
+
+    rho     = f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7 + f8
+    inv_rho = 1.0_sp / rho
+    fy      = g_alpha * (tc - 0.5_sp)
+    ux      = (f1 - f3 + f5 - f6 - f7 + f8) * inv_rho
+    uy      = ((f2 - f4 + f5 + f6 - f7 - f8) + 0.5_sp * fy) * inv_rho
+    ux3     = 3.0_sp * ux
+    uy3     = 3.0_sp * uy
+
+    t_a = itt_ta * tc
+    qn(i, 10, j) = om_t * g1 + t_a * (1.0_sp + ux3)
+    qn(i, 11, j) = om_t * g2 + t_a * (1.0_sp + uy3)
+    qn(i, 12, j) = om_t * g3 + t_a * (1.0_sp - ux3)
+    qn(i, 13, j) = om_t * g4 + t_a * (1.0_sp - uy3)
+
+    base_u = 1.0_sp - 1.5_sp * (ux * ux + uy * uy)
+    r_w0   = itf_w0 * rho; r_wa = itf_wa * rho; r_wd = itf_wd * rho
+    f3y    = 3.0_sp * fy;  f6u  = 6.0_sp * uy * fy; f9x = 9.0_sp * ux * fy
+    s_m3uy = -0.5_sp * f6u
+
+    qn(i, 0, j) = om_f * f0 + r_w0 * base_u + gp_w0 * s_m3uy
+    bb = base_u + 0.5_sp * ux3 * ux3
+    qn(i, 1, j) = om_f * f1 + r_wa * (bb + ux3) + gp_wa * s_m3uy
+    qn(i, 3, j) = om_f * f3 + r_wa * (bb - ux3) + gp_wa * s_m3uy
+    bb = base_u + 0.5_sp * uy3 * uy3
+    qn(i, 2, j) = om_f * f2 + r_wa * (bb + uy3) + gp_wa * (f3y + f6u)
+    qn(i, 4, j) = om_f * f4 + r_wa * (bb - uy3) + gp_wa * (f6u - f3y)
+    uxp = ux3 + uy3; bb = base_u + 0.5_sp * uxp * uxp
+    qn(i, 5, j) = om_f * f5 + r_wd * (bb + uxp) + gp_wd * (f3y + f9x + f6u)
+    qn(i, 7, j) = om_f * f7 + r_wd * (bb - uxp) + gp_wd * (f9x + f6u - f3y)
+    uxm = ux3 - uy3; bb = base_u + 0.5_sp * uxm * uxm
+    qn(i, 6, j) = om_f * f6 + r_wd * (bb - uxm) + gp_wd * (f3y - f9x + f6u)
+    qn(i, 8, j) = om_f * f8 + r_wd * (bb + uxm) + gp_wd * (f6u - f3y - f9x)
+  end subroutine lbm_bundled_cell_sp
 
 end module swirltran_lbm

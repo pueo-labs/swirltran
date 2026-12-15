@@ -19,7 +19,8 @@ program check_3d
        fluid3d_init_shear_wave, fluid3d_init_poiseuille, fluid3d_step, &
        fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, fluid3d_checksum, &
        fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
-       lbm3d_eq_single, lbm3d_bench_step_sp
+       lbm3d_eq_single, lbm3d_bench_step_sp, lbm3d_opt_ldx, lbm3d_opt_ldy, &
+       lbm3d_bench_step_opt_sp
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -279,6 +280,33 @@ contains
     call fluid3d_step(sim)
     rel_diff = sqrt(sum((real(fn32, dp) - sim%f)**2) / max(1.0e-30_dp, sum(sim%f**2)))
     call expect(rel_diff < 1.0e-5_dp, 'peeled lbm3d_bench_step_sp matches reference fluid3d_step (<1e-5)')
+
+    ! 5. Wave 39 Row-Bundled Doubly-Padded SoA 3D kernel parity (both CPU and GPU paths).
+    block
+      integer :: ldx3, ldy3, qi, ji, ki
+      real(sp), allocatable :: fo(:, :, :, :), fn_cpu(:, :, :, :), fn_gpu(:, :, :, :)
+      real(dp) :: err_cpu, err_gpu, diff_cg
+      ldx3 = lbm3d_opt_ldx(20); ldy3 = lbm3d_opt_ldy(20)
+      call expect(ldx3 == 32 .and. ldy3 == 21, 'lbm3d_opt_ldx/ldy produces odd-cacheline strides')
+      allocate(fo(ldx3, 0:18, ldy3, 20), fn_cpu(ldx3, 0:18, ldy3, 20), fn_gpu(ldx3, 0:18, ldy3, 20))
+      fo = 0.0_sp; fn_cpu = 0.0_sp; fn_gpu = 0.0_sp
+      do ki = 1, 20; do ji = 1, 20; do qi = 0, 18
+        fo(1:20, qi, ji, ki) = f32(1:20, ji, ki, qi)
+      end do; end do; end do
+      call lbm3d_bench_step_opt_sp(fo, fn_cpu, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), .false.)
+      call lbm3d_bench_step_opt_sp(fo, fn_gpu, 20, 20, 20, ldx3, ldy3, real(1.0_dp / sim%tau, sp), .true.)
+      err_cpu = 0.0_dp; err_gpu = 0.0_dp; diff_cg = 0.0_dp
+      do ki = 1, 20; do ji = 1, 20; do qi = 0, 18
+        err_cpu = err_cpu + sum((real(fn_cpu(1:20, qi, ji, ki), dp) - sim%f(1:20, ji, ki, qi))**2)
+        err_gpu = err_gpu + sum((real(fn_gpu(1:20, qi, ji, ki), dp) - sim%f(1:20, ji, ki, qi))**2)
+        diff_cg = max(diff_cg, real(maxval(abs(fn_cpu(1:20, qi, ji, ki) - fn_gpu(1:20, qi, ji, ki))), dp))
+      end do; end do; end do
+      err_cpu = sqrt(err_cpu / max(1.0e-30_dp, sum(sim%f**2)))
+      err_gpu = sqrt(err_gpu / max(1.0e-30_dp, sum(sim%f**2)))
+      call expect(err_cpu < 1.0e-5_dp .and. err_gpu < 1.0e-5_dp .and. diff_cg < 1.0e-6_dp, &
+           'Row-Bundled Doubly-Padded 3D LBM CPU & GPU paths match reference fluid3d_step')
+      deallocate(fo, fn_cpu, fn_gpu)
+    end block
 
     deallocate(f32, fn32)
     call fluid3d_destroy(sim)

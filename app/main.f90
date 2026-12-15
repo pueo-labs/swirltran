@@ -63,7 +63,8 @@ program swirltran_main
        FLUID3D_PRESET_PLUME, fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
        fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, &
-       fluid3d_checksum, fluid3d_render_scalar, lbm3d_bench_step_sp, W19
+       fluid3d_checksum, fluid3d_render_scalar, lbm3d_opt_ldx, lbm3d_opt_ldy, &
+       lbm3d_bench_step_opt_sp, W19
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -6659,7 +6660,7 @@ contains
   subroutine run_bench_3d_cli(custom_size, req_n, nsteps, nreps)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_n, nsteps, nreps
-    integer :: n3, stp, nr, r, s, q, i, j, k
+    integer :: n3, stp, nr, r, s, q, i, j, k, ldx, ldy
     real(sp), allocatable :: f3(:, :, :, :), fn3(:, :, :, :)
     real(dp), allocatable :: times(:)
     real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mlups, gbs, fps3, bw_pct, sink_v
@@ -6667,6 +6668,7 @@ contains
     integer(i64) :: c0, c1, crate
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
+    logical :: is_gpu
 
     n3 = 64
     if (custom_size) n3 = max(16, min(256, req_n))
@@ -6675,24 +6677,27 @@ contains
     inv_tau = 1.0_sp / 0.72_sp
 
     call swirlmark_detect_target(tgt_id, tgt_lbl)
+    is_gpu = (tgt_id(1:3) == 'gpu')
     if (trim(tgt_id) == 'cpu-1t') then
       call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
     else
       call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
     end if
 
-    allocate(f3(n3, n3, n3, 0:18), fn3(n3, n3, n3, 0:18), times(nr))
-    do q = 0, 18
-      do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u)
-        eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
-        f3(i, j, k, q) = real(W19(q), sp) * (1.0_sp + eps_u)
-        fn3(i, j, k, q) = real(W19(q), sp) * (1.0_sp + eps_u)
+    ldx = lbm3d_opt_ldx(n3)
+    ldy = lbm3d_opt_ldy(n3)
+    allocate(f3(ldx, 0:18, ldy, n3), fn3(ldx, 0:18, ldy, n3), times(nr))
+    do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u, q)
+      eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
+      do q = 0, 18
+        f3(i, q, j, k) = real(W19(q), sp) * (1.0_sp + eps_u)
+        fn3(i, q, j, k) = real(W19(q), sp) * (1.0_sp + eps_u)
       end do
     end do
 
     ! Warm-up
-    call lbm3d_bench_step_sp(f3, fn3, n3, n3, n3, inv_tau)
-    call lbm3d_bench_step_sp(fn3, f3, n3, n3, n3, inv_tau)
+    call lbm3d_bench_step_opt_sp(f3, fn3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
+    call lbm3d_bench_step_opt_sp(fn3, f3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
@@ -6701,17 +6706,17 @@ contains
       call system_clock(c0)
       do s = 1, stp
         if (mod(s, 2) == 1) then
-          call lbm3d_bench_step_sp(f3, fn3, n3, n3, n3, inv_tau)
+          call lbm3d_bench_step_opt_sp(f3, fn3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
         else
-          call lbm3d_bench_step_sp(fn3, f3, n3, n3, n3, inv_tau)
+          call lbm3d_bench_step_opt_sp(fn3, f3, n3, n3, n3, ldx, ldy, inv_tau, is_gpu)
         end if
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
       if (mod(stp, 2) == 1) then
-        sink_v = sink_v + real(fn3(n3 / 2, n3 / 2, n3 / 2, 0), dp)
+        sink_v = sink_v + real(fn3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
       else
-        sink_v = sink_v + real(f3(n3 / 2, n3 / 2, n3 / 2, 0), dp)
+        sink_v = sink_v + real(f3(n3 / 2, 0, n3 / 2, n3 / 2), dp)
       end if
     end do
 
