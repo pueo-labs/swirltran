@@ -16,13 +16,14 @@ program check_shoreline
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_to_bathymetry, asc_destroy
+  use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD
   use swirltran_shoreline, only: SHORE_BC_WALL, SHORE_BC_PERIODIC, SHORE_H_DRY, &
        shore_sim_t, shore_diag_t, shore_init, shore_destroy, &
        shore_init_island_rest, shore_init_dam_break, shore_init_thacker, &
        shore_init_coastal_preset, shore_init_terrain, &
        shore_thacker_exact, shore_ritter_exact, &
        shore_step, shore_step_cfl, shore_inject_wave, shore_stir, &
-       shore_diagnostics, shore_display_field, shore_checksum
+       shore_diagnostics, shore_display_field, shore_render_rgb, shore_checksum
   implicit none
 
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
@@ -295,6 +296,25 @@ contains
     call expect(all(ieee_is_finite(disp)), 'display field finite')
     call expect(minval(disp) >= 0.0_sp .and. maxval(disp) <= 1.0_sp, 'display field in [0, 1]')
     call expect(maxval(disp) - minval(disp) > 0.3_sp, 'display field has strong ocean/land contrast')
+
+    ! Wave 41: persistent wet-sand high-water mark and multi-material RGB renderer.
+    block
+      integer, allocatable :: rgb(:, :, :)
+      allocate(rgb(3, 80, 48))
+      call expect(maxval(s1%max_h_land) > 0.0_dp, 'wet-sand high-water mark records coastal run-up')
+      call shore_render_rgb(s1, DISPLAY_OLED, rgb, 80, 48)
+      call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. maxval(rgb) > 150, &
+           'shore_render_rgb OLED produces bounded high-contrast coastal RGB')
+      call expect(any(rgb(3, :, :) > rgb(1, :, :) + 35) .and. any(rgb(2, :, :) > rgb(3, :, :) + 10), &
+           'shore_render_rgb separates blue ocean from green/tan hillshaded terrain')
+      call shore_render_rgb(s1, DISPLAY_CRT, rgb, 80, 48)
+      call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'shore_render_rgb CRT bounded')
+      call shore_render_rgb(s1, DISPLAY_VECTOR, rgb, 80, 48)
+      call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'shore_render_rgb Vector bounded')
+      call shore_render_rgb(s1, DISPLAY_LCD, rgb, 80, 48)
+      call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255, 'shore_render_rgb LCD bounded')
+      deallocate(rgb)
+    end block
 
     ! Wave 38 regression: North-up display orientation + nodata & preserve_sea_level DEM guard.
     block

@@ -959,9 +959,9 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   14-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  play | studio | --art   15-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
-      write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, gyre, rt, kh, smoke, clouds, thermal,'
+      write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, euler, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, runup, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
@@ -975,7 +975,7 @@ contains
       write(unit_no, '(a)') '  --theme NAME            amber, green, p31, p39, thermal, ice, anomaly (key: t)'
       write(unit_no, '(a)') '  --display PROFILE       oled, crt, vector, lcd (key: d)'
       write(unit_no, '(a)') '  --gfx PROTO             auto, half, sextant, braille, sixel, kitty'
-      write(unit_no, '(a)') '  --contours / --shade    Overlay anti-aliased contours or 2.5D Lambertian relief'
+      write(unit_no, '(a)') '  --lic/--contours/--shade Live animated LIC streamlines, contours, or 2.5D relief'
       write(unit_no, '(a)') '  --eco / --quant-step N / --dither / --no-dither'
       write(unit_no, '(a)') '  --scale S               tiny|retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto'
       write(unit_no, '(a)') '  --size WxH / --fps N    Explicit pixel grid (even H, up to 4096x4096) & FPS'
@@ -990,7 +990,7 @@ contains
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
-      write(unit_no, '(a)') '  --json / --csv / --all-frames / --var NAME / --tol R / --format FMT'
+      write(unit_no, '(a)') '  --json / --csv / --all-frames / --var NAME / --level N / --tol R / --format FMT'
       write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --vmin V / --vmax V / --log / --watch'
       write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 --order c|f --endian le|be --skip-bytes N'
       write(unit_no, '(a)') '  --hurdat2 F [--storm S] --buoy F --solar F --import-asc/npy/csv F --out D'
@@ -1003,10 +1003,11 @@ contains
     case default
       ! Breathable, 1-screen accessible quickstart grouped by human intent.
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
-      write(unit_no, '(a)') '  swirltran play                  14-scene OLED/CRT studio (Tab = menu, h = HUD)'
-      write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (p=map, l=layer)'
+      write(unit_no, '(a)') '  swirltran play                  15-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (+/- zoom, click=probe)'
       write(unit_no, '(a)') '  swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
+      write(unit_no, '(a)') '  swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
       write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, lava, gyre, rt, kh, lbm...'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
@@ -1023,7 +1024,7 @@ contains
       write(unit_no, '(a)') '  Accessible: set NO_COLOR=1 or --plain for zero-ESC screen-reader prose.'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Topic Help (Focused Guides):')
-      write(unit_no, '(a)') '  swirltran help scenes           All 14 verified physics scenes'
+      write(unit_no, '(a)') '  swirltran help scenes           All 15 verified physics scenes'
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
       write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'
@@ -1036,11 +1037,12 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 41
+    integer, parameter :: N_CMDS = 44
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          '3d              ', 'vortex3d        ', 'plume3d         ', &
-         'lava            ', 'quad            ', 'studio          ', 'jupiter         ', &
+         'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
+         'quad            ', 'studio          ', 'jupiter         ', &
          'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
          'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'runup           ', &
@@ -1194,7 +1196,7 @@ contains
     case (2); left_txt = 'Left / Right / n';   right_txt = 'Previous / next physics scene'
     case (3); left_txt = 'Space  or  p';       right_txt = 'Pause / resume  (. single-step)'
     case (4); left_txt = 't  /  d';            right_txt = 'Cycle OKLab theme / display optics'
-    case (5); left_txt = 'o  /  m';            right_txt = 'Toggle RK2 drifters / field view'
+    case (5); left_txt = 'o  /  l  /  c / e';  right_txt = 'Toggle drifters / flow LIC / contours / relief'
     case (6); left_txt = 'v  /  r';            right_txt = 'Inject vortex pulse / reset scene'
     case (7); left_txt = '[  /  ]  /  a';      right_txt = 'Slower / faster FPS / lock gallery'
     case (8); left_txt = 's';                  right_txt = 'Save WYSIWYG PNG snapshot'

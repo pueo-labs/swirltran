@@ -68,6 +68,10 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) | ![swirltran Audusse 2004 wetting and drying coastal tsunami run-up](media/swirltran-runup.png) |
 
+| Mach-3 compressible Euler bow shock Optical Schlieren (`swirltran euler`) | Coupled Cahn-Hilliard thermal Lava Lamp (`swirltran lava`) |
+|---|---|
+| ![swirltran 2D compressible Euler Mach-3 bow shock Optical Schlieren](media/swirltran-euler.png) | ![swirltran thermal two-phase Cahn-Hilliard lava lamp](media/swirltran-lava.png) |
+
 | Global weather + live seismic/volcanic hazard beacons (`swirltran earth --events`) |
 |---|
 | ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) |
@@ -88,5 +92,5 @@ Top to bottom:
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
 terminal with `fpm run -- --palette-test`, compare OLED, CRT halation/scanlines,
 Tektronix vector storage-tube, and IPS LCD optics in [docs/display-optics.md](display-optics.md)
-(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 14-act CRT/OLED
+(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 15-act CRT/OLED
 museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.

@@ -714,8 +714,17 @@ jobs:
           run smoke --scale tiny --eco --quant-step 4 --dither --seed 77 --headless --frames 3 --stats --json --record-gif smoke_tiny.gif
           test "$(head -c 6 smoke_tiny.gif)" = GIF89a
           for gp in half sextant braille sixel kitty; do
-            run kh --size 32x18 --frames 2 --color truecolor --no-alt --gfx "$gp" --contours --shade
+            run kh --size 32x18 --frames 2 --color truecolor --no-alt --gfx "$gp" --lic --contours --shade
           done
+          run lava --size 48x24 --frames 2 --color truecolor --no-alt --screenshot lava_w41.png --record-apng lava_w41_anim.png
+          run --verify-png lava_w41.png
+          run --verify-png lava_w41_anim.png
+          run 3d --size 48x24 --frames 2 --color truecolor --no-alt --screenshot v3d_w41.png --record-apng v3d_w41_anim.png
+          run --verify-png v3d_w41.png
+          run --verify-png v3d_w41_anim.png
+          run runup --size 48x24 --frames 2 --color truecolor --no-alt --screenshot runup_w41.png
+          run --verify-png runup_w41.png
+          run euler --size 48x24 --frames 2 --color truecolor --no-alt --lic
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx sextant
           run earth --size 48x24 --frames 2 --color truecolor --no-alt --gfx kitty
           run info scene

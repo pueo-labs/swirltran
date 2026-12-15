@@ -18,7 +18,7 @@ program check_earth
        EARTH_PROJ_MAP, EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_DIS_HURRICANE, EARTH_DIS_METEOR, &
        EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, EARTH_DIS_TSUNAMI, &
-       earth_sim_t, earth_disaster_from_name, earth_trigger_disaster, &
+       earth_sim_t, earth_probe_t, earth_disaster_from_name, earth_trigger_disaster, &
        earth_clear_disasters, &
        earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity, &
        earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
@@ -27,6 +27,7 @@ program check_earth
        earth_set_atmo_pos, earth_read_events_nml, earth_attach_events, &
        earth_events_subtitle, earth_step_barotropic, MAX_GEO_EVENTS, earth_event_t, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
+       earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
        earth_render_rgb, earth_render_scalar
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_storm_t, hurdat_read_file, &
        hurdat_find_storm, hurdat_destroy
@@ -460,6 +461,62 @@ program check_earth
          ' relL2(128x64)=', err_f, ' ratio=', err_c / max(1.0e-15_dp, err_f)
     call expect(err_f < 5.0e-3_dp .and. err_f < 0.30_dp * err_c, &
          'earth_step_barotropic converges at 2nd order against exact Rossby-Haurwitz wave')
+  end block
+
+  ! 10. Wave 41: smooth zoom, screen-to-latlon inversion, click-to-inspect probe,
+  !     and sun-weighted exterior Rayleigh limb (dayside brighter than nightside).
+  block
+    type(earth_probe_t) :: pr
+    real(dp) :: plon, plat
+    character(len=128) :: ps
+    logical :: phit
+    integer :: r_day, r_night, limb_rgb(3, 160, 160)
+
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%layer = EARTH_LAYER_WIND
+    sim%cam_lon_deg = -40.0_dp
+    sim%cam_lat_deg = 20.0_dp
+    sim%cam_zoom = 1.0_dp
+    call earth_screen_to_latlon(sim, 80, 80, 160, 160, plon, plat, phit, 1.0_dp)
+    call expect(phit .and. abs(plon - sim%cam_lon_deg) < 2.0_dp .and. abs(plat - sim%cam_lat_deg) < 2.0_dp, &
+         'earth_screen_to_latlon inverts globe center back to camera (lon, lat)')
+    call earth_screen_to_latlon(sim, 1, 1, 160, 160, plon, plat, phit, 1.0_dp)
+    call expect(.not. phit, 'earth_screen_to_latlon reports clean miss in outer space')
+
+    call earth_probe_point(sim, -40.0_dp, 20.0_dp, pr)
+    ps = earth_format_probe(pr)
+    call expect(pr%valid .and. ieee_is_finite(pr%speed_ms) .and. ieee_is_finite(pr%temp_c) .and. &
+                index(ps, 'PROBE ') == 1, 'earth_probe_point and earth_format_probe return valid telemetry')
+
+    ! Sun at +90 deg east of camera: right exterior limb is sunlit, left exterior limb is nightside.
+    sim%cam_lon_deg = 0.0_dp
+    sim%cam_lat_deg = 0.0_dp
+    sim%sun_lon_deg = 90.0_dp
+    sim%cam_zoom = 1.0_dp
+    sim%has_probe = .true.
+    sim%probe_lon_deg = 0.0_dp
+    sim%probe_lat_deg = 0.0_dp
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, limb_rgb, 160, 160, 1.0_dp)
+    ! Globe radius = 0.455 * 160 = 72.8 px around cx=80.5 -> exterior limb at px=156 (day) vs px=5 (night).
+    r_day   = sum(limb_rgb(:, 156, 80))
+    r_night = sum(limb_rgb(:,   5, 80))
+    call expect(r_day > r_night + 40, 'dayside exterior Rayleigh limb is much brighter than nightside limb')
+
+    ! Zoomed 2D Map round-trip and probe reticle rendering.
+    sim%proj = EARTH_PROJ_MAP
+    sim%cam_zoom = 2.0_dp
+    sim%cam_lon_deg = -75.0_dp
+    sim%cam_lat_deg = 30.0_dp
+    call earth_screen_to_latlon(sim, 80, 80, 160, 160, plon, plat, phit, 1.0_dp)
+    call expect(phit .and. abs(plon + 75.0_dp) < 2.0_dp .and. abs(plat - 30.0_dp) < 2.0_dp, &
+         'zoomed 2D Map earth_screen_to_latlon maps viewport center to camera (lon, lat)')
+    sim%probe_lon_deg = plon
+    sim%probe_lat_deg = plat
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, limb_rgb, 160, 160, 1.0_dp)
+    call expect(minval(limb_rgb) >= 0 .and. maxval(limb_rgb) <= 255 .and. maxval(limb_rgb) > 120, &
+         'zoomed 2D Map with active probe reticle renders cleanly')
+    sim%has_probe = .false.
+    sim%cam_zoom = 1.0_dp
   end block
 
   deallocate(rgb, sc, ext_g)

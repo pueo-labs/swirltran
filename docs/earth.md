@@ -68,9 +68,12 @@ The CLI checks projection, layer and disaster names before rendering. A typo pro
 
 - **`p`**: Toggle **3D Spinning Globe** <-> **2D Equirectangular World Map**
 - **`l`**: Cycle **Wind Jets -> IR Clouds -> Temp 2m -> Vorticity** (+ loaded **Dataset**)
-- **`Arrows` or Mouse Left-Drag**: Spin longitude and tilt latitude anywhere on Earth (`a` toggles auto-spin)
+- **`Arrows` or Mouse Left-Drag**: Spin longitude and tilt latitude up to `+/-89.5 deg` poles (`a` toggles auto-spin)
+- **`+` / `-` or Mouse Wheel**: Smooth zoom (`0.6x` to `3.5x`) on both 3D Globe and 2D World Map
+- **Mouse Click (or Right-Click)**: Click-to-inspect telemetry probe (lat/lon, land/ocean, elevation, wind, temp, clouds) with glowing crosshair reticle (`c` or space click clears)
+- **`e` / `r`**: Cycle attached geolocated hazard beacons (`--events`) / reset camera, zoom, and probe
 - **`t` / `d`**: Cycle 7 OKLab palettes (`thermal`, `ice`, `amber`, `p31`, `p39`, `green`, `anomaly`) & 4 display optics (`oled`, `crt`, `vector`, `lcd`)
-- **`o` / `g`**: Toggle spherical wind streamlines / 30-deg lat-lon graticule
+- **`o` / `g`**: Toggle spherical wind streamlines / 30-deg lat-lon graticule (polar-clamped at `+/-75 deg`)
 - **`h`**: Cycle Auto-Hiding Cinema HUD (Auto-Hide 4s -> Pinned -> Zen Hidden)
 - **`Space` / `.` / `s` / `q`**: Pause / single-step / save HiDPI `earth_snap.png` / clean quit
 

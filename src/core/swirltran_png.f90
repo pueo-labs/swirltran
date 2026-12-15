@@ -23,7 +23,7 @@ module swirltran_png
   public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png, &
             write_earth_showcase_png
   public :: is_safe_png_path
-  public :: apng_begin, apng_add_field_frame, apng_finish, verify_png_file
+  public :: apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish, verify_png_file
 
   integer, parameter :: MAX_PNG_DIM = 4096
   integer(i64), parameter :: M32 = 4294967295_i64       ! 0xffffffff
@@ -888,13 +888,13 @@ contains
   end subroutine encode_rgb_zlib
 
   !> Start streaming a zero-dependency Animated PNG (APNG) file.
-  subroutine apng_begin(aw, path, nx, ny, scale, fps, st)
+  subroutine apng_begin(aw, path, nx, ny, scale, fps, st, pad)
     type(apng_writer_t), intent(inout) :: aw
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, scale, fps
     type(status_t), intent(out) :: st
-    integer, parameter :: PAD = 8
-    integer :: sc, img_w, img_h, ios, cios
+    integer, intent(in), optional :: pad
+    integer :: pad_px, sc, img_w, img_h, ios, cios
     character(len=1) :: sig(8), ihdr(13), actl(8)
 
     if (aw%active) then
@@ -915,9 +915,11 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'apng_begin: invalid nx or ny')
       return
     end if
+    pad_px = 8
+    if (present(pad)) pad_px = max(0, min(32, pad))
     sc = max(1, min(4, scale))
-    img_w = nx * sc + 2 * PAD
-    img_h = ny * sc + 2 * PAD
+    img_w = nx * sc + 2 * pad_px
+    img_h = ny * sc + 2 * pad_px
     if (img_w > MAX_PNG_DIM .or. img_h > MAX_PNG_DIM) then
       st = status_fail(STAT_INVALID_ARG, 'apng_begin: image exceeds MAX_PNG_DIM')
       return
@@ -1036,6 +1038,60 @@ contains
     end if
     aw%frame_count = aw%frame_count + 1
   end subroutine apng_add_field_frame
+
+  !> Append one pre-rendered 24-bit RGB frame (3, img_w, img_h) to an open APNG stream.
+  subroutine apng_add_rgb_frame(aw, rgb, st)
+    type(apng_writer_t), intent(inout) :: aw
+    integer, intent(in) :: rgb(:, :, :)
+    type(status_t), intent(out) :: st
+    character(len=1), allocatable :: zbuf(:), fdat(:)
+    character(len=1) :: fctl(26)
+    integer :: z_len, ios
+
+    st = status_ok()
+    if (.not. aw%active) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_add_rgb_frame: writer not active')
+      return
+    end if
+    if (size(rgb, 1) /= 3 .or. size(rgb, 2) /= aw%img_w .or. size(rgb, 3) /= aw%img_h) then
+      st = status_fail(STAT_INVALID_ARG, 'apng_add_rgb_frame: RGB dimensions do not match APNG canvas')
+      return
+    end if
+
+    call encode_rgb_zlib(rgb, aw%img_w, aw%img_h, zbuf, z_len)
+    call put_be32(fctl(1:4),   int(aw%seq_num, i64))
+    call put_be32(fctl(5:8),   int(aw%img_w, i64))
+    call put_be32(fctl(9:12),  int(aw%img_h, i64))
+    call put_be32(fctl(13:16), 0_i64)
+    call put_be32(fctl(17:20), 0_i64)
+    call put_be16(fctl(21:22), 1)
+    call put_be16(fctl(23:24), aw%fps)
+    fctl(25) = achar(0)
+    fctl(26) = achar(0)
+    aw%seq_num = aw%seq_num + 1
+
+    ios = 0
+    call write_chunk(aw%unit_no, 'fcTL', fctl, 26, ios)
+    if (ios == 0) then
+      if (aw%frame_count == 0) then
+        call write_chunk(aw%unit_no, 'IDAT', zbuf, z_len, ios)
+      else
+        allocate(fdat(4 + z_len))
+        call put_be32(fdat(1:4), int(aw%seq_num, i64))
+        fdat(5:4 + z_len) = zbuf(1:z_len)
+        aw%seq_num = aw%seq_num + 1
+        call write_chunk(aw%unit_no, 'fdAT', fdat, 4 + z_len, ios)
+        deallocate(fdat)
+      end if
+    end if
+    deallocate(zbuf)
+
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'apng_add_rgb_frame: write error')
+      return
+    end if
+    aw%frame_count = aw%frame_count + 1
+  end subroutine apng_add_rgb_frame
 
   !> Finalize APNG: write IEND, patch acTL frame count + CRC-32, and close stream.
   subroutine apng_finish(aw, st)
@@ -1429,12 +1485,12 @@ contains
     call draw_sdf_text(img, IMG_W, IMG_H, real(px_cur, sp) + adv_x + 8.0_sp, real(py_cur, sp), &
          13.5_sp, 0.068_sp, 'studio', acc, adv_x)
     ! Version pill badge.
-    text_w = measure_sdf_text('v1.5', 9.5_sp)
+    text_w = measure_sdf_text('v1.7', 9.5_sp)
     pill_w = text_w + 14.0_sp
     call draw_sdf_rrect(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
          8.0_sp + adv_x + 12.0_sp, real(cy0 + 20, sp), pill_w, 18.0_sp, 5.0_sp, key_bg, 0.95_sp, key_bd, 0.80_sp)
     call draw_sdf_text(img, IMG_W, IMG_H, real(cx0 + 42, sp) + measure_sdf_text('swirltran', 13.5_sp) + &
-         8.0_sp + adv_x + 19.0_sp, real(cy0 + 24, sp), 9.5_sp, 0.068_sp, 'v1.5', txt_dim, text_w)
+         8.0_sp + adv_x + 19.0_sp, real(cy0 + 24, sp), 9.5_sp, 0.068_sp, 'v1.7', txt_dim, text_w)
     ! Top-right [Esc] keycap pill.
     text_w = measure_sdf_text('Esc', 10.0_sp)
     pill_w = text_w + 16.0_sp
@@ -1466,13 +1522,13 @@ contains
 
     ! 5. 8 Curated Scenes with mixed-case typography and luminous amber glass active row.
     s_num(1) = 'II.';  s_names(1) = 'Kelvin-Helmholtz Billows'; s_tags(1) = 'shear ~ thermal'
-    s_num(2) = 'IV.';  s_names(2) = 'Rayleigh-Taylor Plumes';   s_tags(2) = 'instab ~ p31'
-    s_num(3) = 'VI.';  s_names(3) = 'Fujiwhara Cyclone Merger'; s_tags(3) = 'vortex ~ p31'
-    s_num(4) = 'VII.'; s_names(4) = 'Von Karman Vortex Street'; s_tags(4) = 'wake ~ amber'
-    s_num(5) = 'IX.';  s_names(5) = 'Gulf Stream Double-Gyre';  s_tags(5) = 'ocean ~ thermal'
-    s_num(6) = 'X.';   s_names(6) = 'Jupiter Zonal Jets & GRS'; s_tags(6) = 'planet ~ amber'
-    s_num(7) = 'XI.';  s_names(7) = 'Rotating Shallow Water';   s_tags(7) = 'waves ~ ice'
-    s_num(8) = 'XII.'; s_names(8) = 'Lattice Boltzmann D2Q9';   s_tags(8) = 'kinetic ~ p39'
+    s_num(2) = 'VI.';  s_names(2) = 'Fujiwhara Cyclone Merger'; s_tags(2) = 'vortex ~ p31'
+    s_num(3) = 'IX.';  s_names(3) = 'Gulf Stream Double-Gyre';  s_tags(3) = 'ocean ~ thermal'
+    s_num(4) = 'X.';   s_names(4) = 'Jupiter Zonal Jets & GRS'; s_tags(4) = 'planet ~ amber'
+    s_num(5) = 'XII.'; s_names(5) = 'Lattice Boltzmann D2Q9';   s_tags(5) = 'kinetic ~ p39'
+    s_num(6) = 'XIII.';s_names(6) = 'Thermal Lava Lamp';        s_tags(6) = '2-phase ~ thermal'
+    s_num(7) = 'XIV.'; s_names(7) = '3D Vortex Rings (D3Q19)';  s_tags(7) = 'volume ~ ice'
+    s_num(8) = 'XV.';  s_names(8) = 'Mach-3 Bow Shock (Euler)'; s_tags(8) = 'shock ~ schlieren'
 
     do k = 1, 8
       ry = cy0 + 98 + (k - 1) * 33

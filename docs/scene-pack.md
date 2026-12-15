@@ -41,7 +41,7 @@ swirltran open conduction --query 1,1 --frame 2
   scene_kind     = 'truth'
   scene_id       = 'dry_conduction'
   title          = 'Analytical quiescent linear conduction profile T = 1 - z'
-  generator_rev  = 'swirltran-1.6.0'
+  generator_rev  = 'swirltran-1.7.0'
   seed           = 42
 /
 &grid_spec

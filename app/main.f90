@@ -21,7 +21,7 @@ program swirltran_main
   use swirltran_png, only: is_safe_png_path, write_rgb_png, write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, write_bench_card_png, &
        write_quad_showcase_png, write_earth_showcase_png, &
-       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -58,13 +58,13 @@ program swirltran_main
        rt_display_field, rt_checksum
   use swirltran_lava, only: lava_sim_t, lava_diag_t, lava_init, lava_destroy, &
        lava_step, lava_stir, lava_pulse_heat, lava_diagnostics, &
-       lava_display_field, lava_checksum
+       lava_display_field, lava_render_rgb, lava_checksum
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_PRESET_VORTEX_RINGS, &
        FLUID3D_PRESET_PLUME, fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
        fluid3d_step, fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, &
-       fluid3d_checksum, fluid3d_render_scalar, lbm3d_opt_ldx, lbm3d_opt_ldy, &
-       lbm3d_bench_step_opt_sp, W19
+       fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb, &
+       lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp, W19
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -72,7 +72,7 @@ program swirltran_main
   use swirltran_shoreline, only: SHORE_BC_WALL, shore_sim_t, shore_diag_t, &
        shore_init, shore_destroy, shore_init_coastal_preset, shore_init_terrain, &
        shore_step, shore_inject_wave, shore_stir, shore_diagnostics, &
-       shore_display_field, shore_checksum
+       shore_display_field, shore_render_rgb, shore_checksum
   use swirltran_euler, only: EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, &
        EULER_VIEW_SCHLIEREN, EULER_VIEW_PRESSURE, &
        euler_sim_t, euler_diag_t, euler_init, euler_destroy, &
@@ -92,12 +92,13 @@ program swirltran_main
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, MAX_GEO_EVENTS, &
-       earth_sim_t, earth_event_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
-       earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
-       earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere, &
-       earth_attach_atmosphere_series, earth_read_events_nml, earth_attach_events, &
-       earth_events_subtitle, &
-       earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb
+       earth_sim_t, earth_event_t, earth_probe_t, earth_layer_name, earth_proj_name, &
+       earth_disaster_name, earth_disaster_from_name, earth_trigger_disaster, &
+       earth_clear_disasters, earth_init, earth_destroy, earth_step, &
+       earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
+       earth_read_events_nml, earth_attach_events, earth_events_subtitle, &
+       earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
+       earth_screen_to_latlon, earth_probe_point, earth_format_probe, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -156,8 +157,8 @@ program swirltran_main
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
-  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_overlay_contours, &
-       flowviz_shade_heightfield
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
+       flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, &
        parse_cli_int, parse_cli_dp, parse_cli_sp, normalize_key_lower, &
@@ -198,7 +199,8 @@ program swirltran_main
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
-  logical :: eco_mode, dither_on, dither_set, contours_on, shade_on
+  logical :: eco_mode, dither_on, dither_set, contours_on, shade_on, lic_on
+  real(sp) :: lic_phase
   logical :: json_out, csv_out, all_frames_on, has_diff_tol, has_slice_x, has_slice_y, has_probe
   logical :: raw_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
@@ -326,7 +328,7 @@ program swirltran_main
   theme_set = .false.; display_set = .false.; fps_set = .false.
   adv_set = .false.; pres_set = .false.; hyst_set = .false.
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
-  contours_on = .false.; shade_on = .false.
+  contours_on = .false.; shade_on = .false.; lic_on = .false.; lic_phase = 0.0_sp
   json_out = .false.; csv_out = .false.; all_frames_on = .false.
   has_diff_tol = .false.; has_slice_x = .false.; has_slice_y = .false.; has_probe = .false.
   raw_mode = .false.; has_raw_shape = .false.; has_vmin = .false.; has_vmax = .false.
@@ -1215,6 +1217,8 @@ contains
         contours_on = .true.
       case ('--shade', '--relief')
         shade_on = .true.
+      case ('--lic', '--flow-lic')
+        lic_on = .true.
       case ('--json')
         json_out = .true.
       case ('--csv')
@@ -3667,8 +3671,18 @@ contains
                  ' karman Re=', re_in, ' D_eff=', sim%d_eff, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
-          call write_modern_frame(r, disp, output_unit, 'VII. von Karman Street', &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (lic_on) then
+            block
+              real(sp) :: u_cc(w, h), v_cc(w, h)
+              u_cc = real(0.5_dp * (sim%grid%u(1:w, 1:h) + sim%grid%u(2:w + 1, 1:h)), sp)
+              v_cc = real(0.5_dp * (sim%grid%v(1:w, 1:h) + sim%grid%v(1:w, 2:h + 1)), sp)
+              call write_modern_frame(r, disp, output_unit, 'VII. von Karman Street', &
+                   trim(hud), cur_tid, cur_hud, paused, .false., rst, u_fld=u_cc, v_fld=v_cc)
+            end block
+          else
+            call write_modern_frame(r, disp, output_unit, 'VII. von Karman Street', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -3951,8 +3965,18 @@ contains
                  ' kelvin-helmholtz Ri=', ri_in, ' Ev=', dg%ke_vert, &
                  ' div=', sim%last_div_sf, ' step=', steps_done
           end if
-          call write_modern_frame(r, disp, output_unit, 'II. Kelvin-Helmholtz', &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (lic_on) then
+            block
+              real(sp) :: u_cc(w, h), v_cc(w, h)
+              u_cc = real(0.5_dp * (sim%grid%u(1:w, 1:h) + sim%grid%u(2:w + 1, 1:h)), sp)
+              v_cc = real(0.5_dp * (sim%grid%v(1:w, 1:h) + sim%grid%v(1:w, 2:h + 1)), sp)
+              call write_modern_frame(r, disp, output_unit, 'II. Kelvin-Helmholtz', &
+                   trim(hud), cur_tid, cur_hud, paused, .false., rst, u_fld=u_cc, v_fld=v_cc)
+            end block
+          else
+            call write_modern_frame(r, disp, output_unit, 'II. Kelvin-Helmholtz', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -4200,9 +4224,10 @@ contains
     type(apng_writer_t) :: aw
     type(status_t) :: rst, tty_st, ast, fst
     real(sp), allocatable :: disp(:, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :), rgb_apng(:, :, :)
     real(sp) :: m_gx, m_gy
     character(len=200) :: hud
-    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, sub
+    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, sub, shot_w, shot_h, apng_w, apng_h
     integer(i64) :: c_rate, c_run0, c_run1, c_target, lseed
     real(dp) :: target_dt_s, max_div
     logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng
@@ -4242,7 +4267,9 @@ contains
       end if
     end if
     if (do_apng) then
-      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      apng_w = min(960, max(160, 2 * w))
+      apng_h = min(640, max(96, 2 * h))
+      call apng_begin(aw, trim(apng_out), apng_w, apng_h, 1, min(30, target_fps), ast, pad=0)
       if (.not. status_is_ok(ast)) then
         if (.not. is_headless) then
           call tty_restore(tty, output_unit); call renderer_destroy(r)
@@ -4250,7 +4277,9 @@ contains
         call lava_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
+      allocate(rgb_apng(3, apng_w, apng_h))
     end if
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
 
     call system_clock(count_rate=c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
@@ -4280,7 +4309,8 @@ contains
       end if
       call lava_display_field(sim, disp)
       if (do_apng) then
-        call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
+        call lava_render_rgb(sim, display_prof, rgb_apng, apng_w, apng_h)
+        call apng_add_rgb_frame(aw, rgb_apng, ast)
         if (.not. status_is_ok(ast)) exit
       end if
       call record_gif_frame(disp, cur_tid, target_fps, tty)
@@ -4296,8 +4326,14 @@ contains
             write(hud, '(a,f5.3,a,es8.1,a,i0)') &
                  ' lava lamp  T_avg=', dg%mean_temp, '  div=', sim%last_div_sf, '  step=', steps_done
           end if
-          call write_modern_frame(r, disp, output_unit, 'Lava Lamp', &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            call write_modern_frame(r, disp, output_unit, 'Lava Lamp', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          else
+            call lava_render_rgb(sim, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, 'Lava Lamp', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -4305,12 +4341,20 @@ contains
     end do
 
     call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
+    if (allocated(rgb_apng)) deallocate(rgb_apng)
     if (.not. is_headless) then
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'Thermal Two-Phase Lava Lamp', rst)
+      shot_w = min(1600, max(640, 4 * w))
+      shot_h = min(1000, max(400, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call lava_render_rgb(sim, display_prof, rgb_shot, shot_w, shot_h)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran Thermal Two-Phase Lava Lamp (Cahn-Hilliard + Boussinesq)')
+      deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call lava_destroy(sim); deallocate(disp)
@@ -4356,15 +4400,17 @@ contains
     character(len=*), intent(in) :: cap_path, apng_out
     type(fluid3d_sim_t) :: sim
     type(fluid3d_diag_t) :: dg
+    type(palette_lut_t) :: lut
     type(renderer_t) :: r
     type(tty_state_t) :: tty
     type(run_summary_t) :: srec
     type(apng_writer_t) :: aw
     type(status_t) :: rst, tty_st, ast, fst
     real(sp), allocatable :: disp(:, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :), rgb_apng(:, :, :)
     real(sp) :: m_gx, m_gy, prev_gx, prev_gy
     character(len=200) :: hud
-    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, n3d, sub
+    integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, n3d, sub, shot_w, shot_h, apng_w, apng_h
     integer(i64) :: c_rate, c_run0, c_run1, c_target, fseed
     real(dp) :: target_dt_s
     logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev, mode_plume
@@ -4421,7 +4467,9 @@ contains
       end if
     end if
     if (do_apng) then
-      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
+      apng_w = min(960, max(160, 2 * w))
+      apng_h = min(640, max(96, 2 * h))
+      call apng_begin(aw, trim(apng_out), apng_w, apng_h, 1, min(30, target_fps), ast, pad=0)
       if (.not. status_is_ok(ast)) then
         if (.not. is_headless) then
           call tty_restore(tty, output_unit); call renderer_destroy(r)
@@ -4429,7 +4477,10 @@ contains
         call fluid3d_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(ast%message); error stop 1
       end if
+      allocate(rgb_apng(3, apng_w, apng_h))
     end if
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
+    call palette_init(lut, cur_tid, rst)
 
     call system_clock(count_rate=c_rate)
     if (c_rate <= 0_i64) c_rate = 1000_i64
@@ -4443,9 +4494,11 @@ contains
       f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, w_grid=w, h_grid=h, &
-           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+           mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn, &
+           orbit_toggle=sim%auto_orbit)
       if (quit_now) exit
       if (m_hit) then
+        sim%auto_orbit = .false.
         if (has_prev) then
           call fluid3d_orbit(sim, 3.2_sp * (m_gx - prev_gx), 2.2_sp * (m_gy - prev_gy))
         end if
@@ -4460,12 +4513,20 @@ contains
           steps_done = steps_done + 1
         end do
       end if
-      call fluid3d_render_scalar(sim, disp, w, h)
+      if (color_mode == MODE_PLAIN .or. len_trim(gif_path) > 0 .or. gfx_proto == GFX_BRAILLE .or. &
+          contours_on .or. shade_on .or. lic_on) then
+        call fluid3d_render_scalar(sim, disp, w, h)
+      end if
       if (do_apng) then
-        call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
+        if (is_headless) then
+          call fluid3d_render_rgb(sim, lut, display_prof, rgb_apng, apng_w, apng_h)
+        else
+          call fluid3d_render_rgb(sim, r%plut, display_prof, rgb_apng, apng_w, apng_h)
+        end if
+        call apng_add_rgb_frame(aw, rgb_apng, ast)
         if (.not. status_is_ok(ast)) exit
       end if
-      call record_gif_frame(disp, cur_tid, target_fps, tty)
+      if (len_trim(gif_path) > 0) call record_gif_frame(disp, cur_tid, target_fps, tty)
       if (.not. is_headless) then
         if (color_mode == MODE_PLAIN) then
           if (f == 1 .or. mod(f, plain_stride) == 0 .or. f == nframes) then
@@ -4478,9 +4539,16 @@ contains
             write(hud, '(a,i0,a,es8.1,a,i0)') &
                  ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, '  step=', steps_done
           end if
-          call write_modern_frame(r, disp, output_unit, &
-               merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            call write_modern_frame(r, disp, output_unit, &
+                 merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          else
+            call fluid3d_render_rgb(sim, r%plut, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, &
+                 merge('3D Thermal Plume', '3D Vortex Rings ', mode_plume), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -4488,13 +4556,22 @@ contains
     end do
 
     call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
+    if (allocated(rgb_apng)) deallocate(rgb_apng)
     if (.not. is_headless) then
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, &
-           merge('3D D3Q19 Thermal Plume (Raymarched)', '3D D3Q19 Vortex Rings (Raymarched) ', mode_plume), rst)
+      call palette_init(lut, cur_tid, rst)
+      shot_w = min(1600, max(640, 4 * w))
+      shot_h = min(1000, max(400, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call fluid3d_render_rgb(sim, lut, display_prof, rgb_shot, shot_w, shot_h)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description=merge('swirltran 3D D3Q19 Thermal Plume (Volumetric Raymarch)', &
+                             'swirltran 3D D3Q19 Vortex Rings (Volumetric Raymarch) ', mode_plume))
+      deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call fluid3d_destroy(sim); deallocate(disp)
@@ -5293,8 +5370,9 @@ contains
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :), elev_sp(:, :)
     real(dp), allocatable :: b_terr(:, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :)
     character(len=160) :: hud
-    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn
+    integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn, shot_w, shot_h
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, dt_frame
     real(sp) :: m_gx, m_gy
@@ -5331,6 +5409,7 @@ contains
     end if
     allocate(disp(w, h))
     disp = 0.0_sp
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
     dt_frame = 0.045_dp
 
     if (.not. is_headless) then
@@ -5393,8 +5472,14 @@ contains
                  ' runup flood=', dg%inundated_cells, ' max_z=', sim%max_runup_ever, &
                  ' KE=', dg%ke, ' step=', steps_done
           end if
-          call write_modern_frame(r, disp, output_unit, 'Coastal Tsunami Run-Up', &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            call write_modern_frame(r, disp, output_unit, 'Coastal Tsunami Run-Up', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          else
+            call shore_render_rgb(sim, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, 'Coastal Tsunami Run-Up', &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -5402,15 +5487,23 @@ contains
     end do
 
     call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
     if (.not. is_headless) then
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
     end if
     call finish_scene_movie(movie)
     if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran coastal runup', rst)
+      shot_w = min(1600, max(640, 4 * w))
+      shot_h = min(1000, max(400, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call shore_render_rgb(sim, display_prof, rgb_shot, shot_w, shot_h)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran Coastal Tsunami Run-Up (Audusse HR Well-Balanced Shallow Water)')
+      deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
-        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call shore_destroy(sim); deallocate(disp)
+        write(error_unit, '(a)') trim(rst%message); error stop 1
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5454,7 +5547,7 @@ contains
     type(status_t) :: rst, tty_st
     type(run_summary_t) :: srec
     real(sp), allocatable :: disp(:, :)
-    integer, allocatable :: rgb_shot(:, :, :)
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :)
     character(len=160) :: hud
     character(len=24) :: plabel
     integer :: nframes, f, plain_stride, cur_tid, steps_done, m_btn, pid, shot_w, shot_h
@@ -5482,6 +5575,7 @@ contains
     sim%view_mode = EULER_VIEW_SCHLIEREN
     allocate(disp(w, h))
     disp = 0.0_sp
+    if (.not. is_headless .and. color_mode /= MODE_PLAIN) allocate(rgb_live(3, w, h))
     dt_frame = 0.025_dp
 
     if (.not. is_headless) then
@@ -5536,8 +5630,24 @@ contains
                  ' ', trim(plabel), ' maxM=', dg%max_mach, &
                  ' rho=', dg%max_rho, ' t=', sim%sim_time
           end if
-          call write_modern_frame(r, disp, output_unit, trim(plabel), &
-               trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
+            if (lic_on) then
+              block
+                real(sp) :: u_eu(w, h), v_eu(w, h)
+                u_eu = real(sim%mx / max(1.0e-12_dp, sim%rho), sp)
+                v_eu = real(sim%my / max(1.0e-12_dp, sim%rho), sp)
+                call write_modern_frame(r, disp, output_unit, trim(plabel), &
+                     trim(hud), cur_tid, cur_hud, paused, .false., rst, u_fld=u_eu, v_fld=v_eu)
+              end block
+            else
+              call write_modern_frame(r, disp, output_unit, trim(plabel), &
+                   trim(hud), cur_tid, cur_hud, paused, .false., rst)
+            end if
+          else
+            call euler_render_rgb(sim, r%plut, display_prof, rgb_live, w, h)
+            call write_modern_rgb_frame(r, rgb_live, output_unit, trim(plabel), &
+                 trim(hud), cur_tid, cur_hud, paused, .false., rst)
+          end if
           if (.not. status_is_ok(rst)) exit
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -5545,6 +5655,7 @@ contains
     end do
 
     call system_clock(c_run1)
+    if (allocated(rgb_live)) deallocate(rgb_live)
     if (.not. is_headless) then
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)
@@ -5778,7 +5889,7 @@ contains
           write(output_unit, '(a)') trim(pline)
         else
           hud = scene_format_hud(sc, prov, f, fld, fstats)
-          if (gfx_proto == GFX_HALF .and. (.not. contours_on) .and. (.not. shade_on)) then
+          if (gfx_proto == GFX_HALF .and. (.not. contours_on) .and. (.not. shade_on) .and. (.not. lic_on)) then
             call renderer_build_frame(r, disp, hud, rst, mask_nodata=nd_mask)
             if (status_is_ok(rst)) call renderer_write_frame(r, output_unit, rst)
           else
@@ -7432,9 +7543,10 @@ contains
 
     type(earth_sim_t) :: sim
     type(earth_event_t) :: ev_list(MAX_GEO_EVENTS)
+    type(earth_probe_t) :: e_probe
     character(len=96) :: ev_src
     character(len=32) :: ev_utc
-    integer :: ev_count
+    integer :: ev_count, ev_cursor
     type(palette_lut_t) :: lut
     type(renderer_t) :: erend
     type(tty_state_t) :: tty
@@ -7452,11 +7564,12 @@ contains
     character(len=16) :: p_low, l_low, d_low
     integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d, h_idx
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h
-    integer :: prev_mc, prev_mr
+    integer :: prev_mc, prev_mr, down_mc, down_mr, probe_py
     integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
-    real(dp) :: target_dt_s, elapsed_s, fps_now
+    real(dp) :: target_dt_s, elapsed_s, fps_now, plon, plat, drag_scale
     real(sp) :: write_ms
-    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, is_cont_e, skip_render
+    logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, &
+               is_cont_e, skip_render, dragged_m, phit
 
     vw = max(40, min(260, req_w - mod(req_w, 2)))
     vh = max(24, min(140, req_h - mod(req_h, 2)))
@@ -7656,8 +7769,8 @@ contains
     if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
       nframes = 12
     end if
-    paused = .false.; quit_now = .false.; have_prev_m = .false.
-    prev_mc = 0; prev_mr = 0
+    paused = .false.; quit_now = .false.; have_prev_m = .false.; dragged_m = .false.
+    prev_mc = 0; prev_mr = 0; down_mc = 0; down_mr = 0; ev_cursor = 0
     e_hud_auto = (.not. hud_set)
     e_hud_pin  = (hud_set .and. show_hud)
     e_hud_awake = max(60, 4 * max(1, target_fps))
@@ -7721,16 +7834,42 @@ contains
               call earth_trigger_disaster(sim, rand_d, sim%cam_lon_deg, sim%cam_lat_deg)
             else if (kc == iachar('c')) then
               call earth_clear_disasters(sim)
+              sim%has_probe = .false.
+            else if (kc == iachar('+') .or. kc == iachar('=')) then
+              sim%cam_zoom = min(3.5_dp, sim%cam_zoom * 1.18_dp)
+            else if (kc == iachar('-') .or. kc == iachar('_')) then
+              sim%cam_zoom = max(0.6_dp, sim%cam_zoom / 1.18_dp)
+            else if (kc == iachar('r')) then
+              sim%cam_lon_deg = -40.0_dp
+              sim%cam_lat_deg = 22.0_dp
+              sim%cam_zoom = 1.0_dp
+              sim%has_probe = .false.
+              sim%auto_spin = .true.
+            else if (kc == iachar('e') .and. sim%has_events .and. sim%n_events > 0) then
+              ev_cursor = mod(ev_cursor, sim%n_events) + 1
+              sim%auto_spin = .false.
+              sim%cam_lon_deg = sim%events(ev_cursor)%lon_deg
+              sim%cam_lat_deg = max(-89.5_dp, min(89.5_dp, sim%events(ev_cursor)%lat_deg))
+              sim%has_probe = .true.
+              sim%probe_lon_deg = sim%events(ev_cursor)%lon_deg
+              sim%probe_lat_deg = sim%events(ev_cursor)%lat_deg
+              write(sim%alert_msg, '(a,i0,a,i0,a,a,a,f4.1,a,a)') &
+                   'EVENT ', ev_cursor, '/', sim%n_events, ': ', &
+                   trim(sim%events(ev_cursor)%label), ' (M', sim%events(ev_cursor)%mag, ') ', &
+                   trim(sim%events(ev_cursor)%utc)
+              sim%alert_frames = 120
             else if (kc == KEY_LEFT) then
               sim%auto_spin = .false.
-              sim%cam_lon_deg = modulo(sim%cam_lon_deg - 10.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+              sim%cam_lon_deg = modulo(sim%cam_lon_deg - 10.0_dp / max(0.8_dp, sim%cam_zoom) + &
+                                       180.0_dp, 360.0_dp) - 180.0_dp
             else if (kc == KEY_RIGHT) then
               sim%auto_spin = .false.
-              sim%cam_lon_deg = modulo(sim%cam_lon_deg + 10.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+              sim%cam_lon_deg = modulo(sim%cam_lon_deg + 10.0_dp / max(0.8_dp, sim%cam_zoom) + &
+                                       180.0_dp, 360.0_dp) - 180.0_dp
             else if (kc == KEY_UP) then
-              sim%cam_lat_deg = min(75.0_dp, sim%cam_lat_deg + 8.0_dp)
+              sim%cam_lat_deg = min(89.5_dp, sim%cam_lat_deg + 8.0_dp / max(0.8_dp, sim%cam_zoom))
             else if (kc == KEY_DOWN) then
-              sim%cam_lat_deg = max(-75.0_dp, sim%cam_lat_deg - 8.0_dp)
+              sim%cam_lat_deg = max(-89.5_dp, sim%cam_lat_deg - 8.0_dp / max(0.8_dp, sim%cam_zoom))
             else if (kc == iachar('h')) then
               if (e_hud_auto) then
                 e_hud_auto = .false.; e_hud_pin = .true.
@@ -7747,17 +7886,40 @@ contains
             end if
           else if (ev%kind == EV_MOUSE) then
             e_hud_awake = max(60, 4 * max(1, target_fps))
-            if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. iand(ev%mouse_btn, 3) == 0) then
+            if (ev%mouse_press .and. ev%mouse_btn == 64) then
+              sim%cam_zoom = min(3.5_dp, sim%cam_zoom * 1.15_dp)
+            else if (ev%mouse_press .and. ev%mouse_btn == 65) then
+              sim%cam_zoom = max(0.6_dp, sim%cam_zoom / 1.15_dp)
+            else if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. iand(ev%mouse_btn, 3) == 2) then
+              probe_py = max(1, min(vh, 2 * ev%mouse_row - 1))
+              call earth_screen_to_latlon(sim, ev%mouse_col, probe_py, vw, vh, plon, plat, phit, 1.0_dp)
+              sim%has_probe = phit
+              if (phit) then
+                sim%probe_lon_deg = plon; sim%probe_lat_deg = plat
+              end if
+            else if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. iand(ev%mouse_btn, 3) == 0) then
               if (have_prev_m) then
+                if (abs(ev%mouse_col - down_mc) + abs(ev%mouse_row - down_mr) > 0) dragged_m = .true.
+                drag_scale = 1.0_dp / max(0.6_dp, sim%cam_zoom)
                 sim%auto_spin = .false.
-                sim%cam_lon_deg = modulo(sim%cam_lon_deg - real(ev%mouse_col - prev_mc, dp) * 2.2_dp + &
+                sim%cam_lon_deg = modulo(sim%cam_lon_deg - real(ev%mouse_col - prev_mc, dp) * 2.2_dp * drag_scale + &
                                          180.0_dp, 360.0_dp) - 180.0_dp
-                sim%cam_lat_deg = max(-75.0_dp, min(75.0_dp, &
-                                      sim%cam_lat_deg + real(ev%mouse_row - prev_mr, dp) * 2.0_dp))
+                sim%cam_lat_deg = max(-89.5_dp, min(89.5_dp, &
+                                      sim%cam_lat_deg + real(ev%mouse_row - prev_mr, dp) * 2.0_dp * drag_scale))
+              else
+                down_mc = ev%mouse_col; down_mr = ev%mouse_row; dragged_m = .false.
               end if
               prev_mc = ev%mouse_col; prev_mr = ev%mouse_row; have_prev_m = .true.
             else
-              have_prev_m = .false.
+              if (have_prev_m .and. (.not. dragged_m)) then
+                probe_py = max(1, min(vh, 2 * ev%mouse_row - 1))
+                call earth_screen_to_latlon(sim, ev%mouse_col, probe_py, vw, vh, plon, plat, phit, 1.0_dp)
+                sim%has_probe = phit
+                if (phit) then
+                  sim%probe_lon_deg = plon; sim%probe_lat_deg = plat
+                end if
+              end if
+              have_prev_m = .false.; dragged_m = .false.
             end if
           else
             exit
@@ -7779,8 +7941,12 @@ contains
           elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
           fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
           if (e_hud_auto .and. e_hud_awake > 0 .and. (.not. paused)) e_hud_awake = e_hud_awake - 1
-          if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. (e_hud_auto .and. e_hud_awake > 0)) then
-            if (sim%layer == EARTH_LAYER_DATA) then
+          if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. sim%has_probe .or. &
+              (e_hud_auto .and. e_hud_awake > 0)) then
+            if (sim%has_probe) then
+              call earth_probe_point(sim, sim%probe_lon_deg, sim%probe_lat_deg, e_probe)
+              footer_s = ' ' // trim(earth_format_probe(e_probe)) // '  [+/-:Zoom e:Event r:Reset c:Clear]'
+            else if (sim%layer == EARTH_LAYER_DATA) then
               footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
             else if (sim%has_hurdat) then
               call earth_hurdat_subtitle(sim, legend)
@@ -7788,10 +7954,10 @@ contains
             else if (sim%alert_frames > 0) then
               footer_s = ' ' // trim(sim%alert_msg) // '  [1-6:disasters  x:random  c:clear  h:HUD]'
             else
-              write(footer_s, '(a,a,a,a,a,a,a,f5.1,a)') &
+              write(footer_s, '(a,a,a,a,a,a,a,f4.1,a,f5.1,a)') &
                    ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
-                   ' | ', trim(palette_theme_name(cur_tid)), ' ', fps_now, &
-                   'fps  1-6:Disasters x:Rand c:Clear p:Map l:Layer t:Theme h:HUD q:Quit'
+                   ' | ', trim(palette_theme_name(cur_tid)), ' ', sim%cam_zoom, 'x ', fps_now, &
+                   'fps  +/-:Zoom Click:Probe e:Events p:Map l:Layer r:Reset h:HUD q:Quit'
             end if
           else
             footer_s = ''
@@ -8257,19 +8423,21 @@ contains
   !> Build and atomically write a standalone solver frame with 2026+ TUI status bar
   !> and optional floating Look & Optics / Controls Command Palette.
   subroutine write_modern_frame(r, field, unit_no, title, hud_detail, cur_tid, &
-       hud_on, paused, drifters_on, rst)
+       hud_on, paused, drifters_on, rst, u_fld, v_fld)
     type(renderer_t), intent(inout) :: r
     real(sp), intent(in) :: field(:, :)
     integer, intent(in) :: unit_no, cur_tid
     character(len=*), intent(in) :: title, hud_detail
     logical, intent(in) :: hud_on, paused, drifters_on
     type(status_t), intent(out) :: rst
+    real(sp), intent(in), optional :: u_fld(:, :), v_fld(:, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     integer, allocatable :: frgb(:, :, :)
+    real(sp), allocatable :: lic_buf(:, :), u_tan(:, :), v_tan(:, :)
     character(len=64) :: toast_now
-    integer :: cmode_cap, glen
+    integer :: cmode_cap, glen, li, lj
 
-    if (gfx_proto /= GFX_HALF .or. contours_on .or. shade_on) then
+    if (gfx_proto /= GFX_HALF .or. contours_on .or. shade_on .or. lic_on) then
       if (gfx_proto == GFX_BRAILLE) then
         call gfx_build_braille_frame(field, r%nx, r%ny, r%plut, r%mode, gbuf, glen, rst, &
              use_sync=r%use_sync)
@@ -8279,17 +8447,29 @@ contains
       end if
       allocate(frgb(3, r%nx, r%ny))
       call flowviz_scalar_to_rgb(field, r%nx, r%ny, r%plut, frgb, dither=.true.)
+      if (lic_on) then
+        if (.not. paused) lic_phase = modulo(lic_phase + 0.045_sp, 1.0_sp)
+        allocate(lic_buf(r%nx, r%ny))
+        if (present(u_fld) .and. present(v_fld)) then
+          call flowviz_lic(u_fld, v_fld, r%nx, r%ny, lic_phase, lic_buf, periodic=.false., half_len=6)
+        else
+          allocate(u_tan(r%nx, r%ny), v_tan(r%nx, r%ny))
+          do concurrent (lj = 1:r%ny, li = 1:r%nx)
+            u_tan(li, lj) = -(field(li, min(r%ny, lj + 1)) - field(li, max(1, lj - 1)))
+            v_tan(li, lj) =  (field(min(r%nx, li + 1), lj) - field(max(1, li - 1), lj))
+          end do
+          call flowviz_lic(u_tan, v_tan, r%nx, r%ny, lic_phase, lic_buf, periodic=.false., half_len=6)
+          deallocate(u_tan, v_tan)
+        end if
+        call flowviz_blend_lic_rgb(frgb, lic_buf, r%nx, r%ny, 0.72_sp)
+        deallocate(lic_buf)
+      end if
       if (shade_on) call flowviz_shade_heightfield(frgb, field, r%nx, r%ny, &
            10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
       if (contours_on) call flowviz_overlay_contours(frgb, field, r%nx, r%ny, &
            10, r%plut%rgb(:, 248), 0.65_sp)
-      if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-        call write_rgb_gfx_frame(frgb, r%nx, r%ny, r%mode, r%use_sync, rst, unit_no)
-        deallocate(frgb)
-        return
-      end if
-      call renderer_build_rgb_frame(r, frgb, trim(hud_detail), rst)
-      if (status_is_ok(rst)) call renderer_write_frame(r, unit_no, rst)
+      call write_modern_rgb_frame(r, frgb, unit_no, title, hud_detail, cur_tid, &
+           hud_on, paused, drifters_on, rst)
       deallocate(frgb)
       return
     end if
@@ -8323,6 +8503,55 @@ contains
       call tui_write_frame_with_chrome(r, unit_no, status_ansi, modal_ansi, rst)
     end if
   end subroutine write_modern_frame
+
+  !> Build and atomically write a 24-bit RGB solver frame with full 2026+ TUI status bar
+  !> and floating Look & Optics / Controls Command Palette intact.
+  subroutine write_modern_rgb_frame(r, rgb, unit_no, title, hud_detail, cur_tid, &
+       hud_on, paused, drifters_on, rst)
+    type(renderer_t), intent(inout) :: r
+    integer, intent(in) :: rgb(:, :, :)
+    integer, intent(in) :: unit_no, cur_tid
+    character(len=*), intent(in) :: title, hud_detail
+    logical, intent(in) :: hud_on, paused, drifters_on
+    type(status_t), intent(out) :: rst
+    character(len=:), allocatable :: status_ansi, modal_ansi
+    character(len=64) :: toast_now
+    integer :: cmode_cap
+
+    if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+      call write_rgb_gfx_frame(rgb, r%nx, r%ny, r%mode, r%use_sync, rst, unit_no)
+      return
+    end if
+
+    toast_now = ''
+    if (solo_toast_frames > 0) then
+      toast_now = trim(solo_toast)
+      solo_toast_frames = solo_toast_frames - 1
+    end if
+    if (solo_hud_auto .and. solo_hud_awake > 0 .and. (.not. paused) .and. (.not. solo_pstate%open)) then
+      solo_hud_awake = solo_hud_awake - 1
+    end if
+    if (hud_on .and. ((.not. solo_hud_auto) .or. solo_hud_awake > 0 .or. paused .or. &
+                      solo_pstate%open .or. len_trim(toast_now) > 0)) then
+      cmode_cap = ART_CAPTION_CONTROLS
+    else
+      cmode_cap = ART_CAPTION_OFF
+    end if
+    status_ansi = tui_build_status_bar(r%mode, r%plut, r%nrows + 1, r%nx, &
+         trim(title), trim(hud_detail), trim(palette_theme_name(cur_tid)), &
+         trim(display_profile_name(display_prof)), 0.0_sp, .false., .false., &
+         paused, drifters_on, cmode_cap, trim(toast_now))
+    if (solo_pstate%open) then
+      modal_ansi = tui_build_palette_overlay(solo_pstate, r%mode, r%plut, r%nx, r%nrows, &
+           1, cur_tid, display_prof, drifters_on, .false., .false.)
+    else
+      modal_ansi = ''
+    end if
+    call renderer_build_rgb_frame(r, rgb, '', rst)
+    if (status_is_ok(rst)) then
+      call tui_write_frame_with_chrome(r, unit_no, status_ansi, modal_ansi, rst)
+    end if
+  end subroutine write_modern_rgb_frame
 
   !> Emit a 24-bit RGB canvas through Kitty, Sixel, or Unicode 13 Sextant graphics.
   !> Uses Kitty in-place animation frames (a=f,r=1) on native Kitty after frame 1
@@ -8369,7 +8598,7 @@ contains
   !> including the 2026+ floating Look & Optics / Controls Command Palette (Tab, /, ?).
   subroutine poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
        cur_hud, cur_tid, quit_now, pulse_req, w_grid, h_grid, mouse_hit, &
-       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette)
+       mouse_gx, mouse_gy, mouse_btn, part_toggle, allow_palette, orbit_toggle)
     type(tty_state_t), intent(in) :: tty
     type(renderer_t), intent(inout) :: r
     logical, intent(in) :: live_keys, is_headless
@@ -8382,6 +8611,7 @@ contains
     integer, intent(out), optional :: mouse_btn
     logical, intent(inout), optional :: part_toggle
     logical, intent(in), optional :: allow_palette
+    logical, intent(inout), optional :: orbit_toggle
     type(tty_event_t) :: ev
     integer :: key_code, ev_i, wg, hg, tui_act, tui_val
     logical :: got_key, was_open, can_pal
@@ -8480,12 +8710,30 @@ contains
           call apply_live_theme_decay(r, cur_tid, fps)
           solo_toast = 'theme: ' // trim(palette_theme_name(cur_tid))
           solo_toast_frames = 45
+        else if (key_code == iachar('l')) then
+          lic_on = .not. lic_on
+          solo_toast = merge('flow LIC: on ', 'flow LIC: off', lic_on)
+          solo_toast_frames = 45
+        else if (key_code == iachar('c')) then
+          contours_on = .not. contours_on
+          solo_toast = merge('contours: on ', 'contours: off', contours_on)
+          solo_toast_frames = 45
+        else if (key_code == iachar('e')) then
+          shade_on = .not. shade_on
+          solo_toast = merge('2.5D relief: on ', '2.5D relief: off', shade_on)
+          solo_toast_frames = 45
         else if (key_code == iachar('d')) then
           call apply_live_display_optics(r, fps, cur_tid)
           solo_toast = 'optics: ' // trim(display_profile_name(display_prof))
           solo_toast_frames = 45
         else if (key_code == iachar('v') .or. key_code == iachar('+')) then
           if (present(pulse_req)) pulse_req = .true.
+        else if (key_code == iachar('a')) then
+          if (present(orbit_toggle)) then
+            orbit_toggle = .not. orbit_toggle
+            solo_toast = merge('auto-orbit: on ', 'auto-orbit: off', orbit_toggle)
+            solo_toast_frames = 45
+          end if
         end if
       end if
     end if

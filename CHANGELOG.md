@@ -5,6 +5,30 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.7.0] - 2026-12-15
+
+### Wave 38: Numerical Bug-Hunt, 5-Smooth O(N log N) DST-I Gyre, CF-1.8 NetCDF-3 & Data Adapters
+- Fixed six physics and numerical edge cases across `swirltran_earth` (RK4 spherical barotropic vorticity advector, dateline-safe HURDAT2 longitude wrap, idempotent `earth_set_hurdat_pos`), `swirltran_3d` (zero-mean Guo thermal plume momentum conservation), `swirltran_shoreline` (North-up display orientation and `preserve_sea_level` DEM nodata guard), `swirltran_moist` (surface moisture evaporation), `swirltran_lava` (direct-Laplacian Cahn-Hilliard determinism), and `swirltran_advect` / `swirltran_karman` (boundary reflection guards).
+- Added 5-smooth O(N log N) Type-I Discrete Sine Transform (`fft_dst1_1d`) in `src/core/swirltran_fft.f90` and accelerated `swirltran_gyre` Poisson solves.
+- Upgraded pure-Fortran NetCDF-3 (`src/core/swirltran_netcdf.f90`) with CF-1.8 metadata (`_FillValue`, `scale_factor`, `add_offset`, `units`), 4D `(time, lev, lat, lon)` vertical level slicing (`--level N`), ascending/descending latitude auto-orientation, `ncdump`-style `nc3_write_info`, clean `BINARY` VTK rejection, and O(1) raw binary seek.
+- Upgraded `tools/swirltran_fetch.py` (`LocalHomeAdapter` `.nc` support, `WeatherBench2ERA5Adapter` longitude roll + latitude flip, `open-meteo-earth --upper-air`, and zero-API-key `open-meteo-marine`) with expanded offline verification in `tools/check_open_meteo.py`.
+
+### Wave 39: Row-Bundled Padded SoA 2D/3D LBM & Occupancy-Tuned GPU MAC (16,557 CPU / 12,587 GPU SwirlMark)
+- Added Row-Bundled Padded SoA 2D LBM `q(ldx, 0:13, ny)` (`lbm_bundled_ldx`, `lbm_bench_step_bundled_sp`) with 1D outer `do concurrent (j=1:ny)` + L1D-blocked (`IB=256`) AVX-512 CPU SIMD and a single 128B-aligned low-VGPR GPU kernel.
+- Added Row-Bundled Doubly-Padded SoA 3D D3Q19 LBM `f(ldx, 0:18, ldy, nz)` (`lbm3d_opt_ldx`, `lbm3d_opt_ldy`, `lbm3d_bench_step_opt_sp`), lifting AMD `gfx1151` `128^3` GPU throughput `2.52x` to `1130.29 MLUPS` (`85.9%` of Triad BW) and `192^3` to `1055.41 MLUPS` (`80.2%` BW).
+- Eliminated `132.8 MB` of dead copies, 128B-aligned FTCS diffusion, and tuned occupancy-matched bit-exact `W = 2` VGPR-wavefront GPU MAC (`0.00E+00` drift) across all GPU tiers `>= 250K` cells.
+- Measured new verified records on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`): CPU 1T SwirlMark `1768 -> 2904`, CPU 16C SwirlMark `8328 -> 16557` (`Ref 512` LBM `6651.9 MLUPS`, 4K MAC `1495.5 MCUPS / 180.3 FPS`), and AMD GPU SwirlMark `7639 -> 12587` (`10.87x` vs 1T, 4K MAC `881.6 MCUPS / 106.3 FPS`, 4K LBM `1493.0 MLUPS / 180.0 FPS`).
+
+### Wave 40: 2D Compressible Euler Shock-Capturing Gas Dynamics & Optical Schlieren
+- Added `src/core/swirltran_euler.f90`: 2D ideal-gas compressible Euler finite-volume solver using MUSCL generalized-minmod reconstruction, HLLC contact-resolving Riemann flux, Hu-Adams-Shu (2013) positivity-preserving fallback, SSP-RK2 adaptive CFL, rigid mirror solid obstacles, and Optical Schlieren / Density / Mach / Pressure views with sub-pixel anti-aliased brushed-titanium obstacle RGB rendering.
+- Wired `swirltran euler` / `shock` / `mach` / `schlieren` / `bubble` / `blast` / `riemann` / `sod`, Studio Act XV (`ART_ACT_EULER`, `ART_NUM_ACTS = 15`), `scenarios/euler.nml`, `docs/media/swirltran-euler.png`, and `test/check_euler.f90` (#43: exact 1D Sod shock tube `L1(400)=2.49E-3`, 2D Shu isentropic vortex 2nd-order convergence `p=2.39/2.64`, Sedov cylindrical blast symmetry `8.88E-15`, Mach-3 bow shock `rho_nose/rho_inf=3.95`, 0 repairs).
+
+### Wave 41: Multi-Material 24-Bit RGB Renderers, Blue Marble Lighting & Probe, Live LIC & Unified TUI Chrome
+- Added 24-bit multi-material RGB renderers and live terminal/APNG/HiDPI PNG output for 3D volumetric vortex rings (`fluid3d_render_rgb` dual-channel amber-gold vs electric-cyan + 3D Blinn-Phong gradients), coastal tsunami run-up (`shore_render_rgb` with C0-smooth hillshaded terrain, elevation contours, persistent wet-sand high-water mark `max_h_land`, and foaming overland bore), thermal Lava Lamp (`lava_render_rgb` with analytic sub-pixel glass vessel, C0-smooth glossy blackbody wax normals, and halogen glow), and direct RGB APNG streaming (`apng_add_rgb_frame` + optional `pad` in `apng_begin`).
+- Upgraded `swirltran_earth` with five physical lighting upgrades (sun-weighted exterior Rayleigh limb + warm amber twilight cusps, Blinn-Phong ocean specular glint occluded by clouds, organic FBM lowland/coastal nightside city lights occluded by `(1 - cl_a)^2`, solar-projected cloud shadows on Globe and 2D Map + smooth Katrina cloud shadow, and polar graticule clamp `|lat| <= 75 deg` + spectral celestial starfield), plus smooth zoom (`+/-`, mouse wheel, `0.6x..3.5x`), full `+/-89.5 deg` pole tilt, click-to-inspect telemetry (`earth_screen_to_latlon`, `earth_probe_point`, `earth_format_probe`), `e` hazard-beacon cycling, and `r` reset.
+- Wired live animated Line Integral Convolution (`--lic`, live `l`/`c`/`e` toggles for LIC, contours, and 2.5D relief) and unified `write_modern_frame` / `write_modern_rgb_frame` so the 2026+ TUI status bar and floating `Tab` Command Palette remain live across all RGB and flow-overlay modes.
+- Refreshed showcase PNGs/GIFs (`swirltran-3d.png`, `swirltran-runup.png`, `swirltran-lava.png`, `swirltran-studio-tui.png`, and `swirltran-earth-*`) and synced manifests and docs to `v1.7.0`.
+
 ## [1.6.0] - 2026-12-15
 
 ### Wave 33: Blue Marble Earth, Real Weather & Katrina Tracks, Lava Lamp, and Mountain-Valley Tiling
