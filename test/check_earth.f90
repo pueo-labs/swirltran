@@ -23,8 +23,11 @@ program check_earth
        earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity, &
        earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
        earth_init, earth_destroy, earth_step, &
-       earth_attach_grid, earth_attach_atmosphere, earth_attach_hurdat, &
-       earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb, earth_render_scalar
+       earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
+       earth_set_atmo_pos, earth_read_events_nml, earth_attach_events, &
+       earth_events_subtitle, earth_step_barotropic, MAX_GEO_EVENTS, earth_event_t, &
+       earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
+       earth_render_rgb, earth_render_scalar
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_storm_t, hurdat_read_file, &
        hurdat_find_storm, hurdat_destroy
   implicit none
@@ -380,6 +383,77 @@ program check_earth
     deallocate(dl_storm%pts)
   end block
 
+  ! 9. Wave 36: multi-frame animated atmosphere series (24h loop), real hazard events
+  !    namelist (--events), and prognostic spherical barotropic vorticity transport.
+  block
+    real(sp) :: au3(24, 12, 3), av3(24, 12, 3), ac3(24, 12, 3), at3(24, 12, 3)
+    character(len=32) :: t3(3)
+    type(earth_event_t) :: evs(MAX_GEO_EVENTS)
+    character(len=96) :: ev_src
+    character(len=32) :: ev_utc
+    character(len=128) :: ev_sub
+    integer :: n_ev, f_i, ai, aj
+    real(sp) :: t_frame1, t_mid, t_frame2
+
+    do f_i = 1, 3
+      write(t3(f_i), '(a,i2.2,a)') '2026-12-14T', 11 + f_i, ':00:00Z'
+      do aj = 1, 12
+        do ai = 1, 24
+          au3(ai, aj, f_i) = real(8.0 + 4.0 * f_i, sp)
+          av3(ai, aj, f_i) = real(2.0 * f_i, sp)
+          ac3(ai, aj, f_i) = real(0.20 * f_i, sp)
+          at3(ai, aj, f_i) = real(10.0 + 5.0 * f_i, sp)
+        end do
+      end do
+    end do
+    call earth_attach_atmosphere_series(sim, au3, av3, ac3, at3, t3, 'Open-Meteo 3h Loop', st, &
+         south_to_north=.true., step_rate=0.5_dp)
+    call expect(status_is_ok(st) .and. sim%atmo_nt == 3 .and. trim(sim%atmo_cur_utc) == trim(t3(1)), &
+         'earth_attach_atmosphere_series loads 3-frame animated atmosphere')
+    t_frame1 = sim%temp_c(sim%nlon / 2, sim%nlat / 2)
+    call earth_set_atmo_pos(sim, 1.5_dp)
+    t_mid = sim%temp_c(sim%nlon / 2, sim%nlat / 2)
+    call earth_set_atmo_pos(sim, 2.0_dp)
+    t_frame2 = sim%temp_c(sim%nlon / 2, sim%nlat / 2)
+    call expect(abs(t_mid - 0.5_sp * (t_frame1 + t_frame2)) < 1.0e-3_sp, &
+         'earth_set_atmo_pos smoothly linearly interpolates temperature between frames')
+    call earth_step(sim)
+    call earth_step(sim)
+    call earth_step(sim)
+    call expect(sim%atmo_pos >= 1.0_dp .and. sim%atmo_pos <= 3.0_dp, &
+         'earth_step smoothly loops animated multi-frame atmosphere')
+
+    ! Bundled global hazard events namelist & overlay rendering (Globe + Map).
+    call earth_read_events_nml('scenarios/global_events_sample.nml', evs, n_ev, ev_src, ev_utc, st)
+    call expect(status_is_ok(st) .and. n_ev == 8, 'earth_read_events_nml loads 8 bundled events')
+    call earth_attach_events(sim, evs, n_ev, ev_src, ev_utc)
+    ev_sub = earth_events_subtitle(sim)
+    call expect(sim%has_events .and. index(ev_sub, 'EVENTS(8)') > 0, &
+         'earth_attach_events and subtitle report exact event provenance')
+    sim%proj = EARTH_PROJ_GLOBE
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(maxval(rgb) > 200, 'real hazard beacons render brightly on 3D Globe')
+    sim%proj = EARTH_PROJ_MAP
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(maxval(rgb) > 200, 'real hazard beacons render brightly on 2D Map')
+
+    ! Path traversal rejection in earth_read_events_nml.
+    call earth_read_events_nml('../evil_events.nml', evs, n_ev, ev_src, ev_utc, st)
+    call expect(.not. status_is_ok(st), 'earth_read_events_nml rejects path traversal')
+  end block
+
+  ! 9b. Prognostic RK2 spherical barotropic vorticity transport convergence (64x32 vs 128x64).
+  block
+    real(dp) :: err_c, err_f
+    call check_barotropic_step_grid(64, 32, err_c)
+    call check_barotropic_step_grid(128, 64, err_f)
+    write(output_unit, '(a,es10.3,a,es10.3,a,f4.2)') &
+         '[Prognostic Spherical Barotropic] relL2(64x32)=', err_c, &
+         ' relL2(128x64)=', err_f, ' ratio=', err_c / max(1.0e-15_dp, err_f)
+    call expect(err_f < 5.0e-3_dp .and. err_f < 0.30_dp * err_c, &
+         'earth_step_barotropic converges at 2nd order against exact Rossby-Haurwitz wave')
+  end block
+
   deallocate(rgb, sc, ext_g)
   call earth_destroy(sim)
 
@@ -433,6 +507,51 @@ contains
     call expect(residual(3) < 1.0e-13_dp .and. wrong > 1000*residual(3), 'propagation direction and budget')
   end subroutine test_absolute_vorticity_transport
 
+
+  subroutine check_barotropic_step_grid(nl, nt, rel_err)
+    integer, intent(in) :: nl, nt
+    real(dp), intent(out) :: rel_err
+    real(dp), allocatable :: z(:, :), u(:, :), v(:, :)
+    real(dp) :: lon_r, lat_r, dt_s, t_cur, z_ex, num2, den2
+    integer :: ii, jj, stp
+
+    allocate(z(nl, nt), u(nl, nt), v(nl, nt))
+    do jj = 1, nt
+      lat_r = (90.0_dp - (real(jj, dp) - 0.5_dp) * 180.0_dp / real(nt, dp)) * DEG2RAD
+      do ii = 1, nl
+        lon_r = (-180.0_dp + (real(ii, dp) - 0.5_dp) * 360.0_dp / real(nl, dp)) * DEG2RAD
+        z(ii, jj) = earth_rh_vorticity(lon_r, lat_r, 0.0_dp)
+      end do
+    end do
+
+    dt_s = 600.0_dp
+    do stp = 1, 6
+      t_cur = real(stp - 1, dp) * dt_s + 0.5_dp * dt_s
+      do jj = 1, nt
+        lat_r = (90.0_dp - (real(jj, dp) - 0.5_dp) * 180.0_dp / real(nt, dp)) * DEG2RAD
+        do ii = 1, nl
+          lon_r = (-180.0_dp + (real(ii, dp) - 0.5_dp) * 360.0_dp / real(nl, dp)) * DEG2RAD
+          call earth_rh_wind(lon_r, lat_r, t_cur, u(ii, jj), v(ii, jj))
+        end do
+      end do
+      call earth_step_barotropic(z, u, v, nl, nt, dt_s)
+    end do
+
+    t_cur = 6.0_dp * dt_s
+    num2 = 0.0_dp; den2 = 0.0_dp
+    do jj = 1, nt
+      lat_r = (90.0_dp - (real(jj, dp) - 0.5_dp) * 180.0_dp / real(nt, dp)) * DEG2RAD
+      if (abs(lat_r) > 60.0_dp * DEG2RAD) cycle
+      do ii = 1, nl
+        lon_r = (-180.0_dp + (real(ii, dp) - 0.5_dp) * 360.0_dp / real(nl, dp)) * DEG2RAD
+        z_ex = earth_rh_vorticity(lon_r, lat_r, t_cur)
+        num2 = num2 + (z(ii, jj) - z_ex)**2
+        den2 = den2 + z_ex**2
+      end do
+    end do
+    rel_err = sqrt(num2 / max(1.0e-30_dp, den2))
+    deallocate(z, u, v)
+  end subroutine check_barotropic_step_grid
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

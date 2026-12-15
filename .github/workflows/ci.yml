@@ -677,6 +677,9 @@ jobs:
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
           run --verify-png real_weather.png
+          run earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml --headless --frames 2 --screenshot earth_ev.png
+          run --verify-png earth_ev.png
+          run earth --events scenarios/global_events_sample.nml --proj map --headless --frames 2
           run earth --storm KATRINA --headless --frames 2 --screenshot katrina_globe.png
           run --verify-png katrina_globe.png
           run earth --storm KATRINA --proj map --frames 2 --color truecolor --no-alt
@@ -749,7 +752,7 @@ jobs:
           # Missing option arguments must terminate with a usage error, never a crash.
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
             disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
-            hurdat2 storm buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
+            hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var tol slice-x slice-y probe format shape dtype \
             order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
             frames hysteresis decay afterglow size; do

@@ -84,10 +84,12 @@ program swirltran_main
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
-       EARTH_DIS_NONE, EARTH_NUM_DISASTERS, &
-       earth_sim_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
+       EARTH_DIS_NONE, EARTH_NUM_DISASTERS, MAX_GEO_EVENTS, &
+       earth_sim_t, earth_event_t, earth_layer_name, earth_proj_name, earth_disaster_name, &
        earth_disaster_from_name, earth_trigger_disaster, earth_clear_disasters, &
        earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere, &
+       earth_attach_atmosphere_series, earth_read_events_nml, earth_attach_events, &
+       earth_events_subtitle, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, earth_render_rgb
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
@@ -184,7 +186,7 @@ program swirltran_main
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg
-  character(len=256) :: earth_data_path
+  character(len=256) :: earth_data_path, earth_events_path
   character(len=:), allocatable :: examples
   logical :: size_set, seconds_set, interactive_on, art_mode
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
@@ -285,6 +287,7 @@ program swirltran_main
   earth_layer_arg = 'wind'
   earth_disaster_arg = ''
   earth_data_path = ''
+  earth_events_path = ''
   cinema_mode = .false.
   cinema_w = 1920
   cinema_h = 1080
@@ -697,7 +700,8 @@ program swirltran_main
     call run_earth_mode(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, &
          fps, seconds, max_frames, use_sync, no_alt, headless, interactive_on, &
          trim(earth_proj_arg), trim(earth_layer_arg), trim(earth_disaster_arg), &
-         trim(earth_data_path), trim(screenshot_path), trim(storm_arg), trim(hurdat_path))
+         trim(earth_data_path), trim(screenshot_path), trim(storm_arg), trim(hurdat_path), &
+         trim(earth_events_path))
     stop
   end if
 
@@ -1608,6 +1612,14 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_data_path)
+      case ('--events')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--events requires a local earth_events.nml path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, earth_events_path)
+        run_earth = .true.
       case ('--max-tier')
         i = i + 1
         if (i > argc) then
@@ -7707,13 +7719,17 @@ contains
   !> streamlines, auto-hiding Cinema HUD, and optional external global dataset draping.
   subroutine run_earth_mode(color_mode, tid_in, req_w, req_h, target_fps, dur_sec, &
        nframes_opt, sync_on, skip_alt, is_headless, live_keys, proj_arg, &
-       layer_arg, disaster_arg, data_path, cap_path, storm_name_arg, hd_path_arg)
+       layer_arg, disaster_arg, data_path, cap_path, storm_name_arg, hd_path_arg, events_path)
     integer, intent(in) :: color_mode, tid_in, req_w, req_h, target_fps, dur_sec, nframes_opt
     logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
     character(len=*), intent(in) :: proj_arg, layer_arg, disaster_arg, data_path, cap_path
-    character(len=*), intent(in) :: storm_name_arg, hd_path_arg
+    character(len=*), intent(in) :: storm_name_arg, hd_path_arg, events_path
 
     type(earth_sim_t) :: sim
+    type(earth_event_t) :: ev_list(MAX_GEO_EVENTS)
+    character(len=96) :: ev_src
+    character(len=32) :: ev_utc
+    integer :: ev_count
     type(palette_lut_t) :: lut
     type(renderer_t) :: erend
     type(tty_state_t) :: tty
@@ -7815,9 +7831,28 @@ contains
                 trim(to_lower_str(spk%field_names(2))) == 'v_ms' .and. &
                 trim(to_lower_str(spk%field_names(3))) == 'clouds' .and. &
                 trim(to_lower_str(spk%field_names(4))) == 'temp_c') then
-              call earth_attach_atmosphere(sim, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
-                   spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), trim(data_title), rst, &
-                   nodata=spk%nodata_value, south_to_north=.true.)
+              if (spk%nt > 1) then
+                block
+                  character(len=32), allocatable :: t_arr(:)
+                  integer :: ti
+                  allocate(t_arr(spk%nt))
+                  do ti = 1, spk%nt
+                    if (eprov%loaded .and. ti <= eprov%n_times) then
+                      t_arr(ti) = scene_sanitize_ascii(eprov%valid_utc(ti))
+                    else
+                      write(t_arr(ti), '(a,i0)') 'FRAME-', ti
+                    end if
+                  end do
+                  call earth_attach_atmosphere_series(sim, spk%data(:, :, 1, :), spk%data(:, :, 2, :), &
+                       spk%data(:, :, 3, :), spk%data(:, :, 4, :), t_arr, trim(data_title), rst, &
+                       nodata=spk%nodata_value, south_to_north=.true.)
+                  deallocate(t_arr)
+                end block
+              else
+                call earth_attach_atmosphere(sim, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
+                     spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), trim(data_title), rst, &
+                     nodata=spk%nodata_value, south_to_north=.true.)
+              end if
               if (status_is_ok(rst)) then
                 select case (trim(l_low))
                 case ('clouds', 'ir', 'cloud'); sim%layer = EARTH_LAYER_CLOUDS
@@ -7826,8 +7861,13 @@ contains
                 case default; sim%layer = EARTH_LAYER_WIND
                 end select
                 if (eprov%loaded .and. eprov%n_times > 0) then
-                  data_details = 'Live global wind, clouds & 2m temp  valid ' // &
-                       scene_sanitize_ascii(eprov%valid_utc(1))
+                  if (sim%atmo_nt > 1) then
+                    write(data_details, '(a,i0,a,a)') 'Live global atmosphere (', sim%atmo_nt, &
+                         'h loop)  start ', scene_sanitize_ascii(eprov%valid_utc(1))
+                  else
+                    data_details = 'Live global wind, clouds & 2m temp  valid ' // &
+                         scene_sanitize_ascii(eprov%valid_utc(1))
+                  end if
                 else
                   data_details = 'Live global atmosphere (u, v, clouds, 2m temp)'
                 end if
@@ -7850,6 +7890,15 @@ contains
       write(legend, '(i0,a,i0,a,i0,a,i0,a)') sim%ext_nx, 'x', sim%ext_ny, '  missing ', &
            sim%ext_missing, '/', sim%ext_nx * sim%ext_ny, '  hatched'
       data_details = trim(data_details) // '  ' // trim(legend)
+    end if
+
+    if (len_trim(events_path) > 0) then
+      call earth_read_events_nml(trim(events_path), ev_list, ev_count, ev_src, ev_utc, rst, examples)
+      if (.not. status_is_ok(rst)) then
+        write(error_unit, '(a)') trim(rst%message)
+        call earth_destroy(sim); error stop 1
+      end if
+      call earth_attach_events(sim, ev_list, ev_count, ev_src, ev_utc)
     end if
 
     ! Optional real NOAA NHC HURDAT2 historical storm on the 3D Blue Marble globe (`--storm KATRINA`).
@@ -8086,12 +8135,18 @@ contains
              trim(sim%hd_name), ' (', trim(sim%hd_id), ')  ', trim(legend)
       else if (sim%has_real_atmo) then
         write(output_unit, '(a)') trim(data_title) // '  ' // trim(data_details)
+        if (sim%atmo_nt > 1) then
+          write(output_unit, '(a,i0,a,a)') 'animated atmosphere frames=', sim%atmo_nt, &
+               '  current_utc=', trim(sim%atmo_cur_utc)
+        end if
+        if (sim%has_events) write(output_unit, '(a)') trim(earth_events_subtitle(sim))
         write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
            'live earth atmosphere: ', trim(earth_proj_name(sim%proj)), ' [', &
            trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
            maxval(sim%speed_ms), ' m/s  T_range=[', minval(sim%temp_c), '..', &
            maxval(sim%temp_c), ' C]'
       else
+        if (sim%has_events) write(output_unit, '(a)') trim(earth_events_subtitle(sim))
         write(output_unit, '(a,a,a,a,a,i0,a,f6.1,a,f6.1,a,f6.1,a)') &
            'synthetic earth weather viewer: ', trim(earth_proj_name(sim%proj)), ' [', &
            trim(earth_layer_name(sim%layer)), ']  steps=', f, '  max_wind=', &
@@ -8124,13 +8179,23 @@ contains
            trim(subtitle), 'Holland 1980 vortex ~ NOAA Best Track', st)
     else if (sim%has_real_atmo) then
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
+      subtitle = trim(data_details)
+      if (sim%atmo_nt > 1 .and. len_trim(sim%atmo_cur_utc) > 0) then
+        subtitle = trim(data_details) // ' ~ ' // trim(sim%atmo_cur_utc)
+      end if
+      legend = 'Open-Meteo Global ~ CC BY 4.0'
+      if (sim%has_events) legend = trim(earth_events_subtitle(sim))
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(data_details), 'Open-Meteo Global ~ CC BY 4.0', st)
+           trim(subtitle), trim(legend), st)
     else
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       subtitle = 'Global Atmosphere ~ Rossby-Haurwitz R=4 Jets & Coriolis Cyclones'
-      if (sim%n_disasters > 0) write(subtitle, '(a,i0,a,a)') 'Planetary Disasters (', sim%n_disasters, ')  ', &
-           trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
+      if (sim%has_events) then
+        subtitle = trim(earth_events_subtitle(sim))
+      else if (sim%n_disasters > 0) then
+        write(subtitle, '(a,i0,a,a)') 'Planetary Disasters (', sim%n_disasters, ')  ', &
+             trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
+      end if
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
            trim(subtitle), 'swirltran ~ global atmosphere', st)
     end if

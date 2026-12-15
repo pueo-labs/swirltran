@@ -56,14 +56,15 @@ swirltran --verify-png billows.png
 swirltran play                         # 14-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
 swirltran 3d                           # true 3D D3Q19 colliding vortex rings + volumetric raymarcher
 swirltran runup --terrain scenarios/cascadia_trench.asc # Audusse 2004 wetting/drying coastal tsunami run-up
-swirltran earth scenarios/global_weather_sample # 3D Blue Marble Earth with real Open-Meteo global weather
+swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # 3D Blue Marble Earth + weather + hazards
 swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
 swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
 swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
 swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
 swirltran bench 3d --size 128x128      # 3D D3Q19 multi-core / GPU do concurrent MLUPS benchmark
 bash tools/swirlmark.sh                # full-rig CPU 1-Core + CPU Multi-Core + GPU offload ladder
-python3 tools/swirltran_fetch.py fetch open-meteo-earth --out live_earth && swirltran earth live_earth # live global weather
+python3 tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --out live_24h && swirltran earth live_24h # 24h animated live global weather
+python3 tools/swirltran_fetch.py fetch usgs-quakes --out quakes.nml && swirltran earth --events quakes.nml # live USGS M4.5+ quakes (or nasa-eonet)
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
 swirltran kh --gfx kitty --contours --shade # Kitty/Sixel/Sextant/Braille inline graphics + contours + 2.5D relief
 swirltran smoke --scale tiny --eco     # low-CPU potato-PC / slow-SSH mode (--record-gif loop.gif)
@@ -83,7 +84,7 @@ Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or 
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Blue Marble Earth & Real Data** | `earth scenarios/global_weather_sample`, `earth --storm KATRINA` | Natural biomes, 3D hillshaded mountains, bathymetry, real Open-Meteo global atmosphere (wind, clouds, 2m temp), real NOAA HURDAT2 historical storm tracks (Katrina, Patricia, Andrew) with Holland 1980 vortex ([docs/earth.md](docs/earth.md)) |
+| **3D Blue Marble Earth & Real Data** | `earth scenarios/global_weather_sample`, `earth --events ...`, `earth --storm KATRINA` | Natural biomes, 3D hillshaded mountains, bathymetry, 24h animated Open-Meteo global atmosphere, live USGS earthquakes & NASA EONET volcano/storm overlays (`--events`), real NOAA HURDAT2 tracks with Holland 1980 vortex ([docs/earth.md](docs/earth.md)) |
 | **Studio, Inline Gfx & Optics** | `play`, `quad`, `3d`, `lava`, `--gfx kitty`, `--eco` | Kitty PNG, Sixel, Unicode Sextant/Braille graphics, LIC/contours/2.5D relief, Beer-Lambert 3D volumetric raymarcher, low-CPU `--eco` & SSH bandwidth governor, compressed DEFLATE PNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
 | **15 Physics Solvers (2D 4K + 3D + Run-Up)** | `3d`, `runup`, `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | True 3D D3Q19 Lattice Boltzmann (`852 MLUPS` / `3251 FPS` on AMD GPU `gfx1151`), Audusse (2004) wetting/drying coastal tsunami run-up, 5-smooth O(N log N) FFT solvers (`4096x4096`), coupled Cahn-Hilliard thermal lava lamp, zero-heap multigrid, verified against Ghia/Stommel/Rhines/Miles-Howard/Chandrasekhar/Sadourny/Bolton/Ritter/Thacker/3D-Poiseuille oracles ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
 | **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |

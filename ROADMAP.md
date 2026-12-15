@@ -44,6 +44,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 33 | 3D Blue Marble Earth biomes & hillshading, real Open-Meteo global weather + NOAA HURDAT2 Katrina/Patricia/Andrew, Cahn-Hilliard Lava Lamp, Mountain-Valley Diamond Tiling (`8134` CPU MC / `7290` AMD GPU SwirlMark) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 34 | True 3D D3Q19 Lattice Boltzmann fluid solver + pure-Fortran Beer-Lambert volumetric raymarcher (`swirltran 3d`, Studio Act XIV, `bench 3d` at `852 MLUPS` / `3251 FPS` on AMD GPU `gfx1151`, `check_3d` #41) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 35 | Audusse (2004) well-balanced wetting/drying shoreline & coastal tsunami run-up finite-volume solver (`swirltran runup`, `scenarios/runup.nml`, `check_shoreline` #42: lake-at-rest `1.11e-16`, Ritter, Thacker 1981, Cascadia `.asc`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 36 | Multi-frame 24h animated Open-Meteo global weather loops (`--hours 24`), zero-API-key USGS earthquakes & NASA EONET volcano/storm adapters (`--events`), and prognostic RK2 spherical barotropic transport (`ratio = 3.98`) (done) | - | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -303,6 +304,10 @@ Added `src/core/swirltran_3d.f90`: full 3D D3Q19 BGK + Guo (2002) forced Lattice
 ### Wave 35. Audusse (2004) well-balanced wetting/drying shoreline and coastal tsunami run-up (done)
 
 Added `src/core/swirltran_shoreline.f90`: 2D finite-volume shallow-water solver with Audusse et al. (2004) Hydrostatic Reconstruction, 2nd-order MUSCL minmod slopes on wet interiors, HLL Riemann flux with Einfieldt-Davis dry-bed speeds, SSP-RK2 (Heun) adaptive 2D CFL (`cfl = 0.22`) preserving strict `h >= 0` with zero artificial depth floor, and semi-implicit Manning bed friction. Wired `swirltran runup` / `shoreline` (with `--terrain FILE.asc` real topography), `scenarios/runup.nml`, and `docs/media/swirltran-runup.png`. Verified in `test/check_shoreline.f90` (42 pure-Fortran test suites): emerging dry island lake-at-rest `max|d_eta| = 1.11e-16`, Ritter (1892) wet-dry dam break `L1(128) = 7.79e-3` (converging from `3.01e-2` at 64), Thacker (1981) 2D parabolic bowl oscillating shoreline `relL2 = 3.80e-2`, and real Cascadia `.asc` coastal inundation (`dM/M = 2.83e-16`, `floor_repairs = 0`).
+
+### Wave 36. Multi-frame 24h live global weather, USGS/NASA EONET hazard overlays, and spherical barotropic dynamics (done)
+
+Upgraded `tools/swirltran_fetch.py` with `open-meteo-earth --hours 2..48` animated multi-frame global forecast loops (`SWRLPK01`, `nt = hours`, `dt_s = 3600`) plus zero-API-key `usgs-quakes` (USGS M4.5+ GeoJSON) and `nasa-eonet` (NASA EONET v3 active volcanoes, severe storms, wildfires) adapters writing versioned Fortran `&earth_events` namelists. Upgraded `src/core/swirltran_earth.f90` with smooth linear time-interpolated `earth_attach_atmosphere_series`, pure-Fortran `earth_read_events_nml` / `--events` pulsing beacon overlays on both 3D Globe and 2D Map (`scenarios/global_events_sample.nml`, `docs/media/swirltran-earth-events.png`), and prognostic RK2 spherical barotropic transport (`earth_step_barotropic`, 2nd-order ratio `3.98` across `64x32 -> 128x64` in `check_earth`). Extended offline mocked test suite `tools/check_open_meteo.py` to 11 tests.
 
 ### Distribution and future numerical work
 

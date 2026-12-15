@@ -16,11 +16,12 @@
 module swirltran_earth
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t, status_ok, status_fail, STAT_INVALID_ARG
+  use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
   use swirltran_palette, only: palette_lut_t, LUT_SIZE, DISPLAY_OLED, DISPLAY_CRT, &
        DISPLAY_VECTOR, DISPLAY_LCD
   use swirltran_rng, only: rng_t, rng_seed, rng_uniform64
   use swirltran_scene_display, only: scene_is_nodata
+  use swirltran_scenario, only: is_safe_file_path, example_path
   use swirltran_hurdat, only: hurdat_storm_t, holland_b_param, holland_profile, &
        haversine_km, hurdat_saffir_simpson
   implicit none
@@ -33,14 +34,17 @@ module swirltran_earth
   public :: EARTH_NUM_LAYERS
   public :: EARTH_DIS_NONE, EARTH_DIS_HURRICANE, EARTH_DIS_METEOR, &
             EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, &
-            EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, MAX_DISASTERS
-  public :: earth_sim_t
+            EARTH_DIS_TSUNAMI, EARTH_NUM_DISASTERS, MAX_DISASTERS, MAX_GEO_EVENTS
+  public :: earth_sim_t, earth_event_t
   public :: earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity
   public :: earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
             earth_layer_name, earth_proj_name
   public :: earth_disaster_name, earth_disaster_from_name
   public :: earth_trigger_disaster, earth_clear_disasters
   public :: earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere
+  public :: earth_attach_atmosphere_series, earth_set_atmo_pos
+  public :: earth_read_events_nml, earth_attach_events, earth_events_subtitle
+  public :: earth_step_barotropic
   public :: earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle
   public :: earth_render_rgb, earth_render_scalar
 
@@ -93,9 +97,19 @@ module swirltran_earth
   integer, parameter :: EARTH_DIS_TSUNAMI   = 6
   integer, parameter :: EARTH_NUM_DISASTERS = 6
   integer, parameter :: MAX_DISASTERS       = 6
+  integer, parameter :: MAX_GEO_EVENTS      = 32
 
   integer, parameter :: N_STORMS   = 6
   integer, parameter :: N_DRIFTERS = 560
+
+  type :: earth_event_t
+    character(len=16) :: kind  = 'quake'
+    real(dp)          :: lon_deg = 0.0_dp
+    real(dp)          :: lat_deg = 0.0_dp
+    real(dp)          :: mag     = 5.0_dp
+    character(len=48) :: label   = ''
+    character(len=24) :: utc     = ''
+  end type earth_event_t
 
   type :: disaster_t
     integer  :: kind      = EARTH_DIS_NONE
@@ -131,6 +145,19 @@ module swirltran_earth
     logical :: has_ext_data = .false.
     logical :: has_real_atmo = .false.
     real(sp) :: atmo_vmax_ms = 56.0_sp
+    ! Multi-frame animated global atmosphere series (Wave 36, e.g. 24h Open-Meteo loop).
+    integer :: atmo_nt = 0
+    real(dp) :: atmo_pos = 1.0_dp
+    real(dp) :: atmo_step_rate = 0.25_dp
+    character(len=32) :: atmo_cur_utc = ''
+    real(sp), allocatable :: atmo_u(:, :, :), atmo_v(:, :, :), atmo_c(:, :, :), atmo_t(:, :, :)
+    character(len=32), allocatable :: atmo_times(:)
+    ! Geolocated real-world hazard events (USGS quakes / NASA EONET, Wave 36).
+    logical :: has_events = .false.
+    integer :: n_events = 0
+    type(earth_event_t) :: events(MAX_GEO_EVENTS)
+    character(len=96) :: events_source = ''
+    character(len=32) :: events_utc = ''
     logical :: has_hurdat = .false.
     character(len=16) :: hd_id = ''
     character(len=32) :: hd_name = ''
@@ -1212,10 +1239,18 @@ contains
     if (allocated(sim%hd_r34_km)) deallocate(sim%hd_r34_km)
     if (allocated(sim%hd_ymd)) deallocate(sim%hd_ymd)
     if (allocated(sim%hd_hhmm)) deallocate(sim%hd_hhmm)
+    if (allocated(sim%atmo_u)) deallocate(sim%atmo_u)
+    if (allocated(sim%atmo_v)) deallocate(sim%atmo_v)
+    if (allocated(sim%atmo_c)) deallocate(sim%atmo_c)
+    if (allocated(sim%atmo_t)) deallocate(sim%atmo_t)
+    if (allocated(sim%atmo_times)) deallocate(sim%atmo_times)
     sim%nlon = 0
     sim%nlat = 0
     sim%has_ext_data = .false.
     sim%has_real_atmo = .false.
+    sim%atmo_nt = 0
+    sim%has_events = .false.
+    sim%n_events = 0
     sim%has_hurdat = .false.
     sim%hd_npts = 0
   end subroutine earth_destroy
@@ -1396,12 +1431,153 @@ contains
     end do
 
     sim%has_real_atmo = .true.
+    sim%atmo_nt = 1
     sim%has_ext_data = .false.
     sim%has_hurdat = .false.
     sim%atmo_vmax_ms = max(18.0_sp, maxval(sim%speed_ms))
     sim%ext_label = trim(label)
     sim%layer = EARTH_LAYER_WIND
   end subroutine earth_attach_atmosphere
+
+  !> Recompute spherical relative vorticity zeta from current (sim%u_ms, sim%v_ms).
+  pure subroutine recompute_vort_from_wind(sim)
+    type(earth_sim_t), intent(inout) :: sim
+    integer :: i, j, im, ip, jm, jp
+    real(dp) :: dlat_m, dlon_m, lat_r, cphi, cphi_m, cphi_p, dy_m
+
+    dlat_m = EARTH_RADIUS_M * (PI_DP / real(sim%nlat, dp))
+    do j = 1, sim%nlat
+      lat_r = (90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD
+      cphi = max(0.18_dp, cos(lat_r))
+      dlon_m = EARTH_RADIUS_M * cphi * (2.0_dp * PI_DP / real(sim%nlon, dp))
+      jm = max(1, j - 1); jp = min(sim%nlat, j + 1)
+      cphi_m = cos((90.0_dp - (real(jm, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD)
+      cphi_p = cos((90.0_dp - (real(jp, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)) * DEG2RAD)
+      dy_m = real(max(1, jp - jm), dp) * dlat_m * cphi
+      do i = 1, sim%nlon
+        im = merge(sim%nlon, i - 1, i == 1)
+        ip = merge(1, i + 1, i == sim%nlon)
+        sim%vort(i, j) = real( &
+             (real(sim%v_ms(ip, j), dp) - real(sim%v_ms(im, j), dp)) / (2.0_dp * dlon_m) - &
+             (real(sim%u_ms(i, jm), dp) * cphi_m - real(sim%u_ms(i, jp), dp) * cphi_p) / dy_m, sp)
+      end do
+    end do
+  end subroutine recompute_vort_from_wind
+
+  !> Attach a multi-frame animated global atmosphere series (u_ms, v_ms, clouds, temp_c)
+  !> with nt >= 2 frames for smooth time-interpolated playback (e.g. 24h Open-Meteo loop).
+  subroutine earth_attach_atmosphere_series(sim, u_in, v_in, cl_in, t_in, times_in, label, st, &
+       nodata, south_to_north, step_rate)
+    type(earth_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: u_in(:, :, :), v_in(:, :, :), cl_in(:, :, :), t_in(:, :, :)
+    character(len=*), intent(in) :: times_in(:)
+    character(len=*), intent(in) :: label
+    type(status_t), intent(out) :: st
+    real(sp), intent(in), optional :: nodata
+    logical, intent(in), optional :: south_to_north
+    real(dp), intent(in), optional :: step_rate
+    integer :: gx, gy, nt, i, j, f
+    real(dp) :: fx, fy, u_v, v_v, c_v, t_v
+    logical :: flip_ns, has_nd
+    real(sp) :: nd_val
+
+    st = status_ok()
+    gx = size(u_in, 1); gy = size(u_in, 2); nt = size(u_in, 3)
+    if (gx < 2 .or. gy < 2 .or. nt < 1 .or. &
+        size(v_in, 1) /= gx .or. size(v_in, 2) /= gy .or. size(v_in, 3) /= nt .or. &
+        size(cl_in, 1) /= gx .or. size(cl_in, 2) /= gy .or. size(cl_in, 3) /= nt .or. &
+        size(t_in, 1) /= gx .or. size(t_in, 2) /= gy .or. size(t_in, 3) /= nt .or. &
+        sim%nlon < 2 .or. sim%nlat < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_attach_atmosphere_series: invalid dimensions')
+      return
+    end if
+    if (nt == 1) then
+      call earth_attach_atmosphere(sim, u_in(:, :, 1), v_in(:, :, 1), cl_in(:, :, 1), t_in(:, :, 1), &
+           label, st, nodata=nodata, south_to_north=south_to_north)
+      if (status_is_ok(st) .and. size(times_in) >= 1) sim%atmo_cur_utc = trim(times_in(1))
+      return
+    end if
+
+    flip_ns = .false.
+    if (present(south_to_north)) flip_ns = south_to_north
+    has_nd = present(nodata)
+    nd_val = -9999.0_sp
+    if (has_nd) nd_val = nodata
+
+    if (allocated(sim%atmo_u)) deallocate(sim%atmo_u)
+    if (allocated(sim%atmo_v)) deallocate(sim%atmo_v)
+    if (allocated(sim%atmo_c)) deallocate(sim%atmo_c)
+    if (allocated(sim%atmo_t)) deallocate(sim%atmo_t)
+    if (allocated(sim%atmo_times)) deallocate(sim%atmo_times)
+    allocate(sim%atmo_u(sim%nlon, sim%nlat, nt), sim%atmo_v(sim%nlon, sim%nlat, nt))
+    allocate(sim%atmo_c(sim%nlon, sim%nlat, nt), sim%atmo_t(sim%nlon, sim%nlat, nt))
+    allocate(sim%atmo_times(nt))
+
+    do f = 1, nt
+      if (f <= size(times_in)) then
+        sim%atmo_times(f) = trim(times_in(f))
+      else
+        write(sim%atmo_times(f), '(a,i0)') 'FRAME-', f
+      end if
+      do j = 1, sim%nlat
+        fy = 0.5_dp + (real(j, dp) - 0.5_dp) * real(gy, dp) / real(sim%nlat, dp)
+        if (flip_ns) fy = real(gy, dp) + 1.0_dp - fy
+        fy = max(1.0_dp, min(real(gy, dp), fy))
+        do i = 1, sim%nlon
+          fx = 0.5_dp + (real(i, dp) - 0.5_dp) * real(gx, dp) / real(sim%nlon, dp)
+          u_v = sample_clean_dp(u_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+          v_v = sample_clean_dp(v_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+          c_v = sample_clean_dp(cl_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+          t_v = sample_clean_dp(t_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 12.0_dp)
+          if (c_v > 1.5_dp) c_v = c_v * 0.01_dp
+          sim%atmo_u(i, j, f) = real(u_v, sp)
+          sim%atmo_v(i, j, f) = real(v_v, sp)
+          sim%atmo_c(i, j, f) = real(max(0.0_dp, min(1.0_dp, c_v)), sp)
+          sim%atmo_t(i, j, f) = real(t_v, sp)
+        end do
+      end do
+    end do
+
+    sim%has_real_atmo = .true.
+    sim%atmo_nt = nt
+    sim%atmo_pos = 1.0_dp
+    sim%atmo_step_rate = 0.25_dp
+    if (present(step_rate)) sim%atmo_step_rate = max(0.02_dp, min(2.0_dp, step_rate))
+    sim%has_ext_data = .false.
+    sim%has_hurdat = .false.
+    sim%ext_label = trim(label)
+    sim%layer = EARTH_LAYER_WIND
+    call earth_set_atmo_pos(sim, 1.0_dp)
+  end subroutine earth_attach_atmosphere_series
+
+  !> Set continuous frame position pos in [1, atmo_nt] with smooth linear time interpolation.
+  pure subroutine earth_set_atmo_pos(sim, pos)
+    type(earth_sim_t), intent(inout) :: sim
+    real(dp), intent(in) :: pos
+    integer :: k0, k1, i, j
+    real(sp) :: a, b, u_v, v_v
+
+    if (sim%atmo_nt < 2 .or. (.not. allocated(sim%atmo_u))) return
+    sim%atmo_pos = max(1.0_dp, min(real(sim%atmo_nt, dp), pos))
+    k0 = max(1, min(sim%atmo_nt, int(sim%atmo_pos)))
+    k1 = min(sim%atmo_nt, k0 + 1)
+    a = real(sim%atmo_pos - real(k0, dp), sp)
+    b = 1.0_sp - a
+    do j = 1, sim%nlat
+      do i = 1, sim%nlon
+        u_v = b * sim%atmo_u(i, j, k0) + a * sim%atmo_u(i, j, k1)
+        v_v = b * sim%atmo_v(i, j, k0) + a * sim%atmo_v(i, j, k1)
+        sim%u_ms(i, j)     = u_v
+        sim%v_ms(i, j)     = v_v
+        sim%speed_ms(i, j) = sqrt(u_v * u_v + v_v * v_v)
+        sim%clouds(i, j)   = b * sim%atmo_c(i, j, k0) + a * sim%atmo_c(i, j, k1)
+        sim%temp_c(i, j)   = b * sim%atmo_t(i, j, k0) + a * sim%atmo_t(i, j, k1)
+      end do
+    end do
+    call recompute_vort_from_wind(sim)
+    sim%atmo_vmax_ms = max(18.0_sp, maxval(sim%speed_ms))
+    sim%atmo_cur_utc = sim%atmo_times(min(sim%atmo_nt, nint(sim%atmo_pos)))
+  end subroutine earth_set_atmo_pos
 
   !> Attach a real NOAA NHC HURDAT2 tropical cyclone best track onto the 3D Earth
   !> viewer using the exact Holland (1980) gradient-wind profile and real wind radii.
@@ -1729,6 +1905,12 @@ contains
         end do
       end do
       sim%clouds = sim%clouds_tmp
+    else if (sim%has_real_atmo .and. sim%atmo_nt > 1) then
+      sim%atmo_pos = sim%atmo_pos + sim%atmo_step_rate
+      if (sim%atmo_pos > real(sim%atmo_nt, dp)) then
+        sim%atmo_pos = 1.0_dp + modulo(sim%atmo_pos - 1.0_dp, real(sim%atmo_nt - 1, dp))
+      end if
+      call earth_set_atmo_pos(sim, sim%atmo_pos)
     end if
 
     ! Advance spherical wind-stream drifters with RK2 on the sphere.
@@ -2160,6 +2342,9 @@ contains
       if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
         call render_hurdat_track_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
       end if
+      if (sim%has_events .and. sim%n_events > 0) then
+        call render_events_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
+      end if
 
       ! Project luminous resolution-scaled wind-stream drifters onto front hemisphere.
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
@@ -2394,6 +2579,9 @@ contains
 
       if (sim%has_hurdat .and. sim%layer /= EARTH_LAYER_DATA) then
         call render_hurdat_track_map(sim, rgb, out_w, out_h)
+      end if
+      if (sim%has_events .and. sim%n_events > 0) then
+        call render_events_map(sim, rgb, out_w, out_h)
       end if
 
       if (sim%show_drifters .and. sim%layer /= EARTH_LAYER_DATA) then
@@ -3047,5 +3235,288 @@ contains
       j = i
     end do
   end function pip_lonlat
+
+  pure subroutine sanitize_ev_str(src, dst)
+    character(len=*), intent(in) :: src
+    character(len=*), intent(out) :: dst
+    integer :: i, n, ic
+    dst = ''
+    n = min(len_trim(src), len(dst))
+    do i = 1, n
+      ic = iachar(src(i:i))
+      if (ic >= 32 .and. ic <= 126) then
+        dst(i:i) = src(i:i)
+      else
+        dst(i:i) = '?'
+      end if
+    end do
+  end subroutine sanitize_ev_str
+
+  !> Read a versioned pure-Fortran &earth_events namelist (USGS quakes / NASA EONET).
+  subroutine earth_read_events_nml(path, events, n_ev, src_desc, retrieved_utc, st, examples)
+    character(len=*), intent(in) :: path
+    type(earth_event_t), intent(out) :: events(MAX_GEO_EVENTS)
+    integer, intent(out) :: n_ev
+    character(len=*), intent(out) :: src_desc, retrieved_utc
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: examples
+
+    integer :: format_version, n_events, u, ios, k
+    character(len=96) :: source_desc
+    character(len=32) :: r_utc
+    character(len=16) :: ev_kind(MAX_GEO_EVENTS)
+    real(dp) :: ev_lon(MAX_GEO_EVENTS), ev_lat(MAX_GEO_EVENTS), ev_mag(MAX_GEO_EVENTS)
+    character(len=48) :: ev_label(MAX_GEO_EVENTS)
+    character(len=24) :: ev_utc(MAX_GEO_EVENTS)
+    character(len=:), allocatable :: resolved
+
+    namelist /earth_events/ format_version, source_desc, retrieved_utc, n_events, &
+         ev_kind, ev_lon, ev_lat, ev_mag, ev_label, ev_utc
+
+    st = status_ok()
+    n_ev = 0
+    src_desc = ''
+    retrieved_utc = ''
+    if (.not. is_safe_file_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: unsafe file path')
+      return
+    end if
+    resolved = example_path(path, examples)
+
+    format_version = 0
+    source_desc = ''
+    r_utc = ''
+    n_events = 0
+    ev_kind = 'quake'
+    ev_lon = 0.0_dp
+    ev_lat = 0.0_dp
+    ev_mag = 5.0_dp
+    ev_label = ''
+    ev_utc = ''
+
+    open(newunit=u, file=resolved, status='old', action='read', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: cannot open ' // trim(path))
+      return
+    end if
+    read(u, nml=earth_events, iostat=ios)
+    close(u)
+    if (ios /= 0) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: invalid &earth_events namelist')
+      return
+    end if
+    if (format_version /= 1) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: format_version must be 1')
+      return
+    end if
+    if (n_events < 1 .or. n_events > MAX_GEO_EVENTS) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: n_events must be in 1..32')
+      return
+    end if
+
+    r_utc = trim(retrieved_utc)
+    call sanitize_ev_str(source_desc, src_desc)
+    call sanitize_ev_str(r_utc, retrieved_utc)
+    do k = 1, n_events
+      if (.not. ieee_is_finite(ev_lon(k)) .or. .not. ieee_is_finite(ev_lat(k)) .or. &
+          .not. ieee_is_finite(ev_mag(k))) then
+        st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: non-finite coordinates or magnitude')
+        return
+      end if
+      if (ev_lon(k) < -180.0_dp .or. ev_lon(k) > 180.0_dp .or. &
+          ev_lat(k) < -90.0_dp .or. ev_lat(k) > 90.0_dp .or. &
+          ev_mag(k) < 0.0_dp .or. ev_mag(k) > 12.0_dp) then
+        st = status_fail(STAT_INVALID_ARG, 'earth_read_events_nml: coordinate or magnitude out of bounds')
+        return
+      end if
+      call sanitize_ev_str(ev_kind(k), events(k)%kind)
+      events(k)%lon_deg = ev_lon(k)
+      events(k)%lat_deg = ev_lat(k)
+      events(k)%mag = ev_mag(k)
+      call sanitize_ev_str(ev_label(k), events(k)%label)
+      call sanitize_ev_str(ev_utc(k), events(k)%utc)
+    end do
+    n_ev = n_events
+  end subroutine earth_read_events_nml
+
+  !> Attach validated real-world hazard events onto the Earth globe/map viewer.
+  pure subroutine earth_attach_events(sim, events, n_ev, src_desc, retrieved_utc)
+    type(earth_sim_t), intent(inout) :: sim
+    type(earth_event_t), intent(in) :: events(:)
+    integer, intent(in) :: n_ev
+    character(len=*), intent(in) :: src_desc, retrieved_utc
+    integer :: k, n_use, best_k
+    real(dp) :: best_mag
+
+    n_use = max(0, min(MAX_GEO_EVENTS, min(n_ev, size(events))))
+    sim%n_events = n_use
+    sim%has_events = (n_use > 0)
+    sim%events_source = trim(src_desc)
+    sim%events_utc = trim(retrieved_utc)
+    best_k = 1
+    best_mag = -1.0_dp
+    do k = 1, n_use
+      sim%events(k) = events(k)
+      if (events(k)%mag > best_mag) then
+        best_mag = events(k)%mag
+        best_k = k
+      end if
+    end do
+    if (n_use > 0 .and. (.not. sim%has_hurdat)) then
+      sim%cam_lon_deg = sim%events(best_k)%lon_deg
+      sim%cam_lat_deg = max(-55.0_dp, min(55.0_dp, sim%events(best_k)%lat_deg))
+    end if
+  end subroutine earth_attach_events
+
+  !> Concise honest provenance subtitle for active real-world hazard overlay.
+  pure function earth_events_subtitle(sim) result(sub)
+    type(earth_sim_t), intent(in) :: sim
+    character(len=128) :: sub
+    if (.not. sim%has_events .or. sim%n_events <= 0) then
+      sub = ''
+      return
+    end if
+    write(sub, '(a,i0,a,a,a,a)') 'EVENTS(', sim%n_events, '): ', trim(sim%events_source), &
+         ' ', trim(sim%events_utc)
+  end function earth_events_subtitle
+
+  pure subroutine event_kind_rgb(kind, col)
+    character(len=*), intent(in) :: kind
+    integer, intent(out) :: col(3)
+    select case (trim(adjustl(kind)))
+    case ('quake', 'earthquake')
+      col = [255, 72, 54]     ! seismic crimson-red
+    case ('volcano')
+      col = [255, 148, 32]    ! volcanic magma amber-orange
+    case ('storm', 'cyclone')
+      col = [72, 224, 255]    ! severe-storm electric cyan
+    case ('wildfire', 'fire')
+      col = [255, 206, 48]    ! wildfire bright gold
+    case default
+      col = [168, 255, 196]   ! sea/lake ice or flood mint
+    end select
+  end subroutine event_kind_rgb
+
+  pure subroutine draw_event_beacon(rgb, out_w, out_h, cx_px, cy_px, col, r_core, r_ring)
+    integer, intent(in) :: out_w, out_h, cx_px, cy_px, col(3), r_core, r_ring
+    integer, intent(inout) :: rgb(3, out_w, out_h)
+    integer :: ox, oy, px, py, d2, rc2, rr_lo, rr_hi
+    real(dp) :: a
+
+    rc2 = r_core * r_core
+    rr_lo = max(1, (r_ring - 1) * (r_ring - 1))
+    rr_hi = (r_ring + 1) * (r_ring + 1)
+    do oy = -r_ring - 1, r_ring + 1
+      py = cy_px + oy
+      if (py < 1 .or. py > out_h) cycle
+      do ox = -r_ring - 1, r_ring + 1
+        px = cx_px + ox
+        if (px < 1 .or. px > out_w) cycle
+        d2 = ox * ox + oy * oy
+        if (d2 <= rc2) then
+          a = merge(0.95_dp, 0.78_dp, d2 <= max(1, rc2 / 2))
+          rgb(1, px, py) = min(255, nint((1.0_dp - a) * rgb(1, px, py) + a * min(255, col(1) + 45)))
+          rgb(2, px, py) = min(255, nint((1.0_dp - a) * rgb(2, px, py) + a * min(255, col(2) + 45)))
+          rgb(3, px, py) = min(255, nint((1.0_dp - a) * rgb(3, px, py) + a * min(255, col(3) + 45)))
+        else if (d2 >= rr_lo .and. d2 <= rr_hi) then
+          a = 0.72_dp
+          rgb(1, px, py) = min(255, nint((1.0_dp - a) * rgb(1, px, py) + a * col(1)))
+          rgb(2, px, py) = min(255, nint((1.0_dp - a) * rgb(2, px, py) + a * col(2)))
+          rgb(3, px, py) = min(255, nint((1.0_dp - a) * rgb(3, px, py) + a * col(3)))
+        end if
+      end do
+    end do
+  end subroutine draw_event_beacon
+
+  pure subroutine render_events_globe(sim, rgb, out_w, out_h, cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0)
+    type(earth_sim_t), intent(in) :: sim
+    integer, intent(in) :: out_w, out_h
+    integer, intent(inout) :: rgb(3, out_w, out_h)
+    real(dp), intent(in) :: cx, cy, rad, inv_rad, pasp, lam0, sp0, cp0
+    integer :: k, px, py, col(3), r_core, r_ring
+    real(dp) :: lat_r, lon_r, vis, xp, yp, d_r2, pulse, sc
+
+    sc = max(1.0_dp, rad / 180.0_dp)
+    do k = 1, sim%n_events
+      lat_r = sim%events(k)%lat_deg * DEG2RAD
+      lon_r = sim%events(k)%lon_deg * DEG2RAD - lam0
+      vis = sp0 * sin(lat_r) + cp0 * cos(lat_r) * cos(lon_r)
+      if (vis <= 0.04_dp) cycle
+      xp = cos(lat_r) * sin(lon_r)
+      yp = cp0 * sin(lat_r) - sp0 * cos(lat_r) * cos(lon_r)
+      px = nint(cx + xp * rad / pasp)
+      py = nint(cy - yp * rad)
+      d_r2 = ((real(px, dp) - cx) * pasp * inv_rad)**2 + ((cy - real(py, dp)) * inv_rad)**2
+      if (d_r2 > 0.99_dp) cycle
+      call event_kind_rgb(sim%events(k)%kind, col)
+      pulse = 0.5_dp + 0.5_dp * sin(0.35_dp * real(sim%step_count, dp) + 0.9_dp * real(k, dp))
+      r_core = max(1, nint(sc * (1.2_dp + 0.35_dp * max(0.0_dp, sim%events(k)%mag - 4.0_dp))))
+      r_ring = max(r_core + 2, nint(sc * (3.5_dp + 3.0_dp * pulse + 0.8_dp * max(0.0_dp, sim%events(k)%mag - 4.5_dp))))
+      call draw_event_beacon(rgb, out_w, out_h, px, py, col, r_core, r_ring)
+    end do
+  end subroutine render_events_globe
+
+  pure subroutine render_events_map(sim, rgb, out_w, out_h)
+    type(earth_sim_t), intent(in) :: sim
+    integer, intent(in) :: out_w, out_h
+    integer, intent(inout) :: rgb(3, out_w, out_h)
+    integer :: k, px, py, col(3), r_core, r_ring
+    real(dp) :: pulse, sc
+
+    sc = max(1.0_dp, real(out_h, dp) / 360.0_dp)
+    do k = 1, sim%n_events
+      px = max(1, min(out_w, nint((sim%events(k)%lon_deg + 180.0_dp) / 360.0_dp * real(out_w, dp))))
+      py = max(1, min(out_h, nint((90.0_dp - sim%events(k)%lat_deg) / 180.0_dp * real(out_h, dp))))
+      call event_kind_rgb(sim%events(k)%kind, col)
+      pulse = 0.5_dp + 0.5_dp * sin(0.35_dp * real(sim%step_count, dp) + 0.9_dp * real(k, dp))
+      r_core = max(1, nint(sc * (1.2_dp + 0.35_dp * max(0.0_dp, sim%events(k)%mag - 4.0_dp))))
+      r_ring = max(r_core + 2, nint(sc * (3.5_dp + 3.0_dp * pulse + 0.8_dp * max(0.0_dp, sim%events(k)%mag - 4.5_dp))))
+      call draw_event_beacon(rgb, out_w, out_h, px, py, col, r_core, r_ring)
+    end do
+  end subroutine render_events_map
+
+  !> Prognostic 2nd-order RK2 spherical barotropic absolute-vorticity transport step:
+  !>   d(zeta)/dt + (u / (a cos phi)) d(zeta)/dlam + (v / a) d(zeta + 2*Omega*sin phi)/dphi = 0
+  !> on a latitude-longitude sphere (i=1..nlon periodic, j=1..nlat north-to-south).
+  pure subroutine earth_step_barotropic(zeta, u_ms, v_ms, nlon, nlat, dt_sec)
+    integer, intent(in) :: nlon, nlat
+    real(dp), intent(inout) :: zeta(nlon, nlat)
+    real(dp), intent(in) :: u_ms(nlon, nlat), v_ms(nlon, nlat), dt_sec
+    real(dp), allocatable :: k1(:, :), zmid(:, :), k2(:, :)
+
+    if (nlon < 4 .or. nlat < 4 .or. dt_sec <= 0.0_dp) return
+    allocate(k1(nlon, nlat), zmid(nlon, nlat), k2(nlon, nlat))
+    call barotropic_sphere_rhs(zeta, u_ms, v_ms, nlon, nlat, k1)
+    zmid = zeta + 0.5_dp * dt_sec * k1
+    call barotropic_sphere_rhs(zmid, u_ms, v_ms, nlon, nlat, k2)
+    zeta = zeta + dt_sec * k2
+    deallocate(k1, zmid, k2)
+  end subroutine earth_step_barotropic
+
+  pure subroutine barotropic_sphere_rhs(zeta, u_ms, v_ms, nlon, nlat, dzdt)
+    integer, intent(in) :: nlon, nlat
+    real(dp), intent(in) :: zeta(nlon, nlat), u_ms(nlon, nlat), v_ms(nlon, nlat)
+    real(dp), intent(out) :: dzdt(nlon, nlat)
+    integer :: i, j, im, ip
+    real(dp) :: dlam, dphi, lat_r, cphi, beta_s, dz_dlam, dz_dphi
+
+    dlam = 2.0_dp * PI_DP / real(nlon, dp)
+    dphi = PI_DP / real(nlat, dp)
+    dzdt = 0.0_dp
+    do j = 2, nlat - 1
+      lat_r = (90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(nlat, dp)) * DEG2RAD
+      cphi = max(0.08_dp, cos(lat_r))
+      beta_s = 2.0_dp * EARTH_OMEGA * cphi / EARTH_RADIUS_M
+      do i = 1, nlon
+        im = merge(nlon, i - 1, i == 1)
+        ip = merge(1, i + 1, i == nlon)
+        dz_dlam = (zeta(ip, j) - zeta(im, j)) / (2.0_dp * dlam)
+        ! Note j increases southward: d/dphi = -(zeta(i, j+1) - zeta(i, j-1)) / (2*dphi).
+        dz_dphi = (zeta(i, j - 1) - zeta(i, j + 1)) / (2.0_dp * dphi)
+        dzdt(i, j) = -(u_ms(i, j) / (EARTH_RADIUS_M * cphi)) * dz_dlam &
+                     -(v_ms(i, j) / EARTH_RADIUS_M) * dz_dphi - beta_s * v_ms(i, j)
+      end do
+    end do
+  end subroutine barotropic_sphere_rhs
 
 end module swirltran_earth
