@@ -14,10 +14,12 @@ program check_3d
   use swirltran_palette, only: THEME_ICE, DISPLAY_OLED, DISPLAY_CRT, &
        DISPLAY_VECTOR, DISPLAY_LCD, palette_lut_t, palette_init
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_BC_CHANNEL_Y, &
+       FLUID3D_PRESET_TAYLOR_GREEN, &
        CX19, CY19, CZ19, fluid3d_sim_t, fluid3d_diag_t, &
        fluid3d_init, fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
-       fluid3d_init_shear_wave, fluid3d_init_poiseuille, fluid3d_step, &
-       fluid3d_pulse, fluid3d_orbit, fluid3d_diagnostics, fluid3d_checksum, &
+       fluid3d_init_taylor_green, fluid3d_init_shear_wave, fluid3d_init_poiseuille, fluid3d_step, &
+       fluid3d_pulse, fluid3d_orbit, fluid3d_zoom, fluid3d_set_cutaway, &
+       fluid3d_diagnostics, fluid3d_checksum, &
        fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
        lbm3d_eq_single, lbm3d_bench_step_sp, lbm3d_opt_ldx, lbm3d_opt_ldy, &
        lbm3d_bench_step_opt_sp, lbm3d_bench_step_aa_sp
@@ -341,6 +343,49 @@ contains
 
     deallocate(f32, fn32)
     call fluid3d_destroy(sim)
+
+    ! 7. Wave 45: 3D Taylor-Green Vortex Breakdown (3D vortex-stretching enstrophy growth) + cutaway + zoom.
+    block
+      type(fluid3d_diag_t) :: dg0, dg1
+      integer :: rgb_full(3, 64, 40), rgb_cut(3, 64, 40)
+      real(sp) :: sc_cut(64, 40)
+      real(dp) :: peak_ens
+
+      call fluid3d_init(sim, 28, 28, 28, 0.507_dp, FLUID3D_BC_PERIODIC, st)
+      call expect(status_is_ok(st), '3D Taylor-Green init succeeds')
+      call fluid3d_init_taylor_green(sim, 0.095_dp)
+      call expect(sim%preset_kind == FLUID3D_PRESET_TAYLOR_GREEN, 'Taylor-Green preset kind set')
+      call fluid3d_diagnostics(sim, dg0)
+      peak_ens = dg0%enstrophy
+      do s = 1, 240
+        call fluid3d_step(sim)
+        if (mod(s, 30) == 0) then
+          call fluid3d_diagnostics(sim, dg1)
+          peak_ens = max(peak_ens, dg1%enstrophy)
+        end if
+      end do
+      call fluid3d_diagnostics(sim, dg1)
+      write(output_unit, '(a,es10.3,a,es10.3,a,f6.2,a)') &
+           '[3D Taylor-Green 28^3] enstrophy=', dg0%enstrophy, ' -> peak=', peak_ens, &
+           ' (', peak_ens / max(1.0e-30_dp, dg0%enstrophy), 'x)'
+      call expect(peak_ens > 1.15_dp * dg0%enstrophy .and. abs(dg1%mass - dg0%mass) / dg0%mass < 1.0e-12_dp, &
+           '3D Taylor-Green exhibits genuine 3D vortex-stretching enstrophy growth & mass conservation')
+
+      call fluid3d_zoom(sim, 0.1_sp)
+      call expect(abs(sim%cam_dist - 1.95_sp) < 1.0e-5_sp, 'fluid3d_zoom clamps near distance cleanly')
+      call fluid3d_zoom(sim, 10.0_sp)
+      call expect(abs(sim%cam_dist - 5.50_sp) < 1.0e-5_sp, 'fluid3d_zoom clamps far distance cleanly')
+      sim%cam_dist = 3.25_sp
+
+      call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb_full, 64, 40)
+      call fluid3d_set_cutaway(sim, 3, 0.0_sp)
+      call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb_cut, 64, 40)
+      call fluid3d_render_scalar(sim, sc_cut, 64, 40)
+      call expect(any(rgb_cut /= rgb_full) .and. minval(rgb_cut) >= 0 .and. maxval(rgb_cut) <= 255 .and. &
+                  maxval(rgb_cut) > 60 .and. minval(sc_cut) >= 0.0_sp .and. maxval(sc_cut) <= 1.0_sp, &
+           '3D cutaway slice plane renders distinct, bounded RGB and scalar cross-section')
+      call fluid3d_destroy(sim)
+    end block
   end subroutine test_raymarch_plume_and_bench_parity
 
   subroutine expect(ok, what)

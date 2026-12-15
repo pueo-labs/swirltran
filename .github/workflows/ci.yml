@@ -114,7 +114,9 @@ jobs:
           fpm run --profile release -- --verify-png docs/media/swirltran-bench-card.png
           fpm run --profile release -- --verify-png docs/media/swirltran-quad-showcase.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-globe.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-map.png
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-disasters.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-3d.png
           python3 tools/swirltran_fetch.py list
           fpm run --profile release --runner "python3 -B tools/check_open_meteo.py"
           fpm run --profile release -- --demo smoke --headless --size 160x96 --frames 60
@@ -673,7 +675,14 @@ jobs:
           run runup --terrain scenarios/cascadia_trench.asc --size 48x32 --frames 3 --headless --stats
           run runup --size 48x32 --frames 2 --color truecolor --no-alt
           run runup --size 48x32 --frames 2 --plain
-          run quad --headless --frames 2 --screenshot quad.png
+          run quad --quad-mode flagship --headless --frames 2 --screenshot quad_flag.png
+          run --verify-png quad_flag.png
+          run quad --quad-mode classic --headless --frames 2 --screenshot quad.png
+          run --verify-png quad.png
+          run quad --quad-mode flagship --size 64x32 --frames 2 --color truecolor --no-alt --gfx sextant
+          run tg3d --size 48x24 --frames 2 --headless --stats
+          run earth --utc 2026-06-21T16:30:00Z --lon -38 --lat 22 --zoom 1.2 --lic --headless --frames 2 --screenshot earth_v2.png
+          run --verify-png earth_v2.png
           run earth --proj map --layer temp --disaster all --frames 2 --color truecolor --screenshot map.png
           run earth scenarios/global_weather_sample --headless --frames 2 --screenshot real_weather.png
           run --verify-png real_weather.png
@@ -776,7 +785,7 @@ jobs:
           grep -F 'contains a control character' error.log
           # Missing option arguments must terminate with a usage error, never a crash.
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
-            disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
+            disaster utc lon lat zoom quad-mode max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
             screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe probe-latlon \
             window u-field v-field format shape dtype \

@@ -53,17 +53,20 @@ swirltran swirlmark --max-tier 1
 ```sh
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
-swirltran play                         # 15-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
+swirltran play                         # 16-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
 swirltran euler                        # Mach-3 compressible Euler bow shock + Optical Schlieren (bubble, blast, sod)
 swirltran 3d                           # true 3D D3Q19 dual-channel vortex rings + volumetric raymarcher
 swirltran runup --terrain scenarios/cascadia_trench.asc # Audusse 2004 wetting/drying coastal tsunami run-up
-swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # 3D Blue Marble Earth + weather + hazards (+/- zoom, click = probe)
+swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # 3D Blue Marble Earth + weather + hazards (--utc, --lon/--lat/--zoom, --lic)
 swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
 swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
-swirltran quad                         # 4 live PDEs simultaneously in 4 OKLab palettes
+swirltran mhd                          # 2D compressible MHD Orszag-Tang turbulence (Flux-CT div B = 0, magnetic LIC)
+swirltran tg3d                         # 3D Taylor-Green vortex breakdown (x: cutaway slice, [/]: move, =/-: zoom)
+swirltran quad                         # Flagship 24-bit RGB 2x2 wall: Earth + 3D + Mach-3 Euler + 2D MHD (m: classic)
 swirltran swirlmark --screenshot card.png # CPU/GPU 6-tier Retro -> 4K benchmark scorecard
-swirltran bench 3d --size 128x128      # 3D D3Q19 multi-core / GPU do concurrent MLUPS benchmark
-bash tools/swirlmark.sh                # full-rig CPU 1-Core + CPU Multi-Core + GPU offload ladder
+swirltran bench 3d --size 128x128      # 1-array AA 3D D3Q19 multi-core / GPU do concurrent MLUPS benchmark
+swirltran bench euler --size 512x512   # flat-array GPU-offloadable SSP-RK2 MUSCL-HLLC Euler benchmark
+bash tools/swirlmark.sh                # full-rig CPU 1T + CPU Multi-Core + GPU offload (2D + 3D + Euler)
 python3 tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --out live_24h && swirltran earth live_24h # 24h animated live global weather
 python3 tools/swirltran_fetch.py fetch usgs-quakes --out quakes.nml && swirltran earth --events quakes.nml # live USGS M4.5+ quakes (or nasa-eonet)
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
@@ -79,16 +82,16 @@ swirltran help                         # 1-screen accessible quickstart + topic 
 
 For a finite, non-interactive run, add `--frames N --headless`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
-Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 1.7.0](CHANGELOG.md) for changes.
+Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 1.8.0](CHANGELOG.md) for changes.
 
-## Highlights (43 Pure-Fortran Test Suites)
+## Highlights (44 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Blue Marble Earth & Real Data** | `earth scenarios/global_weather_sample`, `earth --events ...`, `earth --storm KATRINA` | Natural biomes, 3D hillshaded mountains, sun-weighted Rayleigh twilight limb, cloud-occluded ocean glint & FBM nightside city lights, smooth zoom (`+/-`/wheel), click-to-inspect probe, 24h animated Open-Meteo atmosphere, live USGS/EONET hazard beacons (`e` to cycle), and real NOAA HURDAT2 tracks with Holland 1980 vortex ([docs/earth.md](docs/earth.md)) |
-| **Studio, Inline Gfx & Optics** | `play`, `quad`, `3d`, `lava`, `euler`, `--gfx kitty`, `--lic`, `--eco` | Kitty PNG + in-place animation frames (`a=f`), compact/persistent Sixel RLE, Unicode Sextant/Braille graphics, live animated LIC (`--lic`, `l`/`c`/`e` toggles) with unified TUI chrome, 24-bit multi-material RGB renderers for 3D/runup/lava/Euler, low-CPU `--eco` & SSH governor, compressed DEFLATE PNG/APNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
-| **16 Physics Solvers (2D 4K + 3D + Shocks)** | `euler`, `3d`, `runup`, `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | Compressible 2D Euler MUSCL-HLLC shock capturing + Optical Schlieren (Sod/Shu/Sedov/Mach-3), true 3D D3Q19 Lattice Boltzmann (`1130 MLUPS` at `128^3` / `1055 MLUPS` at `192^3` on AMD GPU `gfx1151`), Audusse (2004) wetting/drying coastal tsunami run-up, 5-smooth O(N log N) FFT/DST-I solvers (`4096x4096`), coupled Cahn-Hilliard thermal lava lamp, `16557` CPU Multi-Core / `12587` AMD GPU SwirlMark ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
-| **Scientific CLI & Data Lab** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran CF-1.8 NetCDF-3 (`CDF-1/2/5`, 4D `--level N`), Legacy VTK, O(1) raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--vmin/--vmax/--log`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
+| **3D Blue Marble Earth v2 & Real Data** | `earth scenarios/global_weather_sample`, `earth --utc 2026-06-21T16:30:00Z --lic`, `earth --storm KATRINA` | True Spencer (1971) UTC solar terminator (`--utc`, `u`), mid-ocean ridges & subduction trenches bathymetry hillshade, population-corridor nightside city lights, 960 curved 5-point wind-speed-colored ribbons, spherical `cos(lat)` wind LIC (`--lic`, `f`), CLI camera flags (`--lon/--lat/--zoom`), cached HiDPI terrain, 24h Open-Meteo atmosphere, USGS/EONET hazard beacons (`e`), and real NOAA HURDAT2 tracks ([docs/earth.md](docs/earth.md)) |
+| **Studio (16 Acts), Flagship Quad & Optics** | `play`, `quad`, `3d`, `tg3d`, `mhd`, `euler`, `lava`, `--gfx kitty`, `--lic`, `--eco` | Flagship 24-bit RGB 2x2 Command Wall (`Earth + 3D + Mach-3 Euler + 2D MHD`, `m` for classic OKLab wall), 16-act Studio with inline `--gfx` + live `l`/`c`/`e`/`m`, fast `do concurrent` 3D tetrahedral raymarcher with interactive cutaway slice (`x`, `[`/`]`, `=`/`-`, `b`), compressed DEFLATE PNG/APNG & delta GIF ([docs/studio.md](docs/studio.md), [docs/display-optics.md](docs/display-optics.md)) |
+| **17 Physics Solvers (2D 4K + 3D + MHD)** | `mhd`, `euler`, `3d`, `tg3d`, `runup`, `jupiter`, `lava`, `gyre`, `rt`, `kh`, `smoke`, `clouds`, `lbm`... | 2.5D Compressible Ideal/Resistive MHD with Flux-CT (`div_h(B)_rel < 1e-14`, Orszag-Tang/Harris+SWPC/Brio-Wu/Alfven), 2D Compressible Euler MUSCL-HLLC (`784 MCUPS` / `2991 FPS` on AMD GPU `gfx1151`), 1-array AA-pattern 2D & 3D D3Q19 LBM (`23,275` CPU 16C / `13,401` AMD GPU SwirlMark; `812 MLUPS` CPU 16C / `1068 MLUPS` GPU at `128^3` with half memory), 3D Taylor-Green vortex breakdown, Audusse (2004) wetting/drying tsunami run-up ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
+| **Scientific CLI & Data Lab v2** | `open`, `info`, `stats`, `diff`, `slice`, `spectrum`, `export` | Pure-Fortran CF-1.8 multi-variable NetCDF-3 (`CDF-1/2/5`, 4D `--level N`), Legacy VTK, O(1) raw binary streams, `.npy`/`.csv`/`.asc`, NOAA archives, `--csv`, `--all-frames` diff, `--probe-latlon --all-fields`, Hovmoller PNG, `--window hann`, `open --lic`, `--watch`, `--json` ([docs/datasets.md](docs/datasets.md)) |
 | **3-Line Fortran Library** | `use swirltran_viz` / `swirltran_live` | Drop into any `fpm.toml` for zero-dep OKLab PNGs, RGB APNGs, delta GIFs, 3-panel diff PNGs, and `fit_terminal` SSH/Slurm-safe live monitors ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
 
 ## SwirlMark (`swirltran swirlmark`)

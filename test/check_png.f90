@@ -7,7 +7,7 @@ program check_png
   use swirltran_rng, only: swirl_demo_field
   use swirltran_png, only: crc32_bytes, adler32_bytes, encode_rgb_png_bytes, write_rgb_png, &
        write_field_png, write_palette_sheet_png, write_cinema_png, &
-       write_bench_card_png, MAX_PNG_DIM, &
+       write_bench_card_png, write_quad_rgb_showcase_png, MAX_PNG_DIM, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, &
        apng_finish, verify_png_file
   implicit none
@@ -188,6 +188,27 @@ program check_png
   call verify_png_file(TMP_PNG, vw, vh, vframes, st)
   call expect(status_is_ok(st) .and. vw == 960 .and. vh == 560 .and. vframes == 1, &
        'verify_png_file validates benchmark scorecard PNG dimensions and CRCs')
+
+  ! 7d. Wave 45 Flagship 24-bit RGB 2x2 Quad Command Wall PNG (1120x688).
+  block
+    integer :: p1(3, 16, 12), p2(3, 16, 12), p3(3, 16, 12), p4(3, 16, 12), bad_p(3, 4, 4)
+    p1(1, :, :) = 30;  p1(2, :, :) = 140; p1(3, :, :) = 220
+    p2(1, :, :) = 240; p2(2, :, :) = 160; p2(3, :, :) = 50
+    p3(1, :, :) = 120; p3(2, :, :) = 210; p3(3, :, :) = 200
+    p4(1, :, :) = 230; p4(2, :, :) = 90;  p4(3, :, :) = 190
+    bad_p = 0
+    call write_quad_rgb_showcase_png(TMP_PNG, bad_p, 4, 4, p2, 16, 12, p3, 16, 12, p4, 16, 12, &
+         'A', 'eqA', 'B', 'eqB', 'C', 'eqC', 'D', 'eqD', 'footer', st)
+    call expect(.not. status_is_ok(st), 'write_quad_rgb_showcase_png rejects tiny panel')
+    call write_quad_rgb_showcase_png(TMP_PNG, p1, 16, 12, p2, 16, 12, p3, 16, 12, p4, 16, 12, &
+         'Blue Marble Earth', 'Rossby-Haurwitz', '3D Vortex Rings', 'D3Q19 LBM', &
+         'Mach-3 Bow Shock', 'MUSCL-HLLC Euler', 'Orszag-Tang MHD', 'Flux-CT div(B)=0', &
+         '4 live 24-bit engines', st)
+    call expect(status_is_ok(st), 'write_quad_rgb_showcase_png succeeded')
+    call verify_png_file(TMP_PNG, vw, vh, vframes, st)
+    call expect(status_is_ok(st) .and. vw == 1120 .and. vh == 688 .and. vframes == 1, &
+         'verify_png_file validates 1120x688 Flagship RGB Quad Wall PNG')
+  end block
   open(newunit=u, file=TMP_PNG, status='old', iostat=ios)
   if (ios == 0) close(u, status='delete', iostat=ios)
 

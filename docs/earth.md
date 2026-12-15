@@ -12,6 +12,8 @@ Click either animation for the 1152 x 720 loop. For a static view, see [real glo
 
 ```sh
 swirltran earth scenarios/global_weather_sample   # 3D Blue Marble Earth with bundled Open-Meteo global weather
+swirltran earth --utc 2026-06-21T19:00:00Z --lon -30 --lat 22 --zoom 1.05 # Spencer (1971) UTC twilight & city lights
+swirltran earth --lic --utc 2026-12-21T06:00:00Z  # spherical wind LIC + winter solstice solar terminator
 swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # weather + seismic/volcanic beacons
 swirltran earth --storm KATRINA                   # real NOAA NHC HURDAT2 Hurricane Katrina (2005) on 3D globe
 swirltran earth --storm PATRICIA                  # real NOAA NHC HURDAT2 Hurricane Patricia (2015) on 3D globe
@@ -44,8 +46,8 @@ swirltran earth --events data/eonet.nml --proj map
 
 - The synthetic viewer prescribes the analytic wavenumber-four Rossby-Haurwitz wind from the initial state of Williamson case 6, and `swirltran_earth` also provides a prognostic 4th-order RK4 spherical barotropic absolute-vorticity advector (`earth_step_barotropic`) verified to converge at 2nd order in space (`ratio = 3.97` across `64x32 -> 128x64`) in `check_earth`. `check_earth` tests divergence, signed curl, prognostic spherical transport, solar cloud drop shadows, multi-frame atmosphere interpolation, and `--events` namelist rendering across both 3D Globe and 2D Map.
 - **Exact Spherical Coriolis (`f(phi) = 2 * Omega * sin(phi)`):** Northern Hemisphere cyclones spin counter-clockwise (`zeta > 0`); Southern Hemisphere cyclones spin clockwise (`zeta < 0`).
-- **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 560 RK2 spherical wind streamlines (`o` key).
-- **Built-in Pure-Fortran World Coastlines:** vectorized continental polygons rendered at HiDPI 1-pixel sharpness with atmospheric sapphire Rayleigh limb glow, day/night solar terminator, and 30-degree lat/lon graticule (`g` key).
+- **4 Live Atmospheric Layers (`l` key):** Wind Jets (`m/s`), Advected IR Clouds + ITCZ + spiral cyclone decks, 2m Global Temperature (`C`), and Relative Vorticity (`s^-1`), plus 960 curved 5-point wind-speed-colored RK2 spherical ribbons (`o` key) and spherical `cos(lat)`-aware wind LIC (`--lic` / `f` key).
+- **Earth Viewer v2 (Wave 45):** Spencer (1971) UTC solar declination and subsolar longitude (`--utc YYYY-MM-DDTHH:MM:SSZ`, `u` key steps +2 h), procedural mid-ocean ridges (Mid-Atlantic Ridge, East Pacific Rise, Indian Ocean ridges) and subduction trenches (Mariana, Tonga-Kermadec, Peru-Chile, Aleutian), global population-corridor nightside city lights, cached HiDPI terrain/elevation maps, atmospheric sapphire Rayleigh limb glow, and 30-degree lat/lon graticule (`g` key).
 
 ## SimCity-Style Planetary Disasters (`1..6`, `x`, `c`)
 
@@ -73,7 +75,8 @@ The CLI checks projection, layer and disaster names before rendering. A typo pro
 - **Mouse Click (or Right-Click)**: Click-to-inspect telemetry probe (lat/lon, land/ocean, elevation, wind, temp, clouds) with glowing crosshair reticle (`c` or space click clears)
 - **`e` / `r`**: Cycle attached geolocated hazard beacons (`--events`) / reset camera, zoom, and probe
 - **`t` / `d`**: Cycle 7 OKLab palettes (`thermal`, `ice`, `amber`, `p31`, `p39`, `green`, `anomaly`) & 4 display optics (`oled`, `crt`, `vector`, `lcd`)
-- **`o` / `g`**: Toggle spherical wind streamlines / 30-deg lat-lon graticule (polar-clamped at `+/-75 deg`)
+- **`o` / `f` / `g`**: Toggle 960 curved wind ribbons / spherical wind LIC overlay / 30-deg lat-lon graticule (polar-clamped at `+/-75 deg`)
+- **`u`**: Step UTC solar clock forward by +2 hours (updates Spencer solar declination, subsolar longitude, and nightside city lights)
 - **`h`**: Cycle Auto-Hiding Cinema HUD (Auto-Hide 4s -> Pinned -> Zen Hidden)
 - **`Space` / `.` / `s` / `q`**: Pause / single-step / save HiDPI `earth_snap.png` / clean quit
 

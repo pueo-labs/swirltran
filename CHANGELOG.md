@@ -5,6 +5,28 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [1.8.0] - 2026-12-15
+
+### Wave 42: Core Bug-Hunt, Zero-Churn RGB Renderers, Studio RGB + Inline Gfx & Data Lab v2
+- Fixed solver and rendering edge cases (solar cloud-shadow vector direction, Euler obstacle reflections, Flang-compatible `do concurrent` scoping in `swirltran_shoreline`) and removed per-frame heap churn from RGB renderers.
+- Upgraded Studio Acts XIII-XV to native 24-bit RGB with inline `--gfx` protocol output and live `l`/`c`/`e`/`m` toggles.
+- Expanded pure-Fortran Data Lab v2 with co-gridded multi-variable NetCDF-3 loading, strict Legacy VTK parsing, `import -> open` provenance preservation, `--csv` output, `--all-frames` diff, `--probe-latlon --all-fields`, Hovmoller PNG export, `--window hann` spectra, and `open --lic`.
+
+### Wave 43: 2.5D Compressible Ideal/Resistive MHD with Flux-CT Constrained Transport
+- Added `src/core/swirltran_mhd.f90`: 8-variable compressible MHD solver with staggered face-centered Flux-CT Constrained Transport (`div_h(B)_rel < 1e-14`), HLLE flux, MUSCL minmod reconstruction, positivity fallback, SSP-RK2 time integration, and energy-conserving Ohmic Poynting flux.
+- Wired `swirltran mhd` / `orszag` / `reconnection` (with NOAA SWPC `--solar` Kp coupling) / `briowu` / `alfven`, Studio Act XVI (`ART_NUM_ACTS = 16`), `scenarios/mhd.nml`, `docs/media/swirltran-mhd.png`, and Suite #44 `test/check_mhd.f90`.
+
+### Wave 44: 1-Array AA-Pattern 2D/3D LBM, GPU MAC Wavefront & GPU Euler Benchmark
+- Implemented bit-exact (`0.00E+00`) 1-array AA-pattern streaming for 2D D2Q9+D2Q5 (`lbm_bench_step_aa_sp`) and 3D D3Q19 LBM (`lbm3d_bench_step_aa_sp`), halving DRAM footprint (`930 -> 465 MB` at 4K 2D, `330 -> 165 MB` at `128^3` 3D) and eliminating x86 RFO write-allocate.
+- Upgraded GPU MAC with odd-128B row-bundled `p_rb`/`d_rb` `W = 2` VGPR wavefront, fused `pack+div`/`grad+unpack`, and bit-exact `W = 2` scalar `q_wavefront_w2_f32`.
+- Added flat-array GPU-offloadable 2D Euler benchmark (`swirltran bench euler`) and extended `tools/swirlmark.sh` to report unified 2D + 3D + Euler CPU/GPU rig scores.
+- Verified on Gorgon Halo APU (`amdflang 24.0.0`, `gfx1151`): CPU 16C SwirlMark `23,275` (`+40.6%`), AMD GPU SwirlMark `13,401` (`11.97x` vs 1T, `113.0 FPS` 4K MAC), 3D `128^3` `812.1` CPU 16C / `1068.5 MLUPS` GPU, and 2D Euler `512x512` `784.2 MCUPS` (`2991 FPS`, `92.8x` vs 1T) on GPU.
+
+### Wave 45: Earth Viewer v2, 3D Raymarcher v2 & Taylor-Green, Flagship RGB Quad Wall & v1.8.0
+- Upgraded `swirltran_earth` with Spencer (1971) astronomical UTC sub-solar position (`--utc`, `u`), mid-ocean ridge and subduction trench bathymetry hillshade, realistic global population-corridor nightside city lights, 960 curved 5-point wind-speed-colored drifter ribbons, spherical `cos(lat)` wind LIC (`--lic`, `f`), CLI camera flags (`--lon/--lat/--zoom`), and cached HiDPI terrain.
+- Upgraded `swirltran_3d` with `do concurrent` fused 3-volume trilinear + 4-tap tetrahedral-normal adaptive raymarching, interactive cutaway slice plane (`x`, `[`/`]`, `=`/`-`, `b`, arrow orbit), unrolled `do concurrent` stepping, and 3D Taylor-Green vortex breakdown (`tg3d` / `taylor3d`, verified `1.93x` 3D vortex-stretching enstrophy growth).
+- Added the Flagship 24-bit RGB 2x2 Command Wall (`Earth Globe + 3D Vortex Rings + Mach-3 Euler + 2D MHD`, `--quad-mode flagship|classic`, live `m` toggle, inline `--gfx`, native 1120x688 `write_quad_rgb_showcase_png`) and refreshed showcase media PNGs.
+
 ## [1.7.0] - 2026-12-15
 
 ### Wave 38: Numerical Bug-Hunt, 5-Smooth O(N log N) DST-I Gyre, CF-1.8 NetCDF-3 & Data Adapters
