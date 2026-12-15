@@ -7,11 +7,12 @@ program check_gfx
   use swirltran_ansi, only: MODE_TRUE, MODE_256, MODE_PLAIN
   use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
        gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, &
-       gfx_base64_encode, gfx_build_kitty_png, gfx_build_sixel, &
+       gfx_base64_encode, gfx_build_kitty_png, gfx_build_kitty_anim_ctrl, &
+       gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame
   implicit none
 
-  integer :: failures, proto, i, j, b64_len, out_len
+  integer :: failures, proto, i, j, b64_len, out_len, six_full_len, six_reuse_len
   character(len=1) :: src3(3), src4(4), src6(6)
   character(len=:), allocatable :: b64, buf
   integer :: rgb(3, 16, 12)
@@ -65,20 +66,44 @@ program check_gfx
     end do
   end do
 
-  ! 3. Kitty Graphics Protocol PNG sequence (compressed PNG f=100, i=1, q=2).
+  ! 3. Kitty Graphics Protocol PNG sequence (root a=T on frame 1, animation a=f on frame > 1, a=a ctrl).
   call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true.)
   call expect(status_is_ok(st) .and. out_len > 80, 'Kitty PNG payload non-empty')
   call expect(index(buf(1:out_len), ESC // '_Ga=T,f=100,i=1,p=1,q=2,m=') > 0, &
        'Kitty payload has valid APC graphics header')
   call expect(index(buf(1:out_len), ESC // '\') > 0, 'Kitty payload terminated with ST')
 
-  ! 4. DEC Sixel graphics sequence (DCS header, palette definitions, RLE bands, ST).
-  call gfx_build_sixel(rgb, 16, 12, buf, out_len, st, use_sync=.true.)
+  call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true., frame_no=2, image_id=7)
+  call expect(status_is_ok(st) .and. out_len > 80, 'Kitty animation frame 2 payload non-empty')
+  call expect(index(buf(1:out_len), ESC // '_Ga=f,r=1,X=1,f=100,i=7,q=2,m=') > 0, &
+       'Kitty frame_no>1 emits in-place root frame replacement a=f,r=1,X=1')
+  call expect(index(buf(1:out_len), ESC // '[H') == 0, &
+       'Kitty animation frame replacement skips redundant cursor_home')
+
+  call gfx_build_kitty_anim_ctrl(7, 2, 33, buf, out_len, anim_state=3)
+  call expect(out_len > 16 .and. &
+       index(buf(1:out_len), ESC // '_Ga=a,i=7,s=3,r=2,z=33,q=2;' // ESC // '\') == 1, &
+       'Kitty animation control emits valid a=a command')
+
+  ! 4. DEC Sixel graphics sequence (DCS header, compact palette, persistent palette reuse, ST).
+  call gfx_build_sixel(rgb, 16, 12, buf, six_full_len, st, use_sync=.true., emit_palette=.true.)
+  out_len = six_full_len
   call expect(status_is_ok(st) .and. out_len > 40, 'Sixel payload non-empty')
   call expect(index(buf(1:out_len), ESC // 'P0;1;0q"1;1;16;12') > 0, &
        'Sixel payload has valid DCS header and raster attributes')
-  call expect(index(buf(1:out_len), '#') > 0 .and. index(buf(1:out_len), '-') > 0 .and. &
-       index(buf(1:out_len), ESC // '\') > 0, 'Sixel payload has palette, band newline, and ST')
+  call expect(index(buf(1:out_len), '#0;2;') > 0 .and. index(buf(1:out_len), '-') > 0 .and. &
+       index(buf(1:out_len), ESC // '\') > 0, 'Sixel payload has compacted palette #0, band newline, and ST')
+
+  call gfx_build_sixel_palette_init(buf, out_len)
+  call expect(out_len > 2500 .and. index(buf(1:out_len), ESC // '[?1070l') == 1 .and. &
+       index(buf(1:out_len), '#0;2;') > 0 .and. index(buf(1:out_len), '#231;2;') > 0 .and. &
+       index(buf(1:out_len), ESC // '\') > 0, &
+       'Sixel palette init disables private registers and defines 0..231 palette')
+
+  call gfx_build_sixel(rgb, 16, 12, buf, six_reuse_len, st, use_sync=.true., emit_palette=.false.)
+  call expect(status_is_ok(st) .and. six_reuse_len > 20 .and. six_reuse_len < six_full_len .and. &
+       index(buf(1:six_reuse_len), ';2;') == 0 .and. index(buf(1:six_reuse_len), ESC // '\') > 0, &
+       'Sixel emit_palette=.false. omits palette definitions and cuts payload size')
   block
     integer, allocatable :: noisy(:, :, :)
     integer :: ni, nj

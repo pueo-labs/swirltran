@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 35, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 37, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -57,7 +57,7 @@ src/
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
-    swirltran_gfx.f90            ! Pure-Fortran Kitty Graphics PNG, Sixel RLE, Unicode 13 Sextant & Braille
+    swirltran_gfx.f90            ! Pure-Fortran Kitty PNG + a=f animation, compact/persistent Sixel RLE, Sextant & Braille
     swirltran_render.f90         ! Preallocated frame buffer, half-block pack, RGB diff, sync, SSH governor (K3)
     swirltran_plain.f90          ! Screen-reader-friendly append-only text mode
     swirltran_tty.f90            ! Isolated stty -g/size/VTIME, /dev/tty poll, CSI/SS3 keys, SGR 1006 mouse
@@ -66,6 +66,9 @@ src/
   extras/                        ! Default stub, interop enabled only by --profile extras
     swirltran_extras.F90         ! Optional C-interop extension hook (off by default)
 app/
+  swirltran_cli_util.f90         ! Shared CLI parsing, string utilities, iterative heapsort/percentiles, scene PNG helper
+  swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff, slice, spectrum, export, import, verify-png)
+  swirltran_noaa_cli.f90         ! Real NOAA archive CLI (HURDAT2 tropical cyclones, NDBC ocean buoys, SWPC space weather)
   swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers, bench
 example/

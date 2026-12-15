@@ -22,7 +22,7 @@ module swirltran_scene
   public :: scene_init, scene_destroy, scene_write, scene_read
   public :: scene_compute_checksum, is_safe_scene_dir
 
-  character(len=*), parameter, public :: SWIRLTRAN_VERSION = '1.5.0'
+  character(len=*), parameter, public :: SWIRLTRAN_VERSION = '1.6.0'
   integer(i32), parameter :: SCENE_FORMAT_VERSION = 1_i32
   integer(i32), parameter :: ENDIAN_TAG = 16909060_i32  ! 0x01020304
   character(len=8), parameter :: SCENE_MAGIC = 'SWRLPK01'

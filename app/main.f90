@@ -19,9 +19,9 @@ program swirltran_main
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: is_safe_png_path, write_field_png, write_palette_sheet_png, &
-       write_studio_tui_png, write_cinema_png, write_bench_card_png, &
+       write_studio_tui_png, write_bench_card_png, &
        write_quad_showcase_png, write_earth_showcase_png, &
-       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish, verify_png_file
+       apng_writer_t, apng_begin, apng_add_field_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
   use swirltran_pressure, only: PRES_EXACT_DCT, PRES_EXACT_LOOP, PRES_RB_SOR, &
@@ -103,26 +103,23 @@ program swirltran_main
        ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
        scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
        art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
-  use swirltran_scene, only: scene_pack_t, scene_init, scene_write, scene_read, scene_destroy, &
-       scene_compute_checksum, APP_VERSION => SWIRLTRAN_VERSION
+  use swirltran_scene, only: scene_pack_t, scene_destroy, &
+       APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
-       scene_cell_query_t, scene_kind_badge, scene_prov_init_default, &
-       scene_read_provenance, scene_frame_is_unavailable, scene_is_nodata, &
+       scene_cell_query_t, scene_kind_badge, &
+       scene_frame_is_unavailable, &
        scene_map_frame, scene_latlon_to_ij, scene_query_cell, &
        scene_format_hud, scene_format_plain_line, scene_cell_status_name, &
        scene_sanitize_ascii
   use swirltran_summary, only: run_summary_t, write_run_summary
   use swirltran_scene_gen, only: generate_scene_pack
-  use swirltran_ingest, only: asc_grid_t, radar_stats_t, asc_read_grid, &
-       asc_destroy, asc_import_to_scene_pack, npy_read_to_scene_pack, &
-       npy_import_to_scene_pack, csv_read_to_scene_pack, csv_import_to_scene_pack, &
-       asc_to_bathymetry, asc_to_obstacle_mask, analyze_scene_pack, write_radar_analysis
+  use swirltran_ingest, only: asc_grid_t, asc_read_grid, &
+       asc_destroy, asc_import_to_scene_pack, &
+       npy_import_to_scene_pack, csv_import_to_scene_pack, &
+       asc_to_bathymetry, asc_to_obstacle_mask
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_stats_t, &
        hurdat_read_file, hurdat_destroy, hurdat_find_storm, hurdat_analyze_storm, &
-       hurdat_synthesize_frame, hurdat_overlay_track, hurdat_export_scene_pack, &
-       hurdat_write_catalog, hurdat_write_report
-  use swirltran_buoy, only: buoy_stats_t, buoy_analyze_file, buoy_write_report
-  use swirltran_space, only: space_stats_t, space_analyze_file, space_write_report
+       hurdat_synthesize_frame, hurdat_overlay_track
   use swirltran_sha256, only: sha256_file
   use swirltran_ansi, only: MODE_PLAIN, MODE_256, MODE_TRUE, HALF_BLOCK, &
        BOX_H, BOX_V, GLYPH_DOT, GLYPH_MIDDOT, &
@@ -150,17 +147,19 @@ program swirltran_main
        tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
   use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
-       gfx_build_sixel, gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
+       gfx_build_sixel, gfx_build_sixel_palette_init, &
+       gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
   use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_overlay_contours, &
        flowviz_shade_heightfield
-  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
-       vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
-       npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
-  use swirltran_analysis, only: field_stats_t, field_diff_t, &
-       compute_field_stats, write_field_stats, compute_field_diff, write_field_diff, &
-       write_diff_png, compute_radial_spectrum, write_radial_spectrum, write_slice_1d, &
-       json_escape_ascii
   use swirltran_extras, only: extras_enabled
+  use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, &
+       parse_cli_int, parse_cli_dp, parse_cli_sp, normalize_key_lower, &
+       step_studio_fps, percentiles, save_scene_png_with_opts
+  use swirltran_data_cli, only: data_cli_cfg_t, check_scene_selection, &
+       load_any_grid_to_pack, run_verify_png_cli, run_analyze_pack_cli, &
+       run_import_generic_cli, run_info_cli, run_stats_cli, run_diff_cli, &
+       run_slice_cli, run_spectrum_cli, run_export_cli
+  use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   implicit none
 
   type(tui_palette_state_t) :: solo_pstate
@@ -205,6 +204,10 @@ program swirltran_main
   real(dp) :: ra_val, pr_val, re_val, beta_val, ri_val, atwood_val, query_lat, query_lon
   real(dp) :: diff_tol, vmin_val, vmax_val
   type(scenario_cfg_t) :: scfg
+  integer :: gfx_frame_seq, gfx_last_w, gfx_last_h
+  logical :: gfx_kitty_anim, gfx_sixel_persist, gfx_sixel_primed
+  character(len=32) :: env_gfx_probe
+  integer :: env_gfx_len
   integer :: theme_id, display_prof, mode, env_cols, env_rows
   logical :: env_found
   type(status_t) :: st
@@ -228,6 +231,14 @@ program swirltran_main
   color_arg = 'auto'
   gfx_arg = 'half'
   gfx_proto = GFX_HALF
+  gfx_frame_seq = 0
+  gfx_last_w = 0
+  gfx_last_h = 0
+  gfx_sixel_primed = .false.
+  call get_environment_variable('KITTY_WINDOW_ID', env_gfx_probe, length=env_gfx_len)
+  gfx_kitty_anim = (env_gfx_len > 0)
+  call get_environment_variable('XTERM_VERSION', env_gfx_probe, length=env_gfx_len)
+  gfx_sixel_persist = (env_gfx_len > 0)
   display_prof = DISPLAY_OLED
   screenshot_path = ''
   apng_path = ''
@@ -533,42 +544,44 @@ program swirltran_main
   end if
 
   if (len_trim(import_nc_path) > 0) then
-    call run_import_generic_cli(trim(import_nc_path), trim(out_dir), 'NetCDF-3')
+    call run_import_generic_cli(trim(import_nc_path), trim(out_dir), 'NetCDF-3', make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(import_vtk_path) > 0) then
-    call run_import_generic_cli(trim(import_vtk_path), trim(out_dir), 'VTK')
+    call run_import_generic_cli(trim(import_vtk_path), trim(out_dir), 'VTK', make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(info_path) > 0) then
-    call run_info_cli(trim(info_path))
+    call run_info_cli(trim(info_path), make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(stats_path) > 0) then
-    call run_stats_cli(trim(stats_path), query_frame, replay_field)
+    call run_stats_cli(trim(stats_path), query_frame, replay_field, make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(diff_path_a) > 0) then
-    call run_diff_cli(trim(diff_path_a), trim(diff_path_b), query_frame, replay_field, trim(screenshot_path))
+    call run_diff_cli(trim(diff_path_a), trim(diff_path_b), query_frame, replay_field, &
+         trim(screenshot_path), make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(slice_path) > 0) then
-    call run_slice_cli(trim(slice_path), query_frame, replay_field)
+    call run_slice_cli(trim(slice_path), query_frame, replay_field, make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(spectrum_path) > 0) then
-    call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field)
+    call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field, make_data_cli_cfg())
     stop
   end if
 
   if (len_trim(export_path) > 0) then
-    call run_export_cli(trim(export_path), trim(export_fmt_arg), trim(out_dir), query_frame, replay_field)
+    call run_export_cli(trim(export_path), trim(export_fmt_arg), trim(out_dir), &
+         query_frame, replay_field, make_data_cli_cfg())
     stop
   end if
 
@@ -578,12 +591,12 @@ program swirltran_main
   end if
 
   if (len_trim(buoy_path) > 0) then
-    call run_buoy_cli(trim(buoy_path))
+    call run_buoy_cli(trim(buoy_path), examples)
     stop
   end if
 
   if (len_trim(solar_path) > 0) then
-    call run_solar_cli(trim(solar_path))
+    call run_solar_cli(trim(solar_path), examples)
     stop
   end if
 
@@ -637,7 +650,8 @@ program swirltran_main
 
   if (len_trim(hurdat_path) > 0 .and. (.not. run_earth)) then
     call run_hurdat2_cli(trim(hurdat_path), trim(storm_arg), out_dir_set, &
-         trim(out_dir), nx, ny, theme_id, trim(screenshot_path), trim(apng_path))
+         trim(out_dir), nx, ny, theme_id, display_prof, cinema_mode, cinema_w, cinema_h, &
+         trim(screenshot_path), trim(apng_path), trim(gif_path), examples)
     stop
   end if
 
@@ -5388,467 +5402,31 @@ contains
     call shore_destroy(sim)
   end subroutine run_runup_preset
 
-  subroutine run_verify_png_cli(png_path)
-    character(len=*), intent(in) :: png_path
-    integer :: vw, vh, vframes
-    type(status_t) :: vst
-
-    call verify_png_file(trim(png_path), vw, vh, vframes, vst)
-    if (.not. status_is_ok(vst)) then
-      write(error_unit, '(a)') trim(vst%message)
-      error stop 1
-    end if
-    write(output_unit, '(a,a,a,i0,a,i0,a,i0,a)') &
-         'VERIFIED PNG: ', trim(png_path), ' (', vw, 'x', vh, &
-         ', frames=', vframes, ', all CRC-32 valid)'
-  end subroutine run_verify_png_cli
-
-  subroutine run_analyze_pack_cli(dir_path, q_frame, field_idx)
-    character(len=*), intent(in) :: dir_path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(radar_stats_t) :: rs
-    type(status_t) :: ast
-
-    call scene_read(sc, trim(dir_path), ast)
-    if (.not. status_is_ok(ast)) then
-      write(error_unit, '(a)') trim(ast%message); error stop 1
-    end if
-    call scene_read_provenance(sc, trim(dir_path), prov, ast)
-    if (.not. status_is_ok(ast)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(ast%message); error stop 1
-    end if
-    call check_scene_selection(sc, q_frame, field_idx)
-    call analyze_scene_pack(sc, prov, q_frame, field_idx, rs)
-    call write_radar_analysis(output_unit, sc, prov, rs)
-    call scene_destroy(sc)
-  end subroutine run_analyze_pack_cli
-
-  subroutine check_scene_selection(sc, frame, field)
-    type(scene_pack_t), intent(in) :: sc
-    integer, intent(in) :: frame, field
-    if (frame < 1 .or. frame > sc%nt) then
-      write(error_unit, '(a,i0,a,i0)') 'Invalid --frame ', frame, '. Available frames are 1..', sc%nt
-      error stop 2
-    end if
-    if (field < 1 .or. field > sc%nfields) then
-      write(error_unit, '(a,i0,a,i0)') 'Invalid --field ', field, '. Available fields are 1..', sc%nfields
-      error stop 2
-    end if
-  end subroutine check_scene_selection
-
-  subroutine run_buoy_cli(path)
-    character(len=*), intent(in) :: path
-    type(buoy_stats_t) :: bs
-    type(status_t) :: bst
-
-    call buoy_analyze_file(trim(path), bs, bst, examples)
-    if (.not. status_is_ok(bst)) then
-      write(error_unit, '(a)') trim(bst%message); error stop 1
-    end if
-    call buoy_write_report(output_unit, trim(path), bs)
-  end subroutine run_buoy_cli
-
-  subroutine run_solar_cli(path)
-    character(len=*), intent(in) :: path
-    type(space_stats_t) :: ss
-    type(status_t) :: sst
-
-    call space_analyze_file(trim(path), ss, sst, examples)
-    if (.not. status_is_ok(sst)) then
-      write(error_unit, '(a)') trim(sst%message); error stop 1
-    end if
-    call space_write_report(output_unit, trim(path), ss)
-  end subroutine run_solar_cli
-
-  subroutine run_hurdat2_cli(path, storm_q, export_pack, odir, w, h, tid, cap_path, apng_out)
-    character(len=*), intent(in) :: path, storm_q, odir, cap_path, apng_out
-    logical, intent(in) :: export_pack
-    integer, intent(in) :: w, h, tid
-    type(hurdat_archive_t) :: arch
-    type(hurdat_stats_t) :: hs
-    type(apng_writer_t) :: aw
-    type(tty_state_t) :: dummy_tty
-    type(status_t) :: hst, fst
-    real(sp), allocatable :: wkt(:, :), mslp(:, :), disp(:, :)
-    real(dp) :: lon_min, lon_max, lat_min, lat_max, vmax_s, lat0, lon0
-    integer :: idx, f, j, nt
-    logical :: do_apng_hd, do_gif_hd
-
-    call hurdat_read_file(trim(path), arch, hst, examples)
-    if (.not. status_is_ok(hst)) then
-      write(error_unit, '(a)') trim(hst%message); error stop 1
-    end if
-
-    if (len_trim(storm_q) == 0) then
-      call hurdat_write_catalog(output_unit, arch)
-      call hurdat_destroy(arch)
-      return
-    end if
-
-    idx = hurdat_find_storm(arch, trim(storm_q))
-    if (idx <= 0) then
-      call hurdat_destroy(arch)
-      write(error_unit, '(a,a)') 'HURDAT2 storm not found: ', scene_sanitize_ascii(storm_q)
-      error stop 2
-    end if
-
-    call hurdat_write_report(output_unit, arch%storms(idx))
-    call hurdat_analyze_storm(arch%storms(idx), hs)
-
-    if (export_pack) then
-      call hurdat_export_scene_pack(arch%storms(idx), trim(odir), w, h, trim(path), hst, examples)
-      if (.not. status_is_ok(hst)) then
-        call hurdat_destroy(arch)
-        write(error_unit, '(a)') trim(hst%message); error stop 1
-      end if
-      write(output_unit, '(a,a,a,a)') 'exported HURDAT2 SWRLPK01 scene pack (', &
-           trim(scene_sanitize_ascii(arch%storms(idx)%storm_id)), ') -> ', trim(odir)
-    end if
-
-    if (len_trim(cap_path) > 0) then
-      allocate(wkt(w, h), mslp(w, h), disp(w, h))
-      lat0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lat
-      lon0 = arch%storms(idx)%pts(hs%peak_wind_idx)%lon
-      call hurdat_synthesize_frame(arch%storms(idx), hs%peak_wind_idx, w, h, &
-           max(-179.5_dp, lon0 - 4.5_dp), min(179.5_dp, lon0 + 4.5_dp), &
-           max(-89.0_dp, lat0 - 3.0_dp), min(89.0_dp, lat0 + 3.0_dp), wkt, mslp)
-      vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
-      do j = 1, h
-        disp(:, h - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
-      end do
-      call save_scene_png(trim(cap_path), disp, w, h, tid, 'NOAA HURDAT2 Tropical Cyclone', hst)
-      deallocate(wkt, mslp, disp)
-      if (.not. status_is_ok(hst)) then
-        call hurdat_destroy(arch)
-        write(error_unit, '(a)') trim(hst%message); error stop 1
-      end if
-      write(output_unit, '(a,a)') 'saved HURDAT2 Holland eyewall screenshot: ', trim(cap_path)
-    end if
-
-    do_apng_hd = (len_trim(apng_out) > 0)
-    do_gif_hd  = (len_trim(gif_path) > 0)
-    if (do_apng_hd .or. do_gif_hd) then
-      nt = arch%storms(idx)%npts
-      lon_min = max(-179.5_dp, hs%lon_min - 4.5_dp)
-      lon_max = min( 179.5_dp, hs%lon_max + 4.5_dp)
-      lat_min = max( -89.0_dp, hs%lat_min - 4.5_dp)
-      lat_max = min(  89.0_dp, hs%lat_max + 4.5_dp)
-      vmax_s = max(64.0_dp, real(hs%peak_wind_kt, dp))
-      allocate(wkt(w, h), mslp(w, h), disp(w, h))
-      hst = status_ok()
-      if (do_apng_hd) then
-        call apng_begin(aw, trim(apng_out), w, h, 2, 6, hst)
-        if (.not. status_is_ok(hst)) then
-          deallocate(wkt, mslp, disp); call hurdat_destroy(arch)
-          write(error_unit, '(a)') trim(hst%message); error stop 1
-        end if
-      end if
-      do f = 1, nt
-        call hurdat_synthesize_frame(arch%storms(idx), f, w, h, &
-             lon_min, lon_max, lat_min, lat_max, wkt, mslp)
-        do j = 1, h
-          disp(:, h - j + 1) = max(0.0_sp, min(1.0_sp, wkt(:, j) / real(vmax_s, sp)))
-        end do
-        call hurdat_overlay_track(arch%storms(idx), f, w, h, &
-             lon_min, lon_max, lat_min, lat_max, disp)
-        if (do_apng_hd) then
-          call apng_add_field_frame(aw, disp, tid, hst, display_profile=display_prof)
-          if (.not. status_is_ok(hst)) exit
-        end if
-        if (do_gif_hd) call record_gif_frame(disp, tid, 6, dummy_tty)
-      end do
-      if (do_apng_hd) call apng_finish(aw, fst)
-      deallocate(wkt, mslp, disp)
-      if (do_apng_hd) then
-        if (.not. status_is_ok(hst)) then
-          call hurdat_destroy(arch); write(error_unit, '(a)') trim(hst%message); error stop 1
-        end if
-        if (.not. status_is_ok(fst)) then
-          call hurdat_destroy(arch); write(error_unit, '(a)') trim(fst%message); error stop 1
-        end if
-        write(output_unit, '(a,i0,a,a)') 'saved HURDAT2 animated track PNG (', &
-             aw%frame_count, ' frames): ', trim(apng_out)
-      end if
-      if (do_gif_hd) call finish_scene_gif()
-    end if
-
-    call hurdat_destroy(arch)
-  end subroutine run_hurdat2_cli
-
-  !> Universal loader for NetCDF-3 (.nc/.cdf), Legacy VTK (.vtk), raw binary (--raw),
-  !> NumPy (.npy), gridded CSV/TSV, ESRI ASCII (.asc), and SWRLPK01 scene packs.
-  subroutine load_any_grid_to_pack(path, sc, prov, rst)
-    character(len=*), intent(in) :: path
-    type(scene_pack_t), intent(out) :: sc
-    type(scene_prov_t), intent(out) :: prov
-    type(status_t), intent(out) :: rst
-    integer :: raw_nt
-
-    if (raw_mode) then
-      raw_nt = max(1, merge(max_frames, 1, max_frames > 0))
-      call raw_read_to_scene_pack(trim(path), raw_nx, raw_ny, raw_nt, trim(raw_dtype_arg), &
-           trim(raw_order_arg) == 'f', trim(raw_endian_arg) == 'be', raw_skip_bytes, sc, prov, rst)
-    else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
-      if (len_trim(nc_var_arg) > 0) then
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(nc_var_arg))
-      else
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst)
-      end if
-    else if (ends_with_ci(trim(path), '.vtk')) then
-      call vtk_read_to_scene_pack(trim(path), sc, prov, rst)
-    else if (ends_with_ci(trim(path), '.npy')) then
-      call npy_read_to_scene_pack(trim(path), 'tensor_field', '1', sc, prov, rst)
-    else if (ends_with_ci(trim(path), '.csv') .or. ends_with_ci(trim(path), '.tsv')) then
-      call csv_read_to_scene_pack(trim(path), 'grid_value', '1', sc, prov, rst)
-    else if (ends_with_ci(trim(path), '.asc')) then
-      call load_asc_as_scene(trim(path), sc, prov, rst)
-    else
-      block
-        character(len=:), allocatable :: dir_res
-        dir_res = example_dir(trim(path), examples)
-        call scene_read(sc, dir_res, rst)
-        if (status_is_ok(rst)) call scene_read_provenance(sc, dir_res, prov, rst)
-        if (.not. status_is_ok(rst)) call scene_destroy(sc)
-      end block
-    end if
-  end subroutine load_any_grid_to_pack
-
-  subroutine run_import_generic_cli(path, odir, fmt_label)
-    character(len=*), intent(in) :: path, odir, fmt_label
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(status_t) :: rst
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call scene_write(sc, trim(odir), rst)
-    if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    write(output_unit, '(a,a,a,a,a,a,a)') 'imported ', trim(fmt_label), ' ', trim(path), &
-         ' -> ', trim(odir), '  checksum=0x' // trim(sc%payload_checksum)
-    call scene_destroy(sc)
-  end subroutine run_import_generic_cli
-
-  subroutine run_info_cli(path)
-    character(len=*), intent(in) :: path
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(status_t) :: rst
-    integer :: f
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    if (json_out) then
-      write(output_unit, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,a,a,a,a)', advance='no') &
-           '{"path":"', json_escape_ascii(path), '","kind":"', json_escape_ascii(sc%scene_kind), &
-           '","id":"', json_escape_ascii(sc%scene_id), '","nx":', sc%nx, ',"ny":', sc%ny, &
-           ',"nt":', sc%nt, ',"nfields":', sc%nfields, ',"checksum":"0x', &
-           json_escape_ascii(sc%payload_checksum), '","sha256":"', json_escape_ascii(prov%archive_sha256), '","fields":['
-      do f = 1, sc%nfields
-        write(output_unit, '(a,a,a,a,a)', advance='no') '{"name":"', json_escape_ascii(sc%field_names(f)), &
-             '","units":"', json_escape_ascii(sc%field_units(f)), '"}'
-        if (f < sc%nfields) write(output_unit, '(a)', advance='no') ','
-      end do
-      write(output_unit, '(a)') ']}'
-    else
-      write(output_unit, '(a)') repeat('=', 72)
-      write(output_unit, '(a,a,a,a)') 'SWIRLTRAN INFO [', scene_kind_badge(sc%scene_kind), '] ', &
-           scene_sanitize_ascii(sc%title)
-      write(output_unit, '(a)') repeat('-', 72)
-      write(output_unit, '(a,a)') 'path     : ', trim(path)
-      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,a)') 'shape    : ', sc%nx, 'x', sc%ny, &
-           '  frames=', sc%nt, '  fields=', sc%nfields, '  checksum=0x', trim(sc%payload_checksum)
-      do f = 1, sc%nfields
-        write(output_unit, '(a,i0,a,a,a,a,a)') 'field #', f, ' : ', trim(sc%field_names(f)), &
-             ' [', trim(sc%field_units(f)), ']'
-      end do
-      write(output_unit, '(a,a)') 'source   : ', scene_sanitize_ascii(sc%source_desc)
-      if (len_trim(prov%archive_sha256) > 0) then
-        write(output_unit, '(a,a)') 'sha256   : ', trim(prov%archive_sha256)
-      end if
-      write(output_unit, '(a)') repeat('=', 72)
-    end if
-    call scene_destroy(sc)
-  end subroutine run_info_cli
-
-  subroutine run_stats_cli(path, q_frame, field_idx)
-    character(len=*), intent(in) :: path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(field_stats_t) :: fs
-    type(status_t) :: rst
-    character(len=96) :: lbl
-    integer :: t, t1, t2
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call check_scene_selection(sc, q_frame, field_idx)
-    t1 = merge(1, q_frame, all_frames_on)
-    t2 = merge(sc%nt, q_frame, all_frames_on)
-    do t = t1, t2
-      call compute_field_stats(sc%data(:, :, field_idx, t), sc%nx, sc%ny, sc%nodata_value, fs)
-      write(lbl, '(a,a,i0,a,i0)') trim(sc%field_names(field_idx)), ' frame ', t, '/', sc%nt
-      call write_field_stats(output_unit, trim(lbl), fs, json_out)
-    end do
-    call scene_destroy(sc)
-  end subroutine run_stats_cli
-
-  subroutine run_diff_cli(path_a, path_b, q_frame, field_idx, cap_path)
-    character(len=*), intent(in) :: path_a, path_b, cap_path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sca, scb
-    type(scene_prov_t) :: prova, provb
-    type(field_diff_t) :: df
-    type(status_t) :: rst
-
-    call load_any_grid_to_pack(trim(path_a), sca, prova, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call load_any_grid_to_pack(trim(path_b), scb, provb, rst)
-    if (.not. status_is_ok(rst)) then
-      call scene_destroy(sca); write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call check_scene_selection(sca, q_frame, field_idx)
-    call check_scene_selection(scb, q_frame, field_idx)
-    if (sca%nx /= scb%nx .or. sca%ny /= scb%ny) then
-      call scene_destroy(sca); call scene_destroy(scb)
-      write(error_unit, '(a)') 'diff: input grid shapes do not match'
-      error stop 2
-    end if
-    call compute_field_diff(sca%data(:, :, field_idx, q_frame), scb%data(:, :, field_idx, q_frame), &
-         sca%nx, sca%ny, sca%nodata_value, df, nodata_b=scb%nodata_value)
-    call write_field_diff(output_unit, trim(path_a), trim(path_b), df, json_out)
-    if (len_trim(cap_path) > 0) then
-      call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, q_frame), &
-           scb%data(:, :, field_idx, q_frame), sca%nx, sca%ny, sca%nodata_value, rst, &
-           nodata_b=scb%nodata_value)
-      if (.not. status_is_ok(rst)) then
-        call scene_destroy(sca); call scene_destroy(scb)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      if (.not. json_out) write(output_unit, '(a,a)') 'saved 3-panel diff PNG: ', trim(cap_path)
-    end if
-    call scene_destroy(sca)
-    call scene_destroy(scb)
-    if (has_diff_tol .and. (df%rel_l2 > diff_tol .or. df%mask_mismatch > 0)) then
-      error stop 1
-    end if
-  end subroutine run_diff_cli
-
-  subroutine run_slice_cli(path, q_frame, field_idx)
-    character(len=*), intent(in) :: path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(status_t) :: rst
-    real(sp), allocatable :: vals(:)
-    character(len=96) :: lbl
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call check_scene_selection(sc, q_frame, field_idx)
-    if (has_slice_x) then
-      if (slice_x_idx > sc%nx) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; error stop 2
-      end if
-      allocate(vals(sc%ny))
-      vals = sc%data(slice_x_idx, :, field_idx, q_frame)
-      write(lbl, '(a,i0)') 'x=', slice_x_idx
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%ny, csv_out, json_out)
-      deallocate(vals)
-    else if (has_slice_y) then
-      if (slice_y_idx > sc%ny) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; error stop 2
-      end if
-      allocate(vals(sc%nx))
-      vals = sc%data(:, slice_y_idx, field_idx, q_frame)
-      write(lbl, '(a,i0)') 'y=', slice_y_idx
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%nx, csv_out, json_out)
-      deallocate(vals)
-    else if (has_probe) then
-      if (probe_ix > sc%nx .or. probe_iy > sc%ny) then
-        call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; error stop 2
-      end if
-      allocate(vals(sc%nt))
-      vals = sc%data(probe_ix, probe_iy, field_idx, :)
-      write(lbl, '(a,i0,a,i0,a)') 'probe(', probe_ix, ',', probe_iy, ')'
-      call write_slice_1d(output_unit, trim(lbl), vals, sc%nt, csv_out, json_out)
-      deallocate(vals)
-    end if
-    call scene_destroy(sc)
-  end subroutine run_slice_cli
-
-  subroutine run_spectrum_cli(path, q_frame, field_idx)
-    character(len=*), intent(in) :: path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(status_t) :: rst
-    real(dp), allocatable :: e_k(:)
-    integer :: n_bins
-    real(dp) :: slope
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call check_scene_selection(sc, q_frame, field_idx)
-    call compute_radial_spectrum(sc%data(:, :, field_idx, q_frame), sc%nx, sc%ny, &
-         sc%nodata_value, e_k, n_bins, slope, rst)
-    if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call write_radial_spectrum(output_unit, trim(sc%field_names(field_idx)), e_k, n_bins, &
-         slope, csv_out, json_out)
-    deallocate(e_k)
-    call scene_destroy(sc)
-  end subroutine run_spectrum_cli
-
-  subroutine run_export_cli(path, fmt, out_path, q_frame, field_idx)
-    character(len=*), intent(in) :: path, fmt, out_path
-    integer, intent(in) :: q_frame, field_idx
-    type(scene_pack_t) :: sc
-    type(scene_prov_t) :: prov
-    type(status_t) :: rst
-
-    call load_any_grid_to_pack(trim(path), sc, prov, rst)
-    if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    call check_scene_selection(sc, q_frame, field_idx)
-    select case (trim(fmt))
-    case ('npy')
-      call npy_write_scene_pack(trim(out_path), sc, rst)
-    case ('csv')
-      call csv_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame, field_idx=field_idx)
-    case ('asc')
-      call asc_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame, field_idx=field_idx)
-    case ('vtk')
-      call vtk_write_scene_pack(trim(out_path), sc, rst, frame_idx=q_frame)
-    case ('nc', 'nc3', 'netcdf')
-      call nc3_write_scene_pack(trim(out_path), sc, rst)
-    case default
-      rst = status_fail(STAT_INVALID_ARG, 'export: unsupported --format')
-    end select
-    if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
-    end if
-    write(output_unit, '(a,a,a,a,a,a)') 'exported ', trim(fmt), ' ', trim(path), ' -> ', trim(out_path)
-    call scene_destroy(sc)
-  end subroutine run_export_cli
+  function make_data_cli_cfg() result(cfg)
+    type(data_cli_cfg_t) :: cfg
+    cfg%examples       = examples
+    cfg%nc_var         = nc_var_arg
+    cfg%raw_mode       = raw_mode
+    cfg%raw_nx         = raw_nx
+    cfg%raw_ny         = raw_ny
+    cfg%max_frames     = max_frames
+    cfg%raw_dtype      = raw_dtype_arg
+    cfg%raw_order      = raw_order_arg
+    cfg%raw_endian     = raw_endian_arg
+    cfg%raw_skip_bytes = raw_skip_bytes
+    cfg%json_out       = json_out
+    cfg%csv_out        = csv_out
+    cfg%all_frames     = all_frames_on
+    cfg%has_diff_tol   = has_diff_tol
+    cfg%diff_tol       = diff_tol
+    cfg%has_slice_x    = has_slice_x
+    cfg%has_slice_y    = has_slice_y
+    cfg%has_probe      = has_probe
+    cfg%slice_x_idx    = slice_x_idx
+    cfg%slice_y_idx    = slice_y_idx
+    cfg%probe_ix       = probe_ix
+    cfg%probe_iy       = probe_iy
+  end function make_data_cli_cfg
 
   !> Replay any offline scene pack with fixed physical scaling, explicit no-coverage
   !> encoding, provenance validation, and optional raw cell query (issues #12, #36).
@@ -5880,7 +5458,7 @@ contains
     logical :: paused, do_step, cur_hud, quit_now
     character(len=64) :: w_sha_prev, w_sha_now
 
-    call load_any_grid_to_pack(trim(dir_path), sc, prov, rst)
+    call load_any_grid_to_pack(trim(dir_path), make_data_cli_cfg(), sc, prov, rst)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message); error stop 1
     end if
@@ -6038,7 +5616,7 @@ contains
             if (.not. status_is_ok(rst)) then; rst = status_ok(); w_sha_now = w_sha_prev; end if
             if (w_sz_now /= w_sz_prev .or. w_sha_now /= w_sha_prev) then
               call scene_destroy(sc)
-              call load_any_grid_to_pack(trim(dir_path), sc, prov, rst)
+              call load_any_grid_to_pack(trim(dir_path), make_data_cli_cfg(), sc, prov, rst)
               if (status_is_ok(rst) .and. sc%nx == w .and. sc%ny + mod(sc%ny, 2) == h .and. &
                   sc%nfields >= fld .and. sc%nt >= 1) then
                 w_sz_prev = w_sz_now; w_sha_prev = w_sha_now
@@ -7151,82 +6729,6 @@ contains
     deallocate(f3, fn3, times)
   end subroutine run_bench_3d_cli
 
-  pure function ends_with_ci(str, suffix) result(matched)
-    character(len=*), intent(in) :: str, suffix
-    logical :: matched
-    integer :: ls, lt, i, c1, c2
-
-    ls = len_trim(str)
-    lt = len(suffix)
-    matched = .false.
-    if (ls < lt .or. lt == 0) return
-    do i = 1, lt
-      c1 = iachar(str(ls - lt + i:ls - lt + i))
-      c2 = iachar(suffix(i:i))
-      if (c1 >= iachar('A') .and. c1 <= iachar('Z')) c1 = c1 + 32
-      if (c2 >= iachar('A') .and. c2 <= iachar('Z')) c2 = c2 + 32
-      if (c1 /= c2) return
-    end do
-    matched = .true.
-  end function ends_with_ci
-
-  subroutine load_asc_as_scene(asc_path, sc, prov, rst)
-    character(len=*), intent(in) :: asc_path
-    type(scene_pack_t), intent(out) :: sc
-    type(scene_prov_t), intent(out) :: prov
-    type(status_t), intent(out) :: rst
-    type(asc_grid_t) :: ag
-    real(sp) :: vmin, vmax
-    integer :: i, j
-    logical :: first_v
-
-    call scene_prov_init_default(prov)
-    call asc_read_grid(asc_path, ag, rst, examples)
-    if (.not. status_is_ok(rst)) return
-    call scene_init(sc, ag%ncols, ag%nrows, 1, 1, rst)
-    if (.not. status_is_ok(rst)) then
-      call asc_destroy(ag); return
-    end if
-    sc%scene_kind = 'model'
-    sc%scene_id = 'esri_asc_view'
-    sc%title = 'ESRI ASCII Grid: ' // scene_sanitize_ascii(asc_path)
-    sc%source_desc = 'Local ESRI ASCII Grid (.asc)'
-    sc%nodata_value = ag%nodata
-    sc%field_names(1) = 'elevation'
-    sc%field_units(1) = 'm'
-    sc%data(:, :, 1, 1) = ag%vals
-    sc%payload_checksum = scene_compute_checksum(sc)
-    call sha256_file(asc_path, prov%archive_sha256, rst, examples)
-    if (.not. status_is_ok(rst)) then
-      call asc_destroy(ag); call scene_destroy(sc); return
-    end if
-    vmin = 0.0_sp; vmax = 1.0_sp; first_v = .true.
-    do j = 1, ag%nrows
-      do i = 1, ag%ncols
-        if (.not. scene_is_nodata(ag%vals(i, j), ag%nodata)) then
-          if (first_v) then
-            vmin = ag%vals(i, j); vmax = vmin; first_v = .false.
-          else
-            vmin = min(vmin, ag%vals(i, j)); vmax = max(vmax, ag%vals(i, j))
-          end if
-        end if
-      end do
-    end do
-    if (first_v .or. vmax <= vmin) then
-      vmin = 0.0_sp; vmax = 1.0_sp
-    end if
-    prov%loaded = .true.
-    prov%product_id = 'ESRI_ASCII_GRID_LOCAL'
-    prov%archive_object = scene_sanitize_ascii(asc_path)
-    prov%has_explicit_scale = .true.
-    prov%scale_min = vmin
-    prov%scale_max = vmax
-    prov%scale_units = 'm'
-    prov%n_times = 1
-    prov%valid_utc(1) = 'LOCAL-ASC'
-    call asc_destroy(ag)
-  end subroutine load_asc_as_scene
-
   !> Universal `swirltran open <path>` auto-detector for .npy, .csv/.tsv, .asc,
   !> SWRLPK01 scene packs, and plain-text NOAA HURDAT2 / NDBC / SWPC files.
   subroutine dispatch_open_path(path)
@@ -7282,17 +6784,9 @@ contains
     integer, intent(in) :: w, h, tid
     real(sp), intent(in) :: fld(w, h)
     type(status_t), intent(out) :: rst
-    character(len=64) :: sub
 
-    if (cinema_mode) then
-      write(sub, '(i0,a,i0,a,a)') cinema_w, 'x', cinema_h, ' ~ ', &
-           trim(palette_theme_name(tid))
-      call write_cinema_png(trim(path), fld, w, h, tid, cinema_w, cinema_h, &
-           trim(label), trim(sub), rst, display_profile=display_prof)
-    else
-      call write_field_png(trim(path), fld, w, h, tid, &
-           max(1, min(3, (4096 - 20) / max(1, max(w, h)))), rst, display_profile=display_prof)
-    end if
+    call save_scene_png_with_opts(path, fld, w, h, tid, label, &
+         cinema_mode, cinema_w, cinema_h, display_prof, rst)
   end subroutine save_scene_png
 
   !> Run SwirlMark multi-resolution CPU + GPU hardware benchmark ladder (Retro -> 4K).
@@ -7812,7 +7306,7 @@ contains
           call asc_destroy(ag)
         end if
       else
-        call load_any_grid_to_pack(trim(data_path), spk, eprov, rst)
+        call load_any_grid_to_pack(trim(data_path), make_data_cli_cfg(), spk, eprov, rst)
         if (status_is_ok(rst)) then
           if (eprov%loaded .and. scene_frame_is_unavailable(eprov, 1)) then
             rst = status_fail(STAT_INVALID_ARG, 'earth: first frame has no valid time or coverage')
@@ -8201,34 +7695,6 @@ contains
     end if
   end subroutine save_earth_view
 
-  pure subroutine buf_append(buf, pos, s)
-    character(len=*), intent(inout) :: buf
-    integer, intent(inout) :: pos
-    character(len=*), intent(in) :: s
-    integer :: ns
-    ns = len(s)
-    if (ns <= 0) return
-    if (pos + ns <= len(buf)) then
-      buf(pos + 1:pos + ns) = s
-      pos = pos + ns
-    end if
-  end subroutine buf_append
-
-  pure function to_lower_str(s) result(out)
-    character(len=*), intent(in) :: s
-    character(len=len(s)) :: out
-    integer :: i, ic
-    out = ''
-    do i = 1, min(len_trim(s), len(out))
-      ic = iachar(s(i:i))
-      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
-        out(i:i) = achar(ic + 32)
-      else
-        out(i:i) = s(i:i)
-      end if
-    end do
-  end function to_lower_str
-
   !> Run Wave 6 D2Q9 + D2Q5 thermal Lattice Boltzmann demo (--demo lbm).
   subroutine run_lbm_demo(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, ra_in, pr_in, sync_on, hud_on, skip_alt, is_headless, &
@@ -8543,107 +8009,6 @@ contains
     deallocate(field, gen_ms, build_ms, write_ms, total_ms, fbytes)
   end subroutine run_noise_demo
 
-  !> Strict signed ASCII integer parser (rejects '/', trailing chars, overflow).
-  pure subroutine parse_cli_int(s, val, ok)
-    character(len=*), intent(in) :: s
-    integer, intent(out) :: val
-    logical, intent(out) :: ok
-    integer :: i, i1, i2, d, sgn
-    integer(i64) :: acc
-
-    val = 0; ok = .false.
-    i1 = 1
-    do
-      if (i1 > len(s)) exit
-      if (s(i1:i1) /= ' ') exit
-      i1 = i1 + 1
-    end do
-    i2 = len_trim(s)
-    if (i1 > i2) return
-    sgn = 1
-    if (s(i1:i1) == '-') then
-      sgn = -1; i1 = i1 + 1
-    else if (s(i1:i1) == '+') then
-      i1 = i1 + 1
-    end if
-    if (i1 > i2 .or. i2 - i1 + 1 > 9) return
-    acc = 0_i64
-    do i = i1, i2
-      d = iachar(s(i:i)) - iachar('0')
-      if (d < 0 .or. d > 9) return
-      acc = acc * 10_i64 + int(d, i64)
-    end do
-    val = int(int(sgn, i64) * acc)
-    ok = .true.
-  end subroutine parse_cli_int
-
-  !> Strict finite real64 parser (rejects '/', NaN, Inf, non-numeric tokens).
-  subroutine parse_cli_dp(s, val, ok)
-    character(len=*), intent(in) :: s
-    real(dp), intent(out) :: val
-    logical, intent(out) :: ok
-    integer :: i, i1, i2, ios
-    character(len=1) :: ch
-    logical :: has_digit
-
-    val = 0.0_dp; ok = .false.
-    i1 = 1
-    do
-      if (i1 > len(s)) exit
-      if (s(i1:i1) /= ' ') exit
-      i1 = i1 + 1
-    end do
-    i2 = len_trim(s)
-    if (i1 > i2 .or. i2 - i1 + 1 > 40) return
-    has_digit = .false.
-    do i = i1, i2
-      ch = s(i:i)
-      if (ch >= '0' .and. ch <= '9') then
-        has_digit = .true.
-      else if (ch /= '+' .and. ch /= '-' .and. ch /= '.' .and. &
-               ch /= 'e' .and. ch /= 'E' .and. ch /= 'd' .and. ch /= 'D') then
-        return
-      end if
-    end do
-    if (.not. has_digit) return
-    read(s(i1:i2), *, iostat=ios) val
-    if (ios /= 0) then
-      val = 0.0_dp; return
-    end if
-    if (.not. ieee_is_finite(val)) then
-      val = 0.0_dp; return
-    end if
-    ok = .true.
-  end subroutine parse_cli_dp
-
-  !> Strict finite real32 parser (rejects '/', NaN, Inf, non-numeric tokens).
-  subroutine parse_cli_sp(s, val, ok)
-    character(len=*), intent(in) :: s
-    real(sp), intent(out) :: val
-    logical, intent(out) :: ok
-    real(dp) :: tmp
-
-    val = 0.0_sp
-    call parse_cli_dp(s, tmp, ok)
-    if (.not. ok) return
-    if (abs(tmp) > real(huge(1.0_sp), dp)) then
-      ok = .false.; return
-    end if
-    val = real(tmp, sp)
-    if (.not. ieee_is_finite(val)) ok = .false.
-  end subroutine parse_cli_sp
-
-  !> Normalize ASCII uppercase letters A..Z to lowercase for Caps-Lock-friendly live keys.
-  pure function normalize_key_lower(code) result(out_code)
-    integer, intent(in) :: code
-    integer :: out_code
-    if (code >= iachar('A') .and. code <= iachar('Z')) then
-      out_code = code + 32
-    else
-      out_code = code
-    end if
-  end function normalize_key_lower
-
   !> Switch live renderer theme and adapt phosphor decay to the tube unless explicitly fixed.
   subroutine apply_live_theme_decay(r, tid, target_fps)
     type(renderer_t), intent(inout) :: r
@@ -8677,30 +8042,6 @@ contains
       end if
     end if
   end subroutine apply_live_display_optics
-
-  !> Step live studio playback speed cleanly across ergonomic FPS stops.
-  pure function step_studio_fps(cur_f, dir) result(next_f)
-    integer, intent(in) :: cur_f, dir
-    integer :: next_f, k
-    integer, parameter :: STOPS(6) = [10, 15, 20, 30, 45, 60]
-
-    next_f = cur_f
-    if (dir > 0) then
-      do k = 1, 6
-        if (STOPS(k) > cur_f) then
-          next_f = STOPS(k); return
-        end if
-      end do
-      next_f = STOPS(6)
-    else
-      do k = 6, 1, -1
-        if (STOPS(k) < cur_f) then
-          next_f = STOPS(k); return
-        end if
-      end do
-      next_f = STOPS(1)
-    end if
-  end function step_studio_fps
 
   !> Build and atomically write a standalone solver frame with 2026+ TUI status bar
   !> and optional floating Look & Optics / Controls Command Palette.
@@ -8773,6 +8114,8 @@ contains
   end subroutine write_modern_frame
 
   !> Emit a 24-bit RGB canvas through Kitty, Sixel, or Unicode 13 Sextant graphics.
+  !> Uses Kitty in-place animation frames (a=f,r=1) on native Kitty after frame 1
+  !> and persistent Sixel color registers (CSI ? 1070 l) on terminals that support them.
   subroutine write_rgb_gfx_frame(rgb, w, h, color_mode, sync_on, rst, out_u)
     integer, intent(in) :: w, h, color_mode
     integer, intent(in) :: rgb(3, w, h)
@@ -8780,14 +8123,30 @@ contains
     type(status_t), intent(out) :: rst
     integer, intent(in), optional :: out_u
     character(len=:), allocatable :: gbuf
-    integer :: glen, u_dst
+    integer :: glen, u_dst, fno
 
     u_dst = output_unit
     if (present(out_u)) u_dst = out_u
+    if (w /= gfx_last_w .or. h /= gfx_last_h) then
+      gfx_frame_seq = 0
+      gfx_last_w = w
+      gfx_last_h = h
+    end if
+    gfx_frame_seq = gfx_frame_seq + 1
+
     if (gfx_proto == GFX_KITTY) then
-      call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on)
+      fno = merge(gfx_frame_seq, 1, gfx_kitty_anim)
+      call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, frame_no=fno)
     else if (gfx_proto == GFX_SIXEL) then
-      call gfx_build_sixel(rgb, w, h, gbuf, glen, rst, use_sync=sync_on)
+      if (gfx_sixel_persist .and. (.not. gfx_sixel_primed)) then
+        call gfx_build_sixel_palette_init(gbuf, glen)
+        call gfx_write_bytes(gbuf, glen, u_dst, rst)
+        if (allocated(gbuf)) deallocate(gbuf)
+        if (.not. status_is_ok(rst)) return
+        gfx_sixel_primed = .true.
+      end if
+      call gfx_build_sixel(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, &
+           emit_palette=(.not. gfx_sixel_persist))
     else
       call gfx_build_sextant_frame(rgb, w, h, color_mode, gbuf, glen, rst, use_sync=sync_on)
     end if
@@ -8976,68 +8335,5 @@ contains
       do_step = .not. paused
     end select
   end subroutine apply_solo_tui_action
-
-  subroutine percentiles(arr, n, p50, p99)
-    integer, intent(in) :: n
-    real(dp), intent(in) :: arr(n)
-    real(dp), intent(out) :: p50, p99
-    real(dp), allocatable :: tmp(:)
-    integer :: i50, i99
-
-    allocate(tmp(n))
-    tmp = arr
-    call quicksort_dp(tmp, 1, n)
-    i50 = max(1, min(n, (n + 1) / 2))
-    i99 = max(1, min(n, ceiling(0.99_dp * real(n, dp))))
-    p50 = tmp(i50)
-    p99 = tmp(i99)
-    deallocate(tmp)
-  end subroutine percentiles
-
-  !> Iterative in-place heapsort: guaranteed O(N log N) time and O(1) stack depth.
-  pure subroutine quicksort_dp(a, lo, hi)
-    real(dp), intent(inout) :: a(:)
-    integer, intent(in) :: lo, hi
-    integer :: n, start, root, child, swap_idx, end_idx
-    real(dp) :: tmp
-
-    n = hi - lo + 1
-    if (n <= 1) return
-    do start = n / 2, 1, -1
-      root = start
-      do while (2 * root <= n)
-        child = 2 * root
-        swap_idx = root
-        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
-        if (child + 1 <= n) then
-          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
-        end if
-        if (swap_idx == root) exit
-        tmp = a(lo + root - 1)
-        a(lo + root - 1) = a(lo + swap_idx - 1)
-        a(lo + swap_idx - 1) = tmp
-        root = swap_idx
-      end do
-    end do
-    do end_idx = n, 2, -1
-      tmp = a(lo)
-      a(lo) = a(lo + end_idx - 1)
-      a(lo + end_idx - 1) = tmp
-      root = 1
-      do while (2 * root <= end_idx - 1)
-        child = 2 * root
-        swap_idx = root
-        if (a(lo + swap_idx - 1) < a(lo + child - 1)) swap_idx = child
-        if (child + 1 <= end_idx - 1) then
-          if (a(lo + swap_idx - 1) < a(lo + child)) swap_idx = child + 1
-        end if
-        if (swap_idx == root) exit
-        tmp = a(lo + root - 1)
-        a(lo + root - 1) = a(lo + swap_idx - 1)
-        a(lo + swap_idx - 1) = tmp
-        root = swap_idx
-      end do
-    end do
-  end subroutine quicksort_dp
 
 end program swirltran_main
