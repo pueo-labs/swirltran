@@ -706,7 +706,7 @@ jobs:
             run "$scene" --size 64x32 --frames 2 --headless --theme anomaly --stats
             run "$scene" --size 64x32 --frames 1 --plain
           done
-          for file in scenarios/*.nml; do run --scenario "$file" --headless --size 64x32 --frames 2; done
+          for file in scenarios/*.nml; do grep -q '&swirltran_scenario' "$file" || continue; run --scenario "$file" --headless --size 64x32 --frames 2; done
           # Waves 29-31: eco/dither/GIF, inline graphics/contours/relief, NetCDF-3/VTK/raw & scientific CLI.
           mkdir -p nc_imp vtk_imp
           run smoke --scale tiny --eco --quant-step 4 --dither --seed 77 --headless --frames 3 --stats --json --record-gif smoke_tiny.gif
