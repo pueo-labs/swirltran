@@ -1370,7 +1370,7 @@ contains
     real(sp), intent(in), optional :: nodata
     logical, intent(in), optional :: south_to_north
     integer :: gx, gy, i, j, im, ip, jm, jp
-    real(dp) :: fx, fy, dlon_m, dlat_m, cphi, lat_r, u_v, v_v, c_v, t_v
+    real(dp) :: fx, fy, dlon_m, dlat_m, cphi, lat_r, u_v, v_v, c_v, t_v, max_cl, cl_scale
     logical :: flip_ns, has_nd
     real(sp) :: nd_val
 
@@ -1388,6 +1388,20 @@ contains
     nd_val = -9999.0_sp
     if (has_nd) nd_val = nodata
 
+    ! Detect global cloud unit scale ([0..1] vs [0..100%]) once so 0.5%..1.5% clear-sky
+    ! values in percent datasets are never left unscaled as 50%..100% opaque clouds.
+    max_cl = 0.0_dp
+    do j = 1, gy
+      do i = 1, gx
+        if (ieee_is_finite(cl_in(i, j))) then
+          if ((.not. has_nd) .or. abs(cl_in(i, j) - nd_val) > 1.0e-3_sp) then
+            if (real(cl_in(i, j), dp) > max_cl) max_cl = real(cl_in(i, j), dp)
+          end if
+        end if
+      end do
+    end do
+    cl_scale = merge(0.01_dp, 1.0_dp, max_cl > 1.5_dp)
+
     do j = 1, sim%nlat
       fy = 0.5_dp + (real(j, dp) - 0.5_dp) * real(gy, dp) / real(sim%nlat, dp)
       if (flip_ns) fy = real(gy, dp) + 1.0_dp - fy
@@ -1396,10 +1410,8 @@ contains
         fx = 0.5_dp + (real(i, dp) - 0.5_dp) * real(gx, dp) / real(sim%nlon, dp)
         u_v = sample_clean_dp(u_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
         v_v = sample_clean_dp(v_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
-        c_v = sample_clean_dp(cl_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+        c_v = sample_clean_dp(cl_in, gx, gy, fx, fy, has_nd, nd_val, 0.0_dp) * cl_scale
         t_v = sample_clean_dp(t_in, gx, gy, fx, fy, has_nd, nd_val, 12.0_dp)
-        ! Accept clouds either in [0, 1] or percent [0, 100].
-        if (c_v > 1.5_dp) c_v = c_v * 0.01_dp
         sim%u_ms(i, j)     = real(u_v, sp)
         sim%v_ms(i, j)     = real(v_v, sp)
         sim%speed_ms(i, j) = real(sqrt(u_v * u_v + v_v * v_v), sp)
@@ -1477,7 +1489,7 @@ contains
     logical, intent(in), optional :: south_to_north
     real(dp), intent(in), optional :: step_rate
     integer :: gx, gy, nt, i, j, f
-    real(dp) :: fx, fy, u_v, v_v, c_v, t_v
+    real(dp) :: fx, fy, u_v, v_v, c_v, t_v, max_cl, cl_scale, vmax_all
     logical :: flip_ns, has_nd
     real(sp) :: nd_val
 
@@ -1513,6 +1525,21 @@ contains
     allocate(sim%atmo_c(sim%nlon, sim%nlat, nt), sim%atmo_t(sim%nlon, sim%nlat, nt))
     allocate(sim%atmo_times(nt))
 
+    max_cl = 0.0_dp
+    do f = 1, nt
+      do j = 1, gy
+        do i = 1, gx
+          if (ieee_is_finite(cl_in(i, j, f))) then
+            if ((.not. has_nd) .or. abs(cl_in(i, j, f) - nd_val) > 1.0e-3_sp) then
+              if (real(cl_in(i, j, f), dp) > max_cl) max_cl = real(cl_in(i, j, f), dp)
+            end if
+          end if
+        end do
+      end do
+    end do
+    cl_scale = merge(0.01_dp, 1.0_dp, max_cl > 1.5_dp)
+
+    vmax_all = 18.0_dp
     do f = 1, nt
       if (f <= size(times_in)) then
         sim%atmo_times(f) = trim(times_in(f))
@@ -1527,13 +1554,13 @@ contains
           fx = 0.5_dp + (real(i, dp) - 0.5_dp) * real(gx, dp) / real(sim%nlon, dp)
           u_v = sample_clean_dp(u_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
           v_v = sample_clean_dp(v_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
-          c_v = sample_clean_dp(cl_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp)
+          c_v = sample_clean_dp(cl_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 0.0_dp) * cl_scale
           t_v = sample_clean_dp(t_in(:, :, f), gx, gy, fx, fy, has_nd, nd_val, 12.0_dp)
-          if (c_v > 1.5_dp) c_v = c_v * 0.01_dp
           sim%atmo_u(i, j, f) = real(u_v, sp)
           sim%atmo_v(i, j, f) = real(v_v, sp)
           sim%atmo_c(i, j, f) = real(max(0.0_dp, min(1.0_dp, c_v)), sp)
           sim%atmo_t(i, j, f) = real(t_v, sp)
+          vmax_all = max(vmax_all, sqrt(u_v * u_v + v_v * v_v))
         end do
       end do
     end do
@@ -1545,6 +1572,7 @@ contains
     if (present(step_rate)) sim%atmo_step_rate = max(0.02_dp, min(2.0_dp, step_rate))
     sim%has_ext_data = .false.
     sim%has_hurdat = .false.
+    sim%atmo_vmax_ms = real(vmax_all, sp)
     sim%ext_label = trim(label)
     sim%layer = EARTH_LAYER_WIND
     call earth_set_atmo_pos(sim, 1.0_dp)
@@ -1575,7 +1603,6 @@ contains
       end do
     end do
     call recompute_vort_from_wind(sim)
-    sim%atmo_vmax_ms = max(18.0_sp, maxval(sim%speed_ms))
     sim%atmo_cur_utc = sim%atmo_times(min(sim%atmo_nt, nint(sim%atmo_pos)))
   end subroutine earth_set_atmo_pos
 
@@ -1744,46 +1771,58 @@ contains
       end do
     end if
 
-    ! Superpose exact Holland (1980) gradient-wind profile on the sphere.
-    do j = 1, sim%nlat
-      lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
-      if (abs(lat_d - lat_c) > 22.0_dp) then
+    ! Superpose exact Holland (1980) gradient-wind profile on the sphere with
+    ! full cylindrical vorticity zeta = dV/dr + V/r and smooth background blending.
+    block
+      real(dp) :: max_r_km, lat_cut, bg_w, r_blend, dr_km, vg_m, vg_p, pr_tmp, dvg_dr
+      max_r_km = max(1400.0_dp, 3.8_dp * r34_km)
+      lat_cut = max(22.0_dp, max_r_km / 111.0_dp + 1.0_dp)
+      r_blend = max(220.0_dp, 1.4_dp * r34_km)
+      do j = 1, sim%nlat
+        lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
+        if (abs(lat_d - lat_c) > lat_cut) then
+          do i = 1, sim%nlon
+            sim%speed_ms(i, j) = real(sqrt(real(sim%u_ms(i, j), dp)**2 + real(sim%v_ms(i, j), dp)**2), sp)
+          end do
+          cycle
+        end if
         do i = 1, sim%nlon
+          lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(sim%nlon, dp)
+          dist_km = haversine_km(lat_c, lon_c, lat_d, lon_d)
+          if (dist_km < max_r_km) then
+            call holland_profile(dist_km, rmw_km, pm, b_par, lat_c, vg, pr)
+            dr_km = max(0.5_dp, 0.02_dp * dist_km)
+            call holland_profile(max(0.1_dp, dist_km - dr_km), rmw_km, pm, b_par, lat_c, vg_m, pr_tmp)
+            call holland_profile(dist_km + dr_km, rmw_km, pm, b_par, lat_c, vg_p, pr_tmp)
+            dvg_dr = (vg_p - vg_m) / (max(0.2_dp, (dist_km + dr_km) - max(0.1_dp, dist_km - dr_km)) * 1000.0_dp)
+            dlon = wrap_lon(lon_d - lon_c) * max(0.25_dp, cos(lat_c * DEG2RAD))
+            dlat = lat_d - lat_c
+            if (abs(dlon) + abs(dlat) > 1.0e-12_dp) then
+              ang = atan2(dlat, dlon)
+            else
+              ang = 0.0_dp
+            end if
+            ! Tangential flow (CCW in NH, CW in SH) + 18-deg boundary-layer spiral inflow.
+            infl = ang + sig * (0.5_dp * PI_DP + 0.30_dp)
+            bg_w = 1.0_dp - 0.65_dp * exp(-(dist_km / r_blend)**2)
+            u_tot = real(sim%u_ms(i, j), dp) * bg_w + vg * cos(infl)
+            v_tot = real(sim%v_ms(i, j), dp) * bg_w + vg * sin(infl)
+            sim%u_ms(i, j) = real(u_tot, sp)
+            sim%v_ms(i, j) = real(v_tot, sp)
+            sim%vort(i, j) = real(sig * (dvg_dr + vg / max(18000.0_dp, dist_km * 1000.0_dp)), sp)
+            spiral = 0.62_dp + 0.38_dp * cos(2.0_dp * ang - sig * log(max(1.0_dp, dist_km / max(15.0_dp, rmw_km))) * 3.2_dp)
+            if (vg > 1.0e-6_dp) then
+              cl_h = min(1.0_dp, (vg / max(24.0_dp, vm_ms * 0.65_dp))**0.72_dp * spiral * &
+                         smoothstep_dp(0.35_dp * rmw_km, 0.95_dp * rmw_km, dist_km))
+            else
+              cl_h = 0.0_dp
+            end if
+            sim%clouds(i, j) = real(max(real(sim%clouds(i, j), dp), cl_h), sp)
+          end if
           sim%speed_ms(i, j) = real(sqrt(real(sim%u_ms(i, j), dp)**2 + real(sim%v_ms(i, j), dp)**2), sp)
         end do
-        cycle
-      end if
-      do i = 1, sim%nlon
-        lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(sim%nlon, dp)
-        dist_km = haversine_km(lat_c, lon_c, lat_d, lon_d)
-        if (dist_km < max(1400.0_dp, 3.8_dp * r34_km)) then
-          call holland_profile(dist_km, rmw_km, pm, b_par, lat_c, vg, pr)
-          dlon = wrap_lon(lon_d - lon_c) * max(0.25_dp, cos(lat_c * DEG2RAD))
-          dlat = lat_d - lat_c
-          if (abs(dlon) + abs(dlat) > 1.0e-12_dp) then
-            ang = atan2(dlat, dlon)
-          else
-            ang = 0.0_dp
-          end if
-          ! Tangential flow (CCW in NH, CW in SH) + 18-deg boundary-layer spiral inflow.
-          infl = ang + sig * (0.5_dp * PI_DP + 0.30_dp)
-          u_tot = real(sim%u_ms(i, j), dp) * 0.35_dp + vg * cos(infl)
-          v_tot = real(sim%v_ms(i, j), dp) * 0.35_dp + vg * sin(infl)
-          sim%u_ms(i, j) = real(u_tot, sp)
-          sim%v_ms(i, j) = real(v_tot, sp)
-          sim%vort(i, j) = real(sig * vg / max(18000.0_dp, dist_km * 1000.0_dp), sp)
-          spiral = 0.62_dp + 0.38_dp * cos(2.0_dp * ang - sig * log(max(1.0_dp, dist_km / max(15.0_dp, rmw_km))) * 3.2_dp)
-          if (vg > 1.0e-6_dp) then
-            cl_h = min(1.0_dp, (vg / max(24.0_dp, vm_ms * 0.65_dp))**0.72_dp * spiral * &
-                       smoothstep_dp(0.35_dp * rmw_km, 0.95_dp * rmw_km, dist_km))
-          else
-            cl_h = 0.0_dp
-          end if
-          sim%clouds(i, j) = real(max(real(sim%clouds(i, j), dp), cl_h), sp)
-        end if
-        sim%speed_ms(i, j) = real(sqrt(real(sim%u_ms(i, j), dp)**2 + real(sim%v_ms(i, j), dp)**2), sp)
       end do
-    end do
+    end block
   end subroutine earth_set_hurdat_pos
 
   !> Build an accurate, self-documenting HUD subtitle for an attached NOAA HURDAT2 storm.
@@ -3475,22 +3514,27 @@ contains
     end do
   end subroutine render_events_map
 
-  !> Prognostic 2nd-order RK2 spherical barotropic absolute-vorticity transport step:
+  !> Prognostic 4th-order RK4 spherical barotropic absolute-vorticity transport step:
   !>   d(zeta)/dt + (u / (a cos phi)) d(zeta)/dlam + (v / a) d(zeta + 2*Omega*sin phi)/dphi = 0
   !> on a latitude-longitude sphere (i=1..nlon periodic, j=1..nlat north-to-south).
+  !> RK4 includes the imaginary axis up to |z| <= 2*sqrt(2), avoiding RK2 centered-advection growth.
   pure subroutine earth_step_barotropic(zeta, u_ms, v_ms, nlon, nlat, dt_sec)
     integer, intent(in) :: nlon, nlat
     real(dp), intent(inout) :: zeta(nlon, nlat)
     real(dp), intent(in) :: u_ms(nlon, nlat), v_ms(nlon, nlat), dt_sec
-    real(dp), allocatable :: k1(:, :), zmid(:, :), k2(:, :)
+    real(dp), allocatable :: k1(:, :), k2(:, :), k3(:, :), k4(:, :), ztmp(:, :)
 
     if (nlon < 4 .or. nlat < 4 .or. dt_sec <= 0.0_dp) return
-    allocate(k1(nlon, nlat), zmid(nlon, nlat), k2(nlon, nlat))
+    allocate(k1(nlon, nlat), k2(nlon, nlat), k3(nlon, nlat), k4(nlon, nlat), ztmp(nlon, nlat))
     call barotropic_sphere_rhs(zeta, u_ms, v_ms, nlon, nlat, k1)
-    zmid = zeta + 0.5_dp * dt_sec * k1
-    call barotropic_sphere_rhs(zmid, u_ms, v_ms, nlon, nlat, k2)
-    zeta = zeta + dt_sec * k2
-    deallocate(k1, zmid, k2)
+    ztmp = zeta + 0.5_dp * dt_sec * k1
+    call barotropic_sphere_rhs(ztmp, u_ms, v_ms, nlon, nlat, k2)
+    ztmp = zeta + 0.5_dp * dt_sec * k2
+    call barotropic_sphere_rhs(ztmp, u_ms, v_ms, nlon, nlat, k3)
+    ztmp = zeta + dt_sec * k3
+    call barotropic_sphere_rhs(ztmp, u_ms, v_ms, nlon, nlat, k4)
+    zeta = zeta + (dt_sec / 6.0_dp) * (k1 + 2.0_dp * k2 + 2.0_dp * k3 + k4)
+    deallocate(k1, k2, k3, k4, ztmp)
   end subroutine earth_step_barotropic
 
   pure subroutine barotropic_sphere_rhs(zeta, u_ms, v_ms, nlon, nlat, dzdt)

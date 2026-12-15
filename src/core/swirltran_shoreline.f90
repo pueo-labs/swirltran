@@ -399,14 +399,14 @@ contains
         rhu(1, j)  = rhu(1, j)  + f_plus_n * inv_dx
         rhv(1, j)  = rhv(1, j)  + ft * inv_dx
       else
-        ! Left reflective wall at i = 1 (ghost has -u, same h and z -> exact zero mass flux).
+        ! Left reflective wall at i = 1 (exact zero-suction reflective wall momentum flux).
         h_r = max(0.0_dp, h(1, j))
-        call hll_flux_1d(h_r, -u(1, j), v(1, j), h_r, u(1, j), v(1, j), g, fh, fn, ft)
+        fn = wall_momentum_flux_1d(h_r, -u(1, j), g)
         rhu(1, j) = rhu(1, j) + fn * inv_dx
 
         ! Right reflective wall at i = nx.
         h_l = max(0.0_dp, h(nx, j))
-        call hll_flux_1d(h_l, u(nx, j), v(nx, j), h_l, -u(nx, j), v(nx, j), g, fh, fn, ft)
+        fn = wall_momentum_flux_1d(h_l, u(nx, j), g)
         rhu(nx, j) = rhu(nx, j) - fn * inv_dx
       end if
 
@@ -490,11 +490,11 @@ contains
         rhu(i, 1)  = rhu(i, 1)  + ft * inv_dx
       else
         h_r = max(0.0_dp, h(i, 1))
-        call hll_flux_1d(h_r, -v(i, 1), u(i, 1), h_r, v(i, 1), u(i, 1), g, fh, fn, ft)
+        fn = wall_momentum_flux_1d(h_r, -v(i, 1), g)
         rhv(i, 1) = rhv(i, 1) + fn * inv_dx
 
         h_l = max(0.0_dp, h(i, ny))
-        call hll_flux_1d(h_l, v(i, ny), u(i, ny), h_l, -v(i, ny), u(i, ny), g, fh, fn, ft)
+        fn = wall_momentum_flux_1d(h_l, v(i, ny), g)
         rhv(i, ny) = rhv(i, ny) - fn * inv_dx
       end if
     end do
@@ -512,7 +512,29 @@ contains
     end if
   end subroutine shore_rhs
 
-  !> Maximum characteristic wave speed max(|u| + sqrt(g*h), |v| + sqrt(g*h)) over wet cells.
+  !> Exact non-negative reflective wall normal momentum flux (u_into > 0 flows into wall).
+  !> Prevents unphysical mirror-HLL suction when high-Froude flow pulls away from a wall.
+  pure real(dp) function wall_momentum_flux_1d(h_w, u_into, g) result(fn)
+    real(dp), intent(in) :: h_w, u_into, g
+    real(dp) :: c_w, h_star, fh_tmp, ft_tmp
+
+    if (h_w <= SHORE_H_DRY) then
+      fn = 0.0_dp
+    else if (u_into >= 0.0_dp) then
+      call hll_flux_1d(h_w, u_into, 0.0_dp, h_w, -u_into, 0.0_dp, g, fh_tmp, fn, ft_tmp)
+      fn = max(0.0_dp, fn)
+    else
+      c_w = sqrt(g * h_w)
+      if (u_into <= -2.0_dp * c_w) then
+        fn = 0.0_dp
+      else
+        h_star = h_w * (1.0_dp + 0.5_dp * u_into / c_w)**2
+        fn = 0.5_dp * g * h_star * h_star
+      end if
+    end if
+  end function wall_momentum_flux_1d
+
+  !> Maximum 2D unsplit + dry-bed characteristic wave speed over wet cells.
   pure real(dp) function max_wave_speed(sim) result(smax)
     type(shore_sim_t), intent(in) :: sim
     integer :: i, j
@@ -524,7 +546,7 @@ contains
         if (sim%h(i, j) > SHORE_H_DRY) then
           call recover_vel(sim%h(i, j), sim%hu(i, j), sim%hv(i, j), u_c, v_c)
           c_c = sqrt(sim%g * sim%h(i, j))
-          s_c = max(abs(u_c) + c_c, abs(v_c) + c_c)
+          s_c = abs(u_c) + abs(v_c) + 2.0_dp * c_c
           if (s_c > smax) smax = s_c
         end if
       end do
@@ -833,28 +855,54 @@ contains
   !> Preset 5: Real-topography coastal run-up from a resampled elevation grid elev_in(nx, ny).
   !> Maps the top ~30% of elevation to dry coastal land (z > 0) and bottom ~70% to ocean (z < 0),
   !> launching an offshore tsunami surge from the deepest side toward the dry shoreline.
-  pure subroutine shore_init_terrain(sim, elev_in, wave_amp)
+  pure subroutine shore_init_terrain(sim, elev_in, wave_amp, nodata, preserve_sea_level)
     type(shore_sim_t), intent(inout) :: sim
     real(sp), intent(in) :: elev_in(sim%nx, sim%ny)
     real(dp), intent(in), optional :: wave_amp
+    real(sp), intent(in), optional :: nodata
+    logical, intent(in), optional :: preserve_sea_level
     integer :: i, j
-    real(dp) :: emin, emax, span, z_val, xn, yn, amp, wave_eta, c0, mean_w, mean_e
-    logical :: ocean_on_west
+    real(dp) :: emin, emax, span, z_val, xn, yn, amp, wave_eta, c0, mean_w, mean_e, ev, sc_sl
+    logical :: ocean_on_west, has_nd, keep_sl, first_v
+    real(sp) :: nd_val
 
     call reset_clock(sim)
     sim%sea_level = 0.0_dp
     amp = 0.34_dp
     if (present(wave_amp)) amp = max(0.02_dp, min(0.8_dp, wave_amp))
+    has_nd = present(nodata)
+    nd_val = -9999.0_sp
+    if (has_nd) nd_val = nodata
+    keep_sl = .false.
+    if (present(preserve_sea_level)) keep_sl = preserve_sea_level
 
-    emin = real(minval(elev_in), dp)
-    emax = real(maxval(elev_in), dp)
+    emin = 0.0_dp; emax = 1.0_dp; first_v = .true.
+    do j = 1, sim%ny
+      do i = 1, sim%nx
+        if (ieee_is_finite(elev_in(i, j))) then
+          if ((.not. has_nd) .or. abs(elev_in(i, j) - nd_val) > 1.0e-3_sp) then
+            ev = real(elev_in(i, j), dp)
+            if (first_v) then
+              emin = ev; emax = ev; first_v = .false.
+            else
+              emin = min(emin, ev); emax = max(emax, ev)
+            end if
+          end if
+        end if
+      end do
+    end do
     span = max(1.0e-6_dp, emax - emin)
+    sc_sl = 1.0_dp / max(1.0e-6_dp, max(abs(emin), abs(emax)))
 
     ! Detect which side (west vs east) is deeper ocean.
     mean_w = 0.0_dp; mean_e = 0.0_dp
     do j = 1, sim%ny
-      mean_w = mean_w + real(elev_in(1, j), dp)
-      mean_e = mean_e + real(elev_in(sim%nx, j), dp)
+      ev = real(elev_in(1, j), dp)
+      if ((.not. ieee_is_finite(elev_in(1, j))) .or. (has_nd .and. abs(elev_in(1, j) - nd_val) <= 1.0e-3_sp)) ev = emin
+      mean_w = mean_w + ev
+      ev = real(elev_in(sim%nx, j), dp)
+      if ((.not. ieee_is_finite(elev_in(sim%nx, j))) .or. (has_nd .and. abs(elev_in(sim%nx, j) - nd_val) <= 1.0e-3_sp)) ev = emin
+      mean_e = mean_e + ev
     end do
     ocean_on_west = (mean_w <= mean_e)
 
@@ -862,8 +910,18 @@ contains
       yn = (real(j, dp) - 0.5_dp) / real(sim%ny, dp)
       do i = 1, sim%nx
         xn = (real(i, dp) - 0.5_dp) / real(sim%nx, dp)
-        ! Map [emin..emax] -> [-1.10 .. +0.48] so ~70% is ocean (z<0) and ~30% is dry coast (z>0).
-        z_val = -1.10_dp + 1.58_dp * ((real(elev_in(i, j), dp) - emin) / span)
+        if ((.not. ieee_is_finite(elev_in(i, j))) .or. (has_nd .and. abs(elev_in(i, j) - nd_val) <= 1.0e-3_sp)) then
+          ev = emin
+        else
+          ev = real(elev_in(i, j), dp)
+        end if
+        if (keep_sl .and. emin < 0.0_dp .and. emax > 0.0_dp) then
+          ! Preserve exact z = 0 m coastline while normalizing depth/relief to [-1.1, +1.1].
+          z_val = ev * sc_sl * 1.10_dp
+        else
+          ! Map [emin..emax] -> [-1.10 .. +0.48] so ~70% is ocean (z<0) and ~30% is dry coast (z>0).
+          z_val = -1.10_dp + 1.58_dp * ((ev - emin) / span)
+        end if
         sim%z(i, j) = z_val
 
         if (ocean_on_west) then
@@ -921,7 +979,7 @@ contains
     real(dp) :: cx, cy, r2, s2, bump, x, y
 
     cx = max(0.05_dp, min(0.95_dp, real(gx, dp))) * sim%lx
-    cy = max(0.05_dp, min(0.95_dp, real(gy, dp))) * sim%ly
+    cy = (1.0_dp - max(0.05_dp, min(0.95_dp, real(gy, dp)))) * sim%ly
     s2 = (0.06_dp * min(sim%lx, sim%ly))**2
 
     do j = 1, sim%ny
@@ -1037,7 +1095,7 @@ contains
           end if
           if (is_shore) val = min(1.0_dp, val + 0.22_dp)
         end if
-        out_f(i, j) = real(max(0.0_dp, min(1.0_dp, val)), sp)
+        out_f(i, sim%ny - j + 1) = real(max(0.0_dp, min(1.0_dp, val)), sp)
       end do
     end do
   end subroutine shore_display_field

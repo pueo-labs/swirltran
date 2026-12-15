@@ -733,7 +733,8 @@ jobs:
           run slice scene.nc --probe 8,6
           run spectrum scene.nc --csv
           run spectrum scene.nc --json
-          run open scene.nc --headless --vmin -1.0 --vmax 1.0 --log --frames 1
+          run info scene.nc
+          run open scene.nc --headless --vmin -1.0 --vmax 1.0 --log --frames 1 --level 1
           run open scene.vtk --headless --watch --frames 2
           run earth scene.nc --headless --frames 1
           run import scene.nc --out nc_imp
@@ -753,7 +754,7 @@ jobs:
           for flag in color scenario replay query query-latlon field frame record-input replay-input proj layer \
             disaster max-tier 4k display act-sec scale steps reps jsonl advection pressure solver gen-scene out \
             hurdat2 storm events buoy solar sha256 verify-png import-asc import-npy import-csv terrain analyze-pack \
-            screenshot record-apng record-gif gfx quant-step var tol slice-x slice-y probe format shape dtype \
+            screenshot record-apng record-gif gfx quant-step var level tol slice-x slice-y probe format shape dtype \
             order endian skip-bytes vmin vmax seed preset ri atwood re beta ra pr demo mode theme fps seconds \
             frames hysteresis decay afterglow size; do
             rc=0

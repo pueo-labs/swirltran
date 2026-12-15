@@ -253,7 +253,7 @@ contains
     !    0.006 * 1.3225 * 64 = 0.508 < 1.0 (strictly von Neumann stable, zero oscillations).
     inv_h2 = 1.0_sp / (h * h)
     eps2 = (1.15_sp * h)**2
-    call compute_chem_potential(sim%grid%dye, sim%mu, nx, ny, inv_h2, eps2)
+    call compute_chem_potential(sim%grid%dye, sim%vessel, sim%show_vessel, sim%mu, nx, ny, inv_h2, eps2)
 
     ! 3. Thermal buoyancy inversion + Korteweg capillary surface-tension momentum forcing.
     do concurrent (j = 1:ny - 1, i = 1:nx) local(phi_c, t_c, fy, gy)
@@ -325,40 +325,54 @@ contains
     sim%grid%dye = max(0.0_sp, min(1.0_sp, sim%grid%dye_tmp))
     mob_dt = 0.006_sp * h * h
     do sub = 1, 4
-      call compute_chem_potential(sim%grid%dye, sim%mu, nx, ny, inv_h2, eps2)
-      ! Direct 5-point zero-flux Neumann Laplacian of mu (exact conservation, zero flux temp arrays).
+      call compute_chem_potential(sim%grid%dye, sim%vessel, sim%show_vessel, sim%mu, nx, ny, inv_h2, eps2)
+      ! Conservative 5-point zero-flux Neumann Laplacian of mu respecting curved glass vessel wall.
       do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, lap_p)
-        im = max(1, i - 1); ip = min(nx, i + 1)
-        jm = max(1, j - 1); jp = min(ny, j + 1)
-        lap_p = (sim%mu(im, j) + sim%mu(ip, j) + sim%mu(i, jm) + sim%mu(i, jp) - 4.0_sp * sim%mu(i, j)) * inv_h2
-        sim%grid%dye(i, j) = max(0.0_sp, min(1.0_sp, sim%grid%dye(i, j) + mob_dt * lap_p))
+        if (sim%show_vessel .and. sim%vessel(i, j) < 0.05_sp) then
+          sim%grid%dye(i, j) = 0.0_sp
+        else
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          jm = max(1, j - 1); jp = min(ny, j + 1)
+          if (sim%show_vessel) then
+            if (sim%vessel(im, j) < 0.05_sp) im = i
+            if (sim%vessel(ip, j) < 0.05_sp) ip = i
+            if (sim%vessel(i, jm) < 0.05_sp) jm = j
+            if (sim%vessel(i, jp) < 0.05_sp) jp = j
+          end if
+          lap_p = (sim%mu(im, j) + sim%mu(ip, j) + sim%mu(i, jm) + sim%mu(i, jp) - 4.0_sp * sim%mu(i, j)) * inv_h2
+          sim%grid%dye(i, j) = max(0.0_sp, min(1.0_sp, sim%grid%dye(i, j) + mob_dt * lap_p))
+        end if
       end do
     end do
-
-    ! Keep wax cleanly inside the glass vessel wall without losing interior mass.
-    if (sim%show_vessel) then
-      do concurrent (j = 1:ny, i = 1:nx)
-        if (sim%vessel(i, j) < 0.05_sp) sim%grid%dye(i, j) = 0.0_sp
-      end do
-    end if
 
     sim%sim_time = sim%sim_time + real(dt_eff, dp)
     sim%step_count = sim%step_count + 1
   end subroutine lava_step
 
-  pure subroutine compute_chem_potential(phi, mu, nx, ny, inv_h2, eps2)
+  pure subroutine compute_chem_potential(phi, vessel, use_vessel, mu, nx, ny, inv_h2, eps2)
     integer, intent(in) :: nx, ny
-    real(sp), intent(in) :: phi(nx, ny), inv_h2, eps2
+    real(sp), intent(in) :: phi(nx, ny), vessel(nx, ny), inv_h2, eps2
+    logical, intent(in) :: use_vessel
     real(sp), intent(out) :: mu(nx, ny)
     integer :: i, j, im, ip, jm, jp
     real(sp) :: p, lap_p
 
     do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp, p, lap_p)
-      im = max(1, i - 1); ip = min(nx, i + 1)
-      jm = max(1, j - 1); jp = min(ny, j + 1)
-      p = max(-0.05_sp, min(1.05_sp, phi(i, j)))
-      lap_p = (phi(im, j) + phi(ip, j) + phi(i, jm) + phi(i, jp) - 4.0_sp * p) * inv_h2
-      mu(i, j) = 2.0_sp * p * (1.0_sp - p) * (1.0_sp - 2.0_sp * p) - eps2 * lap_p
+      if (use_vessel .and. vessel(i, j) < 0.05_sp) then
+        mu(i, j) = 0.0_sp
+      else
+        im = max(1, i - 1); ip = min(nx, i + 1)
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        if (use_vessel) then
+          if (vessel(im, j) < 0.05_sp) im = i
+          if (vessel(ip, j) < 0.05_sp) ip = i
+          if (vessel(i, jm) < 0.05_sp) jm = j
+          if (vessel(i, jp) < 0.05_sp) jp = j
+        end if
+        p = max(-0.05_sp, min(1.05_sp, phi(i, j)))
+        lap_p = (phi(im, j) + phi(ip, j) + phi(i, jm) + phi(i, jp) - 4.0_sp * p) * inv_h2
+        mu(i, j) = 2.0_sp * p * (1.0_sp - p) * (1.0_sp - 2.0_sp * p) - eps2 * lap_p
+      end if
     end do
   end subroutine compute_chem_potential
 

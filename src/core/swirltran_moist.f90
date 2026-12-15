@@ -76,6 +76,7 @@ module swirltran_moist
     real(sp), allocatable :: p_ref(:)
     real(sp), allocatable :: exner(:)
     real(sp), allocatable :: theta_bg(:)
+    real(sp), allocatable :: theta_v_bg(:)
     ! Prognostic thermodynamic scalars (1:nx, 1:ny).
     real(sp), allocatable :: theta(:, :)
     real(sp), allocatable :: qv(:, :)
@@ -120,7 +121,7 @@ contains
       dqs = qs * (p_s / max(100.0_dp, p_s - es)) * &
             17.67_dp * 243.5_dp / ((tc + 243.5_dp)**2)
       dl = (qv - qs) / (1.0_dp + (LV_COND / CP_DRY) * dqs)
-      dl = max(dl, -qc)
+      dl = max(-qc, min(qv, dl))
       qv = qv - dl
       qc = qc + dl
       tk = tk + (LV_COND / CP_DRY) * dl
@@ -194,7 +195,7 @@ contains
     if (present(seed)) sim%seed = seed
     call rng_seed(sim%rng, sim%seed)
 
-    allocate(sim%p_ref(ny), sim%exner(ny), sim%theta_bg(ny))
+    allocate(sim%p_ref(ny), sim%exner(ny), sim%theta_bg(ny), sim%theta_v_bg(ny))
     allocate(sim%theta(nx, ny), sim%qv(nx, ny), sim%qc(nx, ny), sim%qr(nx, ny), sim%tmp(nx, ny))
 
     ! Conditionally unstable cumulus sounding: T_surf = 296 K, lapse rate 8.0 K/km
@@ -206,6 +207,7 @@ contains
       sim%p_ref(j) = real(p_z, sp)
       sim%exner(j) = real((p_z / P0_REF)**KAPPA_DRY, sp)
       sim%theta_bg(j) = real(t_env / ((p_z / P0_REF)**KAPPA_DRY), sp)
+      sim%theta_v_bg(j) = sim%theta_bg(j)
     end do
     sim%theta = 0.0_sp
     sim%qv = 0.0_sp
@@ -219,6 +221,7 @@ contains
     if (allocated(sim%p_ref)) deallocate(sim%p_ref)
     if (allocated(sim%exner)) deallocate(sim%exner)
     if (allocated(sim%theta_bg)) deallocate(sim%theta_bg)
+    if (allocated(sim%theta_v_bg)) deallocate(sim%theta_v_bg)
     if (allocated(sim%theta)) deallocate(sim%theta)
     if (allocated(sim%qv)) deallocate(sim%qv)
     if (allocated(sim%qc)) deallocate(sim%qc)
@@ -259,6 +262,7 @@ contains
       qs_bg = qsat_dp(t_env, real(sim%p_ref(j), dp))
       ! Humid marine boundary layer (RH ~ 94% near surface), drier aloft.
       rh_z = min(0.95_dp, 0.93_dp * exp(-z_m / 3600.0_dp) + 0.14_dp)
+      sim%theta_v_bg(j) = sim%theta_bg(j) * (1.0_sp + RV_OVER_RD_M1 * real(rh_z * qs_bg, sp))
       do i = 1, nx
         x_frac = (real(i, dp) - 0.5_dp) / real(nx, dp)
         call rng_uniform32(sim%rng, r)
@@ -336,14 +340,14 @@ contains
     end if
 
     ! 3. Moist Boussinesq buoyancy force on vertical faces v(i, j):
-    !    b = g * ((theta_v - theta_bg) / theta0 - q_c - q_r), using exact R_v/R_d - 1.
+    !    b = g * ((theta_v - theta_v_bg) / theta_v_bg - q_c - q_r), zero for resting humid air.
     do concurrent (j = 1:ny - 1, i = 1:nx) local(b_lo, b_hi)
       b_lo = real(G_ACCEL, sp) * ( &
-           (sim%theta(i, j) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j)) - sim%theta_bg(j)) / sim%theta0 &
-           - sim%qc(i, j) - sim%qr(i, j))
+           (sim%theta(i, j) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j)) - sim%theta_v_bg(j)) / &
+           max(1.0_sp, sim%theta_v_bg(j)) - sim%qc(i, j) - sim%qr(i, j))
       b_hi = real(G_ACCEL, sp) * ( &
-           (sim%theta(i, j + 1) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j + 1)) - sim%theta_bg(j + 1)) / sim%theta0 &
-           - sim%qc(i, j + 1) - sim%qr(i, j + 1))
+           (sim%theta(i, j + 1) * (1.0_sp + RV_OVER_RD_M1 * sim%qv(i, j + 1)) - sim%theta_v_bg(j + 1)) / &
+           max(1.0_sp, sim%theta_v_bg(j + 1)) - sim%qc(i, j + 1) - sim%qr(i, j + 1))
       sim%grid%v(i, j) = sim%grid%v(i, j) + 0.5_sp * dt * (b_lo + b_hi)
     end do
 

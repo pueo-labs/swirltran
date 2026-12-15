@@ -5,7 +5,7 @@ program check_fft
   use swirltran_kinds, only: dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_fft, only: fft_plan_t, fft_is_5smooth, fft_plan_init, fft_plan_destroy, &
-       fft_exec_1d, fft_dct2_1d, fft_rfft_2d_power
+       fft_exec_1d, fft_dct2_1d, fft_dst1_1d, fft_rfft_2d_power
   implicit none
 
   real(dp), parameter :: PI_DP = 3.1415926535897932384626433832795_dp
@@ -16,6 +16,7 @@ program check_fft
   call test_5smooth_predicates()
   call test_1d_fft_against_dft_oracle()
   call test_dct2_against_matrix_oracle()
+  call test_dst1_against_matrix_oracle()
   call test_2d_power_and_parseval()
 
   if (failures == 0) then
@@ -122,6 +123,47 @@ contains
       call fft_plan_destroy(pl)
     end do
   end subroutine test_dct2_against_matrix_oracle
+
+  subroutine test_dst1_against_matrix_oracle()
+    integer, parameter :: SIZES(8) = [15, 23, 31, 47, 59, 79, 95, 159]
+    type(fft_plan_t) :: pl
+    type(status_t) :: st
+    real(dp), allocatable :: x0(:), x(:), ref(:)
+    complex(dp), allocatable :: c1(:), c2(:)
+    integer :: s, n, m, i, k
+    real(dp) :: sc, acc, err_fwd, err_rt
+
+    do s = 1, size(SIZES)
+      n = SIZES(s)
+      m = 2 * (n + 1)
+      call fft_plan_init(pl, m, st)
+      call expect(status_is_ok(st), 'fft_plan_init ok for DST-I extended size')
+      allocate(x0(n), x(n), ref(n), c1(m), c2(m))
+      do i = 1, n
+        x0(i) = sin(real(i, dp) * 0.37_dp) - 0.35_dp * cos(real(i, dp) * 0.89_dp)
+      end do
+      x = x0
+      call fft_dst1_1d(pl, x, n, c1, c2)
+
+      sc = sqrt(2.0_dp / real(n + 1, dp))
+      do k = 1, n
+        acc = 0.0_dp
+        do i = 1, n
+          acc = acc + x0(i) * sin(PI_DP * real(i * k, dp) / real(n + 1, dp))
+        end do
+        ref(k) = sc * acc
+      end do
+      err_fwd = maxval(abs(x - ref))
+      call expect(err_fwd < 1.0e-12_dp, '5-smooth FFT DST-I matches orthonormal matrix oracle <1e-12')
+
+      call fft_dst1_1d(pl, x, n, c1, c2)
+      err_rt = maxval(abs(x - x0))
+      call expect(err_rt < 1.0e-12_dp, '5-smooth FFT DST-I involution round-trip <1e-12')
+
+      deallocate(x0, x, ref, c1, c2)
+      call fft_plan_destroy(pl)
+    end do
+  end subroutine test_dst1_against_matrix_oracle
 
   subroutine test_2d_power_and_parseval()
     real(dp) :: a(48, 30), p(48, 30), b(14, 11), pb(14, 11)

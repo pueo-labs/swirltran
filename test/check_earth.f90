@@ -290,6 +290,14 @@ program check_earth
     call earth_attach_atmosphere(sim, bad_u, av, ac, at, 'Mismatched', st)
     call expect(.not. status_is_ok(st), 'earth_attach_atmosphere rejects mismatched array shapes')
 
+    ! Wave 38 regression: global % cloud scale detection must scale 1.0% -> 0.01 (not 1.0!).
+    ac = 1.0_sp
+    ac(1, 1) = 80.0_sp
+    call earth_attach_atmosphere(sim, au, av, ac, at, 'Percent Clouds Test', st, &
+         nodata=-9999.0_sp, south_to_north=.true.)
+    call expect(status_is_ok(st) .and. minval(sim%clouds) < 0.05_sp .and. maxval(sim%clouds) > 0.5_sp, &
+         'earth_attach_atmosphere applies global percent cloud scaling without clamping 1% to 100%')
+
     ! Spherical vorticity metric check: solid-body zonal rotation u = U0*cos(phi), v = 0
     ! has exact spherical vorticity zeta = -(1/(R*cos phi)) d(u*cos phi)/dphi = +2*U0*sin(phi)/R.
     block

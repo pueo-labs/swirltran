@@ -8,7 +8,7 @@ program check_netcdf
   use swirltran_scene_display, only: scene_prov_t, scene_is_nodata
   use swirltran_ingest, only: asc_grid_t, asc_read_grid, asc_destroy, &
        npy_read_to_scene_pack, csv_read_to_scene_pack
-  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
+  use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, nc3_write_info, &
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   implicit none
@@ -17,6 +17,7 @@ program check_netcdf
 
   failures = 0
   call test_netcdf3_cdf1_roundtrip()
+  call test_netcdf3_cf18_and_4d()
   call test_netcdf3_regressions()
   call test_vtk_roundtrip()
   call test_raw_binary_streams()
@@ -70,7 +71,7 @@ contains
            'NC3 _FillValue cell preserved as nodata')
       dst%data(4, 5, 1, 2) = src%data(4, 5, 1, 2)
       max_err = maxval(abs(dst%data(:, :, 1, :) - src%data(:, :, 1, :)))
-      call expect(max_err == 0.0_sp, 'NC3 float32 big-endian payload round-trips bit-exact')
+      call expect(max_err <= 0.0_sp, 'NC3 float32 big-endian payload round-trips bit-exact')
       call scene_destroy(dst)
     end if
 
@@ -80,7 +81,7 @@ contains
       call expect(trim(dst2%field_names(1)) == 'vorticity' .and. trim(dst2%field_units(1)) == '1/s', &
            'second NC3 variable metadata matches')
       max_err = maxval(abs(dst2%data(:, :, 1, :) - src%data(:, :, 2, :)))
-      call expect(max_err == 0.0_sp, 'second NC3 variable payload matches bit-exact')
+      call expect(max_err <= 0.0_sp, 'second NC3 variable payload matches bit-exact')
       call scene_destroy(dst2)
     end if
 
@@ -88,6 +89,148 @@ contains
     open(newunit=u, file=NC_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_netcdf3_cdf1_roundtrip
+
+  !> Wave 38 CF-1.8 NetCDF-3 test: packed NC_SHORT with scale_factor + add_offset +
+  !> int16 _FillValue, 4D (time, lev, lat, lon) vertical level slicing, ascending lat
+  !> auto-orientation (no flip), unused huge dim, and nc3_write_info schema output.
+  subroutine test_netcdf3_cf18_and_4d()
+    character(len=*), parameter :: NC_CF = 'build_test_nc3_cf18_4d.nc'
+    type(scene_pack_t) :: dst
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    integer :: u, ios, i, j, l
+    integer(i64) :: pos_lat_off, pos_var_off, p_lat_begin, p_var_begin
+    integer :: raw16
+
+    ! Build a spec-compliant CDF-1 file:
+    !   dims: time=1, lev=2, lat=2, lon=3, station=99999 (unused large dim!)
+    !   var 1: float32 lat(lat) = [-30.0, +30.0] (ascending S->N -> auto flip_y=.false.)
+    !   var 2: int16 sst(time, lev, lat, lon) with _FillValue=-32767 (int16),
+    !          scale_factor=0.01 (float32), add_offset=273.15 (float32), units='K'
+    open(newunit=u, file=NC_CF, access='stream', form='unformatted', action='write', status='replace', iostat=ios)
+    write(u) 'CDF', achar(1)
+    call put_be32(u, 0)         ! numrecs = 0
+    call put_be32(u, 10)        ! NC_DIMENSION
+    call put_be32(u, 5)         ! ndims = 5
+    call put_nc_str(u, 'time');    call put_be32(u, 1)
+    call put_nc_str(u, 'lev');     call put_be32(u, 2)
+    call put_nc_str(u, 'lat');     call put_be32(u, 2)
+    call put_nc_str(u, 'lon');     call put_be32(u, 3)
+    call put_nc_str(u, 'station'); call put_be32(u, 99999)
+    call put_be32(u, 0); call put_be32(u, 0) ! global attrs absent
+
+    call put_be32(u, 11)        ! NC_VARIABLE
+    call put_be32(u, 2)         ! nvars = 2
+    ! Var 1: lat(lat)
+    call put_nc_str(u, 'lat')
+    call put_be32(u, 1); call put_be32(u, 2) ! dimid=2 (lat)
+    call put_be32(u, 0); call put_be32(u, 0) ! var attrs absent
+    call put_be32(u, 5)                      ! NC_FLOAT
+    call put_be32(u, 8)                      ! vsize = 2*4 = 8
+    inquire(unit=u, pos=pos_lat_off)
+    call put_be32(u, 0)                      ! placeholder begin
+
+    ! Var 2: sst(time, lev, lat, lon)
+    call put_nc_str(u, 'sst')
+    call put_be32(u, 4); call put_be32(u, 0); call put_be32(u, 1); call put_be32(u, 2); call put_be32(u, 3)
+    call put_be32(u, 12); call put_be32(u, 4) ! 4 CF-1.8 attributes
+    call put_nc_str(u, '_FillValue'); call put_be32(u, 3); call put_be32(u, 1)
+    call put_be16(u, -32767); write(u) achar(0), achar(0)
+    call put_nc_str(u, 'scale_factor'); call put_be32(u, 5); call put_be32(u, 1); call put_be_f32(u, 0.01_sp)
+    call put_nc_str(u, 'add_offset');   call put_be32(u, 5); call put_be32(u, 1); call put_be_f32(u, 273.15_sp)
+    call put_nc_str(u, 'units');        call put_be32(u, 2); call put_be32(u, 1); write(u) 'K', achar(0), achar(0), achar(0)
+    call put_be32(u, 3)                      ! NC_SHORT
+    call put_be32(u, 24)                     ! vsize = 1*2*2*3*2 = 24
+    inquire(unit=u, pos=pos_var_off)
+    call put_be32(u, 0)                      ! placeholder begin
+
+    inquire(unit=u, pos=p_lat_begin)
+    call put_be_f32(u, -30.0_sp)
+    call put_be_f32(u,  30.0_sp)
+    inquire(unit=u, pos=p_var_begin)
+    ! Level 1: raw = 1000*(j-1) + 100*i (except (2,1) = -32767 fill)
+    ! Level 2: raw = 2000 + 1000*(j-1) + 100*i
+    do l = 1, 2
+      do j = 1, 2
+        do i = 1, 3
+          if (l == 1 .and. j == 1 .and. i == 2) then
+            raw16 = -32767
+          else
+            raw16 = (l - 1) * 2000 + (j - 1) * 1000 + i * 100
+          end if
+          call put_be16(u, raw16)
+        end do
+      end do
+    end do
+    ! Patch exact 0-based begin offsets.
+    write(u, pos=pos_lat_off) achar(int(iand(ishft(p_lat_begin - 1_i64, -24), 255_i64))), &
+                              achar(int(iand(ishft(p_lat_begin - 1_i64, -16), 255_i64))), &
+                              achar(int(iand(ishft(p_lat_begin - 1_i64,  -8), 255_i64))), &
+                              achar(int(iand(p_lat_begin - 1_i64, 255_i64)))
+    write(u, pos=pos_var_off) achar(int(iand(ishft(p_var_begin - 1_i64, -24), 255_i64))), &
+                              achar(int(iand(ishft(p_var_begin - 1_i64, -16), 255_i64))), &
+                              achar(int(iand(ishft(p_var_begin - 1_i64,  -8), 255_i64))), &
+                              achar(int(iand(p_var_begin - 1_i64, 255_i64)))
+    close(u)
+
+    ! Read Level 1: ascending lat => j=1 stays at j=1! (1,1) = 100*0.01+273.15 = 274.15; (2,1) = nodata!
+    call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', level_idx=1)
+    call expect(status_is_ok(st), 'CF-1.8 4D packed NC_SHORT level 1 read ok')
+    if (status_is_ok(st)) then
+      call expect(dst%nx == 3 .and. dst%ny == 2 .and. dst%nt == 1, 'CF-1.8 4D slice dims 3x2x1')
+      call expect(abs(dst%data(1, 1, 1, 1) - 274.15_sp) < 1.0e-3_sp, 'CF-1.8 scale+offset + ascending lat exact at (1,1)')
+      call expect(abs(dst%data(3, 2, 1, 1) - 286.15_sp) < 1.0e-3_sp, 'CF-1.8 scale+offset + ascending lat exact at (3,2)')
+      call expect(scene_is_nodata(dst%data(2, 1, 1, 1), dst%nodata_value), 'CF-1.8 int16 _FillValue masked before scaling')
+      call scene_destroy(dst)
+    end if
+
+    ! Read Level 2: (1,1) = 2100*0.01+273.15 = 294.15.
+    call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', level_idx=2)
+    call expect(status_is_ok(st), 'CF-1.8 4D packed NC_SHORT level 2 read ok')
+    if (status_is_ok(st)) then
+      call expect(abs(dst%data(1, 1, 1, 1) - 294.15_sp) < 1.0e-3_sp, 'CF-1.8 level 2 offset exact at (1,1)')
+      call scene_destroy(dst)
+    end if
+
+    ! Reject out-of-range level 3 cleanly.
+    call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', level_idx=3)
+    call expect(.not. status_is_ok(st), 'CF-1.8 4D rejects out-of-range --level 3')
+
+    ! Verify ncdump-style schema inspector runs cleanly.
+    call nc3_write_info(output_unit, NC_CF, st)
+    call expect(status_is_ok(st), 'nc3_write_info inspects CF-1.8 file cleanly')
+
+    open(newunit=u, file=NC_CF, status='old', iostat=ios)
+    if (ios == 0) close(u, status='delete')
+  end subroutine test_netcdf3_cf18_and_4d
+
+  subroutine put_nc_str(u, s)
+    integer, intent(in) :: u
+    character(len=*), intent(in) :: s
+    integer :: n, pad, k
+    n = len(s)
+    pad = mod(4 - mod(n, 4), 4)
+    call put_be32(u, n)
+    write(u) s
+    do k = 1, pad
+      write(u) achar(0)
+    end do
+  end subroutine put_nc_str
+
+  subroutine put_be16(u, val)
+    integer, intent(in) :: u, val
+    integer :: v
+    v = modulo(val, 65536)
+    write(u) achar(v / 256), achar(mod(v, 256))
+  end subroutine put_be16
+
+  subroutine put_be_f32(u, val)
+    integer, intent(in) :: u
+    real(sp), intent(in) :: val
+    integer(int32) :: bits
+    bits = transfer(val, 0_int32)
+    call put_be32(u, int(bits))
+  end subroutine put_be_f32
 
   subroutine test_netcdf3_regressions()
     character(len=*), parameter :: NC_BYTE_FILE = 'build_test_nc3_byte.nc'
@@ -205,6 +348,19 @@ contains
       call scene_destroy(dst)
     end if
     call scene_destroy(src)
+    ! Reject BINARY VTK cleanly.
+    open(newunit=u, file=VTK_FILE, status='replace', action='write', iostat=ios)
+    write(u, '(a)') '# vtk DataFile Version 3.0'
+    write(u, '(a)') 'binary test'
+    write(u, '(a)') 'BINARY'
+    write(u, '(a)') 'DATASET STRUCTURED_POINTS'
+    write(u, '(a)') 'DIMENSIONS 4 4 1'
+    write(u, '(a)') 'POINT_DATA 16'
+    write(u, '(a)') 'SCALARS p float 1'
+    write(u, '(a)') 'LOOKUP_TABLE default'
+    close(u)
+    call vtk_read_to_scene_pack(VTK_FILE, dst, prov, st)
+    call expect(.not. status_is_ok(st), 'vtk_read_to_scene_pack rejects BINARY VTK cleanly')
     open(newunit=u, file=VTK_FILE, status='old', iostat=ios)
     if (ios == 0) close(u, status='delete')
   end subroutine test_vtk_roundtrip

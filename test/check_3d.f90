@@ -257,13 +257,19 @@ contains
          'LCD 3D RGB raymarch applies backlight toe cleanly')
     deallocate(sc, rgb)
 
-    ! 3. 3D buoyant plume preset stays finite and active.
-    call fluid3d_init_plume(sim, 7_i64)
-    do s = 1, 8
-      call fluid3d_step(sim)
-    end do
-    call expect(all(ieee_is_finite(sim%vis)) .and. maxval(sim%vis) > 0.4_sp, &
-         '3D buoyant thermal plume evolves cleanly')
+    ! 3. 3D buoyant plume preset stays finite, active, and conserves total vertical momentum.
+    block
+      real(dp) :: pz0, pz1
+      call fluid3d_init_plume(sim, 7_i64)
+      pz0 = sum(sim%rho * sim%uz)
+      do s = 1, 40
+        call fluid3d_step(sim)
+      end do
+      pz1 = sum(sim%rho * sim%uz)
+      call expect(all(ieee_is_finite(sim%vis)) .and. maxval(sim%vis) > 0.4_sp .and. &
+                  abs(pz1 - pz0) < 1.0e-9_dp, &
+           '3D buoyant thermal plume evolves cleanly with zero net vertical momentum drift')
+    end block
 
     ! 4. Peeled real32 benchmark kernel parity against reference real64 fluid3d_step.
     call fluid3d_init_shear_wave(sim, 0.02_dp)

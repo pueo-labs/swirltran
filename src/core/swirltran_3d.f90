@@ -244,35 +244,44 @@ contains
       dtor1 = (rc1 - r_maj)**2 + dz1 * dz1
       w1 = exp(-dtor1 / (r_core * r_core))
 
-      ! Ring 2 at z = +0.34 moving -z (tilted slightly to trigger asymmetric 3D leapfrog).
-      dx2 = x + 0.04_dp
-      dy2 = y * cos(0.22_dp) - (z - 0.34_dp) * sin(0.22_dp)
-      dz2 = y * sin(0.22_dp) + (z - 0.34_dp) * cos(0.22_dp)
-      rc2 = sqrt(dx2 * dx2 + dy2 * dy2)
-      theta2 = atan2(dy2, dx2)
-      dz2 = dz2 + 0.035_dp * sin(3.0_dp * theta2 + phase_s)
-      dtor2 = (rc2 - r_maj)**2 + dz2 * dz2
-      w2 = exp(-dtor2 / (r_core * r_core))
+      ! Ring 2 at z = +0.34 moving -z (tilted by 0.22 rad to trigger asymmetric 3D leapfrog).
+      block
+        real(dp) :: ca, sa, ux2, uy2_l, uz2_l
+        ca = cos(0.22_dp); sa = sin(0.22_dp)
+        dx2 = x + 0.04_dp
+        dy2 = y * ca - (z - 0.34_dp) * sa
+        dz2 = y * sa + (z - 0.34_dp) * ca
+        rc2 = sqrt(dx2 * dx2 + dy2 * dy2)
+        theta2 = atan2(dy2, dx2)
+        dz2 = dz2 + 0.035_dp * sin(3.0_dp * theta2 + phase_s)
+        dtor2 = (rc2 - r_maj)**2 + dz2 * dz2
+        w2 = exp(-dtor2 / (r_core * r_core))
 
-      ! Toroidal swirl + forward jet impulse (kept cleanly in Ma < 0.16 LBM regime).
-      u_sw1 = 0.095_dp * w1
-      u_sw2 = 0.095_dp * w2
-      ux = 0.0_dp
-      uy = 0.0_dp
-      uz = 0.0_dp
-      if (rc1 > 1.0e-6_dp) then
-        ux = ux + u_sw1 * (dz1 / r_core) * (dx1 / rc1) - 0.032_dp * w1 * (dy1 / rc1)
-        uy = uy + u_sw1 * (dz1 / r_core) * (dy1 / rc1) + 0.032_dp * w1 * (dx1 / rc1)
-      end if
-      uz = uz + 0.092_dp * exp(-((rc1 / (r_maj + 0.06_dp))**2) - (dz1 / (1.4_dp * r_core))**2) * &
-                (1.0_dp - 0.65_dp * (rc1 / (r_maj + 0.14_dp))**2)
+        ! Toroidal swirl + forward jet impulse (kept cleanly in Ma < 0.16 LBM regime).
+        u_sw1 = 0.095_dp * w1
+        u_sw2 = 0.095_dp * w2
+        ux = 0.0_dp
+        uy = 0.0_dp
+        uz = 0.0_dp
+        if (rc1 > 1.0e-6_dp) then
+          ux = ux + u_sw1 * (dz1 / r_core) * (dx1 / rc1) - 0.032_dp * w1 * (dy1 / rc1)
+          uy = uy + u_sw1 * (dz1 / r_core) * (dy1 / rc1) + 0.032_dp * w1 * (dx1 / rc1)
+        end if
+        uz = uz + 0.092_dp * exp(-((rc1 / (r_maj + 0.06_dp))**2) - (dz1 / (1.4_dp * r_core))**2) * &
+                  (1.0_dp - 0.65_dp * (rc1 / (r_maj + 0.14_dp))**2)
 
-      if (rc2 > 1.0e-6_dp) then
-        ux = ux - u_sw2 * (dz2 / r_core) * (dx2 / rc2) + 0.032_dp * w2 * (dy2 / rc2)
-        uy = uy - u_sw2 * (dz2 / r_core) * (dy2 / rc2) - 0.032_dp * w2 * (dx2 / rc2)
-      end if
-      uz = uz - 0.092_dp * exp(-((rc2 / (r_maj + 0.06_dp))**2) - (dz2 / (1.4_dp * r_core))**2) * &
+        ux2 = 0.0_dp; uy2_l = 0.0_dp
+        if (rc2 > 1.0e-6_dp) then
+          ux2   = -u_sw2 * (dz2 / r_core) * (dx2 / rc2) + 0.032_dp * w2 * (dy2 / rc2)
+          uy2_l = -u_sw2 * (dz2 / r_core) * (dy2 / rc2) - 0.032_dp * w2 * (dx2 / rc2)
+        end if
+        uz2_l = -0.092_dp * exp(-((rc2 / (r_maj + 0.06_dp))**2) - (dz2 / (1.4_dp * r_core))**2) * &
                 (1.0_dp - 0.65_dp * (rc2 / (r_maj + 0.14_dp))**2)
+        ! Inverse-rotate Ring 2 local velocity back into world (x, y, z) coordinates.
+        ux = ux + ux2
+        uy = uy + (uy2_l * ca + uz2_l * sa)
+        uz = uz + (-uy2_l * sa + uz2_l * ca)
+      end block
 
       ux = max(-0.11_dp, min(0.11_dp, ux))
       uy = max(-0.11_dp, min(0.11_dp, uy))
@@ -407,61 +416,69 @@ contains
     g_fac = 1.0_dp - 0.5_dp * inv_tau
     is_chan = (sim%bc_kind == FLUID3D_BC_CHANNEL_Y)
 
-    do k = 1, nz; do j = 1, ny; do i = 1, nx
-      ! Pull-streaming with periodic x, z and optional halfway bounce-back y walls.
-      do q = 0, 18
-        sx = i - CX19(q)
-        if (sx < 1) sx = nx
-        if (sx > nx) sx = 1
-        sz = k - CZ19(q)
-        if (sz < 1) sz = nz
-        if (sz > nz) sz = 1
-        sy = j - CY19(q)
-        if (is_chan .and. (sy < 1 .or. sy > ny)) then
-          fl(q) = sim%f(i, j, k, OPP19(q))
-        else
-          if (sy < 1) sy = ny
-          if (sy > ny) sy = 1
-          fl(q) = sim%f(sx, sy, sz, q)
-        end if
-      end do
-
-      rho = fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + fl(5) + fl(6) + &
-            fl(7) + fl(8) + fl(9) + fl(10) + fl(11) + fl(12) + &
-            fl(13) + fl(14) + fl(15) + fl(16) + fl(17) + fl(18)
-      if (rho < 0.2_dp) rho = 0.2_dp
-
-      fx = sim%body_fx
-      fz = 0.0_dp
-      if (sim%g_buoy /= 0.0_dp) then
-        fz = sim%g_buoy * (real(sim%dye(i, j, k), dp) - 0.12_dp)
+    ! Enforce exact zero-net-force Boussinesq buoyancy in periodic cubes so mean(uz) never runs away.
+    block
+      real(dp) :: dye_mean
+      dye_mean = 0.0_dp
+      if (abs(sim%g_buoy) > 0.0_dp) then
+        dye_mean = sum(real(sim%dye, dp)) / real(max(1, nx * ny * nz), dp)
       end if
+      do k = 1, nz; do j = 1, ny; do i = 1, nx
+        ! Pull-streaming with periodic x, z and optional halfway bounce-back y walls.
+        do q = 0, 18
+          sx = i - CX19(q)
+          if (sx < 1) sx = nx
+          if (sx > nx) sx = 1
+          sz = k - CZ19(q)
+          if (sz < 1) sz = nz
+          if (sz > nz) sz = 1
+          sy = j - CY19(q)
+          if (is_chan .and. (sy < 1 .or. sy > ny)) then
+            fl(q) = sim%f(i, j, k, OPP19(q))
+          else
+            if (sy < 1) sy = ny
+            if (sy > ny) sy = 1
+            fl(q) = sim%f(sx, sy, sz, q)
+          end if
+        end do
 
-      ux = ((fl(1) - fl(2) + fl(7) - fl(8) + fl(9) - fl(10) + &
-             fl(11) - fl(12) + fl(13) - fl(14)) + 0.5_dp * fx) / rho
-      uy = (fl(3) - fl(4) + fl(7) - fl(8) - fl(9) + fl(10) + &
-            fl(15) - fl(16) + fl(17) - fl(18)) / rho
-      uz = ((fl(5) - fl(6) + fl(11) - fl(12) - fl(13) + fl(14) + &
-             fl(15) - fl(16) - fl(17) + fl(18)) + 0.5_dp * fz) / rho
+        rho = fl(0) + fl(1) + fl(2) + fl(3) + fl(4) + fl(5) + fl(6) + &
+              fl(7) + fl(8) + fl(9) + fl(10) + fl(11) + fl(12) + &
+              fl(13) + fl(14) + fl(15) + fl(16) + fl(17) + fl(18)
+        if (rho < 0.2_dp) rho = 0.2_dp
 
-      sim%rho(i, j, k) = rho
-      sim%ux(i, j, k) = ux
-      sim%uy(i, j, k) = uy
-      sim%uz(i, j, k) = uz
-
-      u2 = 1.5_dp * (ux * ux + uy * uy + uz * uz)
-      do q = 0, 18
-        cu = real(CX19(q), dp) * ux + real(CY19(q), dp) * uy + real(CZ19(q), dp) * uz
-        feq = W19(q) * rho * (1.0_dp + 3.0_dp * cu + 4.5_dp * cu * cu - u2)
-        frc = 0.0_dp
-        if (fx /= 0.0_dp .or. fz /= 0.0_dp) then
-          frc = g_fac * W19(q) * ( &
-               (3.0_dp * (real(CX19(q), dp) - ux) + 9.0_dp * cu * real(CX19(q), dp)) * fx + &
-               (3.0_dp * (real(CZ19(q), dp) - uz) + 9.0_dp * cu * real(CZ19(q), dp)) * fz)
+        fx = sim%body_fx
+        fz = 0.0_dp
+        if (abs(sim%g_buoy) > 0.0_dp) then
+          fz = sim%g_buoy * (real(sim%dye(i, j, k), dp) - dye_mean)
         end if
-        sim%fn(i, j, k, q) = om1 * fl(q) + inv_tau * feq + frc
-      end do
-    end do; end do; end do
+
+        ux = ((fl(1) - fl(2) + fl(7) - fl(8) + fl(9) - fl(10) + &
+               fl(11) - fl(12) + fl(13) - fl(14)) + 0.5_dp * fx) / rho
+        uy = (fl(3) - fl(4) + fl(7) - fl(8) - fl(9) + fl(10) + &
+              fl(15) - fl(16) + fl(17) - fl(18)) / rho
+        uz = ((fl(5) - fl(6) + fl(11) - fl(12) - fl(13) + fl(14) + &
+               fl(15) - fl(16) - fl(17) + fl(18)) + 0.5_dp * fz) / rho
+
+        sim%rho(i, j, k) = rho
+        sim%ux(i, j, k) = ux
+        sim%uy(i, j, k) = uy
+        sim%uz(i, j, k) = uz
+
+        u2 = 1.5_dp * (ux * ux + uy * uy + uz * uz)
+        do q = 0, 18
+          cu = real(CX19(q), dp) * ux + real(CY19(q), dp) * uy + real(CZ19(q), dp) * uz
+          feq = W19(q) * rho * (1.0_dp + 3.0_dp * cu + 4.5_dp * cu * cu - u2)
+          frc = 0.0_dp
+          if (abs(fx) > 0.0_dp .or. abs(fz) > 0.0_dp) then
+            frc = g_fac * W19(q) * ( &
+                 (3.0_dp * (real(CX19(q), dp) - ux) + 9.0_dp * cu * real(CX19(q), dp)) * fx + &
+                 (3.0_dp * (real(CZ19(q), dp) - uz) + 9.0_dp * cu * real(CZ19(q), dp)) * fz)
+          end if
+          sim%fn(i, j, k, q) = om1 * fl(q) + inv_tau * feq + frc
+        end do
+      end do; end do; end do
+    end block
 
     ! Zero-copy descriptor swap f <-> fn.
     call move_alloc(sim%f, f_swap)
@@ -495,14 +512,22 @@ contains
       zb = real(k, sp) - real(sim%uz(i, j, k), sp)
 
       xb = modulo(xb - 1.0_sp, real(nx, sp)) + 1.0_sp
-      yb = modulo(yb - 1.0_sp, real(ny, sp)) + 1.0_sp
+      if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+        yb = max(1.0_sp, min(real(ny, sp), yb))
+      else
+        yb = modulo(yb - 1.0_sp, real(ny, sp)) + 1.0_sp
+      end if
       zb = modulo(zb - 1.0_sp, real(nz, sp)) + 1.0_sp
 
       i0 = min(nx, max(1, int(floor(xb))))
       j0 = min(ny, max(1, int(floor(yb))))
       k0 = min(nz, max(1, int(floor(zb))))
       i1 = merge(1, i0 + 1, i0 == nx)
-      j1 = merge(1, j0 + 1, j0 == ny)
+      if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+        j1 = min(ny, j0 + 1)
+      else
+        j1 = merge(1, j0 + 1, j0 == ny)
+      end if
       k1 = merge(1, k0 + 1, k0 == nz)
 
       fx = xb - real(i0, sp)
@@ -546,7 +571,11 @@ contains
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     do k = 1, nz; do j = 1, ny; do i = 1, nx
       im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-      jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+      if (sim%bc_kind == FLUID3D_BC_CHANNEL_Y) then
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+      else
+        jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+      end if
       km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
 
       wx = 0.5_sp * real((sim%uz(i, jp, k) - sim%uz(i, jm, k)) - &
