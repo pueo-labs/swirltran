@@ -948,6 +948,8 @@ contains
       write(unit_no, '(a)') '  swirltran --verify-png "out.png"            Verify PNG CRC-32 integrity separately'
       write(unit_no, '(a)') '  Contract exits: 0=ok 1=read 2=usage 3=metadata mismatch 4=tol miss 5=write err'
       write(unit_no, '(a)') ''
+      write(unit_no, '(a)') '  swirltran explore <path> [--derived MODE] [--scope]   Interactive BYOD Data Explorer'
+      write(unit_no, '(a)') '  swirltran find <path> [--gt V|--lt V|--between A,B] [--top K] [--bbox LAT0,LAT1,LON0,LON1]'
       write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
       write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'
       write(unit_no, '(a)') '  swirltran slice <path>            1D transect, --probe I,J|--probe-latlon LAT,LON,'
@@ -966,10 +968,11 @@ contains
       write(unit_no, '(a)') '  --query IX,IY / --query-latlon    Inspect exact cell values and provenance'
       write(unit_no, '(a)') '  --analyze-pack DIR                Marshall-Palmer rain rate and orography split'
       write(unit_no, '(a)') ''
-      call write_section_hdr(unit_no, color_mode, acc, 'Live Weather & Dataset Adapter Hub (tools/swirltran_fetch.py):')
-      write(unit_no, '(a)') '  python tools/swirltran_fetch.py fetch open-meteo-earth --out live_earth'
-      write(unit_no, '(a)') '  python tools/swirltran_fetch.py list     Browse Open-Meteo, The Well, PDEBench, NOAA'
-      write(unit_no, '(a)') '  python tools/swirltran_fetch.py convert slice.h5 --adapter hf-the-well --out D'
+      call write_section_hdr(unit_no, color_mode, acc, 'Live Weather & Dataset Discovery Hub (tools/swirltran_fetch.py):')
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py search "Seattle"   Search places, HF datasets, buoys'
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py latest --out data/latest  Latest global/regional weather'
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py scan scenarios     Inventory local scientific files'
+      write(unit_no, '(a)') '  python tools/swirltran_fetch.py list               Browse all zero-API-key adapters'
       return
 
     case ('all', 'full')
@@ -980,6 +983,7 @@ contains
       write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, euler, mhd, gyre, rt, kh, smoke, clouds, thermal,'
       write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, runup, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
+      write(unit_no, '(a)') '  explore | find          Interactive BYOD Data Explorer & in-dataset hotspot search'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
       write(unit_no, '(a)') '  slice | spectrum        1D spatial/temporal slices and 2D radial FFT spectrum E(k)'
@@ -1007,6 +1011,8 @@ contains
       write(unit_no, '(a)') '  --ra R --pr P --re R --beta B --ri R --atwood A --advection A --pressure P'
       write(unit_no, '(a)') '  --les / --qcrit / --export-vtk F / --order 2|5|c|f / --modes N / --fortran-seq'
       write(unit_no, '(a)') '  --prognostic galewsky|williamson2|williamson5|williamson6|open-meteo'
+      write(unit_no, '(a)') '  --derived raw|grad|laplacian|anomaly|speed|vorticity|divergence|ke / --scope'
+      write(unit_no, '(a)') '  --gt V / --lt V / --between LO,HI / --top K / --bottom K / --bbox LAT0,LAT1,LON0,LON1'
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --json / --csv / --contract v1 / --index-space / --force / --all-frames / --all-fields'
@@ -1037,6 +1043,8 @@ contains
       write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export 3840x2160 4K PNG'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
+      write(unit_no, '(a)') '  swirltran explore <file|dir>    Interactive BYOD Data Explorer (probe, derive, scope)'
+      write(unit_no, '(a)') '  swirltran find <file|dir>       Search hotspots, thresholds, and regional bboxes'
       write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .nc, .vtk, .npy, .csv, .asc, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  swirltran hurdat2 / buoy / solar  Analyze bundled NOAA public archives'
       write(unit_no, '(a)') ''
@@ -1059,7 +1067,7 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 58
+    integer, parameter :: N_CMDS = 60
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          '3d              ', 'vortex3d        ', 'plume3d         ', 'tg3d            ', &
@@ -1074,6 +1082,7 @@ contains
          'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'runup           ', &
          'shoreline       ', 'lbm             ', &
          'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
+         'explore         ', 'find            ', &
          'info            ', 'stats           ', 'diff            ', 'slice           ', &
          'spectrum        ', 'helmholtz       ', 'pod             ', 'export          ', &
          'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &

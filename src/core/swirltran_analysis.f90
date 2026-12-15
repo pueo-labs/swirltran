@@ -25,13 +25,18 @@ module swirltran_analysis
 
   public :: DATA_CONTRACT_SCHEMA
   public :: CMP_COMPARABLE, CMP_INDEX_SPACE_ONLY, CMP_INCOMPATIBLE, CMP_INDEX_SPACE_OVERRIDE
+  public :: DERIVE_NONE, DERIVE_GRAD, DERIVE_LAPLACIAN, DERIVE_ANOMALY, &
+            DERIVE_SPEED, DERIVE_VORTICITY, DERIVE_DIVERGENCE, DERIVE_KE, NUM_DERIVE_MODES
+  public :: FIND_MAX_HITS
   public :: field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t
-  public :: helmholtz_2d_t, pod_result_t
+  public :: helmholtz_2d_t, pod_result_t, find_query_t, find_hit_t, find_result_t
   public :: compute_field_stats, write_field_stats, write_field_stats_csv_row
   public :: compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png
   public :: compute_radial_spectrum, write_radial_spectrum
   public :: compute_helmholtz_2d, write_helmholtz_2d
   public :: compute_snapshot_pod, pod_destroy, write_pod_result, write_pod_mode_png
+  public :: derive_kind_from_name, derive_kind_label, derive_kind_units, compute_derived_field
+  public :: compute_field_find, write_find_results, compute_robust_bounds, format_scope_line
   public :: write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png
   public :: is_iso_utc_timestamp, build_input_meta, evaluate_compare_contract
   public :: write_input_meta_json, write_stats_contract_json, write_diff_contract_json
@@ -42,6 +47,17 @@ module swirltran_analysis
   integer, parameter :: CMP_INDEX_SPACE_ONLY     = 2
   integer, parameter :: CMP_INCOMPATIBLE         = 3
   integer, parameter :: CMP_INDEX_SPACE_OVERRIDE = 4
+
+  integer, parameter :: DERIVE_NONE       = 0
+  integer, parameter :: DERIVE_GRAD       = 1
+  integer, parameter :: DERIVE_LAPLACIAN  = 2
+  integer, parameter :: DERIVE_ANOMALY    = 3
+  integer, parameter :: DERIVE_SPEED      = 4
+  integer, parameter :: DERIVE_VORTICITY  = 5
+  integer, parameter :: DERIVE_DIVERGENCE = 6
+  integer, parameter :: DERIVE_KE         = 7
+  integer, parameter :: NUM_DERIVE_MODES  = 8
+  integer, parameter :: FIND_MAX_HITS     = 100
 
   type :: field_stats_t
     integer :: nx = 0
@@ -165,6 +181,46 @@ module swirltran_analysis
     real(dp), allocatable :: modes(:, :, :)  ! (nx, ny, n_modes) orthonormal spatial EOFs
     real(dp), allocatable :: pcs(:, :)       ! (nt, n_modes) temporal principal components
   end type pod_result_t
+
+  type :: find_query_t
+    logical :: has_gt = .false.
+    real(dp) :: gt_val = 0.0_dp
+    logical :: has_lt = .false.
+    real(dp) :: lt_val = 0.0_dp
+    logical :: has_between = .false.
+    real(dp) :: lo_val = 0.0_dp
+    real(dp) :: hi_val = 0.0_dp
+    integer :: top_k = 10
+    logical :: find_bottom = .false.
+    logical :: has_bbox = .false.
+    real(dp) :: lat_min = -90.0_dp
+    real(dp) :: lat_max =  90.0_dp
+    real(dp) :: lon_min = -180.0_dp
+    real(dp) :: lon_max =  180.0_dp
+    logical :: all_frames = .false.
+    integer :: derive_kind = DERIVE_NONE
+  end type find_query_t
+
+  type :: find_hit_t
+    integer :: frame = 1
+    integer :: ix = 1
+    integer :: iy = 1
+    logical :: has_latlon = .false.
+    real(dp) :: lat = 0.0_dp
+    real(dp) :: lon = 0.0_dp
+    real(dp) :: val = 0.0_dp
+    character(len=32) :: valid_utc = ''
+  end type find_hit_t
+
+  type :: find_result_t
+    integer :: n_scanned = 0
+    integer :: n_valid = 0
+    integer :: n_matched = 0
+    integer :: n_hits = 0
+    real(dp) :: vmin = 0.0_dp
+    real(dp) :: vmax = 0.0_dp
+    type(find_hit_t) :: hits(FIND_MAX_HITS) = find_hit_t()
+  end type find_result_t
 
 contains
 
@@ -1863,5 +1919,544 @@ contains
     call write_rgb_png(path, img, img_w, img_h, st, description='swirltran POD/EOF spatial mode')
     deallocate(img)
   end subroutine write_pod_mode_png
+
+  !> Parse a --derived quantity name into DERIVE_* code (-1 if unrecognized).
+  pure integer function derive_kind_from_name(name) result(dk)
+    character(len=*), intent(in) :: name
+    character(len=24) :: low
+    low = lower_ascii_str(adjustl(name))
+    select case (trim(low))
+    case ('', 'none', 'raw')
+      dk = DERIVE_NONE
+    case ('grad', 'gradient', 'mag-grad')
+      dk = DERIVE_GRAD
+    case ('lap', 'laplacian', 'lap2')
+      dk = DERIVE_LAPLACIAN
+    case ('anom', 'anomaly', 'delta')
+      dk = DERIVE_ANOMALY
+    case ('speed', 'mag', 'wind', 'umag')
+      dk = DERIVE_SPEED
+    case ('vort', 'vorticity', 'curl', 'zeta')
+      dk = DERIVE_VORTICITY
+    case ('div', 'divergence')
+      dk = DERIVE_DIVERGENCE
+    case ('ke', 'kinetic', 'energy')
+      dk = DERIVE_KE
+    case default
+      dk = -1
+    end select
+  end function derive_kind_from_name
+
+  pure function derive_kind_label(dk) result(lbl)
+    integer, intent(in) :: dk
+    character(len=16) :: lbl
+    select case (dk)
+    case (DERIVE_GRAD);       lbl = '|grad|'
+    case (DERIVE_LAPLACIAN);  lbl = 'laplacian'
+    case (DERIVE_ANOMALY);    lbl = 'anomaly'
+    case (DERIVE_SPEED);      lbl = 'speed |u|'
+    case (DERIVE_VORTICITY);  lbl = 'vorticity'
+    case (DERIVE_DIVERGENCE); lbl = 'divergence'
+    case (DERIVE_KE);         lbl = 'kinetic E'
+    case default;             lbl = 'raw'
+    end select
+  end function derive_kind_label
+
+  pure function derive_kind_units(dk, base_units) result(u)
+    integer, intent(in) :: dk
+    character(len=*), intent(in) :: base_units
+    character(len=24) :: u
+    select case (dk)
+    case (DERIVE_GRAD);       u = trim(base_units) // '/m'
+    case (DERIVE_LAPLACIAN);  u = trim(base_units) // '/m^2'
+    case (DERIVE_ANOMALY);    u = trim(base_units)
+    case (DERIVE_SPEED);      u = trim(base_units)
+    case (DERIVE_VORTICITY);  u = '1/s'
+    case (DERIVE_DIVERGENCE); u = '1/s'
+    case (DERIVE_KE);         u = 'm^2/s^2'
+    case default;             u = trim(base_units)
+    end select
+  end function derive_kind_units
+
+  !> Compute a derived physical 2D field on one frame, honoring nodata sentinels and
+  !> physical grid spacing (dx_m, dy_m). Vector modes require valid u_idx and v_idx.
+  pure subroutine compute_derived_field(sc, frame_idx, field_idx, dk, u_idx, v_idx, out_2d, st)
+    type(scene_pack_t), intent(in) :: sc
+    integer, intent(in) :: frame_idx, field_idx, dk, u_idx, v_idx
+    real(sp), intent(out) :: out_2d(sc%nx, sc%ny)
+    type(status_t), intent(out) :: st
+    integer :: nx, ny, i, j, im, ip, jm, jp, nv
+    real(dp) :: dx, dy, sum_v, mean_v, gx, gy, dxx, dyy, uc, vc, dvdx, dudy, dudx, dvdy
+    real(sp) :: nd
+    logical :: ok_m, ok_p
+
+    st = status_ok()
+    nx = sc%nx; ny = sc%ny; nd = sc%nodata_value
+    dx = max(1.0e-6_dp, real(sc%dx_m, dp))
+    dy = max(1.0e-6_dp, real(sc%dy_m, dp))
+    out_2d = nd
+
+    if (frame_idx < 1 .or. frame_idx > sc%nt .or. field_idx < 1 .or. field_idx > sc%nfields) then
+      st = status_fail(STAT_INVALID_ARG, 'compute_derived_field: frame or field index out of range')
+      return
+    end if
+    if (dk == DERIVE_SPEED .or. dk == DERIVE_VORTICITY .or. dk == DERIVE_DIVERGENCE .or. dk == DERIVE_KE) then
+      if (u_idx < 1 .or. u_idx > sc%nfields .or. v_idx < 1 .or. v_idx > sc%nfields) then
+        st = status_fail(STAT_INVALID_ARG, &
+             'derived vector mode requires a 2D vector pair (pass --u-field U --v-field V)')
+        return
+      end if
+    end if
+
+    select case (dk)
+    case (DERIVE_NONE)
+      out_2d = sc%data(:, :, field_idx, frame_idx)
+
+    case (DERIVE_ANOMALY)
+      sum_v = 0.0_dp; nv = 0
+      do j = 1, ny
+        do i = 1, nx
+          if (.not. scene_is_nodata(sc%data(i, j, field_idx, frame_idx), nd)) then
+            sum_v = sum_v + real(sc%data(i, j, field_idx, frame_idx), dp)
+            nv = nv + 1
+          end if
+        end do
+      end do
+      mean_v = merge(sum_v / real(max(1, nv), dp), 0.0_dp, nv > 0)
+      do j = 1, ny
+        do i = 1, nx
+          if (.not. scene_is_nodata(sc%data(i, j, field_idx, frame_idx), nd)) then
+            out_2d(i, j) = real(real(sc%data(i, j, field_idx, frame_idx), dp) - mean_v, sp)
+          end if
+        end do
+      end do
+
+    case (DERIVE_GRAD)
+      do j = 1, ny
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        do i = 1, nx
+          if (scene_is_nodata(sc%data(i, j, field_idx, frame_idx), nd)) cycle
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          ok_m = (i > 1) .and. (.not. scene_is_nodata(sc%data(im, j, field_idx, frame_idx), nd))
+          ok_p = (i < nx) .and. (.not. scene_is_nodata(sc%data(ip, j, field_idx, frame_idx), nd))
+          if (ok_m .and. ok_p) then
+            gx = (real(sc%data(ip, j, field_idx, frame_idx), dp) - &
+                  real(sc%data(im, j, field_idx, frame_idx), dp)) / (2.0_dp * dx)
+          else if (ok_p) then
+            gx = (real(sc%data(ip, j, field_idx, frame_idx), dp) - &
+                  real(sc%data(i, j, field_idx, frame_idx), dp)) / dx
+          else if (ok_m) then
+            gx = (real(sc%data(i, j, field_idx, frame_idx), dp) - &
+                  real(sc%data(im, j, field_idx, frame_idx), dp)) / dx
+          else
+            gx = 0.0_dp
+          end if
+          ok_m = (j > 1) .and. (.not. scene_is_nodata(sc%data(i, jm, field_idx, frame_idx), nd))
+          ok_p = (j < ny) .and. (.not. scene_is_nodata(sc%data(i, jp, field_idx, frame_idx), nd))
+          if (ok_m .and. ok_p) then
+            gy = (real(sc%data(i, jp, field_idx, frame_idx), dp) - &
+                  real(sc%data(i, jm, field_idx, frame_idx), dp)) / (2.0_dp * dy)
+          else if (ok_p) then
+            gy = (real(sc%data(i, jp, field_idx, frame_idx), dp) - &
+                  real(sc%data(i, j, field_idx, frame_idx), dp)) / dy
+          else if (ok_m) then
+            gy = (real(sc%data(i, j, field_idx, frame_idx), dp) - &
+                  real(sc%data(i, jm, field_idx, frame_idx), dp)) / dy
+          else
+            gy = 0.0_dp
+          end if
+          out_2d(i, j) = real(hypot(gx, gy), sp)
+        end do
+      end do
+
+    case (DERIVE_LAPLACIAN)
+      do j = 1, ny
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        do i = 1, nx
+          if (scene_is_nodata(sc%data(i, j, field_idx, frame_idx), nd)) cycle
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          ok_m = (i > 1) .and. (.not. scene_is_nodata(sc%data(im, j, field_idx, frame_idx), nd))
+          ok_p = (i < nx) .and. (.not. scene_is_nodata(sc%data(ip, j, field_idx, frame_idx), nd))
+          if (ok_m .and. ok_p) then
+            dxx = (real(sc%data(ip, j, field_idx, frame_idx), dp) - &
+                   2.0_dp * real(sc%data(i, j, field_idx, frame_idx), dp) + &
+                   real(sc%data(im, j, field_idx, frame_idx), dp)) / (dx * dx)
+          else
+            dxx = 0.0_dp
+          end if
+          ok_m = (j > 1) .and. (.not. scene_is_nodata(sc%data(i, jm, field_idx, frame_idx), nd))
+          ok_p = (j < ny) .and. (.not. scene_is_nodata(sc%data(i, jp, field_idx, frame_idx), nd))
+          if (ok_m .and. ok_p) then
+            dyy = (real(sc%data(i, jp, field_idx, frame_idx), dp) - &
+                   2.0_dp * real(sc%data(i, j, field_idx, frame_idx), dp) + &
+                   real(sc%data(i, jm, field_idx, frame_idx), dp)) / (dy * dy)
+          else
+            dyy = 0.0_dp
+          end if
+          out_2d(i, j) = real(dxx + dyy, sp)
+        end do
+      end do
+
+    case (DERIVE_SPEED, DERIVE_KE)
+      do j = 1, ny
+        do i = 1, nx
+          if (scene_is_nodata(sc%data(i, j, u_idx, frame_idx), nd) .or. &
+              scene_is_nodata(sc%data(i, j, v_idx, frame_idx), nd)) cycle
+          uc = real(sc%data(i, j, u_idx, frame_idx), dp)
+          vc = real(sc%data(i, j, v_idx, frame_idx), dp)
+          if (dk == DERIVE_SPEED) then
+            out_2d(i, j) = real(hypot(uc, vc), sp)
+          else
+            out_2d(i, j) = real(0.5_dp * (uc * uc + vc * vc), sp)
+          end if
+        end do
+      end do
+
+    case (DERIVE_VORTICITY, DERIVE_DIVERGENCE)
+      do j = 1, ny
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        do i = 1, nx
+          if (scene_is_nodata(sc%data(i, j, u_idx, frame_idx), nd) .or. &
+              scene_is_nodata(sc%data(i, j, v_idx, frame_idx), nd)) cycle
+          im = max(1, i - 1); ip = min(nx, i + 1)
+          if (dk == DERIVE_VORTICITY) then
+            ok_m = (i > 1) .and. (.not. scene_is_nodata(sc%data(im, j, v_idx, frame_idx), nd))
+            ok_p = (i < nx) .and. (.not. scene_is_nodata(sc%data(ip, j, v_idx, frame_idx), nd))
+            if (ok_m .and. ok_p) then
+              dvdx = (real(sc%data(ip, j, v_idx, frame_idx), dp) - &
+                      real(sc%data(im, j, v_idx, frame_idx), dp)) / (2.0_dp * dx)
+            else if (ok_p) then
+              dvdx = (real(sc%data(ip, j, v_idx, frame_idx), dp) - &
+                      real(sc%data(i, j, v_idx, frame_idx), dp)) / dx
+            else if (ok_m) then
+              dvdx = (real(sc%data(i, j, v_idx, frame_idx), dp) - &
+                      real(sc%data(im, j, v_idx, frame_idx), dp)) / dx
+            else
+              dvdx = 0.0_dp
+            end if
+            ok_m = (j > 1) .and. (.not. scene_is_nodata(sc%data(i, jm, u_idx, frame_idx), nd))
+            ok_p = (j < ny) .and. (.not. scene_is_nodata(sc%data(i, jp, u_idx, frame_idx), nd))
+            if (ok_m .and. ok_p) then
+              dudy = (real(sc%data(i, jp, u_idx, frame_idx), dp) - &
+                      real(sc%data(i, jm, u_idx, frame_idx), dp)) / (2.0_dp * dy)
+            else if (ok_p) then
+              dudy = (real(sc%data(i, jp, u_idx, frame_idx), dp) - &
+                      real(sc%data(i, j, u_idx, frame_idx), dp)) / dy
+            else if (ok_m) then
+              dudy = (real(sc%data(i, j, u_idx, frame_idx), dp) - &
+                      real(sc%data(i, jm, u_idx, frame_idx), dp)) / dy
+            else
+              dudy = 0.0_dp
+            end if
+            out_2d(i, j) = real(dvdx - dudy, sp)
+          else
+            ok_m = (i > 1) .and. (.not. scene_is_nodata(sc%data(im, j, u_idx, frame_idx), nd))
+            ok_p = (i < nx) .and. (.not. scene_is_nodata(sc%data(ip, j, u_idx, frame_idx), nd))
+            if (ok_m .and. ok_p) then
+              dudx = (real(sc%data(ip, j, u_idx, frame_idx), dp) - &
+                      real(sc%data(im, j, u_idx, frame_idx), dp)) / (2.0_dp * dx)
+            else if (ok_p) then
+              dudx = (real(sc%data(ip, j, u_idx, frame_idx), dp) - &
+                      real(sc%data(i, j, u_idx, frame_idx), dp)) / dx
+            else if (ok_m) then
+              dudx = (real(sc%data(i, j, u_idx, frame_idx), dp) - &
+                      real(sc%data(im, j, u_idx, frame_idx), dp)) / dx
+            else
+              dudx = 0.0_dp
+            end if
+            ok_m = (j > 1) .and. (.not. scene_is_nodata(sc%data(i, jm, v_idx, frame_idx), nd))
+            ok_p = (j < ny) .and. (.not. scene_is_nodata(sc%data(i, jp, v_idx, frame_idx), nd))
+            if (ok_m .and. ok_p) then
+              dvdy = (real(sc%data(i, jp, v_idx, frame_idx), dp) - &
+                      real(sc%data(i, jm, v_idx, frame_idx), dp)) / (2.0_dp * dy)
+            else if (ok_p) then
+              dvdy = (real(sc%data(i, jp, v_idx, frame_idx), dp) - &
+                      real(sc%data(i, j, v_idx, frame_idx), dp)) / dy
+            else if (ok_m) then
+              dvdy = (real(sc%data(i, j, v_idx, frame_idx), dp) - &
+                      real(sc%data(i, jm, v_idx, frame_idx), dp)) / dy
+            else
+              dvdy = 0.0_dp
+            end if
+            out_2d(i, j) = real(dudx + dvdy, sp)
+          end if
+        end do
+      end do
+    case default
+      st = status_fail(STAT_INVALID_ARG, 'compute_derived_field: unknown derived mode')
+    end select
+  end subroutine compute_derived_field
+
+  !> Compute exact robust percentile contrast bounds [p_lo, p_hi] (e.g. 2%..98%).
+  pure subroutine compute_robust_bounds(fld, nx, ny, nodata, p_lo_frac, p_hi_frac, vlo, vhi, n_valid)
+    integer, intent(in) :: nx, ny
+    real(sp), intent(in) :: fld(nx, ny), nodata
+    real(dp), intent(in) :: p_lo_frac, p_hi_frac
+    real(dp), intent(out) :: vlo, vhi
+    integer, intent(out) :: n_valid
+    real(dp), allocatable :: vals(:)
+    integer :: i, j, k, i_lo, i_hi
+
+    n_valid = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (.not. scene_is_nodata(fld(i, j), nodata)) n_valid = n_valid + 1
+      end do
+    end do
+    if (n_valid == 0) then
+      vlo = 0.0_dp; vhi = 1.0_dp; return
+    end if
+    allocate(vals(n_valid))
+    k = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (.not. scene_is_nodata(fld(i, j), nodata)) then
+          k = k + 1
+          vals(k) = real(fld(i, j), dp)
+        end if
+      end do
+    end do
+    call heapsort_dp(vals, n_valid)
+    i_lo = max(1, min(n_valid, 1 + int(max(0.0_dp, min(1.0_dp, p_lo_frac)) * real(n_valid - 1, dp))))
+    i_hi = max(1, min(n_valid, 1 + int(max(0.0_dp, min(1.0_dp, p_hi_frac)) * real(n_valid - 1, dp))))
+    vlo = vals(i_lo)
+    vhi = vals(i_hi)
+    if (vhi <= vlo) then
+      vlo = vals(1); vhi = vals(n_valid)
+    end if
+    deallocate(vals)
+  end subroutine compute_robust_bounds
+
+  !> Build a compact printable-ASCII Scientific Scope line (X-transect sparkline through
+  !> cursor row cy + 8-bin histogram + min/med/max) for Data Explorer & --scope.
+  pure function format_scope_line(fld, nx, ny, cy, nodata) result(line)
+    integer, intent(in) :: nx, ny, cy
+    real(sp), intent(in) :: fld(nx, ny), nodata
+    character(len=160) :: line
+    character(len=8), parameter :: RAMP = ' .:-=+*#'
+    integer, parameter :: N_SPARK = 28
+    integer :: i, j, b, ix, cnt(8), max_c, cy_c, lvl, nv
+    real(dp) :: vlo, vhi, span, v
+    character(len=N_SPARK) :: spk
+    character(len=8) :: hstr
+
+    cy_c = max(1, min(ny, cy))
+    vlo = 1.0e30_dp; vhi = -1.0e30_dp; nv = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (.not. scene_is_nodata(fld(i, j), nodata)) then
+          v = real(fld(i, j), dp)
+          if (v < vlo) vlo = v
+          if (v > vhi) vhi = v
+          nv = nv + 1
+        end if
+      end do
+    end do
+    if (nv == 0) then
+      line = 'SCOPE [no valid cells]'
+      return
+    end if
+    span = max(1.0e-12_dp, vhi - vlo)
+    cnt = 0
+    do j = 1, ny
+      do i = 1, nx
+        if (.not. scene_is_nodata(fld(i, j), nodata)) then
+          b = max(1, min(8, 1 + int((real(fld(i, j), dp) - vlo) / span * 7.9999_dp)))
+          cnt(b) = cnt(b) + 1
+        end if
+      end do
+    end do
+    max_c = max(1, maxval(cnt))
+    do b = 1, 8
+      lvl = max(1, min(8, 1 + nint(real(cnt(b), dp) / real(max_c, dp) * 7.0_dp)))
+      hstr(b:b) = RAMP(lvl:lvl)
+    end do
+    do b = 1, N_SPARK
+      ix = max(1, min(nx, 1 + nint(real(b - 1, dp) / real(N_SPARK - 1, dp) * real(nx - 1, dp))))
+      if (scene_is_nodata(fld(ix, cy_c), nodata)) then
+        spk(b:b) = '/'
+      else
+        lvl = max(1, min(8, 1 + nint((real(fld(ix, cy_c), dp) - vlo) / span * 7.0_dp)))
+        spk(b:b) = RAMP(lvl:lvl)
+      end if
+    end do
+    write(line, '(a,i0,a,a,a,a,a,es9.2,a,es9.2)') &
+         'SCOPE y=', cy_c, ' [', spk, '] hist[', hstr, '] range=', vlo, '..', vhi
+  end function format_scope_line
+
+  !> Search a local dataset (or derived physics field) for threshold matches, regional bbox
+  !> matches, and ranked top-K / bottom-K extrema across one or all frames.
+  subroutine compute_field_find(sc, prov, q_frame, field_idx, u_idx, v_idx, q, res, st)
+    type(scene_pack_t), intent(in) :: sc
+    type(scene_prov_t), intent(in) :: prov
+    integer, intent(in) :: q_frame, field_idx, u_idx, v_idx
+    type(find_query_t), intent(in) :: q
+    type(find_result_t), intent(out) :: res
+    type(status_t), intent(out) :: st
+    real(sp), allocatable :: work(:, :)
+    integer :: t0, t1, t, i, j, k_cap, pos, m
+    real(dp) :: v, lat_c, lon_c
+    logical :: match_ok, has_ll, better
+    character(len=32) :: utc_t
+
+    st = status_ok()
+    res%n_scanned = 0; res%n_valid = 0; res%n_matched = 0; res%n_hits = 0
+    res%vmin =  1.0e30_dp
+    res%vmax = -1.0e30_dp
+
+    if (q%has_bbox .and. (.not. prov%has_bbox)) then
+      st = status_fail(STAT_INVALID_ARG, 'find --bbox requires a georeferenced dataset with lat/lon bounds')
+      return
+    end if
+    k_cap = max(1, min(FIND_MAX_HITS, q%top_k))
+    if (q%all_frames) then
+      t0 = 1; t1 = sc%nt
+    else
+      t0 = q_frame; t1 = q_frame
+    end if
+    has_ll = prov%has_bbox
+
+    allocate(work(sc%nx, sc%ny))
+    do t = t0, t1
+      call compute_derived_field(sc, t, field_idx, q%derive_kind, u_idx, v_idx, work, st)
+      if (.not. status_is_ok(st)) then
+        deallocate(work); return
+      end if
+      if (prov%loaded .and. t <= prov%n_times) then
+        utc_t = trim(prov%valid_utc(t))
+      else
+        write(utc_t, '(a,i0)') 'FRAME-', t
+      end if
+
+      do j = 1, sc%ny
+        if (has_ll) then
+          lat_c = prov%lat_min + (real(j, dp) - 0.5_dp) / real(sc%ny, dp) * (prov%lat_max - prov%lat_min)
+          if (q%has_bbox .and. (lat_c < q%lat_min .or. lat_c > q%lat_max)) cycle
+        else
+          lat_c = 0.0_dp
+        end if
+        do i = 1, sc%nx
+          if (has_ll) then
+            lon_c = prov%lon_min + (real(i, dp) - 0.5_dp) / real(sc%nx, dp) * (prov%lon_max - prov%lon_min)
+            if (q%has_bbox .and. (lon_c < q%lon_min .or. lon_c > q%lon_max)) cycle
+          else
+            lon_c = 0.0_dp
+          end if
+          res%n_scanned = res%n_scanned + 1
+          if (scene_is_nodata(work(i, j), sc%nodata_value)) cycle
+          v = real(work(i, j), dp)
+          res%n_valid = res%n_valid + 1
+          if (v < res%vmin) res%vmin = v
+          if (v > res%vmax) res%vmax = v
+
+          match_ok = .true.
+          if (q%has_gt .and. (.not. (v > q%gt_val))) match_ok = .false.
+          if (q%has_lt .and. (.not. (v < q%lt_val))) match_ok = .false.
+          if (q%has_between .and. (v < q%lo_val .or. v > q%hi_val)) match_ok = .false.
+          if (.not. match_ok) cycle
+
+          res%n_matched = res%n_matched + 1
+          ! Insert into sorted top-K (descending) or bottom-K (ascending) hit list.
+          pos = res%n_hits + 1
+          do m = 1, res%n_hits
+            if (q%find_bottom) then
+              better = (v < res%hits(m)%val)
+            else
+              better = (v > res%hits(m)%val)
+            end if
+            if (better) then
+              pos = m; exit
+            end if
+          end do
+          if (pos <= k_cap) then
+            if (res%n_hits < k_cap) res%n_hits = res%n_hits + 1
+            do m = res%n_hits, pos + 1, -1
+              res%hits(m) = res%hits(m - 1)
+            end do
+            res%hits(pos)%frame      = t
+            res%hits(pos)%ix         = i
+            res%hits(pos)%iy         = j
+            res%hits(pos)%has_latlon = has_ll
+            res%hits(pos)%lat        = lat_c
+            res%hits(pos)%lon        = lon_c
+            res%hits(pos)%val        = v
+            res%hits(pos)%valid_utc  = utc_t
+          end if
+        end do
+      end do
+    end do
+    deallocate(work)
+  end subroutine compute_field_find
+
+  subroutine write_find_results(unit_no, label, units, q, res, as_csv, as_json)
+    integer, intent(in) :: unit_no
+    character(len=*), intent(in) :: label, units
+    type(find_query_t), intent(in) :: q
+    type(find_result_t), intent(in) :: res
+    logical, intent(in) :: as_csv, as_json
+    integer :: k
+
+    if (as_json) then
+      write(unit_no, '(a,a,a,a,a,a,a,i0,a,i0,a,i0,a,i0,a)', advance='no') &
+           '{"label":"', json_escape_ascii(label), '","units":"', json_escape_ascii(units), &
+           '","derived":"', trim(derive_kind_label(q%derive_kind)), &
+           '","scanned":', res%n_scanned, ',"valid":', res%n_valid, &
+           ',"matched":', res%n_matched, ',"returned":', res%n_hits, ',"hits":['
+      do k = 1, res%n_hits
+        if (res%hits(k)%has_latlon) then
+          write(unit_no, '(a,i0,a,i0,a,i0,a,i0,a,f9.4,a,f10.4,a,es14.6,a,a,a)', advance='no') &
+               '{"rank":', k, ',"frame":', res%hits(k)%frame, ',"ix":', res%hits(k)%ix, &
+               ',"iy":', res%hits(k)%iy, ',"lat":', res%hits(k)%lat, ',"lon":', res%hits(k)%lon, &
+               ',"value":', safe_json_dp(res%hits(k)%val), ',"valid_utc":"', &
+               json_escape_ascii(res%hits(k)%valid_utc), '"}'
+        else
+          write(unit_no, '(a,i0,a,i0,a,i0,a,i0,a,es14.6,a,a,a)', advance='no') &
+               '{"rank":', k, ',"frame":', res%hits(k)%frame, ',"ix":', res%hits(k)%ix, &
+               ',"iy":', res%hits(k)%iy, ',"value":', safe_json_dp(res%hits(k)%val), &
+               ',"valid_utc":"', json_escape_ascii(res%hits(k)%valid_utc), '"}'
+        end if
+        if (k < res%n_hits) write(unit_no, '(a)', advance='no') ','
+      end do
+      write(unit_no, '(a)') ']}'
+    else if (as_csv) then
+      write(unit_no, '(a)') 'rank,frame,ix,iy,lat,lon,value,units,valid_utc'
+      do k = 1, res%n_hits
+        if (res%hits(k)%has_latlon) then
+          write(unit_no, '(i0,a,i0,a,i0,a,i0,a,f9.4,a,f10.4,a,es14.6,a,a,a,a)') &
+               k, ',', res%hits(k)%frame, ',', res%hits(k)%ix, ',', res%hits(k)%iy, ',', &
+               res%hits(k)%lat, ',', res%hits(k)%lon, ',', res%hits(k)%val, ',', &
+               trim(units), ',', trim(res%hits(k)%valid_utc)
+        else
+          write(unit_no, '(i0,a,i0,a,i0,a,i0,a,es14.6,a,a,a,a)') &
+               k, ',', res%hits(k)%frame, ',', res%hits(k)%ix, ',', res%hits(k)%iy, ',,,', &
+               res%hits(k)%val, ',', trim(units), ',', trim(res%hits(k)%valid_utc)
+        end if
+      end do
+    else
+      write(unit_no, '(a)') repeat('=', 76)
+      write(unit_no, '(a,a,a,a,a,a,a)') 'SWIRLTRAN FIND: ', trim(label), ' [', trim(units), &
+           ']  mode=', trim(derive_kind_label(q%derive_kind)), ''
+      write(unit_no, '(a)') repeat('-', 76)
+      write(unit_no, '(a,i0,a,i0,a,i0,a,i0)') &
+           'scanned=', res%n_scanned, '  valid=', res%n_valid, &
+           '  matched=', res%n_matched, '  showing=', res%n_hits
+      if (res%n_valid > 0) then
+        write(unit_no, '(a,es13.5,a,es13.5)') 'scanned range: ', res%vmin, ' .. ', res%vmax
+      end if
+      write(unit_no, '(a)') repeat('-', 76)
+      do k = 1, res%n_hits
+        if (res%hits(k)%has_latlon) then
+          write(unit_no, '(a,i3,a,i3,a,i4,a,i4,a,f7.2,a,f8.2,a,es13.5,1x,a)') &
+               ' #', k, '  f=', res%hits(k)%frame, ' (', res%hits(k)%ix, ',', res%hits(k)%iy, &
+               ')  (', res%hits(k)%lat, 'N,', res%hits(k)%lon, 'E)  val=', res%hits(k)%val, trim(units)
+        else
+          write(unit_no, '(a,i3,a,i3,a,i4,a,i4,a,es13.5,1x,a,2x,a)') &
+               ' #', k, '  f=', res%hits(k)%frame, ' (', res%hits(k)%ix, ',', res%hits(k)%iy, &
+               ')  val=', res%hits(k)%val, trim(units), trim(res%hits(k)%valid_utc)
+        end if
+      end do
+      write(unit_no, '(a)') repeat('=', 76)
+    end if
+  end subroutine write_find_results
 
 end module swirltran_analysis
