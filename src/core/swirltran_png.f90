@@ -256,6 +256,7 @@ contains
   end function adler32_bytes
 
   !> Reject empty, overly long, control-char, backslash, or ".." PNG paths.
+  !> A single Windows drive prefix "X:/" is allowed. Any other colon is not.
   pure function is_safe_png_path(path) result(ok)
     character(len=*), intent(in) :: path
     logical :: ok
@@ -263,7 +264,7 @@ contains
 
     n = len_trim(path)
     ok = (n > 0 .and. n <= 240 .and. index(path(1:n), '..') == 0 .and. &
-          index(path(1:n), '\') == 0 .and. index(path(1:n), ':') == 0 .and. &
+          index(path(1:n), '\') == 0 .and. colon_is_drive_or_absent(path(1:n)) .and. &
           index(path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
@@ -274,6 +275,28 @@ contains
       end if
     end do
   end function is_safe_png_path
+
+  !> A colon is allowed only as a Windows drive prefix "X:/".
+  !> Drive-relative "X:name", URLs, and NTFS stream names stay rejected.
+  pure function colon_is_drive_or_absent(path) result(ok)
+    character(len=*), intent(in) :: path
+    logical :: ok
+    integer :: n, ic, colon_at
+
+    n = len(path)
+    colon_at = index(path, ':')
+    if (colon_at == 0) then
+      ok = .true.
+      return
+    end if
+    ok = .false.
+    if (n < 3 .or. colon_at /= 2) return
+    if (path(3:3) /= '/') return
+    if (index(path(3:), ':') > 0) return
+    ic = iachar(path(1:1))
+    ok = (ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+         (ic >= iachar('a') .and. ic <= iachar('z'))
+  end function colon_is_drive_or_absent
 
   !> Encode a complete 8-bit RGB truecolor PNG into an in-memory byte array.
   subroutine encode_rgb_png_bytes(rgb, width, height, png_bytes, png_len, st)

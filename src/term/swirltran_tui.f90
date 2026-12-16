@@ -910,7 +910,11 @@ contains
       write(unit_no, '(a)') &
            '  3D Solvers:   Arrows/Drag (orbit) =/- (zoom) x (cutaway) [/] (slice) b (box) m (view)'
       write(unit_no, '(a)') &
-           '  Explore Lab:  Arrows/Click (probe) f (field) g (derive) ,/. (frame) x/y (ext) p (clip) k (scope)'
+           '  Explore Lab:  v (2D/3D) w (figure) f (field) g (derive) ,/. (frame) t/d (look) s (snap)'
+      write(unit_no, '(a)') &
+           '                2D: arrows/click probe, x/y extrema, p clip, L log, k scope, c contours'
+      write(unit_no, '(a)') &
+           '                3D: arrows/drag orbit, +/- zoom, c cut, [/] slice, b box, a auto-orbit'
       write(unit_no, '(a)') '  Flags: --hud (pin HUD) | --no-hud (always hidden) | --plain or NO_COLOR=1'
       return
 
@@ -957,7 +961,7 @@ contains
       write(unit_no, '(a)') '  swirltran --verify-png "out.png"            Verify PNG CRC-32 integrity separately'
       write(unit_no, '(a)') '  Contract exits: 0=ok 1=read 2=usage 3=metadata mismatch 4=tol miss 5=write err'
       write(unit_no, '(a)') ''
-      write(unit_no, '(a)') '  swirltran explore <path> [--derived MODE] [--scope]   Interactive BYOD Data Explorer'
+      write(unit_no, '(a)') '  swirltran explore <path> [--3d] [--figure PNG] [--scope] [--contours] [--derived MODE]'
       write(unit_no, '(a)') '  swirltran find <path> [--gt V|--lt V|--between A,B] [--top K] [--bbox LAT0,LAT1,LON0,LON1]'
       write(unit_no, '(a)') '  swirltran open <file|dir>         Open .nc (NetCDF-3), .vtk, .npy, .csv, .asc,'
       write(unit_no, '(a)') '                                    --raw binary, SWRLPK01 packs, or NOAA archives'

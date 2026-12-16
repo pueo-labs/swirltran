@@ -64,7 +64,7 @@ contains
 
     n = len_trim(path)
     ok = (n > 0 .and. n <= 220 .and. index(path(1:n), '..') == 0 .and. &
-          index(path(1:n), '\') == 0 .and. index(path(1:n), ':') == 0 .and. &
+          index(path(1:n), '\') == 0 .and. colon_is_drive_or_absent(path(1:n)) .and. &
           index(path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
@@ -74,6 +74,27 @@ contains
       end if
     end do
   end function is_safe_file_path
+
+  !> A colon is allowed only as a Windows drive prefix "X:/".
+  pure function colon_is_drive_or_absent(path) result(ok)
+    character(len=*), intent(in) :: path
+    logical :: ok
+    integer :: n, ic, colon_at
+
+    n = len(path)
+    colon_at = index(path, ':')
+    if (colon_at == 0) then
+      ok = .true.
+      return
+    end if
+    ok = .false.
+    if (n < 3 .or. colon_at /= 2) return
+    if (path(3:3) /= '/') return
+    if (index(path(3:), ':') > 0) return
+    ic = iachar(path(1:1))
+    ok = (ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+         (ic >= iachar('a') .and. ic <= iachar('z'))
+  end function colon_is_drive_or_absent
 
   !> Resolve only missing, validated examples for read-only access. The
   !> working directory wins, and output paths are never redirected.

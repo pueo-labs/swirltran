@@ -59,6 +59,7 @@ module swirltran_scene
 contains
 
   !> Reject empty paths, control chars, backslashes, or directory traversal ("..").
+  !> A single Windows drive prefix "X:/" is allowed. Any other colon is not.
   pure function is_safe_scene_dir(dir_path) result(ok)
     character(len=*), intent(in) :: dir_path
     logical :: ok
@@ -66,7 +67,7 @@ contains
 
     n = len_trim(dir_path)
     ok = (n > 0 .and. n <= 200 .and. index(dir_path(1:n), '..') == 0 .and. &
-          index(dir_path(1:n), '\') == 0 .and. index(dir_path(1:n), ':') == 0 .and. &
+          index(dir_path(1:n), '\') == 0 .and. colon_is_drive_or_absent(dir_path(1:n)) .and. &
           index(dir_path(1:n), '//') == 0)
     if (.not. ok) return
     do i = 1, n
@@ -77,6 +78,27 @@ contains
       end if
     end do
   end function is_safe_scene_dir
+
+  !> A colon is allowed only as a Windows drive prefix "X:/".
+  pure function colon_is_drive_or_absent(path) result(ok)
+    character(len=*), intent(in) :: path
+    logical :: ok
+    integer :: n, ic, colon_at
+
+    n = len(path)
+    colon_at = index(path, ':')
+    if (colon_at == 0) then
+      ok = .true.
+      return
+    end if
+    ok = .false.
+    if (n < 3 .or. colon_at /= 2) return
+    if (path(3:3) /= '/') return
+    if (index(path(3:), ':') > 0) return
+    ic = iachar(path(1:1))
+    ok = (ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+         (ic >= iachar('a') .and. ic <= iachar('z'))
+  end function colon_is_drive_or_absent
 
   !> Escape single quotes and strip control chars for safe Fortran namelist strings.
   pure function nml_quote(s) result(out)

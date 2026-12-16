@@ -17,7 +17,7 @@ program check_security
        is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq
   use swirltran_png, only: is_safe_png_path
   use swirltran_scene_display, only: scene_sanitize_ascii, is_valid_sha256_hex
-  use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
+  use swirltran_scenario, only: is_safe_file_path, scenario_cfg_t, input_log_t, &
        scenario_read_nml, input_log_read
   use swirltran_convect, only: convect_sim_t, convect_init
   use swirltran_moist, only: moist_sim_t, moist_init
@@ -94,8 +94,15 @@ program check_security
   call expect(index(san_s, achar(27)) == 0 .and. index(san_s, achar(7)) == 0 .and. &
        index(san_s, achar(155)) == 0, 'scene_sanitize_ascii strips ESC, BEL, and C1 CSI')
   call expect(is_safe_png_path('docs/media/out.png'), 'accept safe PNG path')
+  call expect(is_safe_png_path('C:/out/fig.png'), 'accept Windows drive PNG path')
   call expect(.not. is_safe_png_path('../escape.png'), 'reject traversal PNG path')
   call expect(.not. is_safe_png_path('bad' // achar(10) // '.png'), 'reject control char PNG path')
+  call expect(.not. is_safe_png_path('C:out.png'), 'reject drive-relative PNG path')
+  call expect(.not. is_safe_png_path('out.png:stream'), 'reject NTFS stream colon in PNG path')
+  call expect(.not. is_safe_png_path('http://x/a.png'), 'reject URL colon in PNG path')
+  call expect(is_safe_file_path('D:/data/field.nc'), 'accept Windows drive input path')
+  call expect(.not. is_safe_file_path('D:field.nc'), 'reject drive-relative input path')
+  call expect(.not. is_safe_file_path('field.nc:stream'), 'reject colon outside a drive prefix')
   call expect(is_valid_sha256_hex('f67a4a75204c729032a937cef410550f310a41e037c1f312efd09b0e8d2f105f'), &
        'accept valid 64-hex SHA-256')
   call expect(.not. is_valid_sha256_hex('deadbeef'), 'reject short SHA-256')
