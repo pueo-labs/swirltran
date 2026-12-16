@@ -46,6 +46,8 @@ module swirltran_sphere_swe
   public :: sphere_swe_williamson2_exact
   public :: sphere_swe2_init, sphere_swe2_destroy
   public :: sphere_swe2_init_baroclinic, sphere_swe2_init_from_latlon
+  public :: sphere_swe2_init_from_two_levels
+  public :: sphere_swe2_pv_t, sphere_swe2_pv_lorenz
   public :: sphere_swe2_step, sphere_swe2_step_rk4
   public :: sphere_swe2_diagnostics, sphere_swe2_export_earth, sphere_swe2_checksum
 
@@ -182,6 +184,14 @@ module swirltran_sphere_swe
     real(dp) :: phase_tilt_deg = 0.0_dp
     integer :: floor_repairs = 0
   end type sphere_swe2_diag_t
+
+  !> Layer PV RMS and an EKE/(EKE+APE) partition ratio.
+  !> The ratio is not a closed Lorenz energy-cycle integral.
+  type :: sphere_swe2_pv_t
+    real(dp) :: pv_rms1 = 0.0_dp
+    real(dp) :: pv_rms2 = 0.0_dp
+    real(dp) :: lorenz_index = 0.0_dp
+  end type sphere_swe2_pv_t
 
 contains
 
@@ -1439,6 +1449,140 @@ contains
       sim%h(:, j, 2) = h2_z(j)
     end do
   end subroutine sphere_swe2_init_from_latlon
+
+  !> Two observed levels: upper from 250 hPa, lower from 850 hPa.
+  !> Zonal shear is the actual layer difference. Missing values (non-finite
+  !> or the scene-pack NODATA sentinel near -9999) become calm wind.
+  pure subroutine sphere_swe2_init_from_two_levels(sim, u250, v250, u850, v850, nlon_o, nlat_o)
+    type(sphere_swe2_t), intent(inout) :: sim
+    integer, intent(in) :: nlon_o, nlat_o
+    real(sp), intent(in) :: u250(nlon_o, nlat_o), v250(nlon_o, nlat_o)
+    real(sp), intent(in) :: u850(nlon_o, nlat_o), v850(nlon_o, nlat_o)
+    integer :: i, j, io, jo, jo_s, nx, ny, it
+    real(dp) :: fx, fy, u_up, u_lo, v_up, v_lo
+    real(dp) :: u1_z(sim%nlat), h1_z(sim%nlat), h2_z(sim%nlat), p1(sim%nlat)
+    real(dp) :: inv_a, inv_dlat, g_prime, zeta_j, hq_j, cor_j, mean_p, sum_dmu
+
+    nx = sim%nlon; ny = sim%nlat
+    sim%sim_time_s = 0.0_dp
+    sim%step_count = 0
+    sim%floor_repairs = 0
+    sim%hs = 0.0_dp
+    sim%hyperdiff_coef = 1.0e-4_dp
+    sim%h1_ref = 5000.0_dp
+    sim%h2_ref = 5000.0_dp
+
+    do j = 1, ny
+      fy = 1.0_dp + real(ny - j, dp) / real(max(1, ny - 1), dp) * real(nlat_o - 1, dp)
+      jo = max(1, min(nlat_o, nint(fy)))
+      u1_z(j) = 0.0_dp
+      do i = 1, nx
+        fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
+        io = max(1, min(nlon_o, nint(fx)))
+        u_up = wind_or_calm(u250(io, jo), 65.0_dp)
+        u_lo = wind_or_calm(u850(io, jo), 65.0_dp)
+        sim%u(i, j, 1) = u_up
+        sim%u(i, j, 2) = u_lo
+        u1_z(j) = u1_z(j) + (u_up - u_lo)
+      end do
+      u1_z(j) = u1_z(j) / real(nx, dp)
+    end do
+
+    do j = 1, ny - 1
+      fy = 1.0_dp + (real(ny - j, dp) - 0.5_dp) / real(max(1, ny - 1), dp) * real(nlat_o - 1, dp)
+      jo_s = max(1, min(nlat_o, nint(fy)))
+      do i = 1, nx
+        fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
+        io = max(1, min(nlon_o, nint(fx)))
+        v_up = wind_or_calm(v250(io, jo_s), 55.0_dp)
+        v_lo = wind_or_calm(v850(io, jo_s), 55.0_dp)
+        sim%v(i, j, 1) = v_up
+        sim%v(i, j, 2) = v_lo
+      end do
+    end do
+
+    g_prime = SPHERE_GRAV * (1.0_dp - sim%rho_ratio)
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+    inv_dlat = 1.0_dp / sim%dlat_eff
+    h1_z = sim%h1_ref; h2_z = sim%h2_ref
+    sum_dmu = sum(sim%dmu_c)
+    do it = 1, 20
+      p1(1) = 0.0_dp
+      do j = 1, ny - 1
+        zeta_j = -(inv_a / sim%cos_v(j)) * &
+             (u1_z(j + 1) * sim%cos_c(j + 1) - u1_z(j) * sim%cos_c(j)) * inv_dlat
+        hq_j = 0.5_dp * (h1_z(j) + h1_z(j + 1))
+        cor_j = 0.5_dp * ((sim%f_v(j) + zeta_j) / max(H_MIN_SAFE, hq_j)) * &
+                (h1_z(j) * u1_z(j) + h1_z(j + 1) * u1_z(j + 1))
+        p1(j + 1) = p1(j) - (SPHERE_RADIUS_M * sim%dlat_eff) * cor_j
+      end do
+      mean_p = sum(sim%dmu_c * p1) / max(1.0e-12_dp, sum_dmu)
+      do j = 1, ny
+        h1_z(j) = max(1000.0_dp, min(9000.0_dp, &
+             sim%h1_ref + (p1(j) - mean_p) / max(1.0e-6_dp, g_prime)))
+        h2_z(j) = max(1000.0_dp, min(9000.0_dp, &
+             sim%h2_ref - sim%rho_ratio * (h1_z(j) - sim%h1_ref)))
+      end do
+    end do
+    do j = 1, ny
+      sim%h(:, j, 1) = h1_z(j)
+      sim%h(:, j, 2) = h2_z(j)
+    end do
+  end subroutine sphere_swe2_init_from_two_levels
+
+  !> Cell-center PV proxy (not the C-grid q used by the stepper) and the
+  !> EKE/(EKE+APE) partition. A zero energy sum yields index 0.
+  pure subroutine sphere_swe2_pv_lorenz(sim, pv)
+    type(sphere_swe2_t), intent(in) :: sim
+    type(sphere_swe2_pv_t), intent(out) :: pv
+    type(sphere_swe2_diag_t) :: dg
+    integer :: i, j, im, L, nx, ny
+    real(dp) :: inv_a, cos_j, v_c, v_w, zeta, q, fcor, h_c
+    real(dp) :: acc_q(2), acc_w(2), w
+
+    pv = sphere_swe2_pv_t()
+    call sphere_swe2_diagnostics(sim, dg)
+    if (dg%eke + dg%ape > 0.0_dp) then
+      pv%lorenz_index = dg%eke / (dg%eke + dg%ape)
+    end if
+    nx = sim%nlon
+    ny = sim%nlat
+    if (nx < 2 .or. ny < 3) return
+    inv_a = 1.0_dp / SPHERE_RADIUS_M
+    acc_q = 0.0_dp
+    acc_w = 0.0_dp
+    do L = 1, 2
+      do j = 2, ny - 1
+        cos_j = max(1.0e-12_dp, sim%cos_c(j))
+        fcor = 2.0_dp * SPHERE_OMEGA * sim%sin_c(j)
+        w = sim%dmu_c(j)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          v_c = 0.5_dp * (sim%v(i, j, L) + sim%v(i, j - 1, L))
+          v_w = 0.5_dp * (sim%v(im, j, L) + sim%v(im, j - 1, L))
+          zeta = (v_c - v_w) / (SPHERE_RADIUS_M * cos_j * sim%dlon) - &
+               (sim%u(i, j, L) * sim%cos_c(j) - sim%u(i, j - 1, L) * sim%cos_c(j - 1)) * &
+               inv_a / (sim%dlat_eff * cos_j)
+          h_c = max(H_MIN_SAFE, sim%h(i, j, L))
+          q = (fcor + zeta) / h_c
+          acc_q(L) = acc_q(L) + w * q * q
+          acc_w(L) = acc_w(L) + w
+        end do
+      end do
+    end do
+    if (acc_w(1) > 0.0_dp) pv%pv_rms1 = sqrt(acc_q(1) / acc_w(1))
+    if (acc_w(2) > 0.0_dp) pv%pv_rms2 = sqrt(acc_q(2) / acc_w(2))
+  end subroutine sphere_swe2_pv_lorenz
+
+  pure function wind_or_calm(v, lim) result(w)
+    real(sp), intent(in) :: v
+    real(dp), intent(in) :: lim
+    real(dp) :: w
+    w = 0.0_dp
+    if (.not. ieee_is_finite(real(v, dp))) return
+    if (abs(real(v, dp) + 9999.0_dp) < 1.0_dp) return
+    w = max(-lim, min(lim, real(v, dp)))
+  end function wind_or_calm
 
   pure subroutine sphere_laplacian_c2(nx, ny, cos_c, cos_v, f_in, f_out)
     integer, intent(in) :: nx, ny

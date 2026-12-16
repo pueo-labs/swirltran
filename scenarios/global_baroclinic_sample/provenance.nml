@@ -1,0 +1,24 @@
+! swirltran scene pack provenance sidecar (version 1)
+&archive_provenance
+  provenance_version = 1
+  product_id         = 'swirltran-baroclinic-sample'
+  archive_object     = ''
+  archive_sha256     = '0000000000000000000000000000000000000000000000000000000000000000'
+  source_url         = ''
+  redistribution     = 'Open scientific dataset'
+  source_geometry    = ''
+  missingness_policy = ''
+  has_explicit_scale = .true.
+  scale_min          = 0.00000000e+00
+  scale_max          = 1.00000000e+00
+  scale_units        = 'm/s'
+  has_bbox           = .true.
+  lon_min            = -1.800000000000e+02
+  lon_max            = 1.800000000000e+02
+  lat_min            = -9.000000000000e+01
+  lat_max            = 9.000000000000e+01
+/
+&frame_times
+  n_times = 1
+  valid_utc(1) = '2000-01-01T00:00:00Z'
+/

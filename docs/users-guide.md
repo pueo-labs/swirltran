@@ -34,7 +34,8 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 | `mhd` / `orszag` / `reconnection` / `briowu` / `alfven` | 2D compressible ideal/resistive MHD plasma (`scenarios/mhd.nml`) | 8-var 2.5D HLLE + MUSCL minmod + Evans-Hawley/Toth staggered Constrained Transport (`div_h(B) < 1e-14`) + Ohmic Poynting flux + NOAA SWPC `--solar` Kp driving + 24-bit plasma / `|Jz|` current-sheet / B-LIC RGB renderer |
 | `quad` (`--quad-mode flagship|3d|classic`) | Simultaneous 4-PDE live 2x2 Command Wall | Flagship 24-bit RGB wall (`Earth + 3D + Mach-3 Euler + 2.5D MHD`, default), 3D wall (`2-layer Earth + Q-criterion + 3D Euler blast + MHD`; `baroclinic` and `volumetric` alias `3d`), or Classic 4-palette wall (`Jupiter + Gyre + RT + KH`, toggle live with `m`) |
 | `explore` / `find` / `info` / `stats` / `diff` / `slice` / `spectrum` / `helmholtz` / `pod` / `export` / `import` | Offline BYOD Scientific Data Lab (`.nc`, 2D/3D `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, `--raw`, `SWRLPK01`) | Interactive crosshair/scope explorer, `explore --3d` volumetric raymarch (`v`), 4D level scrub, `--figure` publication PNGs, derived physics (`grad`/`laplacian`/`anomaly`/`speed`/`vorticity`/`divergence`/`ke`), hotspot search, `--contract v1` comparability receipts, 5-smooth FFT `E(k)` log-log figures, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF |
-| `swirlmark` / `bench 3d|euler|euler3d|mhd|fft` | 6-tier Retro -> 4K ladder and 7-archetype CPU/GPU Roofline suite | Unmodified Fortran 2018 `do concurrent` benchmarks across MAC, 2D/3D AA-LBM, 2D/3D Euler, 2.5D MHD, and 2D 5-smooth FFT (`tools/swirlmark.sh --install-fast`) |
+| `swirlmark` / `bench archetypes` / `bench mhd3d` / `bench 3d|euler|euler3d|mhd|fft` | 6-tier ladder, host scorecard, and small 3D Flux-CT timing | `bench archetypes` and `swirlmark --all` time the seven PDE kernels plus an FMA microkernel. `bench all` remains the MAC and LBM sweep. `bench mhd3d` prints cell updates and `div_rel` on a small blast (`tools/swirlmark.sh --install-fast`) |
+| `regrid` / `clim` / `verify` / `ensemble` / `doctor` | Geophysical lab on local scene packs | Longitude-periodic bilinear and area-conservative regrid, zonal and meridional means, temporal anomaly, OLS trend, cos(lat) ACC/RMSE/bias, ensemble mean and spread, and `doctor` / `doctor --json` |
 | `--art` | Endless 18-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 18 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`, `mhd`, `baroclinic`, `euler3d`) with 24-bit multi-material RGB rendering on Lava/3D/Euler/MHD/baroclinic/Euler3D acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
 | `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key, also supported in `&swirltran_scenario` namelists) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
@@ -46,7 +47,7 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 
 ## 2. How the kernels are verified
 
-All 47 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
+All 49 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
 
 | Suite | Physical or numerical check | Representative result |
 |---|---|---|
@@ -92,6 +93,8 @@ All 47 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
 | `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
 | `check_plot` | Publication PNGs: field+colorbar+transects, log-log `E(k)` with `-5/3` and `-3` guides, 1D NODATA gaps, POD scree + 2x2 EOFs, `swirl_save_figure_png` | CRC-valid fixed canvases (`1080x680`, `960x600`, `960x540`, `1120x680`); path traversal and `n < 2` rejected |
+| `check_geolab` | Bilinear and conservative regrid, zonal mean, ACC, OLS trend, ensemble spread, doctor kinds, FMA parity, roofline PNG, two-level wind fixture | Constant regrid exact; identical ACC `1`, anti-correlated ACC `-1`; OLS slope `3`, `R^2 = 1`; two-level Lorenz index `0.00527` on `32x16` |
+| `check_mhd3d` | 3D Flux-CT: uniform field, circularly polarized Alfven wave, periodic Brio-Wu states, magnetized blast, resistive flux rope, `do concurrent` parity | Alfven `relL2 = 7.543e-2`, `corr = 0.9996`, `div_rel = 0`; blast `div_rel = 6.325e-16`; parity `diff = 0` |
 | `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 18-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 18 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
 | `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
@@ -125,10 +128,14 @@ swirltran helmholtz blast3d.vtk --json
 swirltran info scenarios/compare_fixtures/model_a --contract v1
 swirltran diff scenarios/compare_fixtures/model_a scenarios/compare_fixtures/obs_b_match --contract v1 --tol 0.05
 
-# 6-tier SwirlMark ladder, 7-archetype benchmarks & one-command fast multi-core/GPU install
+# 6-tier SwirlMark ladder, host scorecard, 3D MHD timing, and fast multi-core/GPU install
 swirltran swirlmark --max-tier 4
 swirltran bench euler3d --steps 20 --reps 3
 swirltran bench all --jsonl bench.jsonl
+swirltran bench archetypes
+swirltran bench mhd3d
+swirltran doctor
+swirltran clim scenarios/global_baroclinic_sample zonal
 bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran
 
 # Bundled NOAA hurricane, ocean buoy, and space-weather archives (zero API keys)

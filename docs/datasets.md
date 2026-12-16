@@ -50,11 +50,24 @@ indices/variables and prints the exact `swirltran info` recovery command.
 ### Machine-mode stdout, stderr, and exit semantics (`--contract v1`)
 
 - **Stdout:** strictly ANSI-free, valid JSON (`"framing":"json"`) or JSON Lines (`"framing":"jsonl"` for `--all-frames`) with `"schema":"swirltran.data.v1"`. No terminal UI or prompts.
-- **No silent inference:** standalone `.nc`, `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, and `--raw` inputs never infer provenance from filenames (`"provenance_kind":"unknown"`). No implicit unit conversion, interpolation, or reprojection is ever performed.
+- **No silent inference:** standalone `.nc`, `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, and `--raw` inputs never infer provenance from filenames (`"provenance_kind":"unknown"`). No implicit unit conversion, interpolation, or reprojection is ever performed. `diff --regrid` resamples only when that flag is present. If the shapes differ, stdout is a `regrid-disclosure` object (`native_comparable` false, `comparable_after_regrid` true) and is not a `swirltran.data.v1` comparable receipt. If the shapes already match, the command reports that the values were not resampled and continues with the normal comparison.
 - **Separate compute vs. export status:** `diff --contract v1` reports `"compute_ok"` independently of `"artifact":{"requested", "path", "produced", "error"}`. Pre-existing files are never overwritten unless `--force` is passed.
 - **Exit codes:** `0` = success, `1` = read/malformed input error, `2` = usage or invalid selection, `3` = metadata incompatibility refusal (override explicitly with `--index-space`), `4` = numerical tolerance exceeded (`--tol` or `mask_mismatch > 0`), `5` = artifact write refused (destination exists without `--force`) or write I/O failure.
 
-## 0b. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-55)
+## 0b. Geophysical lab (Wave 56)
+
+```sh
+swirltran regrid scenarios/global_baroclinic_sample --out out/regrid --shape 12x8 --method conservative
+swirltran clim scenarios/global_baroclinic_sample zonal
+swirltran verify <forecast> <obs>
+swirltran ensemble <pack-a> <pack-b> --out out/ensemble
+swirltran doctor
+swirltran doctor --json
+```
+
+`clim` modes are `zonal`, `meridional`, `anomaly`, and `trend`. `verify` prints cos(lat) ACC, RMSE, and bias, and asks for `--regrid` when the grids differ. `ensemble` accepts two to eight packs that share a grid and writes a mean and spread pack. Output directories use forward slashes.
+
+## 0c. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-55)
 
 Drop any local NetCDF-3 (`.nc`), 2D or 3D ASCII VTK (`.vtk`, loading all `nt = nz` Z-slices as `VTK-ZSLICE-XXXX` plus 3-component `VECTORS` blocks as `<name>_x/_y/_z`), NumPy (`.npy`), `.csv`/`.tsv`, ESRI `.asc`, `--raw`, `--fortran-seq` (standard Fortran unformatted sequential binary records), or `SWRLPK01` dataset into the pure-Fortran explorer and analysis tools:
 

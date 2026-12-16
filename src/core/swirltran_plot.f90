@@ -21,6 +21,7 @@ module swirltran_plot
   private
 
   public :: plot_field_figure_png, plot_spectrum_png, plot_line_png, plot_pod_png
+  public :: write_roofline_card_png
 
   integer, parameter :: BG_CANVAS(3) = [ 10,  13,  18]
   integer, parameter :: BG_CARD(3)   = [ 16,  20,  28]
@@ -828,5 +829,188 @@ contains
     call write_rgb_png(trim(path), img, W, H, st, description='swirltran POD/EOF figure: ' // trim(field_name))
     deallocate(img)
   end subroutine plot_pod_png
+
+  !> Log-log arithmetic intensity versus GFLOP/s. The ridge is gflops = ai * triad_gbs.
+  !> Points are the caller's measured rates. An optional JSONL overlay adds more points.
+  !> Each overlay line is one object with "name", "ai", and "gflops".
+  subroutine write_roofline_card_png(path, triad_gbs, names, ai, gflops, npts, overlay_path, st)
+    character(len=*), intent(in) :: path, overlay_path
+    character(len=*), intent(in) :: names(:)
+    real(dp), intent(in) :: triad_gbs, ai(:), gflops(:)
+    integer, intent(in) :: npts
+    type(status_t), intent(out) :: st
+    integer, parameter :: W = 960, H = 560
+    integer, parameter :: X0 = 78, Y0 = 48, PW = 820, PH = 430
+    real(dp), parameter :: LOG_AI0 = -2.0_dp, LOG_AI1 = 2.0_dp
+    real(dp), parameter :: LOG_G0 = -2.0_dp, LOG_G1 = 4.0_dp
+    integer, allocatable :: img(:, :, :)
+    character(len=24) :: oname(24)
+    real(dp) :: oai(24), ogf(24)
+    integer :: n_over, i
+    integer :: ridge_c(3), pt_c(3)
+    real(sp) :: x1, y1, x2, y2, tw
+    character(len=48) :: title
+
+    st = status_ok()
+    n_over = 0
+    if (len_trim(overlay_path) > 0) then
+      call read_roofline_overlay(overlay_path, oname, oai, ogf, n_over, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    if (npts < 0 .or. npts > size(ai) .or. npts > size(gflops) .or. npts > size(names)) then
+      st = status_fail(STAT_INVALID_ARG, 'write_roofline_card_png: point count is out of range')
+      return
+    end if
+    allocate(img(3, W, H))
+    img = 0
+    img(1, :, :) = BG_CANVAS(1)
+    img(2, :, :) = BG_CANVAS(2)
+    img(3, :, :) = BG_CANVAS(3)
+    call draw_sdf_rrect(img, W, H, real(X0 - 8, sp), real(Y0 - 8, sp), &
+         real(PW + 16, sp), real(PH + 16, sp), 8.0_sp, BG_CARD, 0.96_sp, BD_CARD, 0.85_sp)
+    title = 'Empirical roofline'
+    call draw_sdf_text(img, W, H, 28.0_sp, 16.0_sp, 16.0_sp, 0.07_sp, trim(title), TXT_HI, tw)
+    ridge_c = [255, 176, 64]
+    pt_c = [80, 255, 140]
+    x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
+    y1 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI0)), LOG_G0, LOG_G1, Y0, PH)
+    x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+    y2 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI1)), LOG_G0, LOG_G1, Y0, PH)
+    call draw_sdf_line(img, W, H, x1, y1, x2, y2, 1.2_sp, ridge_c, 0.95_sp)
+    do i = 1, npts
+      if (.not. ieee_is_finite(ai(i)) .or. .not. ieee_is_finite(gflops(i))) cycle
+      if (ai(i) <= 0.0_dp .or. gflops(i) <= 0.0_dp) cycle
+      x1 = roof_x(log10(ai(i)), LOG_AI0, LOG_AI1, X0, PW)
+      y1 = roof_y(log10(gflops(i)), LOG_G0, LOG_G1, Y0, PH)
+      call draw_glow_dot(img, W, H, x1, y1, 3.0_sp, 8.0_sp, pt_c, pt_c)
+      call draw_sdf_text(img, W, H, x1 + 6.0_sp, y1 - 8.0_sp, 9.0_sp, 0.06_sp, &
+           trim(names(i)(1:min(12, len_trim(names(i))))), TXT_MID, tw)
+    end do
+    do i = 1, n_over
+      x1 = roof_x(log10(max(oai(i), 1.0e-6_dp)), LOG_AI0, LOG_AI1, X0, PW)
+      y1 = roof_y(log10(max(ogf(i), 1.0e-6_dp)), LOG_G0, LOG_G1, Y0, PH)
+      call draw_glow_dot(img, W, H, x1, y1, 2.5_sp, 7.0_sp, ridge_c, ridge_c)
+    end do
+    call write_rgb_png(trim(path), img, W, H, st, description='swirltran empirical roofline')
+    deallocate(img)
+  end subroutine write_roofline_card_png
+
+  pure function roof_x(logv, log0, log1, x0, pw) result(x)
+    real(dp), intent(in) :: logv, log0, log1
+    integer, intent(in) :: x0, pw
+    real(sp) :: x
+    real(dp) :: f
+    f = (logv - log0) / (log1 - log0)
+    f = max(0.0_dp, min(1.0_dp, f))
+    x = real(x0, sp) + real(f * real(pw, dp), sp)
+  end function roof_x
+
+  pure function roof_y(logv, log0, log1, y0, ph) result(y)
+    real(dp), intent(in) :: logv, log0, log1
+    integer, intent(in) :: y0, ph
+    real(sp) :: y
+    real(dp) :: f
+    f = (logv - log0) / (log1 - log0)
+    f = max(0.0_dp, min(1.0_dp, f))
+    y = real(y0 + ph, sp) - real(f * real(ph, dp), sp)
+  end function roof_y
+
+  subroutine read_roofline_overlay(path, names, ai, gflops, n, st)
+    character(len=*), intent(in) :: path
+    character(len=24), intent(out) :: names(:)
+    real(dp), intent(out) :: ai(:), gflops(:)
+    integer, intent(out) :: n
+    type(status_t), intent(out) :: st
+    integer :: u, ios, cap
+    character(len=256) :: line
+    real(dp) :: a, g
+    character(len=24) :: nm
+
+    st = status_ok()
+    n = 0
+    if (index(path, '..') > 0 .or. index(path, '\') > 0 .or. index(path, ':') > 0) then
+      st = status_fail(STAT_INVALID_ARG, 'write_roofline_card_png: unsafe overlay path')
+      return
+    end if
+    open(newunit=u, file=trim(path), status='old', action='read', iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_INVALID_ARG, 'write_roofline_card_png: cannot read overlay')
+      return
+    end if
+    cap = min(size(names), size(ai), size(gflops))
+    do
+      if (n >= cap) exit
+      read(u, '(a)', iostat=ios) line
+      if (ios /= 0) exit
+      call scan_overlay_line(line, nm, a, g, ios)
+      if (ios == 0 .and. a > 0.0_dp .and. g > 0.0_dp) then
+        n = n + 1
+        names(n) = nm
+        ai(n) = a
+        gflops(n) = g
+      end if
+    end do
+    close(u)
+  end subroutine read_roofline_overlay
+
+  subroutine scan_overlay_line(line, name, ai, gflops, ios)
+    character(len=*), intent(in) :: line
+    character(len=24), intent(out) :: name
+    real(dp), intent(out) :: ai, gflops
+    integer, intent(out) :: ios
+    integer :: p, q
+
+    ios = 1
+    name = ''
+    ai = -1.0_dp
+    gflops = -1.0_dp
+    p = index(line, '"name"')
+    if (p > 0) then
+      q = index(line(p:), ':')
+      if (q > 0) then
+        p = p + q
+        q = index(line(p:), '"')
+        if (q > 0) then
+          p = p + q
+          q = index(line(p:), '"')
+          if (q > 1) name = line(p:p + min(23, q - 2))
+        end if
+      end if
+    end if
+    if (.not. number_after_key(line, '"ai"', ai)) return
+    if (.not. number_after_key(line, '"gflops"', gflops)) return
+    ios = 0
+    if (len_trim(name) == 0) name = 'overlay'
+  end subroutine scan_overlay_line
+
+  function number_after_key(line, key, val) result(ok)
+    character(len=*), intent(in) :: line, key
+    real(dp), intent(out) :: val
+    logical :: ok
+    integer :: p, q, ios
+    character(len=32) :: tok
+
+    ok = .false.
+    val = -1.0_dp
+    p = index(line, key)
+    if (p <= 0) return
+    p = p + len(key)
+    q = index(line(p:), ':')
+    if (q <= 0) return
+    p = p + q
+    tok = ''
+    q = 0
+    do while (p <= len(line) .and. q < 32)
+      if (line(p:p) == ',' .or. line(p:p) == '}') exit
+      if (line(p:p) /= ' ') then
+        q = q + 1
+        tok(q:q) = line(p:p)
+      end if
+      p = p + 1
+    end do
+    if (q == 0) return
+    read(tok(1:q), *, iostat=ios) val
+    ok = (ios == 0 .and. ieee_is_finite(val))
+  end function number_after_key
 
 end module swirltran_plot

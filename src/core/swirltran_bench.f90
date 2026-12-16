@@ -27,6 +27,7 @@ module swirltran_bench_impl
   public :: PREC_F32, PREC_F64, SWIRLMARK_NUM_TIERS
   public :: bench_row_t, swirlmark_tier_t
   public :: variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target
+  public :: fma_apply, measure_fma_gflops
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
   public :: swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score
   public :: rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32, &
@@ -144,6 +145,59 @@ contains
     gbs_max = (24.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
     deallocate(a, b, c, times)
   end subroutine measure_triad_gbs
+
+  !> y = a*x + b. Two floating-point operations per element.
+  pure subroutine fma_apply(a, x, b, y, n)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: a, b, x(n)
+    real(dp), intent(out) :: y(n)
+    integer :: i
+    do concurrent (i = 1:n)
+      y(i) = a * x(i) + b
+    end do
+  end subroutine fma_apply
+
+  !> Timed FMA microkernel. Reports local GFLOP/s; the count is 2 flops per element.
+  subroutine measure_fma_gflops(n_elems, reps, gflops_med, gflops_min, gflops_max)
+    integer, intent(in) :: n_elems, reps
+    real(dp), intent(out) :: gflops_med, gflops_min, gflops_max
+    real(dp), allocatable :: x(:), y(:)
+    real(dp), allocatable :: times(:)
+    real(dp) :: a, b, chk
+    real(dp), volatile :: sink
+    integer(i64) :: c0, c1, crate
+    integer :: i, r, nrep
+
+    nrep = max(5, reps)
+    allocate(x(n_elems), y(n_elems), times(nrep))
+    a = 1.000001_dp
+    b = 0.125_dp
+    do i = 1, n_elems
+      x(i) = real(mod(i, 997), dp) * 1.0e-3_dp
+      y(i) = 0.0_dp
+    end do
+    call fma_apply(a, x, b, y, n_elems)
+    sink = y(max(1, n_elems / 2))
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    chk = 0.0_dp
+    do r = 1, nrep
+      a = 1.000001_dp + 1.0e-6_dp * real(r, dp)
+      call system_clock(c0)
+      call fma_apply(a, x, b, y, n_elems)
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+      chk = chk + y(1) + y(n_elems / 2) + y(n_elems)
+      x(1 + mod(r * 257, n_elems)) = x(1 + mod(r * 257, n_elems)) + 1.0e-6_dp * chk
+    end do
+    sink = chk
+    if (sink < -1.0e30_dp) y(1) = sink
+    call sort_dp(times, nrep)
+    gflops_med = (2.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times((nrep + 1) / 2)
+    gflops_min = (2.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(nrep)
+    gflops_max = (2.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
+    deallocate(x, y, times)
+  end subroutine measure_fma_gflops
 
   !> Parallel / offloadable STREAM-like triad kernel using Fortran 2018 do concurrent.
   !> Runs multi-pass resident ping-pong sweeps inside the timed window with zero host
@@ -2794,6 +2848,7 @@ end module swirltran_bench_impl
 module swirltran_bench
   use swirltran_bench_impl, only: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS, PREC_F32, PREC_F64, &
        bench_row_t, variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
+       fma_apply, measure_fma_gflops, &
        run_bench_case, run_lbm_bench_case, print_bench_header, &
        print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
        run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &

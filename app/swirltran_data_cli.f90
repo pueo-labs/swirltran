@@ -31,6 +31,7 @@ module swirltran_data_cli
        build_input_meta, evaluate_compare_contract, write_input_meta_json, &
        write_stats_contract_json, write_diff_contract_json, json_escape_ascii
   use swirltran_plot, only: plot_spectrum_png, plot_line_png, plot_pod_png
+  use swirltran_geolab, only: geolab_regrid_bilinear, geolab_regrid_conservative
   use swirltran_png, only: verify_png_file
   use swirltran_sha256, only: sha256_file
   use swirltran_cli_util, only: ends_with_ci, to_lower_str
@@ -65,6 +66,7 @@ module swirltran_data_cli
     real(dp) :: probe_lat = 0.0_dp, probe_lon = 0.0_dp
     character(len=256) :: slice_png = ''
     character(len=16) :: contract_ver = ''
+    character(len=16) :: regrid_method = ''
     logical :: index_space = .false.
     logical :: force_overwrite = .false.
   end type data_cli_cfg_t
@@ -487,6 +489,74 @@ contains
     call scene_destroy(sc)
   end subroutine run_stats_cli
 
+  subroutine run_diff_regrid(sca, scb, path_a, path_b, q_frame, field_idx, cap_path, cfg)
+    type(scene_pack_t), intent(inout) :: sca, scb
+    character(len=*), intent(in) :: path_a, path_b, cap_path
+    integer, intent(in) :: q_frame, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    type(field_diff_t) :: df
+    type(status_t) :: rst
+    real(sp), allocatable :: rebinned(:, :)
+    character(len=16) :: how
+    character(len=24) :: s_l2, s_rmse, s_bias
+    integer :: t, t1, t2
+    logical :: num_pass, all_num_pass, is_v1
+
+    how = 'conservative'
+    if (trim(cfg%regrid_method) == 'bilinear') how = 'bilinear'
+    is_v1 = (trim(cfg%contract_ver) == 'v1')
+    if (trim(sca%field_names(field_idx)) /= trim(scb%field_names(field_idx))) then
+      write(output_unit, '(a)') &
+           'note: field names differ; numeric diff is index-aligned after regrid'
+    end if
+    write(output_unit, '(a)') &
+         'note: input B was resampled onto A on a uniform lat-lon grid from -90 to 90, longitude periodic'
+    allocate(rebinned(sca%nx, sca%ny))
+    t1 = merge(1, q_frame, cfg%all_frames)
+    t2 = merge(min(sca%nt, scb%nt), q_frame, cfg%all_frames)
+    all_num_pass = .true.
+    do t = t1, t2
+      if (trim(how) == 'bilinear') then
+        call geolab_regrid_bilinear(scb%data(:, :, field_idx, t), scb%nx, scb%ny, &
+             rebinned, sca%nx, sca%ny, scb%nodata_value, rst)
+      else
+        call geolab_regrid_conservative(scb%data(:, :, field_idx, t), scb%nx, scb%ny, &
+             rebinned, sca%nx, sca%ny, scb%nodata_value, rst)
+      end if
+      if (.not. status_is_ok(rst)) then
+        call scene_destroy(sca); call scene_destroy(scb)
+        write(error_unit, '(a)') trim(rst%message)
+        stop 1, quiet=.true.
+      end if
+      call compute_field_diff(sca%data(:, :, field_idx, t), rebinned, sca%nx, sca%ny, &
+           sca%nodata_value, df, nodata_b=scb%nodata_value)
+      num_pass = (.not. cfg%has_diff_tol) .or. (df%rel_l2 <= cfg%diff_tol .and. df%mask_mismatch == 0)
+      if (.not. num_pass) all_num_pass = .false.
+      write(s_l2, '(g0.8)') df%rel_l2
+      write(s_rmse, '(g0.8)') df%rmse
+      write(s_bias, '(g0.8)') df%bias
+      write(output_unit, '(a)') 'regrid inputs ' // trim(path_a) // ' ' // trim(path_b)
+      write(output_unit, '(a)') '{"contract":"regrid-disclosure","method":"' // trim(how) // &
+           '","native_comparable":false,"comparable_after_regrid":true,"rel_l2":' // trim(s_l2) // &
+           ',"rmse":' // trim(s_rmse) // ',"bias":' // trim(s_bias) // '}'
+    end do
+    if (len_trim(cap_path) > 0) then
+      call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, q_frame), rebinned, &
+           sca%nx, sca%ny, sca%nodata_value, rst, nodata_b=scb%nodata_value)
+      if (.not. status_is_ok(rst)) then
+        call scene_destroy(sca); call scene_destroy(scb)
+        write(error_unit, '(a)') trim(rst%message)
+        stop 1, quiet=.true.
+      end if
+    end if
+    call scene_destroy(sca)
+    call scene_destroy(scb)
+    if (.not. all_num_pass) then
+      if (is_v1) stop 4, quiet=.true.
+      stop 1, quiet=.true.
+    end if
+  end subroutine run_diff_regrid
+
   subroutine run_diff_cli(path_a, path_b, q_frame, field_idx, cap_path, cfg)
     character(len=*), intent(in) :: path_a, path_b, cap_path
     integer, intent(in) :: q_frame, field_idx
@@ -518,6 +588,14 @@ contains
     end if
     call check_scene_selection(sca, q_frame, field_idx, path_a)
     call check_scene_selection(scb, q_frame, field_idx, path_b)
+
+    if (len_trim(cfg%regrid_method) > 0 .and. sca%nx == scb%nx .and. sca%ny == scb%ny) then
+      write(output_unit, '(a)') 'shapes already match; values were not resampled'
+    end if
+    if (len_trim(cfg%regrid_method) > 0 .and. (sca%nx /= scb%nx .or. sca%ny /= scb%ny)) then
+      call run_diff_regrid(sca, scb, path_a, path_b, q_frame, field_idx, cap_path, cfg)
+      return
+    end if
 
     if (is_v1) then
       nt_use = min(sca%nt, scb%nt)

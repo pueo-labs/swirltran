@@ -5,6 +5,24 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [2.2.0] - 2026-12-16
+
+### Wave 58: 3D compressible Flux-CT MHD
+- Added `src/core/swirltran_mhd3d.f90` (Kernel K25, Suite #48 `test/check_mhd3d`). Eight conserved cell variables plus staggered face magnetic fields and edge-centered EMFs. Constrained transport keeps `div_rel` under 1e-14 on a uniform field, a circularly polarized Alfven wave, periodic Brio-Wu states, a magnetized blast, and a resistive flux rope.
+- The Alfven check on a 32x4x4 grid at t = 0.18 measured relative L2 of By 7.543e-2 and correlation 0.9996, with `div_rel = 0`. The blast `div_rel` was 6.325e-16. `do concurrent` and serial updates matched to 0.
+- `swirltran bench mhd3d` times a small blast and prints cell updates per second and `div_rel`. It does not claim a GFLOP model or a GPU rate. No 3D MHD wall was added to CI.
+
+### Wave 57: Archetype scorecard, doctor, and a coarray Euler smoke
+- `swirltran bench archetypes`, `--solver archetypes`, and `swirltran swirlmark --all` run the seven existing PDE kernels plus an FMA microkernel and write an optional roofline PNG. `swirltran bench all` remains the MAC + LBM sweep.
+- Model GFLOP/s on the card use the published arithmetic-intensity constants times the rate measured on the host. They are not a new Gorgon Halo result. `bench mhd3d` is reported in MCUPS beside that table.
+- `swirltran doctor` and `swirltran doctor --json` report the library version, real kind sizes, a small arithmetic check, the compiler, and the terminal size when the host can name one.
+- `experiments/coarray/euler_coarray_solver.f90` is a one-image-safe periodic Lax-Friedrichs Euler program. It is outside the default build and `fpm test`.
+
+### Wave 56: Two-level winds and a geophysical lab
+- `tools/swirltran_fetch.py --upper-air` also requests 850 hPa wind and writes a sibling `<out>_baroclinic` pack (`u250_ms`, `v250_ms`, `u850_ms`, `v850_ms`). The original eight-field pack is unchanged. The Fortran program still performs no network calls.
+- `scenarios/global_baroclinic_sample/` is a constant-wind offline fixture. `sphere_swe2_init_from_two_levels` sets the upper layer from 250 hPa and the lower layer from 850 hPa. The Lorenz index is EKE / (EKE + APE), a partition ratio, not a closed energy cycle.
+- New commands: `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid`. A shape change under `--contract v1` prints a regrid disclosure and does not claim the inputs were natively comparable.
+
 ## [2.1.0] - 2026-12-16
 
 ### Polish: path allowlist, headless explore frames, and help

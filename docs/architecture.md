@@ -46,6 +46,7 @@ src/
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + SwirlMark + triad BW + JSONL
     swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 18-act --art & adaptive dwell
     swirltran_plot.f90           ! Terminal-free publication figures: field, spectrum, line, POD/EOF
+    swirltran_geolab.f90         ! Regrid, climatology, forecast scores, ensemble, doctor report
     swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/GIF/figure/diff/normalize)
     swirltran_scenario.f90       ! Versioned .nml scenario loader & SWIRLTRAN_INPUT_V1 logs
     swirltran_scene.f90          ! Versioned offline SWRLPK01 scene-pack reader/writer
@@ -59,6 +60,7 @@ src/
     swirltran_euler.f90          ! 2D Compressible Euler MUSCL-HLLC & WENO5-Z/SSP-RK3 + Optical Schlieren RGB renderer (K21d)
     swirltran_euler3d.f90        ! True 3D Compressible Euler MUSCL-HLLC + SSP-RK2 + volumetric Schlieren/Mach raymarcher (K24)
     swirltran_mhd.f90            ! 2.5D Compressible Ideal/Resistive MHD + Flux-CT div(B)=0 + magnetic LIC RGB renderer (K22)
+    swirltran_mhd3d.f90          ! 3D compressible ideal/resistive MHD with staggered Flux-CT (K25)
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
@@ -76,7 +78,8 @@ app/
   swirltran_explore_cli.f90      ! Interactive BYOD Data Explorer (2D probe, 3D raymarch, derived physics, scope, figure PNG)
   swirltran_quad_cli.f90         ! 4-PDE Quad Command Wall (flagship, 3d/baroclinic, classic)
   swirltran_studio_cli.f90       ! 18-act OLED/CRT studio runner (play / --art)
-  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and 7-archetype Roofline benchmark CLI (MAC/LBM/3D/Euler/Euler3D/MHD/FFT)
+  swirltran_bench_cli.f90        ! SwirlMark ladder, archetype scorecard, and bench mhd3d
+  swirltran_geo_cli.f90          ! regrid, clim, verify, ensemble, and doctor
   swirltran_noaa_cli.f90         ! Real NOAA archive CLI (HURDAT2 tropical cyclones, NDBC ocean buoys, SWPC space weather)
   swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, solvers
