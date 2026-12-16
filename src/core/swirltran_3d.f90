@@ -967,7 +967,7 @@ contains
     real(sp), intent(in) :: ro(3), rd(3)
     real(sp), intent(out) :: t_near, t_far
     logical, intent(out) :: hit
-    real(sp) :: inv_d, t1, t2, tmin, tmax
+    real(sp) :: inv_d, rd_safe, t1, t2, tmin, tmax
     integer :: a
 
     t_near = -1.0e30_sp
@@ -977,7 +977,8 @@ contains
       if (abs(rd(a)) < 1.0e-7_sp) then
         if (ro(a) < -1.0_sp .or. ro(a) > 1.0_sp) return
       else
-        inv_d = 1.0_sp / rd(a)
+        rd_safe = merge(rd(a), 1.0_sp, abs(rd(a)) >= 1.0e-7_sp)
+        inv_d = 1.0_sp / rd_safe
         t1 = (-1.0_sp - ro(a)) * inv_d
         t2 = (1.0_sp - ro(a)) * inv_d
         tmin = min(t1, t2)
@@ -1056,7 +1057,7 @@ contains
     real(sp), intent(inout) :: t_near, t_far
     logical, intent(inout) :: hit
     logical, intent(out) :: hit_cut
-    real(sp) :: r_o, r_d, t_cut
+    real(sp) :: r_o, r_d, rd_safe, t_cut
 
     hit_cut = .false.
     if (.not. hit) return
@@ -1067,7 +1068,8 @@ contains
       if (r_o > cut_pos) hit = .false.
       return
     end if
-    t_cut = (cut_pos - r_o) / r_d
+    rd_safe = merge(r_d, 1.0_sp, abs(r_d) >= 1.0e-7_sp)
+    t_cut = (cut_pos - r_o) / rd_safe
     if (r_d < 0.0_sp) then
       ! Ray enters valid half-space p <= cut_pos at t >= t_cut.
       if (t_cut > t_near) then
@@ -1117,7 +1119,7 @@ contains
     right = [fwd(2), -fwd(1), 0.0_sp]
     rlen = sqrt(right(1) * right(1) + right(2) * right(2))
     if (rlen > 1.0e-6_sp) then
-      right = right / rlen
+      right = right / max(1.0e-6_sp, rlen)
     else
       right = [1.0_sp, 0.0_sp, 0.0_sp]
     end if

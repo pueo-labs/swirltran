@@ -475,9 +475,9 @@ contains
       block
         real(dp) :: ant_edge
         ant_edge = -70.5_dp + 3.8_dp * cos((lon - 85.0_dp) * DEG2RAD) - &
-                   4.2_dp * exp(-((wrap_lon(lon + 170.0_dp)) / 22.0_dp)**2) - &
-                   3.5_dp * exp(-((wrap_lon(lon + 42.0_dp)) / 18.0_dp)**2) + &
-                   7.2_dp * exp(-((wrap_lon(lon + 61.0_dp)) / 6.0_dp)**2)
+                   4.2_dp * safe_exp_dp(-((wrap_lon(lon + 170.0_dp)) / 22.0_dp)**2) - &
+                   3.5_dp * safe_exp_dp(-((wrap_lon(lon + 42.0_dp)) / 18.0_dp)**2) + &
+                   7.2_dp * safe_exp_dp(-((wrap_lon(lon + 61.0_dp)) / 6.0_dp)**2)
         if (lat <= ant_edge) then
           is_land = .true.
           return
@@ -805,12 +805,12 @@ contains
         end block
       end if
       ! Shallow tropical/epicontinental seas: Caribbean, Sunda/SE Asia, North Sea, Med, Persian Gulf.
-      shelf = max(shelf, 0.52_dp * exp(-(((lon + 78.0_dp) / 11.0_dp)**2 + ((lat - 21.0_dp) / 6.0_dp)**2)))
-      shelf = max(shelf, 0.56_dp * exp(-(((lon - 109.0_dp) / 14.0_dp)**2 + ((lat - 1.0_dp) / 9.0_dp)**2)))
-      shelf = max(shelf, 0.44_dp * exp(-(((lon - 3.0_dp) / 6.0_dp)**2 + ((lat - 56.0_dp) / 4.5_dp)**2)))
-      shelf = max(shelf, 0.36_dp * exp(-(((lon - 16.0_dp) / 16.0_dp)**2 + ((lat - 35.5_dp) / 4.5_dp)**2)))
-      shelf = max(shelf, 0.58_dp * exp(-(((lon - 51.0_dp) / 5.0_dp)**2 + ((lat - 26.5_dp) / 3.5_dp)**2)))
-      shelf = max(shelf, 0.48_dp * exp(-(((lon - 148.0_dp) / 6.0_dp)**2 + ((lat + 18.0_dp) / 6.0_dp)**2)))
+      shelf = max(shelf, 0.52_dp * safe_exp_dp(-(((lon + 78.0_dp) / 11.0_dp)**2 + ((lat - 21.0_dp) / 6.0_dp)**2)))
+      shelf = max(shelf, 0.56_dp * safe_exp_dp(-(((lon - 109.0_dp) / 14.0_dp)**2 + ((lat - 1.0_dp) / 9.0_dp)**2)))
+      shelf = max(shelf, 0.44_dp * safe_exp_dp(-(((lon - 3.0_dp) / 6.0_dp)**2 + ((lat - 56.0_dp) / 4.5_dp)**2)))
+      shelf = max(shelf, 0.36_dp * safe_exp_dp(-(((lon - 16.0_dp) / 16.0_dp)**2 + ((lat - 35.5_dp) / 4.5_dp)**2)))
+      shelf = max(shelf, 0.58_dp * safe_exp_dp(-(((lon - 51.0_dp) / 5.0_dp)**2 + ((lat - 26.5_dp) / 3.5_dp)**2)))
+      shelf = max(shelf, 0.48_dp * safe_exp_dp(-(((lon - 148.0_dp) / 6.0_dp)**2 + ((lat + 18.0_dp) / 6.0_dp)**2)))
       f_ridge = ridged3_dp(ex * 12.5_dp + 1.7_dp, ey * 12.5_dp - 2.3_dp, ez * 12.5_dp + 0.5_dp, 2)
       elev = -4600.0_dp * (1.0_dp - 0.86_dp * shelf) + 900.0_dp * (f_base - 0.5_dp)
       ! Mid-ocean spreading ridges (Mid-Atlantic, East Pacific Rise, Indian Ocean ridges).
@@ -893,7 +893,7 @@ contains
     ! Asia: Himalayas, Tibetan Plateau, Karakoram, Tian Shan, Zagros, Iranian Plateau, Urals, Altai.
     if (lon >= 26.0_dp .and. lon <= 165.0_dp .and. lat >= 10.0_dp .and. lat <= 75.0_dp) then
       ! Broad Tibetan Plateau + organically jagged Himalayan/Karakoram/Tian Shan chains.
-      m = max(m, 4400.0_dp * exp(-(((lon - 88.0_dp) / 14.0_dp)**2 + ((lat - 33.5_dp) / 6.2_dp)**2)) * &
+      m = max(m, 4400.0_dp * safe_exp_dp(-(((lon - 88.0_dp) / 14.0_dp)**2 + ((lat - 33.5_dp) / 6.2_dp)**2)) * &
                  (0.60_dp + 0.55_dp * f_base) * (0.72_dp + 0.42_dp * f_ridge))
       m = max(m, ridge_m(lon, lat,  74.0_dp, 35.5_dp,  82.0_dp, 29.8_dp, 3.8_dp, 7800.0_dp) * (0.52_dp + 0.62_dp * f_ridge))
       m = max(m, ridge_m(lon, lat,  82.0_dp, 29.8_dp,  95.5_dp, 27.8_dp, 4.0_dp, 8400.0_dp) * (0.55_dp + 0.62_dp * f_ridge))
@@ -910,7 +910,7 @@ contains
       m = max(m, ridge_m(lon, lat, 168.0_dp, -45.5_dp, 173.5_dp, -41.5_dp, 1.8_dp, 3400.0_dp) * (0.55_dp + 0.60_dp * f_ridge))
     end if
     if (lon >= -68.0_dp .and. lon <= -14.0_dp .and. lat >= 60.0_dp) then
-      m = max(m, 2900.0_dp * exp(-(((lon + 41.0_dp) / 14.0_dp)**2 + ((lat - 72.5_dp) / 8.5_dp)**2)))
+      m = max(m, 2900.0_dp * safe_exp_dp(-(((lon + 41.0_dp) / 14.0_dp)**2 + ((lat - 72.5_dp) / 8.5_dp)**2)))
     end if
     if (lat <= -65.0_dp) then
       m = max(m, 3400.0_dp * smoothstep_dp(66.0_dp, 79.0_dp, -lat) * (0.85_dp + 0.25_dp * f_base))
@@ -959,30 +959,30 @@ contains
     ! Major global desert & semi-arid basins (golden sand, warm brown ochre, terracotta).
     arid = 0.0_dp
     ! Sahara & Sahel.
-    arid = max(arid, 1.05_dp * exp(-(((lon - 10.0_dp) / 26.0_dp)**2 + ((lat - 23.0_dp) / 8.5_dp)**2)))
+    arid = max(arid, 1.05_dp * safe_exp_dp(-(((lon - 10.0_dp) / 26.0_dp)**2 + ((lat - 23.0_dp) / 8.5_dp)**2)))
     ! Arabian, Syrian, and Iranian deserts.
-    arid = max(arid, 1.02_dp * exp(-(((lon - 47.0_dp) / 14.0_dp)**2 + ((lat - 23.5_dp) / 9.5_dp)**2)))
+    arid = max(arid, 1.02_dp * safe_exp_dp(-(((lon - 47.0_dp) / 14.0_dp)**2 + ((lat - 23.5_dp) / 9.5_dp)**2)))
     ! Central Asia, Taklamakan, and Gobi deserts.
-    arid = max(arid, 0.92_dp * exp(-(((lon - 84.0_dp) / 24.0_dp)**2 + ((lat - 41.5_dp) / 6.5_dp)**2)))
+    arid = max(arid, 0.92_dp * safe_exp_dp(-(((lon - 84.0_dp) / 24.0_dp)**2 + ((lat - 41.5_dp) / 6.5_dp)**2)))
     ! Australian Outback.
-    arid = max(arid, 0.96_dp * exp(-(((lon - 131.0_dp) / 15.0_dp)**2 + ((lat + 24.5_dp) / 7.0_dp)**2)))
+    arid = max(arid, 0.96_dp * safe_exp_dp(-(((lon - 131.0_dp) / 15.0_dp)**2 + ((lat + 24.5_dp) / 7.0_dp)**2)))
     ! US Southwest / Sonora / Great Basin.
-    arid = max(arid, 0.86_dp * exp(-(((lon + 111.0_dp) / 9.5_dp)**2 + ((lat - 33.5_dp) / 7.5_dp)**2)))
+    arid = max(arid, 0.86_dp * safe_exp_dp(-(((lon + 111.0_dp) / 9.5_dp)**2 + ((lat - 33.5_dp) / 7.5_dp)**2)))
     ! Atacama & Patagonian steppe.
-    arid = max(arid, 0.80_dp * exp(-(((lon + 69.0_dp) / 4.8_dp)**2 + ((lat + 32.0_dp) / 13.0_dp)**2)))
+    arid = max(arid, 0.80_dp * safe_exp_dp(-(((lon + 69.0_dp) / 4.8_dp)**2 + ((lat + 32.0_dp) / 13.0_dp)**2)))
     ! Kalahari / Namib & Horn of Africa.
-    arid = max(arid, 0.82_dp * exp(-(((lon - 19.5_dp) / 7.0_dp)**2 + ((lat + 24.0_dp) / 6.5_dp)**2)))
-    arid = max(arid, 0.74_dp * exp(-(((lon - 45.5_dp) / 6.5_dp)**2 + ((lat - 7.5_dp) / 5.5_dp)**2)))
+    arid = max(arid, 0.82_dp * safe_exp_dp(-(((lon - 19.5_dp) / 7.0_dp)**2 + ((lat + 24.0_dp) / 6.5_dp)**2)))
+    arid = max(arid, 0.74_dp * safe_exp_dp(-(((lon - 45.5_dp) / 6.5_dp)**2 + ((lat - 7.5_dp) / 5.5_dp)**2)))
     arid = max(0.0_dp, min(1.0_dp, arid + 0.24_dp * (n1 - 0.5_dp) + 0.10_dp * (n2 - 0.5_dp)))
 
     ! Lush tropical & temperate vegetation belts (Amazon, Congo, SE Asia, East US, Europe, East Asia).
     lush = 0.0_dp
-    lush = max(lush, 0.98_dp * exp(-(((lon + 60.0_dp) / 16.0_dp)**2 + ((lat + 4.0_dp) / 11.5_dp)**2)))
-    lush = max(lush, 0.94_dp * exp(-(((lon - 20.0_dp) / 14.0_dp)**2 + ((lat - 0.5_dp) / 8.0_dp)**2)))
-    lush = max(lush, 0.95_dp * exp(-(((lon - 114.0_dp) / 24.0_dp)**2 + ((lat - 3.0_dp) / 14.0_dp)**2)))
-    lush = max(lush, 0.78_dp * exp(-(((lon + 85.0_dp) / 16.0_dp)**2 + ((lat - 38.0_dp) / 11.0_dp)**2)))
-    lush = max(lush, 0.76_dp * exp(-(((lon - 12.0_dp) / 20.0_dp)**2 + ((lat - 49.0_dp) / 8.5_dp)**2)))
-    lush = max(lush, 0.74_dp * exp(-(((lon - 116.0_dp) / 18.0_dp)**2 + ((lat - 31.0_dp) / 11.0_dp)**2)))
+    lush = max(lush, 0.98_dp * safe_exp_dp(-(((lon + 60.0_dp) / 16.0_dp)**2 + ((lat + 4.0_dp) / 11.5_dp)**2)))
+    lush = max(lush, 0.94_dp * safe_exp_dp(-(((lon - 20.0_dp) / 14.0_dp)**2 + ((lat - 0.5_dp) / 8.0_dp)**2)))
+    lush = max(lush, 0.95_dp * safe_exp_dp(-(((lon - 114.0_dp) / 24.0_dp)**2 + ((lat - 3.0_dp) / 14.0_dp)**2)))
+    lush = max(lush, 0.78_dp * safe_exp_dp(-(((lon + 85.0_dp) / 16.0_dp)**2 + ((lat - 38.0_dp) / 11.0_dp)**2)))
+    lush = max(lush, 0.76_dp * safe_exp_dp(-(((lon - 12.0_dp) / 20.0_dp)**2 + ((lat - 49.0_dp) / 8.5_dp)**2)))
+    lush = max(lush, 0.74_dp * safe_exp_dp(-(((lon - 116.0_dp) / 18.0_dp)**2 + ((lat - 31.0_dp) / 11.0_dp)**2)))
     lush = max(0.0_dp, min(1.0_dp, lush * (1.0_dp - 0.85_dp * arid)))
 
     ! Base temperate green / meadow + tropical jungle emerald blend.
@@ -1048,6 +1048,16 @@ contains
     surf_rgb = [max(0, min(255, nint(r))), max(0, min(255, nint(g))), max(0, min(255, nint(b)))]
   end subroutine earth_surface_rgb
 
+  !> Underflow-safe Gaussian exponential (returns 0 without raising IEEE_UNDERFLOW).
+  pure real(dp) function safe_exp_dp(x) result(y)
+    real(dp), intent(in) :: x
+    if (x <= -700.0_dp) then
+      y = 0.0_dp
+    else
+      y = exp(max(-700.0_dp, x))
+    end if
+  end function safe_exp_dp
+
   !> Smooth distance ridge elevation [m] along a great-circle-like lon/lat segment.
   pure real(dp) function ridge_m(lon, lat, x1, y1, x2, y2, w_deg, peak_m) result(h)
     real(dp), intent(in) :: lon, lat, x1, y1, x2, y2, w_deg, peak_m
@@ -1061,7 +1071,7 @@ contains
     denom = max(1.0e-9_dp, dx * dx + dy * dy)
     t = max(0.0_dp, min(1.0_dp, (px * dx + py * dy) / denom))
     d2 = (px - t * dx)**2 + (py - t * dy)**2
-    h = peak_m * exp(-d2 / max(0.1_dp, w_deg * w_deg))
+    h = peak_m * safe_exp_dp(-d2 / max(0.1_dp, w_deg * w_deg))
   end function ridge_m
 
   !> Deterministic 3D spherical fractal Brownian motion in [0, 1] (zero seam, zero pole pinch).
@@ -1440,7 +1450,7 @@ contains
           v01 = 0.0_dp; if (ok01) v01 = real(grid(ix0, iy1), dp)
           v11 = 0.0_dp; if (ok11) v11 = real(grid(ix1, iy1), dp)
           vsum = w00 * v00 + w10 * v10 + w01 * v01 + w11 * v11
-          val = vsum / wsum
+          val = vsum / max(1.0e-9_dp, wsum)
           if (vmax > vmin) then
             sim%ext_field(i, j) = real(max(0.0_dp, min(1.0_dp, (val - vmin) * inv)), sp)
           else
@@ -1900,7 +1910,7 @@ contains
             end if
             ! Tangential flow (CCW in NH, CW in SH) + 18-deg boundary-layer spiral inflow.
             infl = ang + sig * (0.5_dp * PI_DP + 0.30_dp)
-            bg_w = 1.0_dp - 0.65_dp * exp(-(dist_km / r_blend)**2)
+            bg_w = 1.0_dp - 0.65_dp * safe_exp_dp(-(dist_km / max(1.0e-3_dp, r_blend))**2)
             u_tot = real(sim%u_ms(i, j), dp) * bg_w + vg * cos(infl)
             v_tot = real(sim%v_ms(i, j), dp) * bg_w + vg * sin(infl)
             sim%u_ms(i, j) = real(u_tot, sp)
@@ -1965,7 +1975,7 @@ contains
       if (ok10) vsum = vsum + w10 * real(arr(ix1, iy0), dp)
       if (ok01) vsum = vsum + w01 * real(arr(ix0, iy1), dp)
       if (ok11) vsum = vsum + w11 * real(arr(ix1, iy1), dp)
-      val = vsum / wsum
+      val = vsum / max(1.0e-9_dp, wsum)
     else
       val = fallback
     end if
@@ -3205,7 +3215,7 @@ contains
       lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
       lat_r = lat_d * DEG2RAD
       ! Easterly tropical trade winds peaking around +/-14 deg latitude.
-      trade_u = -11.5_dp * exp(-((abs(lat_d) - 13.0_dp) / 11.0_dp)**2)
+      trade_u = -11.5_dp * safe_exp_dp(-((abs(lat_d) - 13.0_dp) / 11.0_dp)**2)
       lon_d = -180.0_dp + (real(i, dp) - 0.5_dp) * 360.0_dp / real(sim%nlon, dp)
       lon_r = lon_d * DEG2RAD
 
@@ -3225,7 +3235,7 @@ contains
         s2 = sim%storms(k)%rad_deg * sim%storms(k)%rad_deg
         if (r2 < 12.0_dp * s2) then
           sig = merge(1.0_dp, -1.0_dp, sim%storms(k)%lat_deg >= 0.0_dp) * sim%storms(k)%polarity
-          env = exp(-r2 / (2.0_dp * s2))
+          env = safe_exp_dp(-r2 / max(1.0e-6_dp, 2.0_dp * s2))
           vt = sim%storms(k)%vmax_ms * sig * env / max(0.35_dp, sim%storms(k)%rad_deg)
           u_tot = u_tot - vt * dlat
           v_tot = v_tot + vt * dlon
@@ -3310,7 +3320,7 @@ contains
     lat_d = 90.0_dp - (real(j, dp) - 0.5_dp) * 180.0_dp / real(sim%nlat, dp)
 
     ! Equatorial ITCZ convective cloud belt + wave modulation.
-    itcz = 0.58_dp * exp(-((lat_d - 4.0_dp * sin(lon_d * DEG2RAD * 2.0_dp)) / 7.5_dp)**2) * &
+    itcz = 0.58_dp * safe_exp_dp(-((lat_d - 4.0_dp * sin(lon_d * DEG2RAD * 2.0_dp)) / 7.5_dp)**2) * &
            (0.65_dp + 0.35_dp * sin(lon_d * DEG2RAD * 6.0_dp + sim%sim_hours * 0.12_dp))
 
     ! Mid-latitude baroclinic frontal cloud bands along jet streaks.
@@ -3329,7 +3339,7 @@ contains
         spiral = 0.55_dp + 0.45_dp * cos(2.0_dp * ang + &
                  merge(-1.0_dp, 1.0_dp, sim%storms(k)%lat_deg >= 0.0_dp) * &
                  sqrt(r2) / max(1.0_dp, sim%storms(k)%rad_deg) * 3.8_dp)
-        st_c = max(st_c, 0.95_dp * spiral * exp(-r2 / (1.8_dp * s2)) * &
+        st_c = max(st_c, 0.95_dp * spiral * safe_exp_dp(-r2 / max(1.0e-6_dp, 1.8_dp * s2)) * &
                    smoothstep_dp(0.08_dp * s2, 0.35_dp * s2, r2))
       end if
     end do
@@ -3759,7 +3769,7 @@ contains
     real(dp), intent(in) :: px, py
     real(dp), intent(in) :: vx(:), vy(:)
     integer :: n, i, j
-    real(dp) :: xi, yi, xj, yj, xint
+    real(dp) :: xi, yi, xj, yj, dy, xint
 
     inside = .false.
     n = size(vx)
@@ -3768,7 +3778,8 @@ contains
       xi = vx(i); yi = vy(i)
       xj = vx(j); yj = vy(j)
       if ((yi > py) .neqv. (yj > py)) then
-        xint = (xj - xi) * (py - yi) / (yj - yi) + xi
+        dy = yj - yi
+        xint = (xj - xi) * (py - yi) / merge(dy, 1.0_dp, abs(dy) > 1.0e-12_dp) + xi
         if (px < xint) inside = .not. inside
       end if
       j = i
@@ -4378,8 +4389,8 @@ contains
         call sample_wind_deg(sim, lon_p, lat_p, u_v, v_v)
         spd = hypot(u_v, v_v)
         if (spd < 0.5_dp) exit
-        lon_p = wrap_lon(lon_p + real(dir, dp) * ds_deg * (u_v / spd) / max(0.22_dp, cl))
-        lat_p = max(-86.0_dp, min(86.0_dp, lat_p + real(dir, dp) * ds_deg * (v_v / spd)))
+        lon_p = wrap_lon(lon_p + real(dir, dp) * ds_deg * (u_v / max(0.5_dp, spd)) / max(0.22_dp, cl))
+        lat_p = max(-86.0_dp, min(86.0_dp, lat_p + real(dir, dp) * ds_deg * (v_v / max(0.5_dp, spd))))
       end do
     end do
     val = max(0.0_dp, min(1.0_dp, (acc / max(1.0e-6_dp, wsum) - 0.44_dp) * 2.2_dp))

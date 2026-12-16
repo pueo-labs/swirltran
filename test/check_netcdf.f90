@@ -622,6 +622,53 @@ contains
     if (status_is_ok(st)) call scene_destroy(spk_one)
 
     open(newunit=u, file=F_V3D, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+
+    ! Wave 54 safety regressions: non-STRUCTURED_POINTS, huge gz cap, multi-comp SCALARS rejected.
+    block
+      character(len=*), parameter :: F_BAD = 'build_test_vtk_bad_w54.vtk'
+      open(newunit=u, file=F_BAD, status='replace', action='write')
+      write(u, '(a)') '# vtk DataFile Version 3.0'
+      write(u, '(a)') 'Bad Dataset'
+      write(u, '(a)') 'ASCII'
+      write(u, '(a)') 'DATASET RECTILINEAR_GRID'
+      write(u, '(a)') 'DIMENSIONS 2 2 1'
+      write(u, '(a)') 'POINT_DATA 4'
+      write(u, '(a)') 'SCALARS s float 1'
+      write(u, '(a)') 'LOOKUP_TABLE default'
+      write(u, '(a)') '1 2 3 4'
+      close(u)
+      call vtk_read_to_scene_pack(F_BAD, spk_one, prov, st)
+      call expect(.not. status_is_ok(st), 'vtk_read rejects non-STRUCTURED_POINTS dataset')
+
+      open(newunit=u, file=F_BAD, status='replace', action='write')
+      write(u, '(a)') '# vtk DataFile Version 3.0'
+      write(u, '(a)') 'Huge Z'
+      write(u, '(a)') 'ASCII'
+      write(u, '(a)') 'DATASET STRUCTURED_POINTS'
+      write(u, '(a)') 'DIMENSIONS 4 4 100000000'
+      write(u, '(a)') 'POINT_DATA 16'
+      write(u, '(a)') 'SCALARS s float 1'
+      write(u, '(a)') 'LOOKUP_TABLE default'
+      write(u, '(a)') '1 2 3 4'
+      close(u)
+      call vtk_read_to_scene_pack(F_BAD, spk_one, prov, st)
+      call expect(.not. status_is_ok(st), 'vtk_read rejects out-of-bounds gz > SCENE_MAX_DIM')
+
+      open(newunit=u, file=F_BAD, status='replace', action='write')
+      write(u, '(a)') '# vtk DataFile Version 3.0'
+      write(u, '(a)') 'MultiComp'
+      write(u, '(a)') 'ASCII'
+      write(u, '(a)') 'DATASET STRUCTURED_POINTS'
+      write(u, '(a)') 'DIMENSIONS 2 2 1'
+      write(u, '(a)') 'POINT_DATA 4'
+      write(u, '(a)') 'SCALARS rgb float 3'
+      write(u, '(a)') 'LOOKUP_TABLE default'
+      write(u, '(a)') '1 2 3 4 5 6 7 8 9 10 11 12'
+      close(u)
+      call vtk_read_to_scene_pack(F_BAD, spk_one, prov, st)
+      call expect(.not. status_is_ok(st), 'vtk_read rejects multi-component SCALARS (numComp > 1)')
+      open(newunit=u, file=F_BAD, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+    end block
   end subroutine test_vtk_3d_volume_roundtrip
 
   subroutine expect(ok, what)

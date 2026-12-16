@@ -84,7 +84,7 @@ before replacing the placeholders. These templates are for submissions.
 They do not imply an existing listing.
 
 ```sh
-curl -fL https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.0.0.tar.gz -o swirltran-source.tar.gz
+curl -fL https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.1.0.tar.gz -o swirltran-source.tar.gz
 swirltran --sha256 swirltran-source.tar.gz
 ```
 
@@ -97,7 +97,7 @@ keeping this repository 100% Fortran:
 class Swirltran < Formula
   desc "Terminal fluid and weather simulation and numerical benchmark in 100% Fortran 2018"
   homepage "https://github.com/pueo-labs/swirltran"
-  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.0.0.tar.gz"
+  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.1.0.tar.gz"
   sha256 "REPLACE_WITH_TAG_TARBALL_SHA256"
   license "Apache-2.0"
 
@@ -126,7 +126,7 @@ The optional conda-forge submission needs an accepting feedstock maintainer.
 schema_version: 1
 
 context:
-  version: "2.0.0"
+  version: "2.1.0"
 
 package:
   name: swirltran

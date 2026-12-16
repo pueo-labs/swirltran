@@ -24,7 +24,7 @@ The people on the 1957 paper were Backus, Beeber, Best, Goldberg, Haibt, Herrick
 
 ## From value to practice
 
-Each practice below is live in the repository and verified across Waves 0 through 22 ([ROADMAP.md](../ROADMAP.md)).
+Each practice below is live in the repository and verified across Waves 0 through 53 ([ROADMAP.md](../ROADMAP.md)).
 
 | Value from the history | What it means in this project |
 |---|---|
@@ -72,9 +72,9 @@ The history above is from the first years and the library era. Later Fortran pra
 | Is `execute_command_line` with `stty` still just Fortran? | It is a standard intrinsic, but it runs an external program. | Accepted as the least impure option, isolated in one module. Live input moves to the optional extras module only if the compiler test fails (see the language rule and issue #4). |
 | Directives? | Vendor or OpenMP directives are everyday tools in some shops. | The default build has none. Experiments do not belong in the default build. |
 
-### What we will keep and measure
+### What we keep and measure
 
-These are intended practice. The ROADMAP says in which wave each one lands. None of them changes the language rule.
+These practices are live in the repository and checked by `fpm test` and CI. None of them changes the language rule.
 
 1. **Per-kernel, per-compiler numbers against the machine.** End-to-end times sit beside cells per second as a fraction of measured memory bandwidth, for each variant and each compiler.
 2. **Tests with known answers and stored reference data.** `fpm test` on a clean checkout needs no other program. Closed-form or widely published cases (Taylor-Green decay, convection onset, and other simple known cases as they land) report error versus grid size.
@@ -97,7 +97,7 @@ It buys a clean comparison of compiled Fortran with a carefully written competit
 
 It costs vendor directives, OpenMP in the source, MPI, C interop in the default build, and any Fortran library including stdlib. Those are accepted costs. In particular, binding to the C library for raw terminal control is not a loophole in the default build; it stays in the optional extras module, off by default.
 
-The one practical cost is live keyboard input: standard Fortran has no guaranteed non-blocking read. That experiment is scheduled in wave 1. Only a failed compiler test moves live input into the optional extras module.
+The one practical cost is live keyboard input: standard Fortran has no guaranteed non-blocking read. Waves 1 and 8 resolved and verified POSIX `stty -g` + `/dev/tty` polling on real Linux and macOS PTYs ([docs/keyboard-results.md](keyboard-results.md)), keeping C interop out of the default build.
 
 ## Honest limits
 

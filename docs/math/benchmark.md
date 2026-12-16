@@ -67,8 +67,13 @@ For $`p`$ images, report $`T_1/T_p`$ and efficiency $`T_1/(pT_p)`$ in absolute t
 | matmul-DCT | dense, regular | depends on compiler `matmul` codegen without library substitution | **to verify** per compiler; explicit loop nest as fallback |
 | FFT-DCT | strided butterflies, transposes | fair | communication-heavy at small sizes |
 | saturation adjustment | pointwise transcendental | excellent | `exp` last-bit differences across compilers |
-| LBM pull-fused | stencil gather over 9 planes | excellent | memory-bound by design |
+| LBM 2D/3D AA-LBM (`lbm`, `3d`) | 1-array fused gather/scatter | excellent | memory-bound (`1.34-1.38 FLOP/B`); odd-128B padding avoids bank conflicts |
+| 2D & 3D Compressible Euler (`euler`, `euler3d`) | flat-array MUSCL-HLLC SSP-RK2 | excellent | high AI (`1.85-2.56 FLOP/B`); measured `70.9%` Triad BW on AMD `gfx1151` |
+| 2.5D Flux-CT MHD (`mhd`) | HLLE + edge-EMF CT update | excellent | `1.47 FLOP/B`; `div_h(B) ~ 1e-7` in `f32`, measured `81.8%` Triad BW on AMD `gfx1151` |
+| 2D 5-Smooth FFT (`fft`) | batched Stockham stages + transpose | good | lowest AI (`0.28 FLOP/B`), memory-latency sensitive at small sizes |
 | reductions (Nu, energy, budgets) | tree reduce | fair | order differs from CPU: T-class gate |
 | renderer and keyboard | serial byte stream | not offloaded | output-bound |
 
-Unified-memory offload (`nvfortran -stdpar=gpu` uses CUDA unified memory for data touched by `do concurrent`) means host-device traffic is hidden in page migration, so a GPU row's MCUPS includes migration costs unless data stays resident across steps; the harness must keep the state on the device across the timed steps and must state this (**from the #14 research notes; to verify** against the vendor documentation per release).
+See [docs/gpu-results.md](../gpu-results.md) for measured 7-archetype GPU and 16-core CPU numbers (`amdflang 24.0.0`, AMD Radeon 8065S `gfx1151`, `OMPX_EAGER_ZERO_COPY_MAPS=1`).
+
+Unified-memory offload (`nvfortran -stdpar=gpu`, `amdflang -fdo-concurrent=device`) means host-device traffic is hidden in page migration unless data stays resident across steps; the harness keeps state resident on the device across timed repetitions and reports exact `dc_vs_loop` verification receipts.

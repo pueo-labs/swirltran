@@ -112,7 +112,7 @@ Enforced permanently by `test/check_hygiene.f90` across Linux (`GCC 16.2` + `LLV
 
 ## Docs & License
 
-- [docs/earth.md](docs/earth.md) | [docs/studio.md](docs/studio.md) | [docs/gallery.md](docs/gallery.md) | [docs/display-optics.md](docs/display-optics.md) | [docs/datasets.md](docs/datasets.md)
-- [docs/benchmarks.md](docs/benchmarks.md) | [docs/users-guide.md](docs/users-guide.md) | [docs/embedding-and-vision.md](docs/embedding-and-vision.md) | [docs/architecture.md](docs/architecture.md) | [docs/math.md](docs/math.md)
-- [CHANGELOG.md](CHANGELOG.md) | [ROADMAP.md](ROADMAP.md) | [CITATION.cff](CITATION.cff) | [docs/packaging.md](docs/packaging.md) | [docs/heritage.md](docs/heritage.md)
+- [docs/earth.md](docs/earth.md) | [docs/studio.md](docs/studio.md) | [docs/gallery.md](docs/gallery.md) | [docs/display-optics.md](docs/display-optics.md) | [docs/datasets.md](docs/datasets.md) | [docs/scene-pack.md](docs/scene-pack.md)
+- [docs/benchmarks.md](docs/benchmarks.md) | [docs/gpu-results.md](docs/gpu-results.md) | [docs/users-guide.md](docs/users-guide.md) | [docs/embedding-and-vision.md](docs/embedding-and-vision.md) | [docs/architecture.md](docs/architecture.md) | [docs/math.md](docs/math.md)
+- [CHANGELOG.md](CHANGELOG.md) | [ROADMAP.md](ROADMAP.md) | [CITATION.cff](CITATION.cff) | [docs/packaging.md](docs/packaging.md) | [docs/research.md](docs/research.md) | [docs/heritage.md](docs/heritage.md) | [skills/swirltran-data-lab/SKILL.md](skills/swirltran-data-lab/SKILL.md)
 - **License:** Apache License 2.0 ([LICENSE](LICENSE)).

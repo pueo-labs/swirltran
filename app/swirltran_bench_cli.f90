@@ -1,6 +1,7 @@
 !> Benchmark and SwirlMark CLI runners for app/.
 !> Extracted from app/main.f90 in Wave 46 for faster builds and clean modularity.
 module swirltran_bench_cli
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit, &
        compiler_version, compiler_options
   use swirltran_kinds, only: sp, dp, i64
@@ -182,6 +183,7 @@ contains
     ldx = lbm3d_opt_ldx(n3)
     ldy = lbm3d_opt_ldy(n3)
     allocate(f3(ldx, 0:18, ldy, n3), times(nr))
+    f3 = 0.0_sp
     do concurrent (k = 1:n3, j = 1:n3, i = 1:n3) local(eps_u, q)
       eps_u = 1.0e-3_sp * sin(real(i + j + k, sp) * 0.1_sp)
       do q = 0, 18
@@ -229,7 +231,7 @@ contains
     write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0)') &
          'grid:     ', n3, 'x', n3, 'x', n3, '   steps=', stp, '   reps=', nr
-    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a,f9.6)') &
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a,f9.6)') &
          'result:   ', mlups, ' MLUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps3, ' FPS   sink=', sink_v
     write(output_unit, '(a,f6.1,a)') &
@@ -250,12 +252,19 @@ contains
       jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
       jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
       jrow(1)%checksum = bit_checksum_sp(f3(1:n3, 0, 1:n3, n3 / 2))
-      jrow(1)%valid = (sink_v > 0.0_dp .and. sink_v < 2.0_dp)
+      jrow(1)%valid = .false.
+      if (ieee_is_finite(sink_v)) jrow(1)%valid = (sink_v > 0.0_dp .and. sink_v < 2.0_dp)
       call write_bench_jsonl(jpath, jrow, 1, bst)
       if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message); error stop 1
+        write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    if (.not. ieee_is_finite(sink_v)) then
+      deallocate(f3, times); write(error_unit, '(a)') 'bench 3d: non-finite density sink'; stop 1, quiet=.true.
+    end if
+    if (sink_v <= 0.0_dp .or. sink_v >= 2.0_dp) then
+      deallocate(f3, times); write(error_unit, '(a)') 'bench 3d: out-of-range density sink'; stop 1, quiet=.true.
     end if
     deallocate(f3, times)
   end subroutine run_bench_3d_cli
@@ -299,6 +308,7 @@ contains
     ldx = euler_bench_ldx(nx_b)
     allocate(u(ldx, 4, ny_b), u1(ldx, 4, ny_b), w(ldx, 4, ny_b), sx(ldx, 4, ny_b), sy(ldx, 4, ny_b))
     allocate(u_ref(ldx, 4, ny_b), times(nr))
+    u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp
 
     ! Reference verification: 2 explicit_loop steps vs 2 do_concurrent steps.
     call euler_bench_init_sp(u_ref, nx_b, ny_b, ldx, gam)
@@ -316,7 +326,10 @@ contains
       end do
     end do
     rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
-    ok_e = (rel_l2 <= 1.0e-5_dp)
+    ok_e = .false.
+    if (ieee_is_finite(rel_l2) .and. ieee_is_finite(ref_s)) then
+      ok_e = (ref_s > 0.0_dp .and. rel_l2 <= 1.0e-5_dp .and. minval(u(1:nx_b, 1, 1:ny_b)) > 0.0_sp)
+    end if
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
@@ -354,7 +367,7 @@ contains
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
          'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
          '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
-    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_e, ' FPS'
     write(output_unit, '(a,f6.1,a)') &
@@ -427,6 +440,7 @@ contains
     allocate(u(ldx, 5, n_c, n_c), u1(ldx, 5, n_c, n_c), w(ldx, 5, n_c, n_c))
     allocate(sx(ldx, 5, n_c, n_c), sy(ldx, 5, n_c, n_c), sz(ldx, 5, n_c, n_c))
     allocate(u_ref(ldx, 5, n_c, n_c), times(nr))
+    u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp; sz = 0.0_sp
     call euler3d_bench_init_sp(u_ref, n_c, n_c, n_c, ldx, gam)
     u = u_ref
 
@@ -444,7 +458,10 @@ contains
       end do
     end do
     rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
-    ok_e = (rel_l2 <= 1.0e-5_dp)
+    ok_e = .false.
+    if (ieee_is_finite(rel_l2) .and. ieee_is_finite(ref_s)) then
+      ok_e = (ref_s > 0.0_dp .and. rel_l2 <= 1.0e-5_dp .and. minval(u(1:n_c, 1, 1:n_c, 1:n_c)) > 0.0_sp)
+    end if
 
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
@@ -482,7 +499,7 @@ contains
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
          'grid:     ', n_c, 'x', n_c, 'x', n_c, '   steps=', stp, '   reps=', nr, &
          '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
-    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_e, ' FPS'
     write(output_unit, '(a,f6.1,a)') &
@@ -629,7 +646,7 @@ contains
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es8.2,a,es8.2,a,a)') &
          'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
          '   divB=', max_divb, '   dc_l2=', rel_l2, '   ', merge('PASS', 'FAIL', ok_m)
-    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_m, ' FPS'
     write(output_unit, '(a,f6.1,a)') &
@@ -787,7 +804,7 @@ contains
     write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
          'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
          '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_f)
-    write(output_unit, '(a,f8.2,a,f7.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+    write(output_unit, '(a,f8.2,a,f7.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', gflops, ' GFLOP/s  (', mcells, ' Mc/s) | ', gbs, ' GB/s (', &
          bw_pct, '% BW) | ', fps_f, ' FPS'
     write(output_unit, '(a,f4.2,a,i0,a,f6.1,a)') &
@@ -897,7 +914,8 @@ contains
            tiers(k)%name(1:12), gstr(1:10), &
            tiers(k)%mac_row%median_mcups, tiers(k)%mac_fps, &
            tiers(k)%lbm_row%median_mcups, tiers(k)%lbm_fps, &
-           nint(100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac)), '%', 'PASS'
+           nint(100.0_dp * max(tiers(k)%mac_row%bw_frac, tiers(k)%lbm_row%bw_frac)), '%', &
+           merge('PASS', 'FAIL', tiers(k)%mac_row%valid .and. tiers(k)%lbm_row%valid)
     end do
 
     call swirlmark_compute_score(tiers, nt, score, verdict)

@@ -14,6 +14,7 @@ module swirltran_explore_cli
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_is_ok
   use swirltran_palette, only: NUM_THEMES, NUM_DISPLAY_PROFILES, THEME_THERMAL, THEME_ANOMALY, &
+       DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD, &
        palette_lut_t, palette_init, palette_theme_name, display_profile_name
   use swirltran_png, only: write_rgb_png
   use swirltran_scene, only: scene_pack_t, scene_destroy
@@ -25,10 +26,10 @@ module swirltran_explore_cli
        derive_kind_label, derive_kind_units, format_scope_line
   use swirltran_ansi, only: MODE_PLAIN
   use swirltran_render, only: renderer_t, renderer_init, renderer_destroy, &
-       renderer_build_rgb_frame, renderer_write_frame
+       renderer_set_display, renderer_build_rgb_frame, renderer_write_frame
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, &
-       tty_state_t, tty_event_t, tty_enter_display, tty_enter_raw, &
+       tty_state_t, tty_event_t, tty_query_size, tty_enter_display, tty_enter_raw, &
        tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_data_cli, only: data_cli_cfg_t, load_any_grid_to_pack, &
        check_scene_selection, detect_pack_vector_pair
@@ -61,15 +62,18 @@ contains
     type(status_t) :: rst, tty_st
     real(sp), allocatable :: work(:, :)
     integer, allocatable :: rgb(:, :, :), shot_rgb(:, :, :)
-    integer :: cur_f, cur_fld, cur_dk, uv_u, uv_v, cur_tid, cur_disp
+    integer :: cur_f, cur_fld, cur_dk, uv_u, uv_v, cur_tid, user_tid, cur_disp
     integer :: cx, cy, max_ix, max_iy, min_ix, min_iy, scale_f, vw, vh, iter, n_lim
-    integer :: shot_s, shot_w, shot_h, kc, nv_b, ev_i
+    integer :: shot_s, shot_w, shot_h, kc, nv_b, ev_i, term_c, term_r, snap_seq, toast_ttl
     real(dp) :: vlo, vhi, max_v, min_v, c_val, lat_c, lon_c, target_dt_s
     integer(i64) :: c_rate, c_target, c_now, dt_ticks
     logical :: has_vec, clip_on, log_on, scope_on, paused, quit_now, need_recompute
+    logical :: sz_ok, snap_ex
     character(len=220) :: footer
     character(len=160) :: scope_s
-    character(len=24) :: units_s
+    character(len=96) :: toast_s
+    character(len=40) :: snap_path
+    character(len=24) :: units_s, val_s
     character(len=32) :: utc_s
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
@@ -83,7 +87,8 @@ contains
     cur_f = q_frame
     cur_fld = field_idx
     cur_dk = cfg%derive_kind
-    cur_tid = tid_in
+    user_tid = tid_in
+    cur_tid = user_tid
     if (cur_dk == DERIVE_ANOMALY .or. cur_dk == DERIVE_VORTICITY .or. &
         cur_dk == DERIVE_DIVERGENCE .or. cur_dk == DERIVE_LAPLACIAN) then
       cur_tid = THEME_ANOMALY
@@ -95,6 +100,7 @@ contains
     paused = (sc%nt == 1)
     quit_now = .false.
     need_recompute = .true.
+    snap_seq = 0; toast_ttl = 0; toast_s = ''
 
     allocate(work(sc%nx, sc%ny))
     call compute_derived_field(sc, cur_f, cur_fld, cur_dk, uv_u, uv_v, work, rst)
@@ -105,10 +111,22 @@ contains
     call locate_extrema(work, sc%nx, sc%ny, sc%nodata_value, min_ix, min_iy, min_v, max_ix, max_iy, max_v)
     cx = max_ix; cy = max_iy
 
-    scale_f = max(1, min(4, 160 / max(1, sc%nx)))
-    vw = sc%nx * scale_f
-    vh = sc%ny * scale_f
-    if (mod(vh, 2) /= 0) vh = vh + 1
+    term_c = 160; term_r = 46
+    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
+      call tty_query_size(term_c, term_r, sz_ok)
+      if (.not. sz_ok) then
+        term_c = 120; term_r = 36
+      end if
+      term_c = max(40, min(320, term_c))
+      term_r = max(14, min(120, term_r))
+    end if
+    scale_f = max(1, min(4, min(term_c / max(1, sc%nx), (2 * (term_r - 2)) / max(1, sc%ny))))
+    vw = min(term_c, sc%nx * scale_f)
+    vh = min(2 * (term_r - 2), sc%ny * scale_f)
+    vw = max(2, vw)
+    vh = max(2, vh)
+    if (mod(vh, 2) /= 0) vh = vh - 1
+    if (vh < 2) vh = 2
     allocate(rgb(3, vw, vh))
     call palette_init(lut, cur_tid, rst)
 
@@ -168,24 +186,34 @@ contains
 
       if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
         call render_explore_rgb(work, sc%nx, sc%ny, sc%nodata_value, vlo, vhi, log_on, &
-             lut, cx, cy, scale_f, rgb, vw, vh)
-        if (scope_on) then
+             lut, cur_disp, cx, cy, rgb, vw, vh)
+        if (toast_ttl > 0) then
+          footer = ' ' // trim(toast_s)
+          toast_ttl = toast_ttl - 1
+        else if (scope_on) then
           scope_s = format_scope_line(work, sc%nx, sc%ny, cy, sc%nodata_value)
           footer = ' ' // trim(scope_s) // '  [k:probe]'
         else
-          c_val = real(work(cx, cy), dp)
+          if (scene_is_nodata(work(cx, cy), sc%nodata_value)) then
+            val_s = 'NODATA'
+          else
+            c_val = real(work(cx, cy), dp)
+            write(val_s, '(es10.3)') c_val
+            val_s = adjustl(val_s)
+          end if
           if (prov%has_bbox) then
             lon_c = prov%lon_min + (real(cx, dp) - 0.5_dp) / real(sc%nx, dp) * (prov%lon_max - prov%lon_min)
             lat_c = prov%lat_min + (real(cy, dp) - 0.5_dp) / real(sc%ny, dp) * (prov%lat_max - prov%lat_min)
-            write(footer, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,f6.1,a,f7.1,a,es10.3,1x,a,a)') &
+            write(footer, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,f6.1,a,f7.1,a,a,1x,a,a)') &
                  ' ', trim(sc%field_names(cur_fld)), '[', trim(derive_kind_label(cur_dk)), &
                  '] f=', cur_f, '/', sc%nt, ' (', cx, ',', cy, ' ', lat_c, 'N,', lon_c, 'E)=', &
-                 c_val, trim(units_s), '  f:Fld g:Der x/y:Ext p:Clip k:Scope s:Snap q:Quit'
+                 trim(val_s), trim(units_s), &
+                 '  f:Fld g:Der ,/.:Frm x/y:Ext p:Clip L:Log k:Scp t:Pal d:Opt s:Snap q:Quit'
           else
-            write(footer, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,es10.3,1x,a,a)') &
+            write(footer, '(a,a,a,a,a,i0,a,i0,a,i0,a,i0,a,a,1x,a,a)') &
                  ' ', trim(sc%field_names(cur_fld)), '[', trim(derive_kind_label(cur_dk)), &
-                 '] f=', cur_f, '/', sc%nt, ' (', cx, ',', cy, ')=', c_val, trim(units_s), &
-                 '  f:Fld g:Der ,/.:Frm x/y:Ext p:Clip L:Log k:Scope s:Snap q:Quit'
+                 '] f=', cur_f, '/', sc%nt, ' (', cx, ',', cy, ')=', trim(val_s), trim(units_s), &
+                 '  f:Fld g:Der ,/.:Frm x/y:Ext p:Clip L:Log k:Scp t:Pal d:Opt s:Snap q:Quit'
           end if
         end if
         call renderer_build_rgb_frame(r, rgb, trim(footer), rst)
@@ -217,7 +245,7 @@ contains
                     cur_dk == DERIVE_DIVERGENCE .or. cur_dk == DERIVE_LAPLACIAN) then
                   cur_tid = THEME_ANOMALY
                 else
-                  cur_tid = tid_in
+                  cur_tid = user_tid
                 end if
                 call palette_init(lut, cur_tid, rst)
                 need_recompute = .true.
@@ -239,16 +267,37 @@ contains
                 scope_on = .not. scope_on
               else if (kc == iachar('t') .or. kc == iachar('T')) then
                 cur_tid = mod(cur_tid, NUM_THEMES) + 1
+                user_tid = cur_tid
                 call palette_init(lut, cur_tid, rst)
+                toast_s = 'theme: ' // trim(palette_theme_name(cur_tid))
+                toast_ttl = 18
               else if (kc == iachar('d') .or. kc == iachar('D')) then
                 cur_disp = mod(cur_disp, NUM_DISPLAY_PROFILES) + 1
+                call renderer_set_display(r, cur_disp)
+                toast_s = 'optics: ' // trim(display_profile_name(cur_disp))
+                toast_ttl = 18
               else if (kc == iachar('s') .or. kc == iachar('S')) then
-                call save_explore_png('explore_snap.png', work, sc%nx, sc%ny, sc%nodata_value, &
-                     vlo, vhi, log_on, lut, cx, cy, trim(sc%title), rst)
+                do
+                  snap_seq = snap_seq + 1
+                  write(snap_path, '(a,i4.4,a)') 'explore_snap_', snap_seq, '.png'
+                  inquire(file=trim(snap_path), exist=snap_ex)
+                  if ((.not. snap_ex) .or. snap_seq >= 9999) exit
+                end do
+                call save_explore_png(trim(snap_path), work, sc%nx, sc%ny, sc%nodata_value, &
+                     vlo, vhi, log_on, lut, cur_disp, cx, cy, trim(sc%title), rst)
+                if (status_is_ok(rst)) then
+                  toast_s = 'saved: ' // trim(snap_path)
+                else
+                  toast_s = 'snapshot failed: ' // trim(rst%message)
+                end if
+                toast_ttl = 24
               end if
             else if (ev%kind == EV_MOUSE .and. ev%mouse_press) then
-              cx = max(1, min(sc%nx, 1 + (ev%mouse_col - 1) / max(1, scale_f)))
-              cy = max(1, min(sc%ny, sc%ny - ((2 * ev%mouse_row - 1) - 1) / max(1, scale_f)))
+              if (ev%mouse_row >= 1 .and. ev%mouse_row <= vh / 2 .and. &
+                  ev%mouse_col >= 1 .and. ev%mouse_col <= vw) then
+                cx = max(1, min(sc%nx, 1 + ((ev%mouse_col - 1) * sc%nx) / max(1, vw)))
+                cy = max(1, min(sc%ny, sc%ny - ((2 * ev%mouse_row - 2) * sc%ny) / max(1, vh)))
+              end if
             else
               exit
             end if
@@ -281,11 +330,12 @@ contains
     end if
 
     if (len_trim(cap_path) > 0) then
-      shot_s = max(2, min(16, 640 / max(1, max(sc%nx, sc%ny))))
-      shot_w = sc%nx * shot_s; shot_h = sc%ny * shot_s
+      shot_s = max(1, min(16, 640 / max(1, max(sc%nx, sc%ny))))
+      shot_w = min(1600, sc%nx * shot_s)
+      shot_h = min(1600, sc%ny * shot_s)
       allocate(shot_rgb(3, shot_w, shot_h))
       call render_explore_rgb(work, sc%nx, sc%ny, sc%nodata_value, vlo, vhi, log_on, &
-           lut, cx, cy, shot_s, shot_rgb, shot_w, shot_h)
+           lut, cur_disp, cx, cy, shot_rgb, shot_w, shot_h)
       call write_rgb_png(trim(cap_path), shot_rgb, shot_w, shot_h, rst, &
            description='swirltran BYOD Data Explorer: ' // trim(sc%field_names(cur_fld)) // &
                        ' [' // trim(derive_kind_label(cur_dk)) // ']')
@@ -373,71 +423,91 @@ contains
     end do
   end subroutine locate_extrema
 
-  pure subroutine render_explore_rgb(fld, nx, ny, nodata, vlo, vhi, log_on, lut, cx, cy, scf, rgb, vw, vh)
-    integer, intent(in) :: nx, ny, cx, cy, scf, vw, vh
+  pure subroutine render_explore_rgb(fld, nx, ny, nodata, vlo, vhi, log_on, lut, disp_prof, &
+       cx, cy, rgb, vw, vh)
+    integer, intent(in) :: nx, ny, disp_prof, cx, cy, vw, vh
     real(sp), intent(in) :: fld(nx, ny), nodata
     real(dp), intent(in) :: vlo, vhi
     logical, intent(in) :: log_on
     type(palette_lut_t), intent(in) :: lut
     integer, intent(out) :: rgb(3, vw, vh)
-    integer :: i, j, ox, oy, px, py, k, cpx, cpy, d
-    real(dp) :: lo_s, hi_s, span, v, vn
+    integer :: i, j, px, py, k, cpx, cpy, d, r_c, g_c, b_c
+    real(dp) :: lo_s, hi_s, span, v, vn, s_ref, a_lo, a_hi
+    logical :: use_symlog
 
-    lo_s = vlo; hi_s = vhi
-    if (log_on) then
-      lo_s = log10(max(1.0e-12_dp, abs(lo_s) + 1.0e-12_dp))
-      hi_s = log10(max(1.0e-12_dp, abs(hi_s) + 1.0e-12_dp))
+    use_symlog = log_on .and. (vlo < 0.0_dp .and. vhi > 0.0_dp)
+    if (use_symlog) then
+      s_ref = max(1.0e-12_dp, 0.01_dp * max(abs(vlo), abs(vhi)))
+      lo_s = -log10(1.0_dp + abs(vlo) / s_ref)
+      hi_s =  log10(1.0_dp + abs(vhi) / s_ref)
+    else if (log_on) then
+      a_lo = log10(max(1.0e-12_dp, abs(vlo) + 1.0e-12_dp))
+      a_hi = log10(max(1.0e-12_dp, abs(vhi) + 1.0e-12_dp))
+      lo_s = min(a_lo, a_hi)
+      hi_s = max(a_lo, a_hi)
+      s_ref = 1.0_dp
+    else
+      lo_s = vlo; hi_s = vhi; s_ref = 1.0_dp
     end if
     span = max(1.0e-12_dp, hi_s - lo_s)
-    rgb = 0
 
-    do j = 1, ny
-      do i = 1, nx
+    do py = 1, vh
+      j = max(1, min(ny, ny - ((py - 1) * ny) / max(1, vh)))
+      do px = 1, vw
+        i = max(1, min(nx, 1 + ((px - 1) * nx) / max(1, vw)))
         if (scene_is_nodata(fld(i, j), nodata)) then
-          do oy = 1, scf
-            py = (ny - j) * scf + oy
-            if (py < 1 .or. py > vh) cycle
-            do ox = 1, scf
-              px = (i - 1) * scf + ox
-              if (px < 1 .or. px > vw) cycle
-              if (mod(px + py, 4) == 0) then
-                rgb(:, px, py) = [86, 92, 102]
-              else
-                rgb(:, px, py) = [26, 30, 36]
-              end if
-            end do
-          end do
+          if (mod(px + py, 4) == 0) then
+            r_c = 86; g_c = 92; b_c = 102
+          else
+            r_c = 26; g_c = 30; b_c = 36
+          end if
         else
           v = real(fld(i, j), dp)
-          if (log_on) v = log10(max(1.0e-12_dp, abs(v) + 1.0e-12_dp))
+          if (use_symlog) then
+            v = sign(1.0_dp, v) * log10(1.0_dp + abs(v) / s_ref)
+          else if (log_on) then
+            v = log10(max(1.0e-12_dp, abs(v) + 1.0e-12_dp))
+          end if
           vn = max(0.0_dp, min(1.0_dp, (v - lo_s) / span))
           k = max(0, min(255, nint(vn * 255.0_dp)))
-          do oy = 1, scf
-            py = (ny - j) * scf + oy
-            if (py < 1 .or. py > vh) cycle
-            do ox = 1, scf
-              px = (i - 1) * scf + ox
-              if (px < 1 .or. px > vw) cycle
-              rgb(:, px, py) = lut%rgb(:, k)
-            end do
-          end do
+          r_c = lut%rgb(1, k); g_c = lut%rgb(2, k); b_c = lut%rgb(3, k)
         end if
+        select case (disp_prof)
+        case (DISPLAY_CRT)
+          if (mod(py, 2) == 0) then
+            r_c = nint(0.86_dp * real(r_c, dp))
+            g_c = nint(0.88_dp * real(g_c, dp))
+            b_c = nint(0.86_dp * real(b_c, dp))
+          end if
+        case (DISPLAY_VECTOR)
+          r_c = min(255, nint(1.08_dp * real(r_c, dp)))
+          g_c = min(255, nint(1.10_dp * real(g_c, dp)))
+          b_c = min(255, nint(1.08_dp * real(b_c, dp)))
+        case (DISPLAY_LCD)
+          r_c = min(255, nint(0.90_dp * real(r_c, dp) + 16.0_dp))
+          g_c = min(255, nint(0.90_dp * real(g_c, dp) + 18.0_dp))
+          b_c = min(255, nint(0.90_dp * real(b_c, dp) + 20.0_dp))
+        case default
+          continue
+        end select
+        rgb(1, px, py) = r_c; rgb(2, px, py) = g_c; rgb(3, px, py) = b_c
       end do
     end do
 
     ! Crisp glowing crosshair reticle centered on probed cell (cx, cy).
-    cpx = max(1, min(vw, (cx - 1) * scf + (scf + 1) / 2))
-    cpy = max(1, min(vh, (ny - cy) * scf + (scf + 1) / 2))
-    do d = -max(3, scf + 2), max(3, scf + 2)
+    cpx = max(1, min(vw, 1 + nint((real(cx, dp) - 0.5_dp) / real(max(1, nx), dp) * real(vw - 1, dp))))
+    cpy = max(1, min(vh, 1 + nint((real(ny - cy, dp) + 0.5_dp) / real(max(1, ny), dp) * real(vh - 1, dp))))
+    do d = -max(3, vw / max(1, nx) + 2), max(3, vw / max(1, nx) + 2)
       if (abs(d) < 2) cycle
       if (cpx + d >= 1 .and. cpx + d <= vw) rgb(:, cpx + d, cpy) = [255, 245, 210]
       if (cpy + d >= 1 .and. cpy + d <= vh) rgb(:, cpx, cpy + d) = [255, 245, 210]
     end do
   end subroutine render_explore_rgb
 
-  subroutine save_explore_png(out_path, fld, nx, ny, nodata, vlo, vhi, log_on, lut, cx, cy, title, st)
+  subroutine save_explore_png(out_path, fld, nx, ny, nodata, vlo, vhi, log_on, lut, disp_prof, &
+       cx, cy, title, st)
     character(len=*), intent(in) :: out_path, title
-    integer, intent(in) :: nx, ny, cx, cy
+    integer, intent(in) :: nx, ny, disp_prof, cx, cy
     real(sp), intent(in) :: fld(nx, ny), nodata
     real(dp), intent(in) :: vlo, vhi
     logical, intent(in) :: log_on
@@ -446,10 +516,10 @@ contains
     integer :: s, w, h
     integer, allocatable :: img(:, :, :)
 
-    s = max(2, min(16, 640 / max(1, max(nx, ny))))
-    w = nx * s; h = ny * s
+    s = max(1, min(16, 640 / max(1, max(nx, ny))))
+    w = min(1600, nx * s); h = min(1600, ny * s)
     allocate(img(3, w, h))
-    call render_explore_rgb(fld, nx, ny, nodata, vlo, vhi, log_on, lut, cx, cy, s, img, w, h)
+    call render_explore_rgb(fld, nx, ny, nodata, vlo, vhi, log_on, lut, disp_prof, cx, cy, img, w, h)
     call write_rgb_png(out_path, img, w, h, st, description='swirltran explorer: ' // trim(title))
     deallocate(img)
   end subroutine save_explore_png

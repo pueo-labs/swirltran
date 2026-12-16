@@ -205,7 +205,10 @@ contains
       val = NC_NODATA; is_valid = .false.; return
     end if
     dval = transfer(bits, 0.0_real64)
-    if (.not. ieee_is_finite(dval) .or. abs(dval) > real(huge(1.0_sp), dp)) then
+    if (.not. ieee_is_finite(dval)) then
+      val = NC_NODATA; is_valid = .false.; return
+    end if
+    if (abs(dval) > real(huge(1.0_sp), dp)) then
       val = NC_NODATA; is_valid = .false.; return
     end if
     val = real(dval, sp)
@@ -319,6 +322,18 @@ contains
         end do
       end block
       val_dp = real(i64v, dp); ok = .true.
+    case (NC_UINT64)
+      if (present(pos_opt)) then; read(u, pos=pos_opt, iostat=ios) b8; else; read(u, iostat=ios) b8; end if
+      if (ios /= 0) return
+      block
+        integer(i64) :: hi32, lo32
+        hi32 = ior(ior(shiftl(int(iachar(b8(1)), i64), 24), shiftl(int(iachar(b8(2)), i64), 16)), &
+                   ior(shiftl(int(iachar(b8(3)), i64), 8), int(iachar(b8(4)), i64)))
+        lo32 = ior(ior(shiftl(int(iachar(b8(5)), i64), 24), shiftl(int(iachar(b8(6)), i64), 16)), &
+                   ior(shiftl(int(iachar(b8(7)), i64), 8), int(iachar(b8(8)), i64)))
+        val_dp = real(hi32, dp) * 4294967296.0_dp + real(lo32, dp)
+        ok = .true.
+      end block
     case default
       ios = 1
     end select
@@ -841,8 +856,12 @@ contains
               unpacked_dp = raw_dp
               if (v_has_scale(vid)) unpacked_dp = unpacked_dp * v_scale(vid)
               if (v_has_off(vid))   unpacked_dp = unpacked_dp + v_off(vid)
-              if (ieee_is_finite(unpacked_dp) .and. abs(unpacked_dp) <= real(huge(1.0_sp), dp)) then
-                fval = real(unpacked_dp, sp)
+              if (ieee_is_finite(unpacked_dp)) then
+                if (abs(unpacked_dp) <= real(huge(1.0_sp), dp)) then
+                  fval = real(unpacked_dp, sp)
+                else
+                  ok_v = .false.; fval = NC_NODATA
+                end if
               else
                 ok_v = .false.; fval = NC_NODATA
               end if
@@ -1294,13 +1313,15 @@ contains
     integer, intent(in), optional :: level_idx
     integer :: u, ios, cios, nx, ny, nz, gx, gy, gz, req_lev, i, j, k, f, b, idx
     integer :: n_sc, n_blk, nt_load, n_utc, pos, blen, b_kind(SCENE_MAX_FIELDS), b_f0(SCENE_MAX_FIELDS)
+    integer :: n_vec_c, ios_nc
     character(len=256) :: line, kw
     character(len=1024) :: buf
-    character(len=32) :: snames(SCENE_MAX_FIELDS), bname
+    character(len=32) :: snames(SCENE_MAX_FIELDS), bname, sc_tok1, sc_tok2
     character(len=64) :: sha_hex
     real(sp) :: v, vx, vy, vz
     real(dp) :: spx, spy, spz
-    logical :: found_dims, is_cell_data, ok_v, ok_x, ok_y, ok_z, have_spacing, all_z
+    logical :: found_dims, is_cell_data, first_is_cell, have_first_blk, bad_dataset, bad_nvec
+    logical :: ok_v, ok_x, ok_y, ok_z, have_spacing, all_z, b_cell(SCENE_MAX_FIELDS)
 
     st = status_ok()
     call scene_prov_init_default(prov)
@@ -1315,8 +1336,9 @@ contains
     ! Pass 1: inspect header geometry, POINT_DATA/CELL_DATA, and count SCALARS & VECTORS blocks.
     nx = 0; ny = 0; nz = 1
     spx = 1.0_dp; spy = 1.0_dp; spz = 1.0_dp
-    found_dims = .false.; is_cell_data = .false.; have_spacing = .false.
-    n_sc = 0; n_blk = 0; snames = 'vtk_field'; b_kind = 0; b_f0 = 0
+    found_dims = .false.; is_cell_data = .false.; first_is_cell = .false.
+    have_first_blk = .false.; bad_dataset = .false.; bad_nvec = .false.; have_spacing = .false.
+    n_sc = 0; n_blk = 0; snames = 'vtk_field'; b_kind = 0; b_f0 = 0; b_cell = .false.
     do
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) exit
@@ -1325,52 +1347,84 @@ contains
         close(u, iostat=cios)
         st = status_fail(STAT_INVALID_ARG, 'vtk_read: BINARY VTK files are not supported (use ASCII STRUCTURED_POINTS)')
         return
+      else if (index(kw, 'DATASET ') == 1) then
+        if (trim(adjustl(kw(9:))) /= 'STRUCTURED_POINTS') bad_dataset = .true.
       else if (index(kw, 'DIMENSIONS ') == 1) then
         read(kw(12:), *, iostat=ios) nx, ny, nz
         if (ios == 0) found_dims = .true.
       else if (index(kw, 'SPACING ') == 1) then
         read(kw(9:), *, iostat=ios) spx, spy, spz
-        if (ios == 0 .and. ieee_is_finite(spx) .and. ieee_is_finite(spy) .and. spx > 0.0_dp .and. spy > 0.0_dp) then
-          have_spacing = .true.
+        if (ios == 0) then
+          if (ieee_is_finite(spx) .and. ieee_is_finite(spy)) then
+            if (spx > 0.0_dp .and. spy > 0.0_dp) have_spacing = .true.
+          end if
         end if
       else if (index(kw, 'CELL_DATA ') == 1) then
         is_cell_data = .true.
       else if (index(kw, 'POINT_DATA ') == 1) then
         is_cell_data = .false.
       else if (index(kw, 'SCALARS ') == 1) then
-        if (n_sc < SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
-          n_sc = n_sc + 1
-          n_blk = n_blk + 1
-          b_kind(n_blk) = 1
-          b_f0(n_blk) = n_sc
-          idx = index(kw(9:), ' ')
-          if (idx > 1) then
-            snames(n_sc) = kw(9:min(8 + idx - 1, 8 + 32))
-          else
-            snames(n_sc) = trim(kw(9:min(len_trim(kw), 8 + 32)))
+        if (.not. have_first_blk) then
+          first_is_cell = is_cell_data
+          have_first_blk = .true.
+        end if
+        if (is_cell_data .eqv. first_is_cell) then
+          sc_tok1 = ''; sc_tok2 = ''; n_vec_c = 1
+          read(kw(9:), *, iostat=ios_nc) sc_tok1, sc_tok2, n_vec_c
+          if (ios_nc == 0 .and. n_vec_c > 1) bad_nvec = .true.
+          if (n_sc < SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
+            n_sc = n_sc + 1
+            n_blk = n_blk + 1
+            b_kind(n_blk) = 1
+            b_f0(n_blk) = n_sc
+            b_cell(n_blk) = is_cell_data
+            idx = index(kw(9:), ' ')
+            if (idx > 1) then
+              snames(n_sc) = kw(9:min(8 + idx - 1, 8 + 32))
+            else
+              snames(n_sc) = trim(kw(9:min(len_trim(kw), 8 + 32)))
+            end if
           end if
         end if
       else if (index(kw, 'VECTORS ') == 1) then
-        if (n_sc + 3 <= SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
-          n_blk = n_blk + 1
-          b_kind(n_blk) = 2
-          b_f0(n_blk) = n_sc + 1
-          idx = index(kw(9:), ' ')
-          if (idx > 1) then
-            bname = kw(9:min(8 + idx - 1, 8 + 28))
-          else
-            bname = trim(kw(9:min(len_trim(kw), 8 + 28)))
+        if (.not. have_first_blk) then
+          first_is_cell = is_cell_data
+          have_first_blk = .true.
+        end if
+        if (is_cell_data .eqv. first_is_cell) then
+          if (n_sc + 3 <= SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
+            n_blk = n_blk + 1
+            b_kind(n_blk) = 2
+            b_f0(n_blk) = n_sc + 1
+            b_cell(n_blk) = is_cell_data
+            idx = index(kw(9:), ' ')
+            if (idx > 1) then
+              bname = kw(9:min(8 + idx - 1, 8 + 28))
+            else
+              bname = trim(kw(9:min(len_trim(kw), 8 + 28)))
+            end if
+            if (len_trim(bname) == 0) bname = 'vec'
+            snames(n_sc + 1) = trim(bname) // '_x'
+            snames(n_sc + 2) = trim(bname) // '_y'
+            snames(n_sc + 3) = trim(bname) // '_z'
+            n_sc = n_sc + 3
           end if
-          if (len_trim(bname) == 0) bname = 'vec'
-          snames(n_sc + 1) = trim(bname) // '_x'
-          snames(n_sc + 2) = trim(bname) // '_y'
-          snames(n_sc + 3) = trim(bname) // '_z'
-          n_sc = n_sc + 3
         end if
       end if
     end do
 
-    if (is_cell_data) then
+    if (bad_dataset) then
+      close(u, iostat=cios)
+      st = status_fail(STAT_INVALID_ARG, 'vtk_read: only DATASET STRUCTURED_POINTS is supported')
+      return
+    end if
+    if (bad_nvec) then
+      close(u, iostat=cios)
+      st = status_fail(STAT_INVALID_ARG, 'vtk_read: multi-component SCALARS (numComp > 1) not supported (use VECTORS)')
+      return
+    end if
+
+    if (first_is_cell) then
       gx = nx - 1; gy = ny - 1; gz = max(1, nz - 1)
     else
       gx = nx; gy = ny; gz = nz
@@ -1384,7 +1438,7 @@ contains
       end if
     end if
     if (.not. found_dims .or. n_sc < 1 .or. gx < 2 .or. gy < 2 .or. gz < 1 .or. &
-        gx > SCENE_MAX_DIM .or. gy > SCENE_MAX_DIM .or. &
+        gx > SCENE_MAX_DIM .or. gy > SCENE_MAX_DIM .or. gz > SCENE_MAX_DIM .or. &
         ((.not. all_z) .and. (req_lev < 1 .or. req_lev > gz))) then
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'vtk_read: invalid or unsupported VTK STRUCTURED_POINTS header')
@@ -1411,12 +1465,13 @@ contains
     spk%nodata_value = NC_NODATA
     spk%source_desc = 'VTK: ' // trim(path)
 
-    ! Pass 2: read each SCALARS or VECTORS block strictly via token parser.
+    ! Pass 2: read each SCALARS or VECTORS block matching first_is_cell via token parser.
     rewind(u, iostat=ios)
     if (ios /= 0) then
       close(u, iostat=cios); call scene_destroy(spk)
       st = status_fail(STAT_IO_ERROR, 'vtk_read: rewind failed'); return
     end if
+    is_cell_data = .false.
     do b = 1, n_blk
       f = b_f0(b)
       if (b_kind(b) == 1) then
@@ -1427,7 +1482,9 @@ contains
             read(u, '(a)', iostat=ios) line
             if (ios /= 0) exit
             kw = adjustl(line)
-            if (index(kw, 'SCALARS ') == 1) saw_sc = .true.
+            if (index(kw, 'CELL_DATA ') == 1) is_cell_data = .true.
+            if (index(kw, 'POINT_DATA ') == 1) is_cell_data = .false.
+            if (index(kw, 'SCALARS ') == 1 .and. (is_cell_data .eqv. b_cell(b))) saw_sc = .true.
             if (saw_sc .and. index(kw, 'LOOKUP_TABLE') == 1) then
               saw_lt = .true.; exit
             end if
@@ -1462,7 +1519,9 @@ contains
             read(u, '(a)', iostat=ios) line
             if (ios /= 0) exit
             kw = adjustl(line)
-            if (index(kw, 'VECTORS ') == 1) then
+            if (index(kw, 'CELL_DATA ') == 1) is_cell_data = .true.
+            if (index(kw, 'POINT_DATA ') == 1) is_cell_data = .false.
+            if (index(kw, 'VECTORS ') == 1 .and. (is_cell_data .eqv. b_cell(b))) then
               saw_vec = .true.; exit
             end if
           end do
@@ -1815,13 +1874,13 @@ contains
       st = status_fail(STAT_IO_ERROR, 'vtk_write_volume_3d: cannot open ' // trim(path)); return
     end if
     write(u, '(a)', iostat=ios) '# vtk DataFile Version 3.0'
-    write(u, '(a)', iostat=ios) 'swirltran 3D D3Q19 fluid volume (pure Fortran 2018)'
+    write(u, '(a)', iostat=ios) 'swirltran 3D fluid volume (pure Fortran 2018)'
     write(u, '(a)', iostat=ios) 'ASCII'
     write(u, '(a)', iostat=ios) 'DATASET STRUCTURED_POINTS'
     write(u, '(a,i0,1x,i0,1x,i0)', iostat=ios) 'DIMENSIONS ', nx, ny, nz
     write(u, '(a)', iostat=ios) 'ORIGIN 0.0 0.0 0.0'
     write(u, '(a)', iostat=ios) 'SPACING 1.0 1.0 1.0'
-    write(u, '(a,i0)', iostat=ios) 'POINT_DATA ', nx * ny * nz
+    write(u, '(a,i0)', iostat=ios) 'POINT_DATA ', int(nx, i64) * int(ny, i64) * int(nz, i64)
     write(u, '(a)', iostat=ios) 'SCALARS vis float 1'
     write(u, '(a)', iostat=ios) 'LOOKUP_TABLE default'
     do k = 1, nz
@@ -1860,9 +1919,9 @@ contains
     type(status_t), intent(out) :: st
     integer :: u, ios, cios, elem_b, nt, t, i, j
     integer(i64) :: fsz, rec_b, expected_b, lead_m, trail_m
-    character(len=1) :: b4(4), b8(8)
-    real(real32) :: v32
-    real(real64) :: v64
+    character(len=1) :: b4(4), b8(8), be4(4), be8(8)
+    real(sp) :: fval
+    logical :: ok_f
 
     st = status_ok()
     call scene_prov_init_default(prov)
@@ -1871,12 +1930,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'fseq_read: invalid path or grid shape'); return
     end if
     select case (trim(dtype_s))
-    case ('f32', 'float32')
+    case ('f32', 'float32', 'sp')
       elem_b = 4
-    case ('f64', 'float64')
+    case ('f64', 'float64', 'dp')
       elem_b = 8
     case default
-      st = status_fail(STAT_INVALID_ARG, 'fseq_read: --dtype must be f32 or f64'); return
+      st = status_fail(STAT_INVALID_ARG, 'fseq_read: --dtype must be f32/sp or f64/dp'); return
     end select
 
     expected_b = int(nx, i64) * int(ny, i64) * int(elem_b, i64)
@@ -1925,23 +1984,23 @@ contains
           if (elem_b == 4) then
             read(u, iostat=ios) b4
             if (ios /= 0) exit
-            if (big_endian) b4 = [b4(4), b4(3), b4(2), b4(1)]
-            v32 = transfer(b4, 0.0_real32)
-            if (ieee_is_finite(v32)) then
-              spk%data(i, j, 1, t) = real(v32, sp)
+            if (big_endian) then
+              be4 = b4
             else
-              spk%data(i, j, 1, t) = NC_NODATA
+              be4 = [b4(4), b4(3), b4(2), b4(1)]
             end if
+            call decode_be_f32(be4, fval, ok_f)
+            spk%data(i, j, 1, t) = merge(fval, NC_NODATA, ok_f)
           else
             read(u, iostat=ios) b8
             if (ios /= 0) exit
-            if (big_endian) b8 = [b8(8), b8(7), b8(6), b8(5), b8(4), b8(3), b8(2), b8(1)]
-            v64 = transfer(b8, 0.0_real64)
-            if (ieee_is_finite(v64) .and. abs(v64) < real(huge(0.0_sp), real64)) then
-              spk%data(i, j, 1, t) = real(v64, sp)
+            if (big_endian) then
+              be8 = b8
             else
-              spk%data(i, j, 1, t) = NC_NODATA
+              be8 = [b8(8), b8(7), b8(6), b8(5), b8(4), b8(3), b8(2), b8(1)]
             end if
+            call decode_be_f64(be8, fval, ok_f)
+            spk%data(i, j, 1, t) = merge(fval, NC_NODATA, ok_f)
           end if
         end do
         if (ios /= 0) exit

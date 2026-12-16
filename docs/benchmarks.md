@@ -88,14 +88,16 @@ Pull-fused SoA D2Q9 BGK fluid + D2Q5 thermal lattice with Guo (2002) forcing (`m
 - Without parallelization flags, gfortran executes `do concurrent` on a single thread; its throughput matches `explicit_loop` within the `[min..max]` interval and is therefore explicitly marked **serial fallback** above.
 - At `512x512`, `whole_array` trails `explicit_loop` and `do_concurrent` by 13-16% because stride-2 red-black array sections split each colour into two separate passes over memory, doubling cache-line traffic relative to row-interleaved stride-2 sweeps.
 
-## Compiler & Parallelization Flag Matrix (Updated Wave 18)
+## Compiler & Parallelization Flag Matrix (Updated Wave 53)
 
-| Compiler | Parallel / optimization flags (compile-only, zero `!$omp` in source) | Status | Key `512x512` result |
+| Compiler | Parallel / optimization flags (compile-only, zero `!$omp` in source) | Status | Key result |
 |---|---|---|---|
-| **GCC / gfortran 16.2.0** | `-std=f2018 -O3` (serial baseline) | Verified in CI | MAC `77.7` (`f32`) / `46.5` (`f64`) MCUPS; LBM `75.4` (`f32`) / `45.5` (`f64`) MLUPS |
+| **GCC / gfortran 16.2.0** | `-std=f2018 -O3` (serial baseline) | Verified in CI | `512^2`: MAC `77.7` (`f32`) / `46.5` (`f64`) MCUPS; LBM `75.4` (`f32`) / `45.5` (`f64`) MLUPS |
 | **GCC / gfortran 16.2.0** | `-std=f2018 -O3 -ftree-parallelize-loops=4` | Verified in CI (run `47961997417`) | Triad `52.70 GB/s` (+28%); LBM `whole_array f64` `33.27 MLUPS` (3.2x over serial `10.25`); MAC RB-SOR slows (`41.5` `f32` / `28.4` `f64`) due to thread barrier overhead per stride-2 sweep |
-| **LLVM Flang 22.1.8** | `-O3` (serial baseline, 2nd compiler) | Verified in CI (run `47964155044`) | Triad `40.83 GB/s`; MAC `51.1` (`f32`) / `46.6` (`f64`) MCUPS; LBM `whole_array f32` `74.2 MLUPS`, `do_concurrent f32` `62.5 MLUPS` (2.7x faster than gfortran `f32` LBM), `dc_vs_loop = 0.00E+00` |
+| **LLVM Flang 22.1.8** | `-O3` (serial baseline, 2nd compiler) | Verified in CI (run `47964155044`) | Triad `40.83 GB/s`; MAC `51.1` (`f32`) / `46.6` (`f64`) MCUPS; LBM `whole_array f32` `74.2 MLUPS`, `do_concurrent f32` `62.5 MLUPS`, `dc_vs_loop = 0.00E+00` |
 | **LLVM Flang 22.1.8** | `-O3 -fopenmp -fdo-concurrent-to-openmp=host` | Verified in CI (run `47964155044`) | **Zero `!$omp` in source, real multi-core `do concurrent` scaling:** MAC `do_concurrent` **`81.51 MCUPS` (`f32`, 1.60x)** and **`66.27 MCUPS` (`f64`, 1.42x, 82% triad BW)**; LBM `do_concurrent f64` **`43.17 MLUPS` (2.02x)**; all `dc_vs_loop(f64) = 0.00E+00` |
+| **AMD ROCm `amdflang` 24.0.0** | `-O3 -march=native -fopenmp -fdo-concurrent=host` | Measured on 16C Zen 5 (Waves 39-53) | 4K MAC **`1499 MCUPS`** (`181 FPS`), 4K AA-LBM **`1650 MLUPS`** (`199 FPS`), `128^3` 3D LBM **`837 MLUPS`**, `96^3` 3D Euler **`62.2 MCUPS`**, SwirlMark **`23,275 - 25,653`** |
+| **AMD ROCm `amdflang` 24.0.0** | `-O3 -fopenmp -fdo-concurrent=device --offload-arch=gfx1151` | Measured on Radeon 8065S (Waves 39-53) | All 7 archetypes GPU-offloaded with zero `!$omp`/HIP: `128^3` 3D LBM **`1068 MLUPS` (`509 FPS`)**, 2D Euler **`782 MCUPS` (`92.2x`)**, 3D Euler **`283 MCUPS` (`67.8x`, `70.9% BW`)**, MHD **`328 MCUPS` (`111% BW`)**, FFT **`49.7 GFLOP/s` (`87% BW`)** |
 | Intel `ifx` 2026 | `-O3 -qopenmp -fopenmp-do-concurrent` | Not tested (compiler not installed on CI) | - |
 | NVIDIA `nvfortran` 26.11 | `-O3 -stdpar=multicore` / `-stdpar=gpu` | Not tested (compiler/GPU not installed on CI) | - |
 
@@ -111,6 +113,13 @@ Reproduce the 6-tier stress ladder and pure-Fortran scorecard PNG locally:
 
 ```sh
 fpm run --profile release -- swirlmark --jsonl bench_swirlmark.jsonl --screenshot bench_card.png
+swirltran bench 3d --steps 20 --reps 3       # 3D D3Q19 AA-LBM
+swirltran bench euler --steps 20 --reps 3    # 2D Compressible Euler MUSCL-HLLC
+swirltran bench euler3d --steps 20 --reps 3  # 3D Compressible Euler MUSCL-HLLC
+swirltran bench mhd --steps 20 --reps 3      # 2.5D Flux-CT MHD
+swirltran bench fft --steps 20 --reps 3      # 2D 5-Smooth Stockham FFT
+# Build and install a multi-core or GPU-offloaded local binary in one command:
+bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran --install-target auto
 ```
 
 Measured on **AMD Ryzen 9 5950X (Zen 3, 16C/32T)** using single-thread standard Fortran 2018 with our branch-free SIMD boundary-peeled LBM + bit-exact L2-cache temporal wavefront RB-SOR (`GCC 16.2.0 -std=f2018 -O3`, triad `25.19 GB/s`, and `-O3 -march=native`, triad `24.98 GB/s`) alongside the exact-equation **NVIDIA GeForce RTX 4090 (SM 8.9, 128 SMs, 24 GB VRAM)** GPU roofline reference (`CUDA 13.1 nvcc -O3 -arch=sm_89`, triad `903.17 GB/s`):

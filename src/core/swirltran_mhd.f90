@@ -376,7 +376,7 @@ contains
       return
     end if
 
-    inv_ds = 1.0_dp / (sR - sL)
+    inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
     uL_un  = rL * unL;  uR_un  = rR * unR
     uL_ut1 = rL * ut1L; uR_ut1 = rR * ut1R
     uL_ut2 = rL * ut2L; uR_ut2 = rR * ut2R
@@ -905,7 +905,7 @@ contains
     end if
     smax = max_inv_dt(sim)
     if (smax > 1.0e-12_dp) then
-      dt_cfl = sim%cfl / smax
+      dt_cfl = sim%cfl / max(1.0e-12_dp, smax)
     else
       dt_cfl = sim%cfl * min(sim%dx, sim%dy)
     end if
@@ -934,7 +934,7 @@ contains
       if (rem <= 1.0e-14_dp * dt_target) exit
       smax = max_inv_dt(sim)
       if (smax > 1.0e-12_dp) then
-        dt_sub = min(rem, sim%cfl / smax)
+        dt_sub = min(rem, sim%cfl / max(1.0e-12_dp, smax))
       else
         dt_sub = rem
       end if
@@ -1361,7 +1361,7 @@ contains
         if (p < dg%min_p)   dg%min_p   = p
         va = bmag / sqrt(max(MHD_RHO_MIN, r))
         if (va > 1.0e-8_dp) then
-          am = sqrt(u * u + v * v + w * w) / va
+          am = sqrt(u * u + v * v + w * w) / max(1.0e-8_dp, va)
           if (am > dg%max_alfven_m) dg%max_alfven_m = am
         end if
         jz_c = abs(sim%vis_jz(i, j))
@@ -1544,7 +1544,7 @@ contains
       rn   = max(0.0_dp, min(1.0_dp, &
                  (sample_bilin_mhd(sim%vis_rho, nx, ny, fx, fy, bc_x, bc_y) - sim%vis_rhomin) * inv_dr))
       jz_n = min(1.0_dp, log(1.0_dp + 12.0_dp * abs(jz_v) / sim%vis_jzmax) / log_denom)
-      bm_n = min(1.0_dp, bm_v / sim%vis_bmax)
+      bm_n = max(0.0_dp, min(1.0_dp, bm_v / max(1.0e-12_dp, sim%vis_bmax)))
 
       ! Short symmetric 7-tap magnetic-field LIC along (Bx, By) for crisp field-line filaments.
       lic_acc = mhd_noise2d(nint(fx * 2.0_dp), nint(fy * 2.0_dp))
@@ -1556,7 +1556,7 @@ contains
           by_s = sample_bilin_mhd(sim%vis_by, nx, ny, sx, sy, bc_x, bc_y)
           b2_s = bx_s * bx_s + by_s * by_s
           if (b2_s < 1.0e-12_dp) exit
-          inv_bs = 0.65_dp / sqrt(b2_s)
+          inv_bs = 0.65_dp / sqrt(max(1.0e-12_dp, b2_s))
           sx = sx + real(dir_s, dp) * bx_s * inv_bs
           sy = sy + real(dir_s, dp) * by_s * inv_bs
           n_s = mhd_noise2d(nint(sx * 2.0_dp), nint(sy * 2.0_dp))
@@ -1736,17 +1736,20 @@ contains
         u(i, 7, j) = real(byc, sp)
         u(i, 8, j) = 0.0_sp
       else
-        u(i, 1, j) = 1.0_sp; u(i, 2:8, j) = 0.0_sp
+        u(i, 1, j) = 1.0_sp; u(i, 2:4, j) = 0.0_sp
+        u(i, 5, j) = real(inv_gm1, sp); u(i, 6:8, j) = 0.0_sp
       end if
     end do
   end subroutine mhd_bench_init_sp
 
   pure real(sp) function mhd_cf_sp(rho, p, bn, bt1, bt2, gam) result(cf)
     real(sp), intent(in) :: rho, p, bn, bt1, bt2, gam
-    real(sp) :: a2, b2, bn2, disc
-    a2 = gam * p / rho
-    b2 = (bn * bn + bt1 * bt1 + bt2 * bt2) / rho
-    bn2 = (bn * bn) / rho
+    real(sp) :: inv_r, p_s, a2, b2, bn2, disc
+    inv_r = 1.0_sp / max(1.0e-5_sp, rho)
+    p_s = max(1.0e-5_sp, p)
+    a2 = gam * p_s * inv_r
+    b2 = (bn * bn + bt1 * bt1 + bt2 * bt2) * inv_r
+    bn2 = (bn * bn) * inv_r
     disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
     cf = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
   end function mhd_cf_sp

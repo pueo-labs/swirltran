@@ -418,13 +418,15 @@ contains
 
     ! Equation placard mode: show physics equation + badge.
     if (caption_mode == ART_CAPTION_PLACARD .and. len_trim(c_eq) > 0 .and. width >= 72) then
-      rem = width - used - len_trim(badge) - 8
+      rem = width - used - visible_badge_len(theme_name, display_name, drifters_on, paused, &
+           is_gallery, auto_cycle, width) - 8
       if (rem >= 16) then
         s = s // ' ' // fg_seq(color_mode, dim_c) // BOX_V // ' ' // &
             fg_seq(color_mode, text_c) // c_eq(1:min(len_trim(c_eq), rem))
         used = used + 3 + min(len_trim(c_eq), rem)
       end if
-      if (used + 5 + len_trim(badge) < width) then
+      if (used + 5 + visible_badge_len(theme_name, display_name, drifters_on, paused, &
+          is_gallery, auto_cycle, width) < width) then
         s = s // ' ' // fg_seq(color_mode, dim_c) // BOX_V // ' ' // &
             fg_seq(color_mode, mid) // trim(badge)
       end if
@@ -698,15 +700,15 @@ contains
       write(unit_no, '(a,a)') '  display: ', trim(cap_str)
       write(unit_no, '(a)') '  quick launch:'
       write(unit_no, '(a)') '    swirltran play                  Interactive fluid studio (auto-hide HUD, Tab)'
-      write(unit_no, '(a)') '    swirltran earth                 3D Blue Marble Global Weather Viewer (p=map, l=layer)'
-      write(unit_no, '(a)') '    swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
+      write(unit_no, '(a)') '    swirltran earth                 3D Blue Marble Earth & --prognostic baroclinic/galewsky'
+      write(unit_no, '(a)') '    swirltran 3d                    3D D3Q19 vortex rings + Smagorinsky LES / Q-criterion'
+      write(unit_no, '(a)') '    swirltran euler3d / blast3d     3D compressible Euler Sedov blast + volumetric Schlieren'
       write(unit_no, '(a)') '    swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
-      write(unit_no, '(a)') '    swirltran mhd                   2D compressible MHD plasma + Constrained Transport'
-      write(unit_no, '(a)') '    swirltran lava                  Thermal two-phase Lava Lamp convection'
-      write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 4 OKLab palettes'
-      write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K CPU & GPU fluid benchmark'
-      write(unit_no, '(a)') '    swirltran open <file|dir>       Open .nc, .vtk, .npy, .csv, .asc, NOAA, or packs'
-      write(unit_no, '(a)') '    swirltran help [topic]          Focused guides: scenes, studio, optics, data'
+      write(unit_no, '(a)') '    swirltran mhd                   2.5D compressible MHD plasma + Constrained Transport'
+      write(unit_no, '(a)') '    swirltran quad                  4 live PDEs at once in 24-bit Flagship Command Wall'
+      write(unit_no, '(a)') '    swirltran swirlmark             Retro -> 4K CPU & GPU fluid benchmark (7 archetypes)'
+      write(unit_no, '(a)') '    swirltran explore <file|dir>    Interactive BYOD Data Explorer (.nc, .vtk, .npy, .csv)'
+      write(unit_no, '(a)') '    swirltran help [topic]          Focused guides: scenes, studio, optics, bench, data'
       write(unit_no, '(a)') ''
       return
     end if
@@ -746,19 +748,17 @@ contains
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran play', 'Interactive fluid studio (Tab menu)')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran earth', '3D Blue Marble Global Weather Viewer')
+         'swirltran earth', '3D Blue Marble Earth & Baroclinic SWE')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran 3d', '3D D3Q19 vortex rings & raymarcher')
+         'swirltran 3d / blast3d', '3D D3Q19 LES & 3D Euler Sedov Blast')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran euler', 'Mach-3 Euler shock + Schlieren optics')
+         'swirltran euler / mhd', 'Mach-3 Euler Schlieren & Flux-CT MHD')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran lava', 'Thermal two-phase Lava Lamp convection')
-    call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran quad', '4-PDE live multi-palette Command Wall')
+         'swirltran quad', '4-PDE live Flagship Command Wall')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran swirlmark', 'Retro -> 4K CPU & GPU benchmark')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
-         'swirltran open <path>', 'Open .nc, .vtk, .npy, .csv, .asc, NOAA')
+         'swirltran explore <path>', 'BYOD Explorer (.nc, 3D .vtk, .npy, .csv)')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
          'swirltran jupiter --4k out.png', 'Export 4K UHD cinema fluid wallpaper')
     call write_cmd_row(unit_no, color_mode, W, mid, acc, dim_c, &
@@ -805,7 +805,9 @@ contains
              fg_seq(color_mode, txt) // trim(act%label) // reset_seq(color_mode)
       end if
     end do
-    write(unit_no, '(a)') '    earth           Planetary    3D Blue Marble Earth weather & NOAA storm tracks'
+    write(unit_no, '(a)') '    earth           Planetary    3D Blue Marble Earth, NOAA tracks & --prognostic baroclinic'
+    write(unit_no, '(a)') '    euler3d/blast3d Compressible 3D Euler HLLC (Sedov blast, shock-sphere, implosion3d)'
+    write(unit_no, '(a)') '    quad            Showcase     4 live PDEs at once (Flagship RGB / Classic wall)'
     write(unit_no, '(a)') '    tsunami         Waves        Variable-bathymetry tsunami shoaling (--terrain .asc)'
     write(unit_no, '(a)') '    runup           Shoreline    Audusse 2004 wetting/drying coastal run-up (--terrain .asc)'
     write(unit_no, '(a)') ''
@@ -813,10 +815,11 @@ contains
     write(unit_no, '(a)') '  Themes:   amber | green | p31 | p39 | thermal | ice | anomaly  (--theme NAME, live: t)'
     write(unit_no, '(a)') '  Optics:   oled | crt | vector | lcd                            (--display PROFILE, live: d)'
     write(unit_no, '(a)') '  Scales:   tiny | retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
-    write(unit_no, '(a)') '  Data Lab: swirltran open <file|dir>  (auto-detects .nc, .vtk, .npy, .csv, .asc, SWRLPK01, NOAA)'
-    write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Open-Meteo, Hugging Face The Well, PDEBench, ERA5)'
+    write(unit_no, '(a)') '  Data Lab: explore | find | info | stats | diff (--contract v1) | slice | spectrum | helmholtz | pod'
+    write(unit_no, '(a)') '  Ingest:   swirltran open <path>  (.nc, 2D/3D .vtk, .npy, .csv, .asc, --fortran-seq, --raw, SWRLPK01)'
+    write(unit_no, '(a)') '  Adapters: python tools/swirltran_fetch.py list  (Open-Meteo, HF The Well, PDEBench, ERA5, USGS/EONET)'
     write(unit_no, '(a)') '  Terrains: scenarios/{cascade_ridge,cascadia_trench,mars_valles_marineris}.asc (--terrain)'
-    write(unit_no, '(a)') '  Bench:    swirltran swirlmark (Retro -> 4K ladder) | swirltran bench | --bench-all'
+    write(unit_no, '(a)') '  Bench:    swirlmark | bench mac|lbm|3d|euler|euler3d|mhd|fft | bash tools/swirlmark.sh'
     write(unit_no, '(a)') '  Export:   --4k out.png | --cinema --screenshot hd.png | --record-apng anim.png | --record-gif anim.gif'
     write(unit_no, '(a)') ''
   end subroutine tui_write_catalog
@@ -902,7 +905,12 @@ contains
       write(unit_no, '(a)') '  s  /  ?  /  q           Save PNG snapshot / Controls help / clean quit'
       write(unit_no, '(a)') '  Mouse Left-Drag         Stir fluid or spin vortices live; click HUD buttons'
       write(unit_no, '(a)') ''
-      write(unit_no, '(a)') '  Earth Viewer: p (Globe/Map)  l (Wind/Clouds/Temp/Vort)  1-6 (Disasters!)  x (Rand)  c (Clear)'
+      write(unit_no, '(a)') &
+           '  Earth Viewer: p (Globe/Map) l (Layer) w (Prognostic SWE/Baroclinic) 1-6 (Disasters)'
+      write(unit_no, '(a)') &
+           '  3D Solvers:   Arrows/Drag (orbit) =/- (zoom) x (cutaway) [/] (slice) b (box) m (view)'
+      write(unit_no, '(a)') &
+           '  Explore Lab:  Arrows/Click (probe) f (field) g (derive) ,/. (frame) x/y (ext) p (clip) k (scope)'
       write(unit_no, '(a)') '  Flags: --hud (pin HUD) | --no-hud (always hidden) | --plain or NO_COLOR=1'
       return
 
@@ -981,8 +989,10 @@ contains
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
       write(unit_no, '(a)') '  play | studio | --art   16-scene interactive studio (auto-hide HUD, Tab menu)'
       write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
-      write(unit_no, '(a)') '  <scene>                 jupiter, 3d, lava, euler, mhd, gyre, rt, kh, smoke, clouds, thermal,'
-      write(unit_no, '(a)') '                          karman, cyclone, fujiwhara, shallow-water, tsunami, runup, lbm'
+      write(unit_no, '(a)') &
+           '  <scene>                 earth, jupiter, 3d, euler3d/blast3d, lava, euler, mhd, gyre, rt, kh,'
+      write(unit_no, '(a)') &
+           '                          smoke, clouds, thermal, karman, cyclone, fujiwhara, tsunami, runup, lbm'
       write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
       write(unit_no, '(a)') '  explore | find          Interactive BYOD Data Explorer & in-dataset hotspot search'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
@@ -1033,10 +1043,9 @@ contains
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
       write(unit_no, '(a)') '  swirltran play                  16-scene OLED/CRT studio (Tab = menu, h = HUD)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (+/- zoom, click=probe)'
-      write(unit_no, '(a)') '  swirltran 3d                    3D D3Q19 vortex rings + volumetric raymarcher'
-      write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 4 OKLab palettes'
-      write(unit_no, '(a)') '  swirltran euler                 Mach-3 compressible Euler shock + Optical Schlieren'
-      write(unit_no, '(a)') '  swirltran mhd                   2D Orszag-Tang MHD plasma turbulence (div(B)=0 CT)'
+      write(unit_no, '(a)') '  swirltran 3d / blast3d          3D D3Q19 vortex/LES & 3D Euler Sedov blast raymarcher'
+      write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 24-bit Flagship Command Wall'
+      write(unit_no, '(a)') '  swirltran euler / mhd           Mach-3 Euler Schlieren & 2.5D Flux-CT MHD plasma'
       write(unit_no, '(a)') '  swirltran jupiter               Jump straight to Jupiter, lava, gyre, rt, kh, lbm...'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Benchmark & Export 4K:')
@@ -1059,7 +1068,8 @@ contains
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
       write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'
-      write(unit_no, '(a)') '  swirltran help data             .npy/.csv ingest and Hugging Face adapters'
+      write(unit_no, '(a)') &
+           '  swirltran help data             NetCDF/3D VTK/NPY/CSV lab, explore, find, helmholtz, pod, --contract v1'
       write(unit_no, '(a)') '  swirltran help all              Complete CLI flag reference (or --help-all)'
     end select
   end subroutine tui_write_help
@@ -1068,26 +1078,26 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 60
+    integer, parameter :: N_CMDS = 71
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
-         '3d              ', 'vortex3d        ', 'plume3d         ', 'tg3d            ', &
+         'baroclinic      ', '3d              ', 'vortex3d        ', 'plume3d         ', &
+         'tg3d            ', 'euler3d         ', 'blast3d         ', 'sedov3d         ', &
+         'bubble3d        ', 'implosion3d     ', 'shock3d         ', 'sod3d           ', &
          'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
          'bubble          ', 'blast           ', 'riemann         ', 'sod             ', &
-         'shuosher        ', &
-         'mhd             ', 'plasma          ', 'orszag          ', 'reconnection    ', &
-         'briowu          ', 'alfven          ', &
-         'quad            ', 'studio          ', 'jupiter         ', &
-         'gyre            ', 'rt              ', 'kh              ', 'smoke           ', &
-         'clouds          ', 'thermal         ', 'karman          ', 'cyclone         ', &
-         'fujiwhara       ', 'shallow-water   ', 'tsunami         ', 'runup           ', &
-         'shoreline       ', 'lbm             ', &
-         'swirlmark       ', 'bench           ', 'open            ', 'import          ', &
-         'explore         ', 'find            ', &
-         'info            ', 'stats           ', 'diff            ', 'slice           ', &
-         'spectrum        ', 'helmholtz       ', 'pod             ', 'export          ', &
-         'hurdat2         ', 'buoy            ', 'solar           ', 'list            ', &
-         'themes          ', 'help            ' ]
+         'shuosher        ', 'mhd             ', 'plasma          ', 'orszag          ', &
+         'reconnection    ', 'briowu          ', 'alfven          ', 'quad            ', &
+         'showcase        ', 'gallery         ', 'studio          ', 'noise           ', &
+         'jupiter         ', 'gyre            ', 'rt              ', 'kh              ', &
+         'smoke           ', 'clouds          ', 'thermal         ', 'karman          ', &
+         'cyclone         ', 'fujiwhara       ', 'shallow-water   ', 'tsunami         ', &
+         'runup           ', 'shoreline       ', 'lbm             ', 'swirlmark       ', &
+         'bench           ', 'open            ', 'import          ', 'explore         ', &
+         'find            ', 'info            ', 'stats           ', 'diff            ', &
+         'slice           ', 'spectrum        ', 'helmholtz       ', 'pod             ', &
+         'export          ', 'hurdat2         ', 'buoy            ', 'solar           ', &
+         'list            ', 'themes          ', 'help            ' ]
     character(len=32) :: low
     integer :: i, ic, k, d, best_d
 
@@ -1233,7 +1243,7 @@ contains
     case (3); left_txt = 'Space  or  p';       right_txt = 'Pause / resume  (. single-step)'
     case (4); left_txt = 't  /  d';            right_txt = 'Cycle OKLab theme / display optics'
     case (5); left_txt = 'o  /  l  /  c / e';  right_txt = 'Toggle drifters / flow LIC / contours / relief'
-    case (6); left_txt = 'v  /  r';            right_txt = 'Inject vortex pulse / reset scene'
+    case (6); left_txt = 'v  /  m  /  r';      right_txt = 'Inject pulse / cycle view mode / reset scene'
     case (7); left_txt = '[  /  ]  /  a';      right_txt = 'Slower / faster FPS / lock gallery'
     case (8); left_txt = 's';                  right_txt = 'Save WYSIWYG PNG snapshot'
     case (9); left_txt = 'h  /  ?';            right_txt = 'HUD (Auto-Hide/Pin/Placard/Zen) / Help'

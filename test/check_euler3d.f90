@@ -225,6 +225,7 @@ contains
 
     allocate(u_dc(ldx, 5, N, N), u_lp(ldx, 5, N, N), u1(ldx, 5, N, N))
     allocate(w(ldx, 5, N, N), sx(ldx, 5, N, N), sy(ldx, 5, N, N), sz(ldx, 5, N, N))
+    u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp; sz = 0.0_sp
     call euler3d_bench_init_sp(u_dc, N, N, N, ldx, 1.4_sp)
     u_lp = u_dc
 

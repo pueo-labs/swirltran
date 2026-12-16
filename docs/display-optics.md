@@ -32,9 +32,11 @@ models in pure Fortran 2018:
   - All 6 sequential OKLab themes (`amber`, `green`, `p31`, `p39`, `thermal`, `ice`)
     start at exact `[0, 0, 0]` (`idx256 = 16`, pixel completely off on OLED).
   - Ramps step linearly in perceptual OKLab lightness `L` (cube-root luminance), keeping
-    adjacent perceptual steps below `max_jnd = 0.0049` (4x finer than the CSS Color 4
-    just-noticeable-difference threshold of `0.02`) so wisps emerge smoothly from true
-    black without banding or crush.
+    adjacent perceptual steps below `max_jnd = 0.0074` (well below the CSS Color 4
+    just-noticeable-difference threshold of `0.02`, including the continuous-hue OKLab
+    `thermal` spiral) so wisps emerge smoothly from true black without banding or crush.
+  - On 256-color and Sixel terminals, ordered 4x4 Bayer and Interleaved Gradient Noise (IGN)
+    dithering (`--dither` / `--no-dither`) breaks up palette quantization bands cleanly.
   - Zero artificial blur or scanline darkening: HiDPI/4K OLED panels (`--scale ultra` or
     `--scale auto` up to `640x384`) display every fine Kelvin-Helmholtz filament and
     fluorescent RK2 Lagrangian drifter with razor micro-contrast.
@@ -57,8 +59,9 @@ models in pure Fortran 2018:
     `240 ms`; `P39` `Zn2SiO4:Mn,As` long-persistence radar `550 ms`), applied BEFORE
     optical halation so afterglow wakes bloom naturally too.
 - **How `--display crt` models this in pure Fortran:**
-  1. Separable 5-tap 2D Gaussian `[1, 4, 6, 4, 1]/16` halation bloom on highlight excess
-     (`e > 0.42`).
+  1. Dual-radius TIR faceplate halation (`swirltran_palette.f90`): tight 5-tap Gaussian core
+     bloom (`[1, 4, 6, 4, 1]/16`) plus wide-radius secondary faceplate scatter on highlight
+     excess (`e > 0.42`).
   2. Physical luminance-modulated scanlines `1 - 0.22 * (1 - e)^1.5` on even rows
      (dark troughs show crisp raster texture; incandescent cores swell seamlessly).
   3. Subtle `0.020` aluminized faceplate phosphor floor and `1 - 0.12 * (rx^2 + ry^2)`
@@ -95,6 +98,6 @@ models in pure Fortran 2018:
 | `green` | P1 | `Zn2SiO4:Mn` (Willemite) | `(0.208, 0.704)` | `~525 nm` | `220 ms` |
 | `p31` | P31 | `ZnS:Cu` | `(0.287, 0.521)` | `~530 nm` | `130 ms` |
 | `p39` | P39 | `Zn2SiO4:Mn,As` | `(0.195, 0.697)` | `~525 nm` | `550 ms` |
-| `thermal` | Sequential | Multi-hue OKLab (`L: 0.0 -> 0.96`) | Perceptual blue-to-incandescent | Wide | `180 ms` |
+| `thermal` | Sequential | Continuous-hue OKLab spiral (`L: 0.0 -> 0.96`) | Perceptual blue-to-incandescent | Wide | `180 ms` |
 | `ice` | Sequential | Cyan-white OKLab (`L: 0.0 -> 0.96`) | Optical-depth cloud/wave | Wide | `180 ms` |
 | `anomaly` | Diverging | Symmetric OKLab (`L_mid = 0.05`) | Dual amber/cyan around `0.5` | Wide | `210 ms` |

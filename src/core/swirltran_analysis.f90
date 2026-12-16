@@ -2241,13 +2241,17 @@ contains
     character(len=8) :: hstr
 
     cy_c = max(1, min(ny, cy))
-    vlo = 1.0e30_dp; vhi = -1.0e30_dp; nv = 0
+    vlo = 0.0_dp; vhi = 0.0_dp; nv = 0
     do j = 1, ny
       do i = 1, nx
         if (.not. scene_is_nodata(fld(i, j), nodata)) then
           v = real(fld(i, j), dp)
-          if (v < vlo) vlo = v
-          if (v > vhi) vhi = v
+          if (nv == 0) then
+            vlo = v; vhi = v
+          else
+            if (v < vlo) vlo = v
+            if (v > vhi) vhi = v
+          end if
           nv = nv + 1
         end if
       end do
@@ -2301,8 +2305,8 @@ contains
 
     st = status_ok()
     res%n_scanned = 0; res%n_valid = 0; res%n_matched = 0; res%n_hits = 0
-    res%vmin =  1.0e30_dp
-    res%vmax = -1.0e30_dp
+    res%vmin = 0.0_dp
+    res%vmax = 0.0_dp
 
     if (q%has_bbox .and. (.not. prov%has_bbox)) then
       st = status_fail(STAT_INVALID_ARG, 'find --bbox requires a georeferenced dataset with lat/lon bounds')
@@ -2346,8 +2350,12 @@ contains
           if (scene_is_nodata(work(i, j), sc%nodata_value)) cycle
           v = real(work(i, j), dp)
           res%n_valid = res%n_valid + 1
-          if (v < res%vmin) res%vmin = v
-          if (v > res%vmax) res%vmax = v
+          if (res%n_valid == 1) then
+            res%vmin = v; res%vmax = v
+          else
+            if (v < res%vmin) res%vmin = v
+            if (v > res%vmax) res%vmax = v
+          end if
 
           match_ok = .true.
           if (q%has_gt .and. (.not. (v > q%gt_val))) match_ok = .false.
