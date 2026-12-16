@@ -1980,13 +1980,14 @@ contains
       case ('--quad-mode')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--quad-mode requires flagship|3d|classic'
+          write(error_unit, '(a)') '--quad-mode requires flagship, 3d, or classic'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, quad_mode_arg)
         quad_mode_arg = to_lower_str(trim(quad_mode_arg))
         if (trim(quad_mode_arg) /= 'flagship' .and. trim(quad_mode_arg) /= 'classic' .and. &
-            trim(quad_mode_arg) /= '3d' .and. trim(quad_mode_arg) /= 'baroclinic') then
+            trim(quad_mode_arg) /= '3d' .and. trim(quad_mode_arg) /= 'baroclinic' .and. &
+            trim(quad_mode_arg) /= 'volumetric') then
           write(error_unit, '(a)') '--quad-mode requires flagship, 3d, or classic'
           parsed_ok = .false.; return
         end if

@@ -7,10 +7,21 @@ and zero telemetry.
 
 ## [2.1.0] - 2026-12-16
 
+### Polish: path allowlist, headless explore frames, and help
+- Path checks accept one Windows drive prefix (`C:/out.png`, `D:/data/pack`) and still reject backslashes, `..`, drive-relative `C:name`, URL colons, and NTFS stream names. The same rule covers PNG output, scene directories, and file inputs.
+- `explore --headless --frames N` and `--plain --frames N` now step N stored frames in the 2D view. The report and screenshot stay on that last frame. Omitting `--frames` still inspects one frame. The 3D view keeps the whole volume.
+- `--quad-mode volumetric` is accepted as an alias of `3d`, matching `baroclinic`. The error text names `flagship`, `3d`, or `classic`.
+- Topic help lists the explorer's 2D and 3D keys (`v`, `w`, orbit, cutaway) and the `--3d` / `--figure` flags.
+
 ### Wave 55: Interactive 3D Volumetric Explorer, Pure-Fortran Plotting, and Studio/Quad Cohesion
 - Wired `fluid3d_render_rgb` into `swirltran explore --3d` (live `v` toggles a 2D slice and a Beer-Lambert volumetric raymarch, 4D NetCDF vertical levels scrub with the frame keys, `--gfx` and `--contours`). Publication figures (`--figure`, live `w`) go through `plot_field_figure_png`.
 - Added terminal-free `src/core/swirltran_plot.f90` and Suite #47 `test/check_plot.f90`: annotated 2D field figures (colorbar, crosshair transects, histogram), log-log `E(k)` spectra with `-5/3` and `-3` guides, 1D transect PNGs, and POD scree plus 2x2 EOF figures. `spectrum`, `slice`, and `pod --screenshot` use those figures. `swirl_save_figure_png` in `swirltran_viz` is the one-line `real32`/`real64` embedding entry.
 - Promoted 2-layer baroclinic Earth and the 3D Sedov-Taylor blast to Studio Acts XVII-XVIII (`ART_NUM_ACTS = 18`) and added `quad --quad-mode 3d` (baroclinic Earth, Q-criterion turbulence, 3D Euler blast, Flux-CT MHD). Extracted `app/swirltran_quad_cli.f90` and `app/swirltran_studio_cli.f90`.
+
+### Wave 54: IEEE hardening, interactive fixes, and docs sync
+- Clamped speculative divisors and guarded non-short-circuiting `ieee_is_finite` checks in the MHD, Euler, 3D Euler, 3D LBM, spherical shallow-water, and Earth solvers.
+- Restored `m` view cycling, 3D VTK `velocity_x` / `velocity_y` detection, JSON run-summary framing, Euler LIC orientation, `--contract v1` diff latching, NetCDF `info --json` fallback, bench subcommand case, and the FPS format width.
+- Explorer gained live display optics, symlog scaling, NODATA display, and numbered snapshot toasts. The VTK reader rejects a bad dataset, an oversized file, and a multi-component block.
 
 ### Wave 53: Pure-Fortran 3D VTK Multi-Slice & Vector Explorer, Persistent Fast Binary Builder & v2.1.0 Release
 - Upgraded `vtk_read_to_scene_pack` in `src/core/swirltran_netcdf.f90` (and `load_any_grid_to_pack` in `app/swirltran_data_cli.f90` / `app/main.f90`) to load full 3D VTK `STRUCTURED_POINTS` volumes (`nx x ny x nz`) as multi-slice packs (`nt = nz`, `VTK-ZSLICE-XXXX`) AND parse `VECTORS <name>` blocks into 3 component fields (`<name>_x`, `<name>_y`, `<name>_z`), while preserving explicit `--level N` single-slice selection. Enables full end-to-end pure-Fortran 3D workflows (`swirltran blast3d --export-vtk vol.vtk && swirltran explore vol.vtk`, `find --all-frames`, and `helmholtz --u-field 2 --v-field 3`), verified in `test/check_netcdf.f90`.

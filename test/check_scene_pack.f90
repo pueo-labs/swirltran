@@ -118,6 +118,9 @@ program check_scene_pack
   call expect(.not. is_safe_scene_dir(''), 'reject empty scene dir')
   call expect(.not. is_safe_scene_dir('bad' // achar(10) // 'dir'), 'reject control char in scene dir')
   call expect(.not. is_safe_scene_dir('bad\dir'), 'reject backslash in scene dir')
+  call expect(is_safe_scene_dir('C:/data/pack'), 'accept Windows drive scene dir')
+  call expect(.not. is_safe_scene_dir('C:pack'), 'reject drive-relative scene dir')
+  call expect(.not. is_safe_scene_dir('pack:stream'), 'reject colon in scene dir')
 
   ! OOM DoS cap rejection (1024*1024*1000*8 > 256 MB cap).
   call scene_init(sc_w, 1024, 1024, 1000, 8, st)

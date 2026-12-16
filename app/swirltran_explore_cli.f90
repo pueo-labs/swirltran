@@ -475,10 +475,6 @@ contains
           end do
         end if
 
-        if ((.not. vol_mode) .and. (.not. paused) .and. sc%nt > 1) then
-          cur_f = mod(cur_f, sc%nt) + 1
-          need_recompute = .true.
-        end if
         c_target = c_target + dt_ticks
         call system_clock(c_now)
         if (c_now < c_target) then
@@ -492,7 +488,15 @@ contains
       end if
 
       if (n_lim > 0 .and. iter >= n_lim) exit
-      if (is_headless .or. color_mode == MODE_PLAIN .or. (.not. tty%raw_active)) exit
+      ! Headless and plain runs honor --frames. Without it, n_lim is 1.
+      ! A live terminal that could not enter raw mode still stops at once.
+      if ((.not. is_headless) .and. color_mode /= MODE_PLAIN .and. (.not. tty%raw_active)) exit
+      ! Step only when another iteration will show this frame. The report and
+      ! screenshot stay on the last frame drawn. 3D orbits the volume instead.
+      if ((.not. vol_mode) .and. (.not. paused) .and. sc%nt > 1) then
+        cur_f = mod(cur_f, sc%nt) + 1
+        need_recompute = .true.
+      end if
     end do
 
     if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then

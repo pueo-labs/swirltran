@@ -51,38 +51,17 @@ swirltran swirlmark --max-tier 1
 ## Explore
 
 ```sh
-swirltran kh --headless --frames 120 --record-apng billows.png
-swirltran --verify-png billows.png
-swirltran play                         # 18-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
-swirltran earth --prognostic baroclinic # true 2-layer Phillips baroclinic cyclogenesis & warm/cold fronts (also galewsky, w5, w6, open-meteo)
-swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # 3D Blue Marble Earth + weather + hazards
-swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
-swirltran 3d                           # true 3D D3Q19 vortex rings + volumetric raymarcher (--les, --qcrit, --export-vtk)
-swirltran blast3d --export-vtk vol.vtk # true 3D compressible Euler HLLC Sedov-Taylor blast & shock-sphere (bubble3d) + VTK
-swirltran tg3d --les --qcrit           # 3D Taylor-Green vortex breakdown with Smagorinsky LES & Q-criterion cores
-swirltran euler                        # Mach-3 compressible Euler bow shock + Optical Schlieren (--order 2|5, shuosher, bubble, sod)
-swirltran mhd                          # 2.5D compressible MHD Orszag-Tang turbulence (Flux-CT div B = 0, magnetic LIC)
-swirltran runup --terrain scenarios/cascadia_trench.asc # Audusse 2004 wetting/drying coastal tsunami run-up
-swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
-swirltran quad                         # Flagship 24-bit RGB 2x2 wall: Earth + 3D + Mach-3 Euler + 2D MHD (m: 3d, classic)
-swirltran explore vol.vtk --3d         # interactive BYOD explorer: 2D slice or 3D raymarch (v), 4D level scrub, --figure
-swirltran find scenarios/global_weather_sample --derived speed --top 10 --bbox 0,90,-180,180 # pure-Fortran hotspot & threshold search
-swirltran helmholtz scenarios/global_weather_sample --u-field 1 --v-field 2 # spectral 2D Helmholtz-Hodge velocity split
-swirltran pod my_run/ --modes 5 --screenshot eof1.png # pure-Fortran Sirovich Snapshot POD/EOF (zero LAPACK)
-swirltran open my_field.nc --level 1   # inspect CF-1.8 NetCDF-3 (.nc), 2D/3D VTK (.vtk), .npy, .csv, .asc, --fortran-seq, --raw, SWRLPK01
-swirltran diff run_a.nc run_b.nc --contract v1 --tol 1e-5 --screenshot diff.png # scientific metadata gate + 3-panel diff PNG
-swirltran export pack/ --format nc --out field.nc # convert between SWRLPK01, NetCDF-3, VTK, .npy, .csv, .asc
-swirltran swirlmark --screenshot card.png # 6-tier Retro -> 4K CPU/GPU Roofline benchmark scorecard
-swirltran bench euler3d --size 96x96   # GPU-offloadable 3D Euler, 3D LBM (bench 3d), 2D Euler, Flux-CT MHD, and 5-smooth FFT
-bash tools/swirlmark.sh                # 7-archetype CPU 1T + CPU Multi-Core + GPU rig suite (--install-fast PATH for fast binary)
-python3 tools/swirltran_fetch.py search "Seattle" && python3 tools/swirltran_fetch.py latest --region pnw --out pnw_now # zero-API-key discovery & live weather
-swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
-swirltran kh --gfx kitty --lic --contours --shade # Kitty/Sixel/Sextant/Braille inline graphics + live LIC + contours + 2.5D relief
-swirltran smoke --scale tiny --eco     # low-CPU potato-PC / slow-SSH mode (--record-gif loop.gif)
-swirltran help                         # 1-screen accessible quickstart + topic guides (NO_COLOR=1 safe)
+swirltran play                              # 18-scene studio. Tab opens the menu.
+swirltran earth --storm KATRINA             # NOAA HURDAT2 track on the globe
+swirltran quad --quad-mode 3d               # 2x2 wall: flagship, 3d, or classic
+swirltran blast3d --export-vtk vol.vtk      # 3D Euler blast, then a VTK volume
+swirltran explore vol.vtk --3d --figure fig.png
+swirltran diff a.nc b.nc --contract v1 --tol 1e-5 --screenshot diff.png
+swirltran swirlmark --max-tier 1
+swirltran help                              # one screen. help data, studio, bench, all
 ```
 
-For a finite, non-interactive run, add `--frames N --headless`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
+For a finite, non-interactive run, add `--frames N --headless`. The [users' guide](docs/users-guide.md) has every command, flag, and live key. The [studio notes](docs/studio.md) cover the menu, HUD, and quad walls. The [data guide](docs/datasets.md) covers NetCDF, VTK, figures, and `--contract v1`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. Output paths use forward slashes, including `C:/out.png`. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
 Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds). See the [user guide](docs/users-guide.md) for controls and [version 2.1.0](CHANGELOG.md) for changes.
 
