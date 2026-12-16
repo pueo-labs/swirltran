@@ -15,12 +15,13 @@ module swirltran_bench_cli
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_3d, only: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_aa_sp, W19
   use swirltran_euler, only: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
+  use swirltran_euler3d, only: euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp
   use swirltran_mhd, only: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
   use swirltran_fft, only: FFT_MAX_STAGES, fft_is_5smooth, fft_bench_plan_sp, fft_bench_2d_sp
   implicit none
   private
 
-  public :: run_benchmark_cli, run_bench_3d_cli, run_bench_euler_cli
+  public :: run_benchmark_cli, run_bench_3d_cli, run_bench_euler_cli, run_bench_euler3d_cli
   public :: run_bench_mhd_cli, run_bench_fft_cli, run_swirlmark_cli
 
 contains
@@ -44,6 +45,9 @@ contains
       return
     else if (trim(schoice) == 'euler') then
       call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'euler3d' .or. trim(schoice) == 'blast3d') then
+      call run_bench_euler3d_cli(custom_size, req_nx, nsteps, nreps, jpath)
       return
     else if (trim(schoice) == 'mhd') then
       call run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
@@ -385,6 +389,134 @@ contains
       error stop 1
     end if
   end subroutine run_bench_euler_cli
+
+  !> Flat-array GPU/CPU 3D Compressible Euler finite-volume benchmark (SSP-RK2 MUSCL-HLLC, f32).
+  subroutine run_bench_euler3d_cli(custom_size, req_n, nsteps, nreps, jpath)
+    logical, intent(in) :: custom_size
+    integer, intent(in) :: req_n, nsteps, nreps
+    character(len=*), intent(in) :: jpath
+    integer :: n_c, ldx, stp, nr, r, s, i, j, k
+    real(sp), allocatable :: u(:, :, :, :), u1(:, :, :, :), w(:, :, :, :)
+    real(sp), allocatable :: sx(:, :, :, :), sy(:, :, :, :), sz(:, :, :, :), u_ref(:, :, :, :)
+    real(dp), allocatable :: times(:)
+    real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_e, bw_pct
+    real(dp) :: err_s, ref_s, rel_l2
+    real(sp) :: gam, dt_dx
+    integer(i64) :: c0, c1, crate
+    type(bench_row_t) :: jrow(1)
+    type(status_t) :: bst
+    character(len=16) :: tgt_id
+    character(len=32) :: tgt_lbl
+    logical :: ok_e
+
+    n_c = 96
+    if (custom_size) n_c = max(16, min(160, req_n))
+    stp = max(2, nsteps)
+    nr = max(3, nreps)
+    ldx = euler3d_bench_ldx(n_c)
+    gam = 1.4_sp
+    dt_dx = 0.04_sp
+
+    call swirlmark_detect_target(tgt_id, tgt_lbl)
+    if (trim(tgt_id) == 'cpu-1t') then
+      call measure_triad_gbs(2000000, nr, triad_med, triad_min, triad_max)
+    else
+      call measure_triad_dc_gbs(16000000, nr, triad_med, triad_min, triad_max)
+    end if
+
+    allocate(u(ldx, 5, n_c, n_c), u1(ldx, 5, n_c, n_c), w(ldx, 5, n_c, n_c))
+    allocate(sx(ldx, 5, n_c, n_c), sy(ldx, 5, n_c, n_c), sz(ldx, 5, n_c, n_c))
+    allocate(u_ref(ldx, 5, n_c, n_c), times(nr))
+    call euler3d_bench_init_sp(u_ref, n_c, n_c, n_c, ldx, gam)
+    u = u_ref
+
+    call euler3d_bench_step_sp(u_ref, u1, w, sx, sy, sz, n_c, n_c, n_c, ldx, gam, dt_dx, .false.)
+    call euler3d_bench_step_sp(u, u1, w, sx, sy, sz, n_c, n_c, n_c, ldx, gam, dt_dx, .true.)
+
+    err_s = 0.0_dp; ref_s = 0.0_dp
+    do k = 1, n_c
+      do j = 1, n_c
+        do i = 1, n_c
+          err_s = err_s + real(u(i, 1, j, k) - u_ref(i, 1, j, k), dp)**2 + &
+                          real(u(i, 5, j, k) - u_ref(i, 5, j, k), dp)**2
+          ref_s = ref_s + real(u_ref(i, 1, j, k), dp)**2 + real(u_ref(i, 5, j, k), dp)**2
+        end do
+      end do
+    end do
+    rel_l2 = sqrt(err_s / max(1.0e-30_dp, ref_s))
+    ok_e = (rel_l2 <= 1.0e-5_dp)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    do r = 1, nr
+      call euler3d_bench_init_sp(u, n_c, n_c, n_c, ldx, gam)
+      call system_clock(c0)
+      do s = 1, stp
+        call euler3d_bench_step_sp(u, u1, w, sx, sy, sz, n_c, n_c, n_c, ldx, gam, dt_dx, .true.)
+      end do
+      call system_clock(c1)
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
+    end do
+
+    do i = 2, nr
+      med_s = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= med_s) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = med_s
+    end do
+    med_s = times((nr + 1) / 2)
+    cells_tot = real(n_c, dp) * real(n_c, dp) * real(n_c, dp) * real(stp, dp)
+    mcups = (cells_tot * 1.0e-6_dp) / med_s
+    gbs = (500.0_dp * cells_tot * 1.0e-9_dp) / med_s
+    bw_pct = 100.0_dp * gbs / max(triad_med, 1.0e-9_dp)
+    fps_e = real(stp, dp) / med_s
+
+    write(output_unit, '(a)') '================================================================================'
+    write(output_unit, '(a)') 'SWIRLTRAN 3D COMPRESSIBLE EULER BENCHMARK (SSP-RK2 MUSCL-HLLC, f32, 500 B/cell)'
+    write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
+    write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
+    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+         'grid:     ', n_c, 'x', n_c, 'x', n_c, '   steps=', stp, '   reps=', nr, &
+         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f7.2,a)') &
+         'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
+         fps_e, ' FPS'
+    write(output_unit, '(a,f6.1,a)') &
+         'roofline: AI=2.56 FLOP/B  |  model=500 B/cell  |  ', bw_pct, '% of STREAM Triad'
+    write(output_unit, '(a)') '================================================================================'
+
+    if (len_trim(jpath) > 0) then
+      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%solver = 'euler3d_hllc_rk2'
+      jrow(1)%prec_bits = 32
+      jrow(1)%nx = n_c; jrow(1)%ny = n_c * n_c; jrow(1)%steps = stp; jrow(1)%reps = nr
+      jrow(1)%modeled_b_cell = 500
+      jrow(1)%median_s = med_s; jrow(1)%min_s = times(1); jrow(1)%max_s = times(nr)
+      jrow(1)%median_mcups = mcups
+      jrow(1)%min_mcups = (cells_tot * 1.0e-6_dp) / times(nr)
+      jrow(1)%max_mcups = (cells_tot * 1.0e-6_dp) / times(1)
+      jrow(1)%ns_per_cell = (med_s * 1.0e9_dp) / cells_tot
+      jrow(1)%est_gbs = gbs; jrow(1)%triad_gbs = triad_med
+      jrow(1)%bw_frac = gbs / max(triad_med, 1.0e-9_dp)
+      jrow(1)%rel_l2_vs_loop = rel_l2
+      jrow(1)%checksum = bit_checksum_sp(u(1:n_c, 1, 1:n_c, max(1, n_c / 2)))
+      jrow(1)%valid = ok_e
+      call write_bench_jsonl(jpath, jrow, 1, bst)
+      if (.not. status_is_ok(bst)) then
+        write(error_unit, '(a)') trim(bst%message); error stop 1
+      end if
+      write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
+    end if
+    deallocate(u, u1, w, sx, sy, sz, u_ref, times)
+    if (.not. ok_e) then
+      write(error_unit, '(a)') 'euler3d benchmark correctness receipt FAILED'
+      error stop 1
+    end if
+  end subroutine run_bench_euler3d_cli
 
   !> Flat-array GPU/CPU 2.5D Flux-CT Compressible MHD benchmark (SSP-RK2, div(B)=0).
   subroutine run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)

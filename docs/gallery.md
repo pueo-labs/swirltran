@@ -64,13 +64,17 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran Gulf Stream ocean double-gyre with Lagrangian drifters](media/swirltran-gyre.png) | ![swirltran Jupiter Great Red Spot and zonal jets with drifters](media/swirltran-jupiter.png) |
 
-| True 3D D3Q19 colliding vortex rings (`swirltran 3d`) | Wetting/drying coastal tsunami run-up (`swirltran runup`) |
+| True 3D D3Q19 colliding vortex rings (`swirltran 3d`) | True 3D Compressible Euler Sedov-Taylor Blast (`swirltran blast3d`) |
 |---|---|
-| ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) | ![swirltran Audusse 2004 wetting and drying coastal tsunami run-up](media/swirltran-runup.png) |
+| ![swirltran 3D D3Q19 colliding vortex rings volumetric raymarch](media/swirltran-3d.png) | ![swirltran 3D compressible Euler Sedov-Taylor spherical blast volumetric Schlieren cutaway](media/swirltran-euler3d.png) |
 
-| Mach-3 compressible Euler bow shock Optical Schlieren (`swirltran euler`) | Coupled Cahn-Hilliard thermal Lava Lamp (`swirltran lava`) |
+| Wetting/drying coastal tsunami run-up (`swirltran runup`) | Coupled Cahn-Hilliard thermal Lava Lamp (`swirltran lava`) |
 |---|---|
-| ![swirltran 2D compressible Euler Mach-3 bow shock Optical Schlieren](media/swirltran-euler.png) | ![swirltran thermal two-phase Cahn-Hilliard lava lamp](media/swirltran-lava.png) |
+| ![swirltran Audusse 2004 wetting and drying coastal tsunami run-up](media/swirltran-runup.png) | ![swirltran thermal two-phase Cahn-Hilliard lava lamp](media/swirltran-lava.png) |
+
+| Mach-3 compressible Euler bow shock Optical Schlieren (`swirltran euler`) | 2.5D Compressible Flux-CT MHD (`swirltran mhd`) |
+|---|---|
+| ![swirltran 2D compressible Euler Mach-3 bow shock Optical Schlieren](media/swirltran-euler.png) | ![swirltran 2.5D compressible Flux-CT MHD Orszag-Tang turbulence](media/swirltran-mhd.png) |
 
 | Global weather + live seismic/volcanic hazard beacons (`swirltran earth --events`) | Prognostic spherical SWE Galewsky jet roll-up (`swirltran earth --prognostic galewsky`) |
 |---|---|

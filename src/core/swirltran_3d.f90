@@ -1190,6 +1190,7 @@ contains
         end if
 
         t = t0 + jitter * ds
+        if (ds > 1.0e-5_sp) then
         do while (t < t_end .and. trans >= 0.025_sp)
           p = cam_pos + t * rd
           dens = sample_vol_trilin(sim%vis, nx, ny, nz, p)
@@ -1210,6 +1211,7 @@ contains
           end if
           t = t + step_sz
         end do
+        end if
 
         acc = acc + trans * edge_v
         out_f(px, py) = max(0.0_sp, min(1.0_sp, acc / (0.38_sp + 0.62_sp * acc)))
@@ -1312,6 +1314,7 @@ contains
 
         t = t0 + jitter * ds
         prev_empty = .true.
+        if (ds > 1.0e-5_sp) then
         do while (t < t_end .and. trans >= 0.020_sp)
           p = cam_pos + t * rd
           dens = sample_vol_trilin(sim%vis, nx, ny, nz, p)
@@ -1399,6 +1402,7 @@ contains
           end if
           t = t + step_sz
         end do
+        end if
 
         if (edge_v > 0.0_sp) then
           acc_r = acc_r + trans * edge_v * real(er, sp)
