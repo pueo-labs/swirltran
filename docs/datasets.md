@@ -54,18 +54,19 @@ indices/variables and prints the exact `swirltran info` recovery command.
 - **Separate compute vs. export status:** `diff --contract v1` reports `"compute_ok"` independently of `"artifact":{"requested", "path", "produced", "error"}`. Pre-existing files are never overwritten unless `--force` is passed.
 - **Exit codes:** `0` = success, `1` = read/malformed input error, `2` = usage or invalid selection, `3` = metadata incompatibility refusal (override explicitly with `--index-space`), `4` = numerical tolerance exceeded (`--tol` or `mask_mismatch > 0`), `5` = artifact write refused (destination exists without `--force`) or write I/O failure.
 
-## 0b. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-53)
+## 0b. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-55)
 
 Drop any local NetCDF-3 (`.nc`), 2D or 3D ASCII VTK (`.vtk`, loading all `nt = nz` Z-slices as `VTK-ZSLICE-XXXX` plus 3-component `VECTORS` blocks as `<name>_x/_y/_z`), NumPy (`.npy`), `.csv`/`.tsv`, ESRI `.asc`, `--raw`, `--fortran-seq` (standard Fortran unformatted sequential binary records), or `SWRLPK01` dataset into the pure-Fortran explorer and analysis tools:
 
 ```sh
-# Interactive BYOD Data Explorer (probe, f:fields, g:derived, ,/.:frames/Z-slices, x/y:extrema, p:2-98% clip, L:symlog, k:scope, t:theme, d:optics, s:PNG)
+# Interactive BYOD Data Explorer (probe, f:fields, g:derived, ,/.:frames/levels, v:2D/3D, x/y:extrema, p:clip, L:symlog, k:scope, w/--figure)
 swirltran explore scenarios/global_weather_sample
-swirltran explore scenarios/global_weather_sample --derived speed --scope --headless --screenshot wind_speed.png
+swirltran explore scenarios/global_weather_sample --derived speed --scope --headless --screenshot wind_speed.png --figure wind_fig.png
 
-# End-to-end 3D solver VTK export -> multi-slice 3D Data Lab exploration, search & Helmholtz-Hodge split
+# End-to-end 3D solver VTK export -> slice, volumetric raymarch, search & Helmholtz-Hodge split
 swirltran blast3d --headless --frames 20 --export-vtk blast3d.vtk
 swirltran info blast3d.vtk --json
+swirltran explore blast3d.vtk --3d --headless --frames 2 --screenshot blast3d_vol.png
 swirltran explore blast3d.vtk --scope --headless --screenshot blast3d_slice.png
 swirltran find blast3d.vtk --top 5 --all-frames --json
 swirltran helmholtz blast3d.vtk --json     # auto-detects velocity_x / velocity_y

@@ -109,8 +109,8 @@ Modern Fortran excels at chewing through plain-text and binary scientific archiv
 
 Keeping the default build 100% standard Fortran with zero C, zero OpenMP directives, and zero dependencies continues to open a rare, forward-looking trajectory:
 
-1. **Interactive 3D Volumetric BYOD Exploration & Pure-Fortran Publication Plotting:**
-   - Wire `fluid3d_render_rgb` directly into `swirltran explore --3d` (turning any 3D VTK or 3D/4D NetCDF cube into an interactive terminal volume renderer with live vertical level scrubbing) and build a terminal-free `swirltran_plot` module for publication-grade log-log `E(k)` spectra, 1D transects, POD scree/EOF grids, and empirical Roofline PNGs.
+1. **Interactive 3D Volumetric BYOD Exploration & Pure-Fortran Publication Plotting (Shipped, Wave 55):**
+   - `swirltran explore --3d` raymarches any 3D VTK or 3D/4D NetCDF cube with live vertical level scrubbing (`v`), and terminal-free `swirltran_plot` writes publication field figures, log-log `E(k)` spectra, 1D transects, and POD scree/EOF grids (`swirl_save_figure_png`). Empirical Roofline scorecard PNGs remain with Wave 57.
 2. **Real-Data 2-Layer Baroclinic Forecasting & Geophysical Climate Verification:**
    - Couple Wave 51's 2-layer spherical baroclinic SWE core directly to real 250 hPa + 850 hPa upper-air observations, alongside `cos(lat)`-weighted area-conservative regridding, climatology/OLS linear trends, NWP Anomaly Correlation Coefficient (ACC) scoring, and multi-file ensemble spread.
 3. **Unified 7-Archetype Empirical Roofline Engine, `swirltran doctor` & High-Scaling Coarrays:**

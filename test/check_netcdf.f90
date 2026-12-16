@@ -199,6 +199,17 @@ contains
     call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', level_idx=3)
     call expect(.not. status_is_ok(st), 'CF-1.8 4D rejects out-of-range --level 3')
 
+    ! Wave 55: 4D vertical-cube auto-stack (nt=1, nlev=2 -> nt=2 frames for 3D volumetric explore).
+    call nc3_read_to_scene_pack(NC_CF, dst, prov, st, var_name='sst', load_all_levels=.true.)
+    call expect(status_is_ok(st) .and. dst%nx == 3 .and. dst%ny == 2 .and. dst%nt == 2, &
+         'CF-1.8 4D load_all_levels stacks vertical levels into 3D volume (nt=2)')
+    if (status_is_ok(st)) then
+      call expect(abs(dst%data(3, 2, 1, 1) - 286.15_sp) < 1.0e-3_sp .and. &
+           abs(dst%data(1, 1, 1, 2) - 294.15_sp) < 1.0e-3_sp, &
+           'CF-1.8 4D stacked vertical levels match exact level 1 and level 2 values')
+      call scene_destroy(dst)
+    end if
+
     ! Verify ncdump-style schema inspector and JSON inventory run cleanly.
     call nc3_write_info(output_unit, NC_CF, st)
     call expect(status_is_ok(st), 'nc3_write_info inspects CF-1.8 file cleanly')

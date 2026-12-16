@@ -7,6 +7,7 @@ program check_modes
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_RT, &
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
        ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
+       ART_ACT_BAROCLINIC, ART_ACT_EULER3D, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -15,7 +16,8 @@ program check_modes
 
   integer :: failures, nx, ny, k, f_rt, f_jup
   type(status_t) :: st
-  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, act15, act16, prev_act
+  type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, &
+                     act15, act16, act17, act18, prev_act
   type(activity_tracker_t) :: tr
   logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
@@ -67,9 +69,8 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 16-act playlist metadata, unique solvers (incl. KH, RT, Fujiwhara, Gyre, Jupiter, SWE, P39 LBM, Lava, 3D, Euler, MHD),
-  !    no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 16, 'exhibition playlist has 16 curated physics acts')
+  ! 5. Museum 18-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
+  call expect(ART_NUM_ACTS == 18, 'exhibition playlist has 18 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -95,6 +96,8 @@ program check_modes
   act14 = art_get_act(14)
   act15 = art_get_act(15)
   act16 = art_get_act(16)
+  act17 = art_get_act(17)
+  act18 = art_get_act(18)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -133,6 +136,18 @@ program check_modes
        art_find_act_by_slug('plasma') == 16 .and. &
        art_find_act_by_slug('orszag') == 16, &
        'art_find_act_by_slug resolves mhd/plasma/orszag aliases to act XVI')
+  call expect(act17%solver_kind == ART_ACT_BAROCLINIC .and. act17%theme_id == THEME_THERMAL, &
+       'act XVII showcases 2-Layer Baroclinic Earth in OKLab thermal')
+  call expect(art_find_act_by_slug('baroclinic') == 17 .and. &
+       art_find_act_by_slug('phillips') == 17 .and. &
+       art_find_act_by_slug('2layer') == 17, &
+       'art_find_act_by_slug resolves baroclinic/phillips/2layer aliases to act XVII')
+  call expect(act18%solver_kind == ART_ACT_EULER3D .and. act18%theme_id == THEME_P31, &
+       'act XVIII showcases 3D Sedov-Taylor Blast in P31 phosphor green')
+  call expect(art_find_act_by_slug('euler3d') == 18 .and. &
+       art_find_act_by_slug('blast3d') == 18 .and. &
+       art_find_act_by_slug('sedov3d') == 18, &
+       'art_find_act_by_slug resolves euler3d/blast3d/sedov3d aliases to act XVIII')
 
   ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
   s1 = art_act_seed(1)

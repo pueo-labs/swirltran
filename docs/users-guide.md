@@ -32,10 +32,10 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 | `euler3d` / `blast3d` / `bubble3d` / `sod3d` (`--export-vtk`) | True 3D compressible ideal-gas Euler gas dynamics (`scenarios/euler3d.nml`) | 5-var `[rho, mx, my, mz, E]` MUSCL-minmod + Hu-Adams-Shu positivity + Toro 3D HLLC + SSP-RK2 + volumetric 3D Optical Schlieren/Density/Mach cutaway raymarcher + 3D VTK export + GPU `bench euler3d` |
 | `euler` / `shock` / `bubble` / `blast` / `riemann` / `sod` / `shuosher` | 2D compressible ideal-gas Euler gas dynamics (`scenarios/euler.nml`, `--order 2|5`) | 2nd-order primitive MUSCL-HLLC + SSP-RK2 or 5th-order WENO5-Z + GLF + SSP-RK3 (`--order 5`) + reflective obstacle mask + optical Schlieren / Mach / Density / Pressure RGB renderer |
 | `mhd` / `orszag` / `reconnection` / `briowu` / `alfven` | 2D compressible ideal/resistive MHD plasma (`scenarios/mhd.nml`) | 8-var 2.5D HLLE + MUSCL minmod + Evans-Hawley/Toth staggered Constrained Transport (`div_h(B) < 1e-14`) + Ohmic Poynting flux + NOAA SWPC `--solar` Kp driving + 24-bit plasma / `|Jz|` current-sheet / B-LIC RGB renderer |
-| `quad` (`--quad-mode flagship|classic`) | Simultaneous 4-PDE live 2x2 Command Wall | Flagship 24-bit RGB wall (`Earth + 3D + Mach-3 Euler + 2.5D MHD`, default) or Classic 4-palette wall (`Jupiter + Gyre + RT + KH`, toggle live with `m`) |
-| `explore` / `find` / `info` / `stats` / `diff` / `slice` / `spectrum` / `helmholtz` / `pod` / `export` / `import` | Offline BYOD Scientific Data Lab (`.nc`, 2D/3D `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, `--raw`, `SWRLPK01`) | Interactive crosshair/scope explorer, derived physics (`grad`/`laplacian`/`anomaly`/`speed`/`vorticity`/`divergence`/`ke`), hotspot search, `--contract v1` comparability receipts, 5-smooth FFT `E(k)`, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF |
+| `quad` (`--quad-mode flagship|3d|classic`) | Simultaneous 4-PDE live 2x2 Command Wall | Flagship 24-bit RGB wall (`Earth + 3D + Mach-3 Euler + 2.5D MHD`, default), 3D/baroclinic wall (`2-layer Earth + Q-criterion + 3D Euler blast + MHD`), or Classic 4-palette wall (`Jupiter + Gyre + RT + KH`, toggle live with `m`) |
+| `explore` / `find` / `info` / `stats` / `diff` / `slice` / `spectrum` / `helmholtz` / `pod` / `export` / `import` | Offline BYOD Scientific Data Lab (`.nc`, 2D/3D `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, `--raw`, `SWRLPK01`) | Interactive crosshair/scope explorer, `explore --3d` volumetric raymarch (`v`), 4D level scrub, `--figure` publication PNGs, derived physics (`grad`/`laplacian`/`anomaly`/`speed`/`vorticity`/`divergence`/`ke`), hotspot search, `--contract v1` comparability receipts, 5-smooth FFT `E(k)` log-log figures, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF |
 | `swirlmark` / `bench 3d|euler|euler3d|mhd|fft` | 6-tier Retro -> 4K ladder and 7-archetype CPU/GPU Roofline suite | Unmodified Fortran 2018 `do concurrent` benchmarks across MAC, 2D/3D AA-LBM, 2D/3D Euler, 2.5D MHD, and 2D 5-smooth FFT (`tools/swirlmark.sh --install-fast`) |
-| `--art` | Endless 16-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 16 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`, `mhd`) with 24-bit multi-material RGB rendering on Lava/3D/Euler/MHD acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
+| `--art` | Endless 18-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 18 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`, `mhd`, `baroclinic`, `euler3d`) with 24-bit multi-material RGB rendering on Lava/3D/Euler/MHD/baroclinic/Euler3D acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
 | `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key, also supported in `&swirltran_scenario` namelists) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
 | `--hurdat2` / `--buoy` / `--solar` | Pure-Fortran NOAA HURDAT2, NDBC buoy & SWPC space weather lab | Parses verbatim NOAA HURDAT2 cyclone archives (ACE, Saffir-Simpson, 24h RI, Holland 1980 vortex -> `SWRLPK01`/PNG/APNG), NDBC ocean buoy telemetry (wave power kW/m, steepness, Beaufort), and SWPC `DGD.txt` geomagnetic indices (G1-G5 storm scale, Starkov auroral oval latitude) |
@@ -46,7 +46,7 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 
 ## 2. How the kernels are verified
 
-All 46 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
+All 47 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
 
 | Suite | Physical or numerical check | Representative result |
 |---|---|---|
@@ -91,7 +91,8 @@ All 46 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_analysis` | Field stats, `diff` + `--contract v1` comparability gates, 1D slices, 2D radial FFT `E(k)`, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF, derived physics & `find` hotspot search | Helmholtz `ortho = 7.36e-17`, POD `|<EOF1,EOF2>| = 4.49e-16`, `E1=0.90/E2=0.10`, `--contract v1` refusal & `find` verified |
 | `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
 | `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
-| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 16-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 16 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
+| `check_plot` | Publication PNGs: field+colorbar+transects, log-log `E(k)` with `-5/3` and `-3` guides, 1D NODATA gaps, POD scree + 2x2 EOFs, `swirl_save_figure_png` | CRC-valid fixed canvases (`1080x680`, `960x600`, `960x540`, `1120x680`); path traversal and `n < 2` rejected |
+| `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 18-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 18 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
 | `check`, `check_hygiene` & `check_security` | Core ANSI/terminal checks, language rule & `src/core/` seam scan, `stty -g` & path allowlists, global printable-ASCII sanitization | Zero C/OpenMP/network in default build; `src/core/` strictly terminal-free |
 
 ## 3. Running Scenarios, Replay, and Interactive Controls
@@ -100,7 +101,7 @@ All 46 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 # Install `swirltran` onto PATH (or prefix commands with `fpm run --profile release -- `)
 fpm install --profile release
 
-# Launch the 2026+ interactive 16-scene Phosphor Studio (auto-truecolor, auto-fitted)
+# Launch the 2026+ interactive 18-scene Phosphor Studio (auto-truecolor, auto-fitted)
 # Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, l LIC, c contours, e relief, s snap, ? help, q quit
 swirltran play
 
@@ -118,7 +119,7 @@ swirltran lava
 swirltran jupiter
 
 # BYOD Scientific Data Lab (NetCDF-3, 2D/3D VTK, NPY, CSV, ASC, --fortran-seq, SWRLPK01)
-swirltran explore blast3d.vtk --scope
+swirltran explore blast3d.vtk --3d --scope --figure blast3d_fig.png
 swirltran find blast3d.vtk --top 5 --all-frames --json
 swirltran helmholtz blast3d.vtk --json
 swirltran info scenarios/compare_fixtures/model_a --contract v1

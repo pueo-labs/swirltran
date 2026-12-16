@@ -865,14 +865,14 @@ contains
     select case (trim(tlow))
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
-      write(unit_no, '(a)') '  play / studio           16-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  play / studio           18-scene interactive gallery (auto-hiding HUD, Tab menu)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & --prognostic SWE'
       write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
       write(unit_no, '(a)') '  euler3d / blast3d       3D compressible Euler HLLC (Sedov blast, shock-sphere, --export-vtk)'
       write(unit_no, '(a)') '  euler / shock / shuosher 2D compressible Euler (--order 2 MUSCL | --order 5 WENO5-Z)'
       write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
-      write(unit_no, '(a)') '  quad                    4 live PDEs at once in 4 OKLab palettes (2x2 wall)'
+      write(unit_no, '(a)') '  quad                    4 live PDEs at once (--quad-mode flagship|3d|classic)'
       write(unit_no, '(a)') '  jupiter                 Jupiter Great Red Spot and Rhines zonal jets + drifters'
       write(unit_no, '(a)') '  gyre                    Gulf Stream Stommel double-gyre + drifters'
       write(unit_no, '(a)') '  rt / kh                 Rayleigh-Taylor plumes / Kelvin-Helmholtz shear billows'
@@ -987,8 +987,8 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   16-scene interactive studio (auto-hide HUD, Tab menu)'
-      write(unit_no, '(a)') '  quad | showcase         Simultaneous 4-PDE Quad-Physics Command Wall'
+      write(unit_no, '(a)') '  play | studio | --art   18-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  quad | showcase         4-PDE Command Wall (--quad-mode flagship|3d|classic)'
       write(unit_no, '(a)') &
            '  <scene>                 earth, jupiter, 3d, euler3d/blast3d, lava, euler, mhd, gyre, rt, kh,'
       write(unit_no, '(a)') &
@@ -1027,7 +1027,7 @@ contains
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --json / --csv / --contract v1 / --index-space / --force / --all-frames / --all-fields'
-      write(unit_no, '(a)') '  --window hann|none / --var NAME / --level N'
+      write(unit_no, '(a)') '  --window hann|none / --var NAME / --level N / --all-levels / --3d / --figure PATH.png'
       write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --probe-latlon LAT,LON / --u-field U / --v-field V'
       write(unit_no, '(a)') '  --tol R / --format FMT / --vmin V / --vmax V / --log / --watch'
       write(unit_no, '(a)') '  --raw --shape WxH --dtype f32|f64|i32|u8 --order c|f --endian le|be --skip-bytes N'
@@ -1041,7 +1041,7 @@ contains
     case default
       ! Breathable, 1-screen accessible quickstart grouped by human intent.
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
-      write(unit_no, '(a)') '  swirltran play                  16-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran play                  18-scene OLED/CRT studio (Tab = menu, h = HUD)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (+/- zoom, click=probe)'
       write(unit_no, '(a)') '  swirltran 3d / blast3d          3D D3Q19 vortex/LES & 3D Euler Sedov blast raymarcher'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 24-bit Flagship Command Wall'
@@ -1053,7 +1053,7 @@ contains
       write(unit_no, '(a)') '  swirltran jupiter --4k out.png  Export 3840x2160 4K PNG'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Open Any Scientific or Home Dataset (Zero Network):')
-      write(unit_no, '(a)') '  swirltran explore <file|dir>    Interactive BYOD Data Explorer (probe, derive, scope)'
+      write(unit_no, '(a)') '  swirltran explore <file|dir>    Interactive 2D/3D BYOD Data Explorer (--3d, --figure)'
       write(unit_no, '(a)') '  swirltran find <file|dir>       Search hotspots, thresholds, and regional bboxes'
       write(unit_no, '(a)') '  swirltran open <file|dir>       Auto-open .nc, .vtk, .npy, .csv, .asc, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  swirltran hurdat2 / buoy / solar  Analyze bundled NOAA public archives'
@@ -1064,7 +1064,7 @@ contains
       write(unit_no, '(a)') '  Accessible: set NO_COLOR=1 or --plain for zero-ESC screen-reader prose.'
       write(unit_no, '(a)') ''
       call write_section_hdr(unit_no, color_mode, acc, 'Topic Help (Focused Guides):')
-      write(unit_no, '(a)') '  swirltran help scenes           All 16 verified physics scenes'
+      write(unit_no, '(a)') '  swirltran help scenes           All 18 verified physics scenes'
       write(unit_no, '(a)') '  swirltran help studio           Auto-hiding HUD, keyboard, and mouse controls'
       write(unit_no, '(a)') '  swirltran help optics           7 OKLab palettes, OLED/CRT optics, and 4K PNG'
       write(unit_no, '(a)') '  swirltran help bench            SwirlMark ladder and JSONL'

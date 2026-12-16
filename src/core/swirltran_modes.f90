@@ -3,15 +3,16 @@
 !> Terminal-free pure standard Fortran 2018 helper module:
 !>   - Resolves --scale small|medium|large|ultra|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 16-act real-physics playlist (all verified solvers:
+!>   - Defines the curated 18-act real-physics playlist (all verified solvers:
 !>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Taylor,
 !>     Rayleigh-Benard convection, Fujiwhara twin-cyclone merger, von Karman
 !>     vortex street, Rossby beta-plane vorticity, Gulf Stream double-gyre,
 !>     Jupiter zonal jets & Great Red Spot, rotating shallow water, P39
 !>     long-persistence LBM D2Q9+D2Q5, Cahn-Hilliard thermal Lava Lamp,
 !>     3D D3Q19 colliding vortex rings with volumetric raymarching,
-!>     2D compressible Euler Mach-3 bow shock with optical Schlieren, and
-!>     2.5D Flux-CT Magnetohydrodynamics Orszag-Tang turbulence),
+!>     2D compressible Euler Mach-3 bow shock with optical Schlieren,
+!>     2.5D Flux-CT Magnetohydrodynamics Orszag-Tang turbulence,
+!>     2-Layer Baroclinic Earth cyclogenesis, and 3D Euler Sedov-Taylor blast),
 !>     whisper-quiet museum equation placards, smoothstep CRT fade envelope with
 !>     dark phosphor breath between acts, and deterministic per-cycle seed
 !>     progression.
@@ -28,7 +29,8 @@ module swirltran_modes
   public :: ART_ACT_SMOKE, ART_ACT_KH, ART_ACT_CLOUDS, ART_ACT_RT, &
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
-            ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD
+            ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
+            ART_ACT_BAROCLINIC, ART_ACT_EULER3D
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
   public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
@@ -36,23 +38,25 @@ module swirltran_modes
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS      = 16
-  integer, parameter :: ART_ACT_SMOKE     = 1
-  integer, parameter :: ART_ACT_KH        = 2
-  integer, parameter :: ART_ACT_CLOUDS    = 3
-  integer, parameter :: ART_ACT_RT        = 4
-  integer, parameter :: ART_ACT_THERMAL   = 5
-  integer, parameter :: ART_ACT_FUJIWHARA = 6
-  integer, parameter :: ART_ACT_KARMAN    = 7
-  integer, parameter :: ART_ACT_CYCLONE   = 8
-  integer, parameter :: ART_ACT_GYRE      = 9
-  integer, parameter :: ART_ACT_JUPITER   = 10
-  integer, parameter :: ART_ACT_SWE       = 11
-  integer, parameter :: ART_ACT_LBM       = 12
-  integer, parameter :: ART_ACT_LAVA      = 13
-  integer, parameter :: ART_ACT_VORTEX3D  = 14
-  integer, parameter :: ART_ACT_EULER     = 15
-  integer, parameter :: ART_ACT_MHD       = 16
+  integer, parameter :: ART_NUM_ACTS       = 18
+  integer, parameter :: ART_ACT_SMOKE      = 1
+  integer, parameter :: ART_ACT_KH         = 2
+  integer, parameter :: ART_ACT_CLOUDS     = 3
+  integer, parameter :: ART_ACT_RT         = 4
+  integer, parameter :: ART_ACT_THERMAL    = 5
+  integer, parameter :: ART_ACT_FUJIWHARA  = 6
+  integer, parameter :: ART_ACT_KARMAN     = 7
+  integer, parameter :: ART_ACT_CYCLONE    = 8
+  integer, parameter :: ART_ACT_GYRE       = 9
+  integer, parameter :: ART_ACT_JUPITER    = 10
+  integer, parameter :: ART_ACT_SWE        = 11
+  integer, parameter :: ART_ACT_LBM        = 12
+  integer, parameter :: ART_ACT_LAVA       = 13
+  integer, parameter :: ART_ACT_VORTEX3D   = 14
+  integer, parameter :: ART_ACT_EULER      = 15
+  integer, parameter :: ART_ACT_MHD        = 16
+  integer, parameter :: ART_ACT_BAROCLINIC = 17
+  integer, parameter :: ART_ACT_EULER3D    = 18
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -329,7 +333,7 @@ contains
       act%category = 'Supersonic'
       act%label = 'XV. Mach-3 Bow Shock (Euler)'
       act%equation = 'dU/dt + div F(U) = 0  |  HLLC Schlieren'
-    case default
+    case (16)
       act%solver_kind = ART_ACT_MHD
       act%theme_id = THEME_ICE
       act%warmup_steps = 20
@@ -339,6 +343,26 @@ contains
       act%category = 'Plasma'
       act%label = 'XVI. Orszag-Tang MHD Turbulence'
       act%equation = 'dB/dt = curl(u x B)  |  div(B) = 0 CT'
+    case (17)
+      act%solver_kind = ART_ACT_BAROCLINIC
+      act%theme_id = THEME_THERMAL
+      act%warmup_steps = 10
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%slug = 'baroclinic'
+      act%category = 'Planetary'
+      act%label = 'XVII. 2-Layer Baroclinic Earth'
+      act%equation = 'dq_k/dt + u_k.grad q_k = 0  |  2-Layer SWE'
+    case default
+      act%solver_kind = ART_ACT_EULER3D
+      act%theme_id = THEME_P31
+      act%warmup_steps = 12
+      act%ideal_sec = 16
+      act%is_transient = .false.
+      act%slug = 'euler3d'
+      act%category = '3D Blast'
+      act%label = 'XVIII. 3D Sedov-Taylor Blast'
+      act%equation = 'dU/dt + div F(U) = 0  |  3D MUSCL-HLLC'
     end select
   end function art_get_act
 
@@ -369,6 +393,10 @@ contains
     if (trim(low) == 'shock' .or. trim(low) == 'mach' .or. trim(low) == 'bow-shock' .or. &
         trim(low) == 'schlieren') low = 'euler'
     if (trim(low) == 'plasma' .or. trim(low) == 'orszag') low = 'mhd'
+    if (trim(low) == 'phillips' .or. trim(low) == 'cyclogenesis' .or. &
+        trim(low) == 'fronts' .or. trim(low) == '2layer') low = 'baroclinic'
+    if (trim(low) == 'blast3d' .or. trim(low) == 'sedov3d' .or. &
+        trim(low) == 'blast' .or. trim(low) == 'shock3d') low = 'euler3d'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)

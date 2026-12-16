@@ -22,13 +22,14 @@ module swirltran_viz
        apng_add_field_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_analysis, only: write_diff_png
+  use swirltran_plot, only: plot_field_figure_png
   implicit none
   private
 
   real(sp), parameter :: VIZ_NODATA = -9999.0_sp
 
   public :: swirl_movie_t, swirl_gif_t
-  public :: swirl_normalize, swirl_save_png, swirl_save_diff_png
+  public :: swirl_normalize, swirl_save_png, swirl_save_diff_png, swirl_save_figure_png
   public :: swirl_movie_open, swirl_movie_frame, swirl_movie_close
   public :: swirl_gif_open, swirl_gif_frame, swirl_gif_close
 
@@ -74,6 +75,11 @@ module swirltran_viz
     module procedure swirl_save_diff_png_sp
     module procedure swirl_save_diff_png_dp
   end interface swirl_save_diff_png
+
+  interface swirl_save_figure_png
+    module procedure swirl_save_figure_png_sp
+    module procedure swirl_save_figure_png_dp
+  end interface swirl_save_figure_png
 
   interface swirl_movie_frame
     module procedure swirl_movie_frame_sp
@@ -614,20 +620,123 @@ contains
     allocate(a_sp(nx, ny), b_sp(nx, ny))
     do j = 1, ny
       do i = 1, nx
-        if (ieee_is_finite(field_a(i, j)) .and. abs(field_a(i, j)) <= real(huge(1.0_sp), dp)) then
-          a_sp(i, j) = real(field_a(i, j), sp)
-        else
-          a_sp(i, j) = VIZ_NODATA
+        a_sp(i, j) = VIZ_NODATA
+        if (ieee_is_finite(field_a(i, j))) then
+          if (abs(field_a(i, j)) <= real(huge(1.0_sp), dp)) a_sp(i, j) = real(field_a(i, j), sp)
         end if
-        if (ieee_is_finite(field_b(i, j)) .and. abs(field_b(i, j)) <= real(huge(1.0_sp), dp)) then
-          b_sp(i, j) = real(field_b(i, j), sp)
-        else
-          b_sp(i, j) = VIZ_NODATA
+        b_sp(i, j) = VIZ_NODATA
+        if (ieee_is_finite(field_b(i, j))) then
+          if (abs(field_b(i, j)) <= real(huge(1.0_sp), dp)) b_sp(i, j) = real(field_b(i, j), sp)
         end if
       end do
     end do
     call write_diff_png(trim(path), a_sp, b_sp, nx, ny, VIZ_NODATA, st)
     deallocate(a_sp, b_sp)
   end subroutine swirl_save_diff_png_dp
+
+  !> 1-line publication-grade scientific figure PNG (2D field + colorbar + transects + histogram).
+  subroutine swirl_save_figure_png_sp(path, field, st, title, units, theme, display, &
+       log_scale, cx, cy, vmin, vmax)
+    character(len=*), intent(in) :: path
+    real(sp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: title, units, theme, display
+    logical, intent(in), optional :: log_scale
+    integer, intent(in), optional :: cx, cy
+    real(sp), intent(in), optional :: vmin, vmax
+    integer :: nx, ny, tid, dprof, px, py
+    real(dp) :: lo, hi
+    logical :: do_log
+    character(len=96) :: ttl
+    character(len=24) :: unt
+
+    nx = size(field, 1); ny = size(field, 2)
+    if (nx < 2 .or. ny < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_figure_png: array must be at least 2x2'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    ttl = '2D Scientific Field'
+    if (present(title)) ttl = trim(title)
+    unt = '1'
+    if (present(units)) unt = trim(units)
+    do_log = .false.
+    if (present(log_scale)) do_log = log_scale
+    px = max(1, nx / 2); py = max(1, ny / 2)
+    if (present(cx)) px = max(1, min(nx, cx))
+    if (present(cy)) py = max(1, min(ny, cy))
+    lo = 0.0_dp; hi = -1.0_dp
+    if (present(vmin) .and. present(vmax)) then
+      lo = real(vmin, dp); hi = real(vmax, dp)
+    end if
+    call plot_field_figure_png(trim(path), field, nx, ny, VIZ_NODATA, lo, hi, do_log, &
+         tid, dprof, px, py, trim(ttl), trim(ttl), trim(unt), st)
+  end subroutine swirl_save_figure_png_sp
+
+  !> 1-line publication-grade scientific figure PNG from a 2D real64 array.
+  subroutine swirl_save_figure_png_dp(path, field, st, title, units, theme, display, &
+       log_scale, cx, cy, vmin, vmax)
+    character(len=*), intent(in) :: path
+    real(dp), intent(in) :: field(:, :)
+    type(status_t), intent(out) :: st
+    character(len=*), intent(in), optional :: title, units, theme, display
+    logical, intent(in), optional :: log_scale
+    integer, intent(in), optional :: cx, cy
+    real(dp), intent(in), optional :: vmin, vmax
+    real(sp), allocatable :: f_sp(:, :)
+    integer :: nx, ny, i, j, tid, dprof, px, py
+    real(dp) :: lo, hi
+    logical :: do_log
+    character(len=96) :: ttl
+    character(len=24) :: unt
+
+    nx = size(field, 1); ny = size(field, 2)
+    if (nx < 2 .or. ny < 2) then
+      st = status_fail(STAT_INVALID_ARG, 'swirl_save_figure_png: array must be at least 2x2'); return
+    end if
+    tid = THEME_AMBER
+    if (present(theme)) then
+      call palette_theme_from_name(theme, tid, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    dprof = DISPLAY_OLED
+    if (present(display)) then
+      call display_profile_from_name(display, dprof, st)
+      if (.not. status_is_ok(st)) return
+    end if
+    ttl = '2D Scientific Field'
+    if (present(title)) ttl = trim(title)
+    unt = '1'
+    if (present(units)) unt = trim(units)
+    do_log = .false.
+    if (present(log_scale)) do_log = log_scale
+    px = max(1, nx / 2); py = max(1, ny / 2)
+    if (present(cx)) px = max(1, min(nx, cx))
+    if (present(cy)) py = max(1, min(ny, cy))
+    lo = 0.0_dp; hi = -1.0_dp
+    if (present(vmin) .and. present(vmax)) then
+      lo = vmin; hi = vmax
+    end if
+    allocate(f_sp(nx, ny))
+    do j = 1, ny
+      do i = 1, nx
+        f_sp(i, j) = VIZ_NODATA
+        if (ieee_is_finite(field(i, j))) then
+          if (abs(field(i, j)) <= real(huge(1.0_sp), dp)) f_sp(i, j) = real(field(i, j), sp)
+        end if
+      end do
+    end do
+    call plot_field_figure_png(trim(path), f_sp, nx, ny, VIZ_NODATA, lo, hi, do_log, &
+         tid, dprof, px, py, trim(ttl), trim(ttl), trim(unt), st)
+    deallocate(f_sp)
+  end subroutine swirl_save_figure_png_dp
 
 end module swirltran_viz

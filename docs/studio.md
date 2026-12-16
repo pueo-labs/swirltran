@@ -12,19 +12,24 @@ Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with
 
 ## Auto-Hiding Cinema HUD & Floating Command Palette
 
-- **Pure borderless viewing by default:** across Studio (`swirltran play`), all 16 curated studio acts (including true 3D D3Q19 volumetric fluid `swirltran 3d`, 2D compressible Euler Mach-3 bow shock `swirltran euler`, and 2D compressible MHD Orszag-Tang turbulence `swirltran mhd`), the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Earth Viewer (`swirltran earth`), the bottom status bar appears for **4 seconds** on launch, scene change, or any key/mouse input, then vanishes cleanly into borderless full-screen fluid art.
+- **Pure borderless viewing by default:** across Studio (`swirltran play`), all 18 curated studio acts (including true 3D D3Q19 volumetric fluid `swirltran 3d`, 2D compressible Euler Mach-3 bow shock `swirltran euler`, 2D compressible MHD Orszag-Tang turbulence `swirltran mhd`, 2-layer baroclinic Earth, and the 3D Sedov-Taylor blast), the 4-PDE Quad Command Wall (`swirltran quad`), and the 3D Earth Viewer (`swirltran earth`), the bottom status bar appears for **4 seconds** on launch, scene change, or any key/mouse input, then vanishes cleanly into borderless full-screen fluid art.
 - **Instant `h` toggle:** cycles `Auto-Hide (4s) -> Pinned -> Equation Placard -> Zen Hidden` live (`--hud` pins permanently; `--no-hud` starts hidden).
 - **Floating Command Palette (`Tab` or `/`):** centered rounded-corner modal rendered directly over the live fluid canvas with three tabs (**Scenes**, **Look & Optics**, **Controls**), arrow/`j`/`k`/`Enter`/`Esc` keyboard navigation, and SGR 1006 mouse click selection.
 
 ## Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`)
 
-`swirltran quad` evolves four distinct verified PDEs simultaneously in one live 2x2 terminal window (or exports a `1120x688` pure-Fortran SDF showcase PNG via `--screenshot`). Press `m` live (or pass `--quad-mode flagship|classic`) to toggle between the two walls:
+`swirltran quad` evolves four distinct verified PDEs simultaneously in one live 2x2 terminal window (or exports a `1120x688` pure-Fortran SDF showcase PNG via `--screenshot`). Press `m` live (or pass `--quad-mode flagship|3d|classic`) to switch walls:
 
 - **Flagship 24-bit RGB Wall (default, `--quad-mode flagship`):**
   1. **3D Blue Marble Earth Weather** (global atmosphere + clouds + wind drifters)
   2. **3D D3Q19 Colliding Vortex Rings** (volumetric Beer-Lambert raymarcher)
   3. **Mach-3 Compressible Euler Bow Shock** (Toro HLLC + Optical Schlieren)
   4. **2.5D Compressible Flux-CT MHD** (Orszag-Tang magnetoplasma turbulence, `div(B) = 0`)
+- **3D / Baroclinic Wall (`--quad-mode 3d`):**
+  1. **2-Layer Baroclinic Earth** (Phillips cyclogenesis and warm/cold fronts)
+  2. **3D D3Q19 Q-Criterion Turbulence** (Smagorinsky LES Taylor-Green breakdown)
+  3. **3D Euler Sedov-Taylor Blast** (MUSCL-HLLC volumetric Schlieren)
+  4. **2.5D Compressible Flux-CT MHD** (Orszag-Tang magnetoplasma turbulence)
 - **Classic 4-Palette Wall (`--quad-mode classic`):**
   1. **Jupiter Zonal Jets & Great Red Spot** (`amber` OKLab, beta-plane vorticity + RK2 drifters)
   2. **Gulf Stream Double-Gyre** (`thermal` OKLab, Stommel western boundary current + RK2 drifters)
@@ -34,7 +39,7 @@ Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with
 ## Live Controls & Accessibility
 
 - **Studio keys:** `Tab`/`/` menu, `h` HUD mode, `Left`/`Right` switch scene, `t` cycle 7 OKLab themes, `d` cycle 4 optics profiles (`oled`, `crt`, `vector`, `lcd`), `o` toggle RK2 drifters, `l` toggle flow LIC, `c` toggle contours, `e` toggle 2.5D relief, `m` cycle view mode (`smoke`/`3d`/`euler`/`mhd`), `v` vortex/blast/flux-rope pulse, `r` reset, `Space` pause, `.` single-step, `[`/`]` playback speed (`10..60 fps`), `a` auto-cycle lock, `s` PNG snapshot (24-bit HiDPI RGB on Lava/3D/Euler/MHD acts), `?` help, `q` quit.
-- **Standalone 3D & Data Explorer controls:** In `3d`/`tg3d` (`--les --qcrit`) and `euler3d`/`blast3d`/`bubble3d` (`--export-vtk`), use arrows or mouse drag to orbit, `=`/`-` or wheel to zoom, `x` & `[`/`]` for cutaway slicing, `b` wireframe box, and `m` to cycle volumetric views (`Q-iso`/`emission` or `Schlieren`/`Density`/`Mach`). In `swirltran explore`, use arrows/click to probe cells, `f` cycle fields, `g` cycle derived physics, `,/.` scrub frames/Z-slices, `x`/`y` jump to extrema, `p` percentile clip, `L` symlog scale, and `k` toggle live Scientific Scope.
+- **Standalone 3D & Data Explorer controls:** In `3d`/`tg3d` (`--les --qcrit`) and `euler3d`/`blast3d`/`bubble3d` (`--export-vtk`), use arrows or mouse drag to orbit, `=`/`-` or wheel to zoom, `x` & `[`/`]` for cutaway slicing, `b` wireframe box, and `m` to cycle volumetric views (`Q-iso`/`emission` or `Schlieren`/`Density`/`Mach`). In `swirltran explore`, use arrows/click to probe cells, `f` cycle fields, `g` cycle derived physics, `,/.` scrub frames or vertical levels, `v` toggle 2D slice and 3D raymarch (`--3d`), `x`/`y` jump to extrema, `p` percentile clip, `L` symlog scale, `k` toggle live Scientific Scope, and `w` / `--figure` write a colorbar and transect PNG.
 - **Mouse controls:** SGR 1006 left-drag stirs fluid/vortices across 10 studio solvers (and `runup`, right-drag paints obstacles in `smoke`), orbits 3D volumes (`3d`/`euler3d`), spins/probes the 3D Earth globe, and clicks HUD buttons or Command Palette items.
 - **Multi-resolution & 4K UHD export:** auto-detects 24-bit truecolor and terminal dimensions (`--scale tiny|retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto`, `--size WxH` up to `4096x4096`). Export smooth bicubic `1080p` or `4K UHD (3840x2160)` PNGs with `--cinema --screenshot hd.png` or `--4k out.png`. Use `--record-apng movie.png` or `--record-gif movie.gif` for Studio or standalone fluid scenes. Quad Wall and Earth export still images. [Capture and verification limits](users-guide.md#6-record-a-standalone-scene) apply.
 - **Accessible CLI & screen-reader safety:** `swirltran help` prints a scannable 1-screen quickstart with focused topic guides (`swirltran help scenes|studio|optics|bench|data|all`), Levenshtein typo hints (`swirltran jupter` -> `jupiter`), and spotless zero-ESC prose under `NO_COLOR=1` or `--plain`.
