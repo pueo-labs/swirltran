@@ -37,7 +37,7 @@ Always quote literal local paths, including paths containing spaces:
    swirltran pod "<path_a>" --modes 5 --json                # Sirovich Snapshot POD / EOF modal analysis
    ```
    3D ASCII VTK `STRUCTURED_POINTS` volumes load all Z-slices (`nt = nz`, `VTK-ZSLICE-XXXX`) plus 3-component `VECTORS` blocks (`<name>_x/_y/_z`); pass `--level N` for a single slice. Raw binaries and Fortran unformatted sequential binaries are supported via `--raw` / `--fortran-seq --shape WxH --dtype f32|f64 [--order c|f] [--endian le|be]`.
-   Interactive human exploration (never for headless automation): `swirltran explore "<path_a>" --scope`.
+   Interactive human exploration (never for headless automation): `swirltran explore "<path_a>" --scope`. Add `--3d` when the file has at least two slices or vertical levels. `--figure out.png` writes a colorbar and transect figure. `spectrum` and `pod --screenshot` write log-log `E(k)` and EOF figures.
 
 3. **Compare scientifically with `--contract v1`:**
    ```sh

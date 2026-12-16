@@ -24,6 +24,8 @@ module swirltran_png
             write_quad_rgb_showcase_png, write_earth_showcase_png
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish, verify_png_file
+  public :: blend_pixel, draw_sdf_rrect, draw_rrect_shadow, draw_glow_dot, draw_sdf_line
+  public :: draw_sdf_text, measure_sdf_text
 
   integer, parameter :: MAX_PNG_DIM = 4096
   integer(i64), parameter :: M32 = 4294967295_i64       ! 0xffffffff
@@ -2471,6 +2473,41 @@ contains
       end do
     end do
   end subroutine draw_glow_dot
+
+  !> Anti-aliased SDF line segment with optional dashed period (dash_px <= 0 for solid).
+  pure subroutine draw_sdf_line(img, w, h, x1, y1, x2, y2, half_w, col, alpha, dash_px)
+    integer, intent(in) :: w, h, col(3)
+    integer, intent(inout) :: img(3, w, h)
+    real(sp), intent(in) :: x1, y1, x2, y2, half_w, alpha
+    real(sp), intent(in), optional :: dash_px
+    integer :: x, y, xmin, xmax, ymin, ymax
+    real(sp) :: d, cov, pad, vx, vy, vlen, dp_val, proj, ph
+
+    if (alpha <= 0.001_sp) return
+    pad = max(1.0_sp, half_w) + 2.0_sp
+    xmin = max(1, int(min(x1, x2) - pad))
+    xmax = min(w, int(max(x1, x2) + pad) + 1)
+    ymin = max(1, int(min(y1, y2) - pad))
+    ymax = min(h, int(max(y1, y2) + pad) + 1)
+    dp_val = 0.0_sp
+    if (present(dash_px)) dp_val = dash_px
+    vx = x2 - x1; vy = y2 - y1
+    vlen = max(1.0e-6_sp, hypot(vx, vy))
+    do y = ymin, ymax
+      do x = xmin, xmax
+        d = d_seg(real(x, sp), real(y, sp), x1, y1, x2, y2)
+        cov = max(0.0_sp, min(1.0_sp, half_w + 0.65_sp - d))
+        if (cov > 0.002_sp) then
+          if (dp_val > 1.0_sp) then
+            proj = ((real(x, sp) - x1) * vx + (real(y, sp) - y1) * vy) / vlen
+            ph = modulo(proj, 2.0_sp * dp_val)
+            if (ph > dp_val) cycle
+          end if
+          call blend_pixel(img, w, h, x, y, col, cov * alpha)
+        end if
+      end do
+    end do
+  end subroutine draw_sdf_line
 
   pure function measure_sdf_text(txt, gh) result(w)
     character(len=*), intent(in) :: txt

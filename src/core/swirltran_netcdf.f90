@@ -441,14 +441,15 @@ contains
   !> Read a 2D (y, x), 3D (t, y, x), or 4D (t, level, y, x) CF-1.8 variable from a
   !> NetCDF-3 (CDF-1/2/5) file into scene_pack_t with scale_factor/add_offset unpacking,
   !> typed _FillValue masking, and automatic 1D lat coordinate orientation detection.
-  subroutine nc3_read_to_scene_pack(path, spk, prov, st, var_name, level_idx)
+  subroutine nc3_read_to_scene_pack(path, spk, prov, st, var_name, level_idx, load_all_levels)
     character(len=*), intent(in) :: path
     type(scene_pack_t), intent(out) :: spk
     type(scene_prov_t), intent(out) :: prov
     type(status_t), intent(out) :: st
     character(len=*), intent(in), optional :: var_name
     integer, intent(in), optional :: level_idx
-    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt, nlev, req_lev
+    logical, intent(in), optional :: load_all_levels
+    integer :: u, ios, cios, cdf_ver, ndims, nvars, k, d, sel_v, nx, ny, nt, nlev, req_lev, nt_raw
     integer :: v_ndims(MAX_NC_VARS), v_dims(8, MAX_NC_VARS), v_type(MAX_NC_VARS)
     integer :: t_idx, j, i, j_dest, y_dim_id, x_dim_id, lat_v, lon_v, n_sel, f_idx, vid
     integer :: sel_vars(SCENE_MAX_FIELDS)
@@ -456,6 +457,7 @@ contains
     integer(i64) :: v_vsize(MAX_NC_VARS), v_begin(MAX_NC_VARS), rec_stride, elem_pos, iv, plane_b
     logical :: v_is_rec(MAX_NC_VARS), v_has_fill(MAX_NC_VARS), v_has_scale(MAX_NC_VARS), v_has_off(MAX_NC_VARS)
     logical :: dummy_hf, dummy_hs, dummy_ho, ok_v, need_seek, flip_y, ok_l1, ok_l2, explicit_var, same_grid
+    logical :: stack_levels
     real(dp) :: v_fill(MAX_NC_VARS), v_scale(MAX_NC_VARS), v_off(MAX_NC_VARS)
     real(dp) :: dummy_fv, dummy_sc, dummy_of, raw_dp, unpacked_dp
     real(dp) :: lat_first, lat_last, lon_first, lon_last, lat_lo, lat_hi, lon_lo, lon_hi
@@ -612,7 +614,7 @@ contains
       end do
     end if
 
-    nlev = 1; req_lev = 1
+    nlev = 1; req_lev = 1; stack_levels = .false.; nt_raw = 1
     if (present(level_idx)) req_lev = level_idx
     if (v_ndims(sel_v) == 2) then
       nt = 1
@@ -676,7 +678,20 @@ contains
       nx = int(dim_len(v_dims(4, sel_v)))
       y_dim_id = v_dims(3, sel_v)
       x_dim_id = v_dims(4, sel_v)
-      if (req_lev < 1 .or. req_lev > nlev) then
+      nt_raw = nt
+      if (present(load_all_levels)) then
+        stack_levels = load_all_levels .and. (nlev > 1)
+      else if (nt_raw == 1 .and. nlev > 1 .and. (.not. present(level_idx))) then
+        stack_levels = .true.
+      end if
+      if (stack_levels) then
+        if (nlev > SCENE_MAX_FRAMES) then
+          close(u, iostat=cios)
+          st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D level count exceeds max frames')
+          return
+        end if
+        nt = nlev
+      else if (req_lev < 1 .or. req_lev > nlev) then
         close(u, iostat=cios)
         st = status_fail(STAT_INVALID_ARG, 'nc3_read: --level out of range for 4D variable')
         return
@@ -695,7 +710,11 @@ contains
     end if
 
     ! Guard 64-bit byte-offset arithmetic against overflow before seeking.
-    n_rec_steps = merge(int(ny - 1, i64), int(nt - 1, i64), v_ndims(sel_v) == 2)
+    if (stack_levels) then
+      n_rec_steps = 0_i64
+    else
+      n_rec_steps = merge(int(ny - 1, i64), int(nt - 1, i64), v_ndims(sel_v) == 2)
+    end if
     do f_idx = 1, n_sel
       vid = sel_vars(f_idx)
       plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(vid)), i64)
@@ -711,14 +730,15 @@ contains
           max_off = v_begin(vid)
         end if
         if (v_ndims(vid) == 4) then
-          if (int(req_lev - 1, i64) * plane_b > huge(1_i64) - max_off - 1_i64) then
+          if (int(merge(nlev, req_lev, stack_levels) - 1, i64) * plane_b > huge(1_i64) - max_off - 1_i64) then
             close(u, iostat=cios)
             st = status_fail(STAT_INVALID_ARG, 'nc3_read: 4D level offset overflow')
             return
           end if
         end if
       else
-        if (int(nt, i64) * int(nlev, i64) > (huge(1_i64) - v_begin(vid) - 1_i64) / max(1_i64, plane_b)) then
+        if (int(merge(1, nt, stack_levels), i64) * int(nlev, i64) > &
+            (huge(1_i64) - v_begin(vid) - 1_i64) / max(1_i64, plane_b)) then
           close(u, iostat=cios)
           st = status_fail(STAT_INVALID_ARG, 'nc3_read: variable byte offset overflow')
           return
@@ -806,7 +826,10 @@ contains
       end if
     end do
     spk%nodata_value = NC_NODATA
-    if (v_ndims(sel_v) == 4) then
+    if (v_ndims(sel_v) == 4 .and. stack_levels) then
+      write(spk%source_desc, '(a,a,a,a,a,i0,a,a)') 'NetCDF-3 4D cube (', trim(v_names(sel_v)), &
+           ', ', trim(dim_names(v_dims(2, sel_v))), '=1..', nlev, '): ', trim(path)
+    else if (v_ndims(sel_v) == 4) then
       write(spk%source_desc, '(a,a,a,a,a,i0,a,i0,a,a)') 'NetCDF-3 4D (', trim(v_names(sel_v)), &
            ', ', trim(dim_names(v_dims(2, sel_v))), '=', req_lev, '/', nlev, '): ', trim(path)
     else if (v_ndims(sel_v) == 3 .and. v_dims(1, sel_v) >= 1 .and. v_dims(2, sel_v) >= 1 .and. &
@@ -824,7 +847,9 @@ contains
       vid = sel_vars(f_idx)
       plane_b = int(nx, i64) * int(ny, i64) * int(nc_type_bytes(v_type(vid)), i64)
       do t_idx = 1, nt
-        if (v_is_rec(vid) .and. v_ndims(vid) == 4) then
+        if (stack_levels) then
+          elem_pos = v_begin(vid) + int(t_idx - 1, i64) * plane_b + 1_i64
+        else if (v_is_rec(vid) .and. v_ndims(vid) == 4) then
           elem_pos = v_begin(vid) + int(t_idx - 1, i64) * rec_stride + int(req_lev - 1, i64) * plane_b + 1_i64
         else if (v_is_rec(vid) .and. v_ndims(vid) == 3) then
           elem_pos = v_begin(vid) + int(t_idx - 1, i64) * rec_stride + 1_i64

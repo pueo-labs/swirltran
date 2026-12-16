@@ -20,7 +20,7 @@ program swirltran_main
        display_profile_name, tonemap_optical
   use swirltran_png, only: is_safe_png_path, write_rgb_png, write_field_png, write_palette_sheet_png, &
        write_studio_tui_png, &
-       write_quad_showcase_png, write_quad_rgb_showcase_png, write_earth_showcase_png, &
+       write_earth_showcase_png, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
@@ -83,8 +83,8 @@ program swirltran_main
   use swirltran_euler3d, only: EULER3D_BC_OUTFLOW, EULER3D_PRESET_BLAST, &
        EULER3D_PRESET_IMPLOSION, EULER3D_VIEW_SCHLIEREN, EULER3D_VIEW_DENSITY, &
        EULER3D_VIEW_MACH, euler3d_sim_t, euler3d_diag_t, euler3d_init, euler3d_destroy, &
-       euler3d_init_preset, euler3d_preset_from_name, euler3d_preset_name, &
-       euler3d_step_cfl, euler3d_pulse, euler3d_orbit, euler3d_zoom, &
+       euler3d_init_preset, euler3d_init_blast, euler3d_preset_from_name, euler3d_preset_name, &
+       euler3d_step_cfl, euler3d_step, euler3d_pulse, euler3d_orbit, euler3d_zoom, &
        euler3d_set_cutaway, euler3d_set_view, euler3d_diagnostics, euler3d_checksum, &
        euler3d_render_scalar, euler3d_render_rgb
   use swirltran_mhd, only: MHD_BC_PERIODIC, MHD_BC_OUTFLOW, &
@@ -115,7 +115,7 @@ program swirltran_main
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
        earth_set_utc, earth_set_camera, earth_enable_prognostic, &
-       earth_prognostic_subtitle, earth_render_rgb
+       earth_prognostic_subtitle, earth_render_rgb, earth_render_scalar
   use swirltran_particles, only: particle_cloud_t, particles_init, &
        particles_destroy, particles_step_mac, particles_step_psi, particles_splat
   use swirltran_scenario, only: scenario_cfg_t, input_log_t, &
@@ -125,7 +125,7 @@ program swirltran_main
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
-       ART_ACT_MHD, ART_CAPTION_OFF, &
+       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_CAPTION_OFF, &
        ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
        scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
        art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
@@ -188,6 +188,8 @@ program swirltran_main
        run_slice_cli, run_spectrum_cli, run_export_cli, &
        run_helmholtz_cli, run_pod_cli, run_find_cli
   use swirltran_explore_cli, only: run_explore_cli
+  use swirltran_quad_cli, only: run_quad_cli
+  use swirltran_studio_cli, only: run_studio_cli
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli
   implicit none
@@ -208,7 +210,7 @@ program swirltran_main
   character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
   character(len=256) :: slice_path, spectrum_path, export_path
   character(len=256) :: helmholtz_path, pod_path, export_vtk_path
-  character(len=256) :: find_path, explore_path
+  character(len=256) :: find_path, explore_path, figure_path
   character(len=64) :: nc_var_arg
   character(len=16) :: export_fmt_arg, raw_dtype_arg, raw_order_arg, raw_endian_arg, contract_arg
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
@@ -233,7 +235,7 @@ program swirltran_main
   logical :: index_space_on, force_overwrite_on
   logical :: has_diff_tol, has_slice_x, has_slice_y, has_probe, has_probe_ll
   logical :: raw_mode, fseq_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
-  logical :: les_on, qcrit_on, euler_order_set, scope_on, nc_level_set
+  logical :: les_on, qcrit_on, euler_order_set, scope_on, nc_level_set, nc_all_levels_on, explore_3d_on
   logical :: has_gt, has_lt, has_between, find_bottom, has_bbox
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
@@ -313,9 +315,12 @@ program swirltran_main
   export_vtk_path = ''
   find_path = ''
   explore_path = ''
+  figure_path = ''
   nc_var_arg = ''
   nc_level_idx = 1
   nc_level_set = .false.
+  nc_all_levels_on = .false.
+  explore_3d_on = .false.
   export_fmt_arg = ''
   raw_dtype_arg = 'f32'
   raw_order_arg = 'c'
@@ -644,7 +649,8 @@ program swirltran_main
   end if
 
   if (len_trim(spectrum_path) > 0) then
-    call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field, make_data_cli_cfg())
+    call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field, &
+         trim(screenshot_path), make_data_cli_cfg())
     stop
   end if
 
@@ -668,7 +674,8 @@ program swirltran_main
          merge(theme_id, THEME_THERMAL, theme_set), display_prof, fps, max_frames, &
          use_sync, no_alt, headless, interactive_on .or. (.not. headless .and. mode /= MODE_PLAIN), &
          hysteresis, quant_step, dither_on, dither_set, log_scale_on, scope_on, &
-         has_vmin, vmin_val, has_vmax, vmax_val, trim(screenshot_path), make_data_cli_cfg())
+         has_vmin, vmin_val, has_vmax, vmax_val, trim(screenshot_path), make_data_cli_cfg(), &
+         explore_3d_on, trim(figure_path), contours_on, gfx_proto)
     stop
   end if
 
@@ -814,18 +821,23 @@ program swirltran_main
   end if
 
   if (run_quad) then
-    call run_quad_mode(mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
-         headless, interactive_on, trim(screenshot_path))
+    call run_quad_cli(trim(quad_mode_arg), mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
+         headless, interactive_on, trim(screenshot_path), size_set, seconds_set, hud_set, show_hud, &
+         hysteresis, quant_step, dither_on, dither_set, display_prof, gfx_proto)
     stop
   end if
 
   if (art_mode) then
     nx_art = max(16, min(4096, nx - mod(nx, 2)))
     ny_art = max(16, min(4096, ny - mod(ny, 2)))
-    call run_art_mode(mode, nx_art, ny_art, fps, seconds, seconds_set, act_seconds, max_frames, &
+    call run_studio_cli(mode, nx_art, ny_art, fps, seconds, seconds_set, act_seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, .true., hysteresis, &
          decay_lambda, trim(screenshot_path), trim(apng_path), particles_on, &
-         studio_start_act, studio_locked, studio_menu_init, theme_id, theme_set)
+         studio_start_act, studio_locked, studio_menu_init, theme_id, theme_set, &
+         display_prof, gfx_proto, quant_step, hud_set, dither_on, dither_set, &
+         afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
+         pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
+         save_scene_png, apply_live_theme_decay, apply_live_display_optics)
     stop
   end if
 
@@ -1151,13 +1163,18 @@ contains
       error stop 2
     end if
     if (screenshot_path /= '' .and. &
-        (.not. (slice_path /= '' .and. all_frames_on .and. (has_slice_x .or. has_slice_y))) .and. &
+        (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
+        (.not. (spectrum_path /= '')) .and. &
         (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, diff, pod, Hovmoller slice, ' // &
-           'palette, earth, quad or swirlmark'
-      error stop 2
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, pod, spectrum, ' // &
+           'slice, palette, earth, quad or swirlmark'
+      stop 2, quiet=.true.
+    end if
+    if (figure_path /= '' .and. explore_path == '') then
+      write(error_unit, '(a)') '--figure requires explore <path>'
+      stop 2, quiet=.true.
     end if
   end subroutine validate_outputs
 
@@ -1559,6 +1576,17 @@ contains
           parsed_ok = .false.; return
         end if
         nc_level_set = .true.
+      case ('--all-levels')
+        nc_all_levels_on = .true.
+      case ('--3d', '--volume', '--volumetric')
+        explore_3d_on = .true.
+      case ('--figure')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--figure requires a PNG output path'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, figure_path)
       case ('--tol')
         i = i + 1
         if (i > argc) then
@@ -1952,13 +1980,14 @@ contains
       case ('--quad-mode')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--quad-mode requires flagship|classic'
+          write(error_unit, '(a)') '--quad-mode requires flagship|3d|classic'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, quad_mode_arg)
         quad_mode_arg = to_lower_str(trim(quad_mode_arg))
-        if (trim(quad_mode_arg) /= 'flagship' .and. trim(quad_mode_arg) /= 'classic') then
-          write(error_unit, '(a)') '--quad-mode requires flagship or classic'
+        if (trim(quad_mode_arg) /= 'flagship' .and. trim(quad_mode_arg) /= 'classic' .and. &
+            trim(quad_mode_arg) /= '3d' .and. trim(quad_mode_arg) /= 'baroclinic') then
+          write(error_unit, '(a)') '--quad-mode requires flagship, 3d, or classic'
           parsed_ok = .false.; return
         end if
         run_quad = .true.
@@ -6792,6 +6821,7 @@ contains
     cfg%nc_var         = nc_var_arg
     cfg%nc_level       = nc_level_idx
     cfg%nc_level_set   = nc_level_set
+    cfg%nc_all_levels  = nc_all_levels_on
     cfg%raw_mode       = raw_mode
     cfg%fseq_mode      = fseq_mode
     cfg%raw_nx         = raw_nx
@@ -7162,1053 +7192,6 @@ contains
     end do
   end subroutine detect_scene_vector_pair
 
-  !> Run Wave 9/11 museum-grade CRT phosphor Art / Gallery mode (--art)
-  !> cycling all 6 verified real-physics solvers with smoothstep analog fades,
-  !> dark phosphor breath between acts, clean persistence reset, deterministic
-  !> per-cycle seeds, endless loop by default, and quiet equation placards.
-  subroutine run_art_mode(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
-       act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
-       hyst, decay, cap_path, apng_out, part_init, start_act, lock_init, menu_init, &
-       override_tid, has_override_tid)
-    integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
-    integer, intent(in) :: start_act, override_tid
-    logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys, part_init
-    logical, intent(in) :: lock_init, menu_init, has_override_tid
-    real(sp), intent(in) :: decay
-    character(len=*), intent(in) :: cap_path, apng_out
-
-    type(smoke_sim_t) :: s_smoke
-    type(kh_sim_t) :: s_kh
-    type(rt_sim_t) :: s_rt
-    type(convect_sim_t) :: s_therm
-    type(moist_sim_t) :: s_cloud
-    type(karman_sim_t) :: s_karm
-    type(vort_sim_t) :: s_vort
-    type(gyre_sim_t) :: s_gyre
-    type(jupiter_sim_t) :: s_jup
-    type(swe_sim_t) :: s_swe
-    type(lbm_sim_t) :: s_lbm
-    type(lava_sim_t) :: s_lava
-    type(fluid3d_sim_t) :: s_3d
-    type(euler_sim_t) :: s_euler
-    type(mhd_sim_t) :: s_mhd
-    type(particle_cloud_t) :: pc
-    type(art_act_t) :: act
-    type(activity_tracker_t) :: tr
-    type(kh_diag_t) :: dg_kh
-    type(rt_diag_t) :: dg_rt
-    type(swe_diag_t) :: dg_swe
-    type(renderer_t) :: r
-    type(tty_state_t) :: tty
-    type(tty_event_t) :: ev
-    type(tui_palette_state_t) :: pstate
-    type(apng_writer_t) :: aw
-    type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err
-    real(sp), allocatable :: disp(:, :), disp_raw(:, :), lic_buf(:, :), u_tan(:, :), v_tan(:, :)
-    integer, allocatable :: rgb_act(:, :, :), rgb_shot(:, :, :)
-    character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
-    character(len=64) :: snap_name, toast_msg
-    integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
-    integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode, hud_awake, eff_cap
-    logical :: hud_auto_hide, act_is_rgb, use_rgb_path, prev_rgb_path, can_studio_pal, need_scalar
-    integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
-    integer :: tui_act, tui_val, active_scene_num, cur_fps
-    integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act
-    real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
-    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
-    logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
-    logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
-    logical :: auto_cycle, was_open
-
-    endless = .false.
-    if (nframes_opt > 0) then
-      total_frames = nframes_opt
-      act_frames = max(4, nframes_opt / ART_NUM_ACTS)
-    else if (dur_explicit) then
-      total_frames = max(1, target_fps * dur_sec)
-      act_frames = max(12, target_fps * act_sec)
-    else if (is_headless .or. color_mode == MODE_PLAIN .or. &
-             len_trim(cap_path) > 0 .or. len_trim(apng_out) > 0 .or. len_trim(gif_path) > 0) then
-      act_frames = max(12, target_fps * act_sec)
-      total_frames = ART_NUM_ACTS * act_frames
-    else
-      ! Interactive studio / gallery mode: run continuously until q or Ctrl-C.
-      endless = .true.
-      act_frames = max(12, target_fps * act_sec)
-      total_frames = 0
-    end if
-
-    allocate(disp(w, h), disp_raw(w, h))
-    disp = 0.0_sp; disp_raw = 0.0_sp
-    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) allocate(rgb_act(3, w, h))
-    can_studio_pal = (gfx_proto == GFX_HALF)
-    prev_rgb_path = .false.
-    caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
-    hud_auto_hide = (.not. hud_set) .and. hud_on
-    hud_awake = max(60, 4 * target_fps)
-    paused = .false.
-    single_step = .false.
-    snap_req = .false.
-    toast_msg = ''
-    toast_frames = 0
-    quit_now = .false.
-    acts_shown = 0
-    act_idx = 0
-    snap_count = 0
-    smoke_view = SMOKE_VIEW_DYE
-    jump_act = 0
-    if (start_act >= 1 .and. start_act <= ART_NUM_ACTS) jump_act = start_act
-    auto_cycle = .not. lock_init
-    if (menu_init .and. can_studio_pal .and. (.not. is_headless) .and. color_mode /= MODE_PLAIN) then
-      call tui_palette_open(pstate, TUI_TAB_SCENES, max(1, jump_act), .true.)
-    end if
-    has_prev_mouse = .false.
-    prev_gx = 0.5_sp; prev_gy = 0.5_sp
-    do_apng = (len_trim(apng_out) > 0)
-    show_part = part_init
-    ast = status_ok()
-    act_err = status_ok()
-    mid_x = max(1, w / 2)
-    cur_tid = THEME_AMBER
-    call particles_init(pc, 180, w, h, 42_i64, max_age=150)
-
-    if (.not. is_headless) then
-      call renderer_init(r, w, h, color_mode, cur_tid, rst, &
-           use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
-           display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
-      if (.not. status_is_ok(rst)) then
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      if (color_mode /= MODE_PLAIN) then
-        call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-        if (live_keys) then
-          call tty_enter_raw(tty, tty_st)
-          if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
-        end if
-      end if
-      if (endless .and. (.not. tty%raw_active)) then
-        endless = .false.
-        total_frames = ART_NUM_ACTS * act_frames
-      end if
-    end if
-    if (do_apng) then
-      call apng_begin(aw, trim(apng_out), w, h, 2, min(30, target_fps), ast)
-      if (.not. status_is_ok(ast)) then
-        if (.not. is_headless) then
-          call tty_restore(tty, output_unit); call renderer_destroy(r)
-        end if
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
-      end if
-    end if
-
-    call system_clock(count_rate=c_rate)
-    if (c_rate <= 0_i64) c_rate = 1000_i64
-    cur_fps = max(1, target_fps)
-    target_dt_s = 1.0_dp / real(cur_fps, dp)
-    plain_stride = max(1, target_fps)
-    call system_clock(c_run0)
-
-    f = 0
-    do while ((endless .or. f < total_frames) .and. (.not. quit_now))
-      if (jump_act >= 1 .and. jump_act <= ART_NUM_ACTS) then
-        act_idx = jump_act
-        jump_act = 0
-      else if ((.not. auto_cycle) .and. acts_shown > 0) then
-        ! Stay on the locked scene with a fresh seed after a transient climax.
-        act_idx = max(1, act_idx)
-      else
-        act_idx = act_idx + 1
-      end if
-      acts_shown = acts_shown + 1
-      act = art_get_act(act_idx)
-      active_scene_num = modulo(act_idx - 1, ART_NUM_ACTS) + 1
-      seed_act = art_act_seed(acts_shown + active_scene_num - 1)
-      if (acts_shown == 1 .and. has_override_tid) then
-        cur_tid = override_tid
-      else
-        cur_tid = act%theme_id
-      end if
-      if (.not. is_headless) then
-        call renderer_set_theme(r, cur_tid, rst)
-        call renderer_clear_persist(r)
-        if (.not. afterglow_explicit) then
-          if (display_prof == DISPLAY_CRT .or. auto_cycle) then
-            call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
-                 (real(target_fps, sp) * palette_default_afterglow_ms(cur_tid)))))
-          else
-            call renderer_set_decay(r, 0.0_sp)
-          end if
-        end if
-      end if
-      call particles_destroy(pc)
-      call particles_init(pc, 180, w, h, seed_act, max_age=150)
-
-      w_steps = act%warmup_steps
-      if (is_headless) w_steps = min(w_steps, max(2, act_frames / 2))
-
-      select case (act%solver_kind)
-      case (ART_ACT_SMOKE)
-        call smoke_init(s_smoke, w, h, 1.0_sp / real(h, sp), 0.025_sp, BC_WALL, &
-             ADV_MACCORMACK, PRES_EXACT_DCT, rst, seed=seed_act)
-        if (status_is_ok(rst)) then
-          call smoke_init_plume(s_smoke, seed_act)
-          do ws = 1, w_steps; call smoke_step(s_smoke); end do
-        end if
-      case (ART_ACT_KH)
-        call kh_init(s_kh, w, h, 0.04_dp, 0.008_sp, rst, nu=1.0e-4_sp, delta=0.045_dp, seed=seed_act)
-        if (status_is_ok(rst)) then
-          call kh_init_shear(s_kh, eps_amp=0.065_dp, seed=seed_act)
-          do ws = 1, w_steps; call kh_step(s_kh); end do
-        end if
-      case (ART_ACT_THERMAL)
-        call convect_init(s_therm, w, h, 1.2e5_dp, 0.7_dp, 0.025_sp, ADV_MACCORMACK, &
-             rst, seed=seed_act)
-        if (status_is_ok(rst)) then
-          call convect_init_thermal_preset(s_therm, seed_act)
-          do ws = 1, w_steps; call convect_step(s_therm); end do
-        end if
-      case (ART_ACT_CLOUDS)
-        call moist_init(s_cloud, w, h, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, rst, seed=seed_act)
-        if (status_is_ok(rst)) then
-          call moist_init_clouds(s_cloud, seed_act, warm_rain=.true., diurnal=.true.)
-          s_cloud%diurnal_period_s = 1200.0_dp
-          do ws = 1, w_steps; call moist_step(s_cloud); end do
-        end if
-      case (ART_ACT_RT)
-        call rt_init(s_rt, w, h, 0.30_dp, 9.81_dp, 1.4e-4_dp, &
-             min(0.004_dp, 0.35_dp / real(max(32, h), dp)), rst)
-        if (status_is_ok(rst)) then
-          call rt_init_multimode(s_rt, seed=seed_act)
-          do ws = 1, w_steps; call rt_step(s_rt); end do
-        end if
-      case (ART_ACT_FUJIWHARA)
-        call vort_init(s_vort, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, &
-             0.015_dp, rst)
-        if (status_is_ok(rst)) then
-          call vort_init_fujiwhara_preset(s_vort, sep_ratio=2.5_dp, amp_in=10.0_dp)
-          do ws = 1, w_steps; call vort_step(s_vort); end do
-        end if
-      case (ART_ACT_KARMAN)
-        call karman_init(s_karm, w, h, 100.0_dp, max(4.0_dp, 0.14_dp * real(h, dp)), &
-             rst, asym_cells=0.40_dp)
-        if (status_is_ok(rst)) then
-          do ws = 1, w_steps; call karman_step(s_karm); end do
-        end if
-      case (ART_ACT_CYCLONE)
-        call vort_init(s_vort, w, h, 6.283185307179586_dp, 2.2_dp, 1.5e-3_dp, 0.0_dp, &
-             0.02_dp, rst)
-        if (status_is_ok(rst)) then
-          call vort_init_cyclone_preset(s_vort)
-          do ws = 1, w_steps; call vort_step(s_vort); end do
-        end if
-      case (ART_ACT_GYRE)
-        nu_lbm = 3.14159265358979323846_dp / real(h + 1, dp)
-        tau_f = min(0.005_dp, 0.12_dp * nu_lbm, 0.25_dp * nu_lbm * nu_lbm / 2.0e-3_dp)
-        call gyre_init(s_gyre, w, h, 3.14159265358979323846_dp, 18.0_dp, 0.18_dp, &
-             2.0e-3_dp, 11.0_dp, tau_f, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
-        if (status_is_ok(rst)) then
-          call gyre_init_double_gyre(s_gyre)
-          do ws = 1, w_steps; call gyre_step(s_gyre); end do
-        end if
-      case (ART_ACT_JUPITER)
-        nu_lbm = 6.283185307179586_dp / real(h, dp)
-        tau_f = min(0.005_dp, 0.30_dp * nu_lbm / 5.0_dp, &
-                    1.5_dp / max(1.0_dp, 28.0_dp * real(w, dp) / real(h, dp)))
-        call jupiter_init(s_jup, w, h, 6.283185307179586_dp, 28.0_dp, 0.0_dp, &
-             0.9375_dp * nu_lbm**4, tau_f, rst)
-        if (status_is_ok(rst)) then
-          call jupiter_init_great_red_spot(s_jup, seed_act)
-          do ws = 1, w_steps; call jupiter_step(s_jup); end do
-        end if
-      case (ART_ACT_SWE)
-        nu_lbm = 6.283185307179586_dp / real(h, dp)
-        tau_f = min(0.008_dp, 0.45_dp * nu_lbm / sqrt(9.81_dp * 1.5_dp))
-        call swe_init(s_swe, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, &
-             4.0e-4_dp, tau_f, rst)
-        if (status_is_ok(rst)) then
-          call swe_init_preset(s_swe)
-          do ws = 1, w_steps; call swe_step(s_swe); end do
-        end if
-      case (ART_ACT_LBM)
-        ! Act XII: P39 long-persistence Lattice Boltzmann thermal plumes.
-        nu_lbm = max(0.008_dp, 0.08_dp * real(h, dp) * sqrt(0.7_dp / 3.5e4_dp))
-        kap_lbm = nu_lbm / 0.7_dp
-        tau_f = max(0.525_dp, 3.0_dp * nu_lbm + 0.5_dp)
-        tau_t = max(0.525_dp, 3.0_dp * kap_lbm + 0.5_dp)
-        call lbm_init(s_lbm, w, h, tau_f, LBM_BC_CAVITY_THERMAL, rst, &
-             thermal_on=.true., tau_t=tau_t, seed=seed_act)
-        if (status_is_ok(rst)) then
-          call lbm_init_thermal_plumes(s_lbm, 3.5e4_dp, 0.7_dp, seed=seed_act)
-          do ws = 1, w_steps
-            do s = 1, 4; call lbm_step(s_lbm); end do
-          end do
-        end if
-      case (ART_ACT_LAVA)
-        call lava_init(s_lava, w, h, seed_act, rst)
-        if (status_is_ok(rst)) then
-          do ws = 1, w_steps
-            call lava_step(s_lava, rst)
-            if (.not. status_is_ok(rst)) then
-              call lava_destroy(s_lava)
-              exit
-            end if
-          end do
-        end if
-      case (ART_ACT_VORTEX3D)
-        call fluid3d_init(s_3d, merge(24, 28, w <= 80), merge(24, 28, w <= 80), &
-             merge(24, 28, w <= 80), 0.62_dp, FLUID3D_BC_PERIODIC, rst)
-        if (status_is_ok(rst)) then
-          call fluid3d_init_vortex_rings(s_3d, seed_act)
-          do ws = 1, w_steps
-            call fluid3d_step(s_3d)
-          end do
-        end if
-      case (ART_ACT_EULER)
-        call euler_init(s_euler, w, h, 2.0_dp, max(0.5_dp, 2.0_dp * real(h, dp) / real(max(1, w), dp)), &
-             1.4_dp, EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, rst)
-        if (status_is_ok(rst)) then
-          call euler_init_bow_shock(s_euler, 3.0_dp)
-          s_euler%view_mode = EULER_VIEW_SCHLIEREN
-          do ws = 1, w_steps
-            call euler_step(s_euler, 0.020_dp)
-          end do
-        end if
-      case (ART_ACT_MHD)
-        call mhd_init(s_mhd, w, h, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
-        if (status_is_ok(rst)) then
-          call mhd_init_orszag_tang(s_mhd)
-          s_mhd%view_mode = MHD_VIEW_PLASMA
-          do ws = 1, w_steps
-            call mhd_step(s_mhd, 0.015_dp)
-          end do
-        end if
-      end select
-
-      if (.not. status_is_ok(rst)) then
-        act_err = rst
-        quit_now = .true.
-        exit
-      end if
-
-      ! Rebase per-act pacing clock after warmup so frame pacing never fast-forwards.
-      ! In live/adaptive gallery runs, each act uses its physics-matched dwell budget.
-      if (nframes_opt > 0) then
-        eff_act_frames = act_frames
-      else
-        eff_act_frames = art_act_frames(act, act_sec, target_fps)
-      end if
-      call activity_reset(tr)
-      early_fade = .false.
-      call system_clock(c_target)
-      next_act = .false.
-      act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE) .or. &
-                 (act%solver_kind == ART_ACT_JUPITER)
-      f_act = 0
-      hud_awake = max(60, 4 * target_fps)
-      do while (f_act < eff_act_frames .or. &
-                (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)))
-        if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
-
-        single_step = .false.
-        snap_req = .false.
-        got_key = .false.; key_code = 0
-        was_open = pstate%open
-        if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
-          do ws = 1, 32
-            call tty_poll_event(tty, ev)
-            if (ev%kind == EV_KEY) then
-              got_key = .true.; key_code = ev%key_code
-              hud_awake = max(60, 4 * target_fps)
-              exit
-            else if (ev%kind == EV_MOUSE) then
-              hud_awake = max(60, 4 * target_fps)
-              if (ev%mouse_press .and. iand(ev%mouse_btn, 64) == 0 .and. &
-                  iand(ev%mouse_btn, 3) /= 3) then
-                if (pstate%open) then
-                  ! Clicking inside/outside the floating Command Palette.
-                  if (iand(ev%mouse_btn, 32) == 0) then
-                    call tui_palette_hit_test(pstate, ev%mouse_col, ev%mouse_row, w, r%nrows, &
-                         .true., tui_act, tui_val)
-                    call apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
-                         active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
-                         jump_act, next_act, toast_msg, toast_frames)
-                    if (next_act) exit
-                  end if
-                  has_prev_mouse = .false.
-                else if (ev%mouse_row >= r%nrows + 1 .and. iand(ev%mouse_btn, 32) == 0) then
-                  ! Clicking the bottom Studio Status Bar pills.
-                  call tui_status_hit_test(ev%mouse_col, w, .true., tui_act)
-                  call apply_studio_tui_action(tui_act, 0, pstate, r, target_fps, &
-                       active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
-                       jump_act, next_act, toast_msg, toast_frames)
-                  if (next_act) exit
-                  has_prev_mouse = .false.
-                else
-                  gx = real(ev%mouse_col - 1, sp) / real(max(1, w - 1), sp)
-                  gy = real(2 * (ev%mouse_row - 1), sp) / real(max(1, h - 1), sp)
-                  if (has_prev_mouse) then
-                    vx = 16.0_sp * (gx - prev_gx)
-                    vy = 16.0_sp * (gy - prev_gy)
-                  else
-                    vx = 0.0_sp; vy = -1.2_sp
-                  end if
-                  select case (act%solver_kind)
-                  case (ART_ACT_SMOKE)
-                    call smoke_stir(s_smoke, gx, gy, vx, vy, paint_solid=(iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_KH)
-                    call kh_stir(s_kh, gx, gy, vx, vy)
-                  case (ART_ACT_RT)
-                    call rt_stir(s_rt, gx, gy, vx, vy)
-                  case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-                    call vort_stir(s_vort, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_GYRE)
-                    call gyre_stir(s_gyre, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_JUPITER)
-                    call jupiter_stir(s_jup, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_SWE)
-                    call swe_stir(s_swe, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_LAVA)
-                    call lava_stir(s_lava, gx, 1.0_sp - gy, &
-                         merge(1.2_sp, -1.2_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_VORTEX3D)
-                    call fluid3d_orbit(s_3d, 0.16_sp * vx, 0.12_sp * vy)
-                  case (ART_ACT_EULER)
-                    call euler_stir(s_euler, gx, gy, merge(1.5_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_MHD)
-                    call mhd_stir(s_mhd, gx, 1.0_sp - gy, merge(-1.4_sp, 1.4_sp, iand(ev%mouse_btn, 3) == 2))
-                  end select
-                  prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
-                end if
-              else
-                has_prev_mouse = .false.
-              end if
-            else
-              exit
-            end if
-          end do
-        end if
-        if (got_key) then
-          if (pstate%open) then
-            if (key_code == 3) then
-              quit_now = .true.; exit
-            end if
-            call tui_palette_handle_key(pstate, key_code, .true., tui_act, tui_val)
-            call apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
-                 active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
-                 jump_act, next_act, toast_msg, toast_frames)
-            if (next_act) exit
-          else
-            key_code = normalize_key_lower(key_code)
-            if (key_code == iachar('q') .or. key_code == 3 .or. key_code == KEY_ESC) then
-              quit_now = .true.; exit
-            else if ((key_code == KEY_TAB .or. key_code == iachar('/')) .and. can_studio_pal) then
-              call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
-            else if (key_code == iachar('?') .and. can_studio_pal) then
-              call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
-            else if (key_code == iachar('n') .or. key_code == KEY_RIGHT) then
-              jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
-              next_act = .true.; exit
-            else if (key_code == iachar('b') .or. key_code == KEY_LEFT) then
-              jump_act = modulo(active_scene_num - 2, ART_NUM_ACTS) + 1
-              next_act = .true.; exit
-            else if (key_code == iachar('a')) then
-              auto_cycle = .not. auto_cycle
-              toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
-              toast_frames = 45
-            else if (key_code == iachar('r')) then
-              jump_act = active_scene_num
-              next_act = .true.
-              toast_msg = 'scene reset'
-              toast_frames = 40
-              exit
-            else if (key_code == iachar('[')) then
-              cur_fps = step_studio_fps(cur_fps, -1)
-              target_dt_s = 1.0_dp / real(cur_fps, dp)
-              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
-              toast_frames = 40
-            else if (key_code == iachar(']')) then
-              cur_fps = step_studio_fps(cur_fps, 1)
-              target_dt_s = 1.0_dp / real(cur_fps, dp)
-              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
-              toast_frames = 40
-            else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
-              jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
-              next_act = .true.; exit
-            else if (key_code == iachar('0')) then
-              jump_act = min(ART_NUM_ACTS, 10)
-              next_act = .true.; exit
-            else if (key_code == iachar('-')) then
-              jump_act = min(ART_NUM_ACTS, 11)
-              next_act = .true.; exit
-            else if (key_code == iachar('=')) then
-              jump_act = min(ART_NUM_ACTS, 12)
-              next_act = .true.; exit
-            else if (key_code == iachar('\')) then
-              jump_act = ART_NUM_ACTS
-              next_act = .true.; exit
-            else if (key_code == iachar('p') .or. key_code == KEY_SPACE) then
-              paused = .not. paused
-            else if (key_code == iachar('.')) then
-              single_step = .true.
-            else if (key_code == iachar('m')) then
-              if (act%solver_kind == ART_ACT_EULER) then
-                s_euler%view_mode = mod(s_euler%view_mode, EULER_VIEW_PRESSURE) + 1
-                select case (s_euler%view_mode)
-                case (EULER_VIEW_SCHLIEREN); toast_msg = 'euler view: Schlieren'
-                case (EULER_VIEW_DENSITY);   toast_msg = 'euler view: Density'
-                case (EULER_VIEW_MACH);      toast_msg = 'euler view: Mach'
-                case default;                toast_msg = 'euler view: Pressure'
-                end select
-                toast_frames = 40
-              else if (act%solver_kind == ART_ACT_MHD) then
-                s_mhd%view_mode = mod(s_mhd%view_mode, MHD_VIEW_DENSITY) + 1
-                toast_msg = 'mhd view: ' // trim(mhd_view_name(s_mhd%view_mode))
-                toast_frames = 40
-              else if (act%solver_kind == ART_ACT_VORTEX3D) then
-                if (s_3d%view_mode == FLUID3D_VIEW_QCRIT) then
-                  call fluid3d_set_view(s_3d, FLUID3D_VIEW_EMISSION)
-                  toast_msg = '3d view: volumetric emission'
-                else
-                  call fluid3d_set_view(s_3d, FLUID3D_VIEW_QCRIT)
-                  toast_msg = '3d view: Q-criterion isosurface'
-                end if
-                toast_frames = 45
-              else if (act%solver_kind == ART_ACT_SMOKE) then
-                smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
-                toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
-                toast_frames = 40
-              end if
-            else if (key_code == iachar('l')) then
-              lic_on = .not. lic_on
-              toast_msg = merge('flow LIC: on ', 'flow LIC: off', lic_on)
-              toast_frames = 45
-            else if (key_code == iachar('c')) then
-              contours_on = .not. contours_on
-              toast_msg = merge('contours: on ', 'contours: off', contours_on)
-              toast_frames = 45
-            else if (key_code == iachar('e')) then
-              shade_on = .not. shade_on
-              toast_msg = merge('2.5D relief: on ', '2.5D relief: off', shade_on)
-              toast_frames = 45
-            else if (key_code == iachar('o')) then
-              act_part = .not. act_part
-              show_part = act_part
-              toast_msg = merge('drifters: on ', 'drifters: off', act_part)
-              toast_frames = 45
-            else if (key_code == iachar('h')) then
-              if (hud_auto_hide) then
-                hud_auto_hide = .false.
-                caption_mode = ART_CAPTION_CONTROLS
-                toast_msg = 'hud: pinned studio bar'
-              else if (caption_mode == ART_CAPTION_CONTROLS) then
-                caption_mode = ART_CAPTION_PLACARD
-                toast_msg = 'hud: equation placard'
-              else if (caption_mode == ART_CAPTION_PLACARD) then
-                caption_mode = ART_CAPTION_OFF
-                toast_msg = 'hud: zen hidden (h/Tab to show)'
-              else
-                hud_auto_hide = .true.
-                caption_mode = ART_CAPTION_CONTROLS
-                hud_awake = max(60, 4 * target_fps)
-                toast_msg = 'hud: auto-hide (4s)'
-              end if
-              toast_frames = 55
-            else if (key_code == iachar('t') .and. (.not. is_headless)) then
-              cur_tid = mod(cur_tid, NUM_THEMES) + 1
-              call apply_live_theme_decay(r, cur_tid, target_fps)
-              toast_msg = 'theme: ' // trim(palette_theme_name(cur_tid))
-              toast_frames = 45
-            else if (key_code == iachar('d') .and. (.not. is_headless)) then
-              call apply_live_display_optics(r, target_fps, cur_tid)
-              toast_msg = 'optics: ' // trim(display_profile_name(display_prof))
-              toast_frames = 45
-            else if (key_code == iachar('v') .or. key_code == iachar('+')) then
-              select case (act%solver_kind)
-              case (ART_ACT_SMOKE)
-                call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.6_sp, paint_solid=.false.)
-              case (ART_ACT_KH)
-                call kh_inject_pulse(s_kh)
-              case (ART_ACT_RT)
-                call rt_inject_plume(s_rt)
-              case (ART_ACT_THERMAL)
-                s_therm%grid%dye(max(1, mid_x - 3):min(w, mid_x + 3), 2:min(h - 1, 6)) = 0.45_sp
-              case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-                call vort_inject_pulse(s_vort)
-              case (ART_ACT_GYRE)
-                call gyre_inject_eddy(s_gyre)
-              case (ART_ACT_JUPITER)
-                call jupiter_inject_storm(s_jup)
-              case (ART_ACT_SWE)
-                call swe_inject_drop(s_swe)
-              case (ART_ACT_LAVA)
-                call lava_pulse_heat(s_lava)
-                toast_msg = 'heat coil pulsed'
-                toast_frames = 35
-              case (ART_ACT_VORTEX3D)
-                call fluid3d_pulse(s_3d)
-                toast_msg = '3d vortex pulsed'
-                toast_frames = 35
-              case (ART_ACT_EULER)
-                call euler_pulse(s_euler)
-                toast_msg = 'supersonic blast pulsed'
-                toast_frames = 35
-              case (ART_ACT_MHD)
-                call mhd_pulse(s_mhd)
-                toast_msg = 'magnetic flux-rope pulsed'
-                toast_frames = 35
-              end select
-            else if (key_code == iachar('s')) then
-              snap_req = .true.
-            end if
-          end if
-        end if
-        if (was_open .and. (.not. pstate%open) .and. (.not. is_headless)) then
-          call renderer_invalidate(r)
-        end if
-        if (next_act) exit
-        if ((.not. paused) .or. single_step) then
-          f_act = f_act + 1
-          f = f + 1
-        end if
-
-        act_is_rgb = (act%solver_kind == ART_ACT_LAVA .or. &
-                      act%solver_kind == ART_ACT_VORTEX3D .or. &
-                      act%solver_kind == ART_ACT_EULER .or. &
-                      act%solver_kind == ART_ACT_MHD)
-        need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
-                      do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
-                      (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
-        select case (act%solver_kind)
-        case (ART_ACT_SMOKE)
-          if ((.not. paused) .or. single_step) then
-            call smoke_step(s_smoke)
-            if (act_part) call particles_step_mac(pc, s_smoke%grid%u, s_smoke%grid%v, &
-                 w, h, s_smoke%grid%h, s_smoke%dt, periodic=.false.)
-          end if
-          call smoke_display_field(s_smoke, disp, smoke_view)
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.false., gain=0.40_sp)
-        case (ART_ACT_KH)
-          if ((.not. paused) .or. single_step) then
-            call kh_step(s_kh)
-            if (act_part) call particles_step_mac(pc, s_kh%grid%u, s_kh%grid%v, &
-                 w, h, s_kh%grid%h, s_kh%dt, periodic=.true.)
-          end if
-          call kh_display_field(s_kh, disp)
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
-        case (ART_ACT_THERMAL)
-          if ((.not. paused) .or. single_step) call convect_step(s_therm)
-          call convect_temperature_field(s_therm, disp, anomaly_only=(cur_tid == THEME_ANOMALY))
-        case (ART_ACT_CLOUDS)
-          if ((.not. paused) .or. single_step) call moist_step(s_cloud)
-          call moist_display_field(s_cloud, disp)
-        case (ART_ACT_RT)
-          if ((.not. paused) .or. single_step) then
-            call rt_step(s_rt)
-            if (act_part) call particles_step_mac(pc, s_rt%grid%u, s_rt%grid%v, &
-                 w, h, s_rt%grid%h, s_rt%dt, periodic=.false.)
-          end if
-          call rt_display_field(s_rt, disp, signed_mode=(cur_tid == THEME_ANOMALY))
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
-        case (ART_ACT_FUJIWHARA)
-          if ((.not. paused) .or. single_step) then
-            call vort_step(s_vort)
-            if (act_part) call particles_step_psi(pc, s_vort%psi, w, h, s_vort%h, s_vort%dt, periodic=.true.)
-          end if
-          call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
-        case (ART_ACT_KARMAN)
-          if ((.not. paused) .or. single_step) call karman_step(s_karm)
-          call karman_display_field(s_karm, disp)
-        case (ART_ACT_CYCLONE)
-          if ((.not. paused) .or. single_step) then
-            call vort_step(s_vort)
-            if (act_part) call particles_step_psi(pc, s_vort%psi, w, h, s_vort%h, s_vort%dt, periodic=.true.)
-          end if
-          call vort_display_field(s_vort, disp, signed_mode=(cur_tid == THEME_ANOMALY))
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.35_sp)
-        case (ART_ACT_GYRE)
-          if ((.not. paused) .or. single_step) then
-            call gyre_step(s_gyre)
-            call gyre_step(s_gyre)
-            if (act_part) call particles_step_psi(pc, s_gyre%psi, w, h, s_gyre%h, 2.0_dp * s_gyre%dt, periodic=.false.)
-          end if
-          call gyre_display_field(s_gyre, disp, mod(smoke_view - 1, GYRE_VIEW_PSI) + 1, &
-               signed_mode=(cur_tid == THEME_ANOMALY))
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.30_sp)
-        case (ART_ACT_JUPITER)
-          if ((.not. paused) .or. single_step) then
-            call jupiter_step(s_jup)
-            call jupiter_step(s_jup)
-            if (act_part) call particles_step_psi(pc, s_jup%psi, w, h, s_jup%h, 2.0_dp * s_jup%dt, periodic=.true.)
-          end if
-          call jupiter_display_field(s_jup, disp, signed_mode=(cur_tid == THEME_ANOMALY))
-          if (act_part) call particles_splat(pc, disp, w, h, flip_y=.true., gain=0.22_sp)
-        case (ART_ACT_SWE)
-          if ((.not. paused) .or. single_step) call swe_step(s_swe)
-          call swe_display_field(s_swe, disp, signed_mode=(cur_tid == THEME_ANOMALY))
-        case (ART_ACT_LBM)
-          if ((.not. paused) .or. single_step) then
-            do s = 1, 5; call lbm_step(s_lbm); end do
-          end if
-          call lbm_display_field(s_lbm, disp)
-        case (ART_ACT_LAVA)
-          if ((.not. paused) .or. single_step) then
-            do s = 1, 2
-              call lava_step(s_lava, rst)
-              if (.not. status_is_ok(rst)) then
-                act_err = rst
-                quit_now = .true.; exit
-              end if
-            end do
-            if (quit_now) exit
-          end if
-          if (need_scalar) call lava_display_field(s_lava, disp)
-        case (ART_ACT_VORTEX3D)
-          if ((.not. paused) .or. single_step) then
-            call fluid3d_step(s_3d)
-            call fluid3d_step(s_3d)
-          end if
-          if (need_scalar) call fluid3d_render_scalar(s_3d, disp, w, h)
-        case (ART_ACT_EULER)
-          if ((.not. paused) .or. single_step) call euler_step(s_euler, 0.020_dp)
-          if (need_scalar) call euler_display_field(s_euler, disp)
-        case (ART_ACT_MHD)
-          if ((.not. paused) .or. single_step) call mhd_step(s_mhd, 0.015_dp)
-          if (need_scalar) call mhd_display_field(s_mhd, disp)
-        end select
-
-        ! Physics-adaptive early transition for transient climax acts: if a transient
-        ! finishes mixing or settles early, smoothly glide into the next act.
-        if (nframes_opt <= 0 .and. act%is_transient .and. (.not. paused) .and. &
-            (.not. early_fade) .and. (.not. is_headless) .and. mod(f_act, 6) == 0) then
-          exhausted = .false.
-          select case (act%solver_kind)
-          case (ART_ACT_RT)
-            dg_rt = rt_diagnostics(s_rt)
-            call activity_update(tr, dg_rt%ke, min_frames=20, quiet_frac=0.18_dp, &
-                 quiet_hold=4, done_hint=(dg_rt%mix_width >= 0.80_dp), exhausted=exhausted)
-          case (ART_ACT_KH)
-            dg_kh = kh_diagnostics(s_kh)
-            call activity_update(tr, dg_kh%ke_vert, min_frames=20, quiet_frac=0.22_dp, &
-                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
-          case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE)
-            call vort_invariants(s_vort, circ_a, ke_a, enst_a)
-            call activity_update(tr, enst_a, min_frames=22, quiet_frac=0.30_dp, &
-                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
-          case (ART_ACT_SWE)
-            dg_swe = swe_diagnostics(s_swe)
-            call activity_update(tr, dg_swe%ke, min_frames=20, quiet_frac=0.20_dp, &
-                 quiet_hold=4, done_hint=.false., exhausted=exhausted)
-          end select
-          if (exhausted .and. art_early_fade_frames(f_act) < eff_act_frames) then
-            eff_act_frames = art_early_fade_frames(f_act)
-            early_fade = .true.
-          end if
-        end if
-
-        if (need_scalar) disp_raw = disp
-        if (snap_req) then
-          snap_count = min(9999, snap_count + 1)
-          write(snap_name, '(a,i4.4,a)') 'swirltran_snap_', snap_count, '.png'
-          if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
-            shot_w = min(1600, max(640, 4 * w))
-            shot_h = min(1000, max(360, 4 * h))
-            allocate(rgb_shot(3, shot_w, shot_h))
-            select case (act%solver_kind)
-            case (ART_ACT_LAVA)
-              call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
-            case (ART_ACT_VORTEX3D)
-              call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
-            case (ART_ACT_MHD)
-              call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_shot, shot_w, shot_h)
-            case default
-              call euler_render_rgb(s_euler, r%plut, display_prof, rgb_shot, shot_w, shot_h)
-            end select
-            call write_rgb_png(trim(snap_name), rgb_shot, shot_w, shot_h, snap_st, &
-                 description='swirltran studio snapshot: ' // trim(act%label))
-            deallocate(rgb_shot)
-          else
-            call write_field_png(trim(snap_name), disp_raw, w, h, cur_tid, 3, snap_st, &
-                 display_profile=display_prof)
-          end if
-          if (status_is_ok(snap_st)) then
-            toast_msg = 'saved ' // trim(snap_name)
-          else
-            snap_count = max(0, snap_count - 1)
-            toast_msg = 'snap failed'
-          end if
-          toast_frames = 55
-        end if
-        if (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)) then
-          fade_g = 1.0_sp
-        else
-          fade_g = art_fade_envelope(max(1, f_act), eff_act_frames)
-        end if
-        if (fade_g < 0.25_sp .and. (.not. is_headless)) then
-          call renderer_attenuate_persist(r, fade_g)
-        end if
-        if (need_scalar) then
-          if (cur_tid == THEME_ANOMALY) then
-            disp = 0.5_sp + fade_g * (disp - 0.5_sp)
-          else
-            disp = fade_g * disp
-          end if
-        end if
-        if (do_apng) then
-          call apng_add_field_frame(aw, disp, cur_tid, ast, display_profile=display_prof)
-          if (.not. status_is_ok(ast)) then
-            quit_now = .true.; exit
-          end if
-        end if
-        call record_gif_frame(disp, cur_tid, target_fps, tty)
-
-        if (.not. is_headless) then
-          if (color_mode == MODE_PLAIN) then
-            if (f == 1 .or. mod(f, plain_stride) == 0 .or. &
-                ((.not. endless) .and. f == total_frames)) then
-              call plain_write_sentence(output_unit, f, disp, w, h, &
-                   label=trim(act%label), diverging=(cur_tid == THEME_ANOMALY))
-            end if
-          else
-            prog_frac = min(1.0_sp, real(max(0, f_act), sp) / real(max(1, eff_act_frames), sp))
-            if (hud_auto_hide .and. hud_awake > 0 .and. (.not. paused) .and. (.not. pstate%open)) then
-              hud_awake = hud_awake - 1
-            end if
-            if (hud_auto_hide .and. hud_awake <= 0 .and. (.not. paused) .and. &
-                (.not. pstate%open) .and. toast_frames <= 0) then
-              eff_cap = ART_CAPTION_OFF
-            else
-              eff_cap = caption_mode
-            end if
-            if (toast_frames > 0) then
-              status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
-                   trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
-                   trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
-                   paused, act_part, eff_cap, trim(toast_msg))
-              toast_frames = toast_frames - 1
-            else
-              status_ansi = tui_build_status_bar(color_mode, r%plut, r%nrows + 1, w, &
-                   trim(act%label), trim(act%equation), trim(palette_theme_name(cur_tid)), &
-                   trim(display_profile_name(display_prof)), prog_frac, .true., auto_cycle, &
-                   paused, act_part, eff_cap, '')
-            end if
-            if (pstate%open) then
-              modal_ansi = tui_build_palette_overlay(pstate, color_mode, r%plut, w, r%nrows, &
-                   active_scene_num, cur_tid, display_prof, act_part, auto_cycle, .true.)
-            else
-              modal_ansi = ''
-            end if
-            use_rgb_path = (act_is_rgb .or. gfx_proto /= GFX_HALF .or. contours_on .or. shade_on .or. lic_on)
-            if (use_rgb_path .neqv. prev_rgb_path) then
-              call renderer_invalidate(r)
-              prev_rgb_path = use_rgb_path
-            end if
-            if (gfx_proto == GFX_BRAILLE) then
-              call gfx_build_braille_frame(disp, w, h, r%plut, color_mode, gbuf, glen, rst, &
-                   use_sync=r%use_sync)
-              if (status_is_ok(rst)) call gfx_write_bytes(gbuf, glen, output_unit, rst)
-              if (allocated(gbuf)) deallocate(gbuf)
-            else if (use_rgb_path) then
-              if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
-                select case (act%solver_kind)
-                case (ART_ACT_LAVA)
-                  call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
-                case (ART_ACT_VORTEX3D)
-                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h)
-                case (ART_ACT_MHD)
-                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
-                case default
-                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
-                end select
-                if (fade_g < 0.999_sp) then
-                  rgb_act = max(0, min(255, nint(real(rgb_act, sp) * fade_g)))
-                end if
-              else
-                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_act, dither=.true.)
-                if (lic_on) then
-                  if (.not. paused) lic_phase = modulo(lic_phase + 0.045_sp, 1.0_sp)
-                  allocate(lic_buf(w, h), u_tan(w, h), v_tan(w, h))
-                  if (act%solver_kind == ART_ACT_EULER) then
-                    do concurrent (lj = 1:h, li = 1:w)
-                      u_tan(li, h - lj + 1) =  real(s_euler%mx(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
-                      v_tan(li, h - lj + 1) = -real(s_euler%my(li, lj) / max(1.0e-12_dp, s_euler%rho(li, lj)), sp)
-                    end do
-                  else if (act%solver_kind == ART_ACT_MHD) then
-                    do concurrent (lj = 1:h, li = 1:w)
-                      u_tan(li, h - lj + 1) =  real(s_mhd%bx(li, lj), sp)
-                      v_tan(li, h - lj + 1) = -real(s_mhd%by(li, lj), sp)
-                    end do
-                  else
-                    do concurrent (lj = 1:h, li = 1:w)
-                      u_tan(li, lj) = -(disp(li, min(h, lj + 1)) - disp(li, max(1, lj - 1)))
-                      v_tan(li, lj) =  (disp(min(w, li + 1), lj) - disp(max(1, li - 1), lj))
-                    end do
-                  end if
-                  call flowviz_lic(u_tan, v_tan, w, h, lic_phase, lic_buf, periodic=.false., half_len=6)
-                  call flowviz_blend_lic_rgb(rgb_act, lic_buf, w, h, 0.72_sp)
-                  deallocate(lic_buf, u_tan, v_tan)
-                end if
-                if (shade_on) call flowviz_shade_heightfield(rgb_act, disp, w, h, &
-                     10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
-                if (contours_on) call flowviz_overlay_contours(rgb_act, disp, w, h, &
-                     10, r%plut%rgb(:, 248), 0.65_sp)
-              end if
-              if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-                call write_rgb_gfx_frame(rgb_act, w, h, color_mode, r%use_sync, rst, output_unit)
-              else
-                call renderer_build_rgb_frame(r, rgb_act, '', rst)
-                if (status_is_ok(rst)) then
-                  call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
-                end if
-              end if
-            else
-              call renderer_build_frame(r, disp, '', rst)
-              if (status_is_ok(rst)) then
-                call tui_write_frame_with_chrome(r, output_unit, status_ansi, modal_ansi, rst)
-              end if
-            end if
-            if (.not. status_is_ok(rst)) then
-              act_err = rst
-              quit_now = .true.; exit
-            end if
-          end if
-          call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
-        end if
-      end do
-
-      select case (act%solver_kind)
-      case (ART_ACT_SMOKE);              call smoke_destroy(s_smoke)
-      case (ART_ACT_KH);                 call kh_destroy(s_kh)
-      case (ART_ACT_THERMAL);            call convect_destroy(s_therm)
-      case (ART_ACT_CLOUDS);             call moist_destroy(s_cloud)
-      case (ART_ACT_RT);                 call rt_destroy(s_rt)
-      case (ART_ACT_KARMAN);             call karman_destroy(s_karm)
-      case (ART_ACT_FUJIWHARA, ART_ACT_CYCLONE); call vort_destroy(s_vort)
-      case (ART_ACT_GYRE);               call gyre_destroy(s_gyre)
-      case (ART_ACT_JUPITER);            call jupiter_destroy(s_jup)
-      case (ART_ACT_SWE);                call swe_destroy(s_swe)
-      case (ART_ACT_LBM);                call lbm_destroy(s_lbm)
-      case (ART_ACT_LAVA);               call lava_destroy(s_lava)
-      case (ART_ACT_VORTEX3D);           call fluid3d_destroy(s_3d)
-      case (ART_ACT_EULER);              call euler_destroy(s_euler)
-      case (ART_ACT_MHD);                call mhd_destroy(s_mhd)
-      end select
-    end do
-
-    call system_clock(c_run1)
-    if (.not. is_headless) then
-      call tty_restore(tty, output_unit)
-      call renderer_destroy(r)
-    end if
-    if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
-      if (.not. status_is_ok(rst)) then
-        if (do_apng) call apng_finish(aw, fst)
-        call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
-    end if
-    if (do_apng) then
-      call apng_finish(aw, fst)
-      if (.not. status_is_ok(ast)) then
-        call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
-      end if
-      if (.not. status_is_ok(fst)) then
-        call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); error stop 1
-      end if
-      write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
-    end if
-    call finish_scene_gif()
-    if (.not. status_is_ok(act_err)) then
-      call particles_destroy(pc)
-      deallocate(disp, disp_raw)
-      write(error_unit, '(a)') trim(act_err%message)
-      error stop 1
-    end if
-    if (is_headless) then
-      wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,f8.2,a)') &
-           'art_mode completed: acts=', acts_shown, ' frames=', f, ' grid=', w, 'x', h, &
-           ' wall=', wall_ms, ' ms'
-    end if
-    if (allocated(rgb_act)) deallocate(rgb_act)
-    deallocate(disp, disp_raw)
-    call particles_destroy(pc)
-  end subroutine run_art_mode
-
-  !> Dispatch an action returned by the floating Command Palette or status-bar click.
-  subroutine apply_studio_tui_action(tui_act, tui_val, pstate, r, target_fps, &
-       active_scene_num, cur_tid, act_part, show_part, auto_cycle, paused, &
-       jump_act, next_act, toast_msg, toast_frames)
-    integer, intent(in) :: tui_act, tui_val, target_fps, active_scene_num
-    type(tui_palette_state_t), intent(inout) :: pstate
-    type(renderer_t), intent(inout) :: r
-    integer, intent(inout) :: cur_tid, jump_act, toast_frames
-    logical, intent(inout) :: act_part, show_part, auto_cycle, paused, next_act
-    character(len=*), intent(inout) :: toast_msg
-    real(sp) :: tau_ms
-
-    select case (tui_act)
-    case (TUI_ACT_NONE)
-    case (TUI_ACT_CLOSE)
-      call tui_palette_close(pstate)
-      call renderer_invalidate(r)
-    case (TUI_ACT_OPEN_MENU)
-      call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
-    case (TUI_ACT_OPEN_HELP)
-      call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
-    case (TUI_ACT_SCENE)
-      if (tui_val >= 1 .and. tui_val <= ART_NUM_ACTS) then
-        jump_act = tui_val
-        next_act = .true.
-        call renderer_invalidate(r)
-      end if
-    case (TUI_ACT_NEXT_SCENE)
-      jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
-      next_act = .true.
-    case (TUI_ACT_THEME)
-      if (tui_val >= 1 .and. tui_val <= NUM_THEMES) then
-        cur_tid = tui_val
-      else
-        cur_tid = mod(cur_tid, NUM_THEMES) + 1
-      end if
-      call apply_live_theme_decay(r, cur_tid, target_fps)
-      toast_msg = 'theme: ' // trim(palette_theme_name(cur_tid))
-      toast_frames = 45
-    case (TUI_ACT_DISPLAY)
-      if (tui_val >= 1 .and. tui_val <= NUM_DISPLAY_PROFILES) then
-        display_prof = tui_val
-        call renderer_set_display(r, display_prof)
-        if (.not. afterglow_explicit) then
-          if (display_prof == DISPLAY_CRT) then
-            tau_ms = palette_default_afterglow_ms(cur_tid)
-            call renderer_set_decay(r, min(0.99_sp, exp(-1000.0_sp / &
-                 (real(max(1, target_fps), sp) * tau_ms))))
-          else if (.not. auto_cycle) then
-            call renderer_set_decay(r, 0.0_sp)
-          end if
-        end if
-      else
-        call apply_live_display_optics(r, target_fps, cur_tid)
-      end if
-      toast_msg = 'optics: ' // trim(display_profile_name(display_prof))
-      toast_frames = 45
-    case (TUI_ACT_TOGGLE_PART)
-      act_part = .not. act_part
-      show_part = act_part
-      toast_msg = merge('drifters: on ', 'drifters: off', act_part)
-      toast_frames = 45
-    case (TUI_ACT_TOGGLE_CYCLE)
-      auto_cycle = .not. auto_cycle
-      toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
-      toast_frames = 45
-    case (TUI_ACT_TOGGLE_PAUSE)
-      paused = .not. paused
-    end select
-  end subroutine apply_studio_tui_action
 
   !> Universal `swirltran open <path>` auto-detector for .npy, .csv/.tsv, .asc,
   !> SWRLPK01 scene packs, and plain-text NOAA HURDAT2 / NDBC / SWPC files.
@@ -8269,455 +7252,6 @@ contains
     call save_scene_png_with_opts(path, fld, w, h, tid, label, &
          cinema_mode, cinema_w, cinema_h, display_prof, rst)
   end subroutine save_scene_png
-
-  !> Simultaneous 4-PDE Quad-Physics Command Wall (`swirltran quad`):
-  !> Evolves Jupiter Zonal Jets (Amber), Gulf Stream Double-Gyre (Thermal),
-  !> Rayleigh-Taylor Plumes (P31 Green), and Kelvin-Helmholtz Billows (Ice)
-  !> concurrently in 100% standard Fortran 2018 with 4 independent OKLab palettes.
-  subroutine run_quad_mode(color_mode, req_w, req_h, target_fps, dur_sec, &
-       nframes_opt, sync_on, skip_alt, is_headless, live_keys, cap_path)
-    integer, intent(in) :: color_mode, req_w, req_h, target_fps, dur_sec, nframes_opt
-    logical, intent(in) :: sync_on, skip_alt, is_headless, live_keys
-    character(len=*), intent(in) :: cap_path
-    integer :: pw, ph, nsteps, f, i, j, total_w, total_h, sub
-    integer :: idx_t, div_col(3)
-    type(jupiter_sim_t) :: jup
-    type(gyre_sim_t) :: gyr
-    type(rt_sim_t) :: rts
-    type(kh_sim_t) :: khs
-    type(particle_cloud_t) :: pc_j, pc_g
-    type(earth_sim_t) :: q_earth
-    type(fluid3d_sim_t) :: q_3d
-    type(euler_sim_t) :: q_euler
-    type(mhd_sim_t) :: q_mhd
-    type(palette_lut_t) :: lut1, lut2, lut3, lut4
-    type(renderer_t) :: qrend
-    type(tty_state_t) :: tty
-    type(tty_event_t) :: ev
-    type(status_t) :: rst, tty_st
-    real(sp), allocatable :: f1(:, :), f2(:, :), f3(:, :), f4(:, :)
-    integer, allocatable :: qrgb(:, :, :), pr1(:, :, :), pr2(:, :, :), pr3(:, :, :), pr4(:, :, :)
-    character(len=128) :: footer_s
-    character(len=16) :: mcups_s
-    integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
-    real(dp) :: elapsed_s, fps_now, mcups_est, target_dt_s
-    real(sp) :: write_ms
-    logical :: paused, do_step, quit_now, is_cont, q_hud_auto, q_hud_pin, tfound, skip_render
-    logical :: is_flagship, flagship_init, classic_init
-    integer :: q_hud_awake, term_c, term_r
-
-    is_flagship = (trim(to_lower_str(quad_mode_arg)) /= 'classic')
-    flagship_init = .false.
-    classic_init = .false.
-
-    ! Per-panel resolution (auto-fitted to live terminal width/height without wrapping).
-    pw = max(32, min(160, (req_w / 2) - mod(req_w / 2, 2)))
-    ph = max(24, min(96, (req_h / 2) - mod(req_h / 2, 2)))
-    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN .and. (.not. size_set)) then
-      call tty_query_size(term_c, term_r, tfound)
-      if (tfound .and. term_c >= 65 .and. term_r >= 20) then
-        pw = max(32, min(160, ((term_c - 1) / 2) - mod((term_c - 1) / 2, 2)))
-        ph = max(24, min(96, (term_r - 3) - mod(term_r - 3, 2)))
-      end if
-    end if
-    if (len_trim(cap_path) > 0 .and. (is_headless .or. nframes_opt > 0)) then
-      pw = 160; ph = 96
-    end if
-
-    call palette_init(lut1, THEME_AMBER, rst)
-    call palette_init(lut2, THEME_THERMAL, rst)
-    call palette_init(lut3, THEME_P31, rst)
-    call palette_init(lut4, THEME_ICE, rst)
-    allocate(f1(pw, ph), f2(pw, ph), f3(pw, ph), f4(pw, ph))
-    allocate(pr1(3, pw, ph), pr2(3, pw, ph), pr3(3, pw, ph), pr4(3, pw, ph))
-
-    if (is_flagship) then
-      call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, len_trim(cap_path) > 0, rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      flagship_init = .true.
-    else
-      call init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      classic_init = .true.
-    end if
-
-    is_cont = (.not. is_headless) .and. (.not. seconds_set) .and. (nframes_opt <= 0) .and. &
-              (len_trim(cap_path) == 0) .and. (color_mode /= MODE_PLAIN)
-    if (nframes_opt > 0) then
-      nsteps = nframes_opt
-    else if (len_trim(cap_path) > 0 .or. is_headless) then
-      nsteps = merge(6, 15, is_flagship)
-    else
-      nsteps = max(1, target_fps * dur_sec)
-    end if
-
-    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-      call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-      if (live_keys) call tty_enter_raw(tty, tty_st)
-      if (is_cont .and. (.not. tty%raw_active)) is_cont = .false.
-    end if
-
-    ! Diffed, zero-allocation RGB half-block (or inline --gfx) renderer for the 2x2 Quad Wall.
-    total_w = 2 * pw + 1
-    total_h = 2 * ph + 2
-    allocate(qrgb(3, total_w, total_h))
-    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-      call renderer_init(qrend, total_w, total_h, color_mode, THEME_AMBER, rst, &
-           use_sync=sync_on, hysteresis=hysteresis, quant_step=quant_step, &
-           dither=merge(dither_on, color_mode == MODE_256, dither_set))
-      if (.not. status_is_ok(rst)) then
-        call tty_restore(tty, output_unit)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-    end if
-
-    call system_clock(c_t0, c_rate)
-    if (c_rate <= 0_i64) c_rate = 1000_i64
-    target_dt_s = 1.0_dp / real(max(1, target_fps), dp)
-    c_target = c_t0
-    div_col = [48, 54, 68]
-    paused = .false.; quit_now = .false.; skip_render = .false.; f = 0
-    q_hud_auto = .not. hud_set
-    q_hud_pin = hud_set .and. show_hud
-    q_hud_awake = max(60, 4 * target_fps)
-
-    do while ((is_cont .or. f < nsteps) .and. (.not. quit_now))
-      do_step = .false.
-      if (live_keys .and. tty%raw_active .and. (.not. is_headless)) then
-        do
-          call tty_poll_event(tty, ev)
-          if (ev%kind /= EV_KEY) exit
-          q_hud_awake = max(60, 4 * target_fps)
-          if (ev%key_code == iachar('q') .or. ev%key_code == iachar('Q') .or. &
-              ev%key_code == 3 .or. ev%key_code == KEY_ESC) then
-            quit_now = .true.
-          else if (ev%key_code == KEY_SPACE .or. ev%key_code == iachar('p') .or. &
-                   ev%key_code == iachar('P')) then
-            paused = .not. paused
-          else if (ev%key_code == iachar('.')) then
-            paused = .true.; do_step = .true.
-          else if (ev%key_code == iachar('m') .or. ev%key_code == iachar('M')) then
-            is_flagship = .not. is_flagship
-            if (is_flagship .and. (.not. flagship_init)) then
-              call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, .false., rst)
-              if (status_is_ok(rst)) flagship_init = .true.
-            else if ((.not. is_flagship) .and. (.not. classic_init)) then
-              call init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
-              if (status_is_ok(rst)) classic_init = .true.
-            end if
-          else if (ev%key_code == iachar('h') .or. ev%key_code == iachar('H')) then
-            if (q_hud_auto) then
-              q_hud_auto = .false.; q_hud_pin = .true.
-            else if (q_hud_pin) then
-              q_hud_pin = .false.
-            else
-              q_hud_auto = .true.; q_hud_awake = max(60, 4 * target_fps)
-            end if
-          else if (ev%key_code == iachar('s') .or. ev%key_code == iachar('S')) then
-            if (is_flagship) then
-              call save_flagship_quad_png('quad_snap.png', q_earth, q_3d, q_euler, q_mhd, &
-                   lut2, lut4, '4 live 24-bit engines ~ Earth + 3D + Euler + MHD', rst)
-            else
-              call write_quad_showcase_png('quad_snap.png', pw, ph, f1, f2, f3, f4, &
-                   THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
-                   'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
-                   'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
-                   'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
-                   'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
-                   '4 live PDEs ~ 4 OKLab palettes ~ multi-solver telemetry', rst)
-            end if
-          else if (ev%key_code == iachar('r') .or. ev%key_code == iachar('R')) then
-            if (is_flagship) then
-              call destroy_flagship_quad(q_earth, q_3d, q_euler, q_mhd)
-              call init_flagship_quad(q_earth, q_3d, q_euler, q_mhd, .false., rst)
-            else
-              call jupiter_init_great_red_spot(jup, 42_i64 + int(f, i64))
-              call gyre_init_double_gyre(gyr)
-              call rt_init_multimode(rts)
-              call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
-            end if
-          end if
-        end do
-      end if
-
-      if ((.not. paused) .or. do_step) then
-        f = f + 1
-        if (is_flagship) then
-          call earth_step(q_earth)
-          call fluid3d_step(q_3d)
-          do sub = 1, 2
-            call euler_step(q_euler, 0.016_dp)
-            call mhd_step(q_mhd, 0.012_dp)
-          end do
-        else
-          call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
-          call gyre_step(gyr);    call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-          call rt_step(rts)
-          call kh_step(khs)
-          if (mod(f, 220) == 0) then
-            call rt_init_multimode(rts)
-            call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64 + int(f, i64))
-          end if
-          call jupiter_display_field(jup, f1, signed_mode=.false.)
-          call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
-          call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
-          call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
-          call rt_display_field(rts, f3)
-          call kh_display_field(khs, f4)
-        end if
-      end if
-
-      if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-        if (skip_render .and. (.not. paused)) then
-          skip_render = .false.
-        else
-          if (is_flagship) then
-            call earth_render_rgb(q_earth, lut2, display_prof, pr1, pw, ph, 1.0_dp)
-            call fluid3d_render_rgb(q_3d, lut4, display_prof, pr2, pw, ph)
-            call euler_render_rgb(q_euler, lut2, display_prof, pr3, pw, ph)
-            call mhd_render_rgb(q_mhd, lut4, display_prof, pr4, pw, ph)
-            do j = 1, ph
-              do i = 1, pw
-                qrgb(:, i, j) = pr1(:, i, j)
-                qrgb(:, pw + 1 + i, j) = pr2(:, i, j)
-                qrgb(:, i, ph + 2 + j) = pr3(:, i, j)
-                qrgb(:, pw + 1 + i, ph + 2 + j) = pr4(:, i, j)
-              end do
-              qrgb(:, pw + 1, j) = div_col
-              qrgb(:, pw + 1, ph + 2 + j) = div_col
-            end do
-          else
-            do j = 1, ph
-              do i = 1, pw
-                idx_t = quantize_level(f1(i, j))
-                qrgb(:, i, j) = lut1%rgb(:, idx_t)
-                idx_t = quantize_level(f2(i, j))
-                qrgb(:, pw + 1 + i, j) = lut2%rgb(:, idx_t)
-                idx_t = quantize_level(f3(i, j))
-                qrgb(:, i, ph + 2 + j) = lut3%rgb(:, idx_t)
-                idx_t = quantize_level(f4(i, j))
-                qrgb(:, pw + 1 + i, ph + 2 + j) = lut4%rgb(:, idx_t)
-              end do
-              qrgb(:, pw + 1, j) = div_col
-              qrgb(:, pw + 1, ph + 2 + j) = div_col
-            end do
-          end if
-          do i = 1, total_w
-            qrgb(:, i, ph + 1) = div_col
-            qrgb(:, i, ph + 2) = [10, 12, 18]
-          end do
-
-          call system_clock(c_now)
-          elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-          fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
-          if (q_hud_auto .and. q_hud_awake > 0 .and. (.not. paused)) q_hud_awake = q_hud_awake - 1
-          if (q_hud_pin .or. paused .or. (q_hud_auto .and. q_hud_awake > 0)) then
-            if (is_flagship) then
-              write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD FLAGSHIP [EARTH|3D|EULER|MHD] (', pw, 'x', ph, &
-                   ' x4) ', fps_now, 'fps  m:classic h:HUD Space:pause r:reset s:snap q:quit'
-            else
-              write(footer_s, '(a,i0,a,i0,a,f5.1,a)') ' QUAD CLASSIC [JUP|GYRE|RT|KH] (', pw, 'x', ph, &
-                   ' x4) ', fps_now, 'fps  m:flagship h:HUD Space:pause r:reset s:snap q:quit'
-            end if
-          else
-            footer_s = ''
-          end if
-          call system_clock(c_w0)
-          if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-            call write_rgb_gfx_frame(qrgb, total_w, total_h, color_mode, sync_on, rst)
-          else
-            call renderer_build_rgb_frame(qrend, qrgb, trim(footer_s), rst)
-            if (status_is_ok(rst)) call renderer_write_frame(qrend, output_unit, rst)
-          end if
-          call system_clock(c_w1)
-          write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
-          call renderer_adapt_bandwidth(qrend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
-        end if
-        call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
-      end if
-    end do
-    deallocate(qrgb, pr1, pr2, pr3, pr4)
-    if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
-      call renderer_destroy(qrend)
-      call tty_restore(tty, output_unit)
-    end if
-
-    call system_clock(c_now)
-    elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
-    mcups_est = (4.0_dp * real(pw * ph, dp) * real(max(1, f), dp) * 1.0e-6_dp) / elapsed_s
-
-    if (len_trim(cap_path) > 0) then
-      if (is_flagship) then
-        call save_flagship_quad_png(trim(cap_path), q_earth, q_3d, q_euler, q_mhd, lut2, lut4, &
-             '4 live 24-bit multi-material engines ~ Earth + 3D LBM + Euler + Flux-CT MHD', rst)
-      else
-        write(mcups_s, '(f6.1)') mcups_est
-        write(footer_s, '(a,i0,a,i0,a,a,a)') '4 concurrent PDEs (', pw, 'x', ph, &
-             ' x4) ~ 4 OKLab palettes ~ ', trim(adjustl(mcups_s)), ' M cells/s'
-        call write_quad_showcase_png(trim(cap_path), pw, ph, f1, f2, f3, f4, &
-             THEME_AMBER, THEME_THERMAL, THEME_P31, THEME_ICE, &
-             'Jupiter Zonal Jets & GRS', 'dq/dt + J(psi,q) = beta v', &
-             'Gulf Stream Double-Gyre', 'r lap psi + beta psi_x = curl tau', &
-             'Rayleigh-Taylor Plumes', 'At = 0.25 ~ Chandrasekhar', &
-             'Kelvin-Helmholtz Billows', 'Ri = 0.04 < 1/4 ~ Miles-Howard', &
-             trim(footer_s), rst)
-      end if
-      if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); error stop 1
-      end if
-      write(output_unit, '(a,a)') 'saved quad showcase PNG: ', trim(cap_path)
-    end if
-
-    if (is_headless .or. color_mode == MODE_PLAIN) then
-      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,f6.2,a)') &
-           'quad ', merge('flagship 4-engine RGB', 'classic 4-PDE        ', is_flagship), &
-           ' wall: ', pw, 'x', ph, ' x4  steps=', f, '  combined=', mcups_est, ' M cells/s'
-    end if
-
-    deallocate(f1, f2, f3, f4)
-    if (flagship_init) call destroy_flagship_quad(q_earth, q_3d, q_euler, q_mhd)
-    if (classic_init) then
-      call particles_destroy(pc_j); call particles_destroy(pc_g)
-      call jupiter_destroy(jup); call gyre_destroy(gyr)
-      call rt_destroy(rts); call kh_destroy(khs)
-    end if
-  end subroutine run_quad_mode
-
-  subroutine init_classic_quad(jup, gyr, rts, khs, pc_j, pc_g, pw, ph, f1, f2, f3, f4, rst)
-    type(jupiter_sim_t), intent(out) :: jup
-    type(gyre_sim_t), intent(out) :: gyr
-    type(rt_sim_t), intent(out) :: rts
-    type(kh_sim_t), intent(out) :: khs
-    type(particle_cloud_t), intent(out) :: pc_j, pc_g
-    integer, intent(in) :: pw, ph
-    real(sp), intent(out) :: f1(pw, ph), f2(pw, ph), f3(pw, ph), f4(pw, ph)
-    type(status_t), intent(out) :: rst
-    real(dp) :: h_j, dt_j, nu4_j
-    integer :: f
-
-    h_j = 6.283185307179586_dp / real(ph, dp)
-    dt_j = min(0.005_dp, 0.30_dp * h_j / 5.0_dp)
-    nu4_j = 0.9375_dp * h_j**4
-    call jupiter_init(jup, pw, ph, 6.283185307179586_dp, 28.0_dp, 0.0_dp, nu4_j, dt_j, rst)
-    if (status_is_ok(rst)) call jupiter_init_great_red_spot(jup, 42_i64)
-    if (status_is_ok(rst)) call gyre_init(gyr, pw, ph, 1.0_dp, 22.0_dp, 0.35_dp, 1.5e-4_dp, &
-         1.0_dp, 0.004_dp, rst)
-    if (status_is_ok(rst)) call gyre_init_double_gyre(gyr)
-    if (status_is_ok(rst)) call rt_init(rts, pw, ph, 0.30_dp, 9.81_dp, 1.4e-4_dp, 0.004_dp, rst)
-    if (status_is_ok(rst)) call rt_init_multimode(rts)
-    if (status_is_ok(rst)) call kh_init(khs, pw, ph, 0.04_dp, 0.008_sp, rst, &
-         nu=1.0e-4_sp, delta=0.045_dp, seed=42_i64)
-    if (status_is_ok(rst)) call kh_init_shear(khs, eps_amp=0.07_dp, wave_m=3, seed=42_i64)
-    if (.not. status_is_ok(rst)) return
-    call particles_init(pc_j, 140, pw, ph, 99_i64, max_age=200)
-    call particles_init(pc_g, 140, pw, ph, 177_i64, max_age=200)
-    do f = 1, 90
-      call jupiter_step(jup); call particles_step_psi(pc_j, jup%psi, pw, ph, jup%h, jup%dt, periodic=.true.)
-      call gyre_step(gyr)
-      if (f > 20) call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-      call rt_step(rts); call kh_step(khs)
-    end do
-    do f = 1, 70
-      call gyre_step(gyr); call particles_step_psi(pc_g, gyr%psi, pw, ph, gyr%h, 0.004_dp, periodic=.false.)
-      call kh_step(khs); call rt_step(rts)
-    end do
-    call jupiter_display_field(jup, f1, signed_mode=.false.)
-    call particles_splat(pc_j, f1, pw, ph, flip_y=.true., gain=0.20_sp)
-    call gyre_display_field(gyr, f2, GYRE_VIEW_JET, signed_mode=.false.)
-    call particles_splat(pc_g, f2, pw, ph, flip_y=.true., gain=0.26_sp)
-    call rt_display_field(rts, f3)
-    call kh_display_field(khs, f4)
-  end subroutine init_classic_quad
-
-  subroutine init_flagship_quad(qe, q3, qeu, qm, hi_warm, rst)
-    type(earth_sim_t), intent(out) :: qe
-    type(fluid3d_sim_t), intent(out) :: q3
-    type(euler_sim_t), intent(out) :: qeu
-    type(mhd_sim_t), intent(out) :: qm
-    logical, intent(in) :: hi_warm
-    type(status_t), intent(out) :: rst
-    integer :: s, nw_e, nw_m, nw_3, n3d_q, enx, eny, mnx, mny
-
-    n3d_q = merge(36, 24, hi_warm)
-    enx = merge(160, 96, hi_warm); eny = merge(84, 54, hi_warm)
-    mnx = merge(128, 72, hi_warm); mny = merge(128, 72, hi_warm)
-
-    call earth_init(qe, 288, 144, 2026_i64, rst)
-    if (.not. status_is_ok(rst)) return
-    call earth_set_utc(qe, '2026-06-21T19:00:00Z', rst)
-    call earth_set_camera(qe, lon_deg=-30.0_dp, lat_deg=22.0_dp, zoom_factor=1.08_dp)
-
-    call fluid3d_init(q3, n3d_q, n3d_q, n3d_q, 0.62_dp, FLUID3D_BC_PERIODIC, rst)
-    if (.not. status_is_ok(rst)) return
-    call fluid3d_init_vortex_rings(q3, 2026_i64)
-    q3%cam_yaw = 0.72_sp; q3%cam_pitch = 0.36_sp; q3%cam_dist = 3.15_sp
-
-    call euler_init(qeu, enx, eny, 2.2_dp, 1.15_dp, 1.4_dp, &
-         EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, rst)
-    if (.not. status_is_ok(rst)) return
-    call euler_init_bow_shock(qeu, 3.0_dp)
-
-    call mhd_init(qm, mnx, mny, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, &
-         MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
-    if (.not. status_is_ok(rst)) return
-    call mhd_init_orszag_tang(qm)
-
-    nw_3 = merge(22, 8, hi_warm)
-    nw_e = merge(22, 8, hi_warm)
-    nw_m = merge(24, 8, hi_warm)
-    do s = 1, 6
-      call earth_step(qe)
-    end do
-    do s = 1, nw_3
-      call fluid3d_step(q3)
-    end do
-    do s = 1, nw_e
-      call euler_step(qeu, 0.020_dp)
-    end do
-    do s = 1, nw_m
-      call mhd_step(qm, 0.015_dp)
-    end do
-  end subroutine init_flagship_quad
-
-  subroutine destroy_flagship_quad(qe, q3, qeu, qm)
-    type(earth_sim_t), intent(inout) :: qe
-    type(fluid3d_sim_t), intent(inout) :: q3
-    type(euler_sim_t), intent(inout) :: qeu
-    type(mhd_sim_t), intent(inout) :: qm
-    call earth_destroy(qe)
-    call fluid3d_destroy(q3)
-    call euler_destroy(qeu)
-    call mhd_destroy(qm)
-  end subroutine destroy_flagship_quad
-
-  subroutine save_flagship_quad_png(path, qe, q3, qeu, qm, lut_w, lut_c, footer_txt, rst)
-    character(len=*), intent(in) :: path, footer_txt
-    type(earth_sim_t), intent(inout) :: qe
-    type(fluid3d_sim_t), intent(in) :: q3
-    type(euler_sim_t), intent(in) :: qeu
-    type(mhd_sim_t), intent(in) :: qm
-    type(palette_lut_t), intent(in) :: lut_w, lut_c
-    type(status_t), intent(out) :: rst
-    integer, parameter :: PW = 528, PH = 276
-    integer, allocatable :: r1(:, :, :), r2(:, :, :), r3(:, :, :), r4(:, :, :)
-
-    allocate(r1(3, PW, PH), r2(3, PW, PH), r3(3, PW, PH), r4(3, PW, PH))
-    call earth_render_rgb(qe, lut_w, display_prof, r1, PW, PH, 1.0_dp)
-    call fluid3d_render_rgb(q3, lut_c, display_prof, r2, PW, PH)
-    call euler_render_rgb(qeu, lut_w, display_prof, r3, PW, PH)
-    call mhd_render_rgb(qm, lut_c, display_prof, r4, PW, PH)
-    call write_quad_rgb_showcase_png(path, r1, PW, PH, r2, PW, PH, r3, PW, PH, r4, PW, PH, &
-         'Blue Marble Earth Globe', 'Rossby-Haurwitz ~ UTC Terminator', &
-         '3D Colliding Vortex Rings', 'D3Q19 LBM ~ Tetrahedral Raymarch', &
-         'Mach-3 Cylinder Bow Shock', 'SSP-RK2 MUSCL-HLLC ~ Schlieren', &
-         'Orszag-Tang 2D MHD Plasma', 'Flux-CT div(B)=0 ~ Magnetic LIC', &
-         footer_txt, rst)
-    deallocate(r1, r2, r3, r4)
-  end subroutine save_flagship_quad_png
 
   !> Run Global Weather Viewer (`swirltran earth` / `weather` / `globe`):
   !> 3D Orthographic Spinning Earth + 2D Equirectangular World Map with exact

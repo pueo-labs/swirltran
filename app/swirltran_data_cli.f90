@@ -26,10 +26,11 @@ module swirltran_data_cli
        compute_field_diff, write_field_diff, write_field_diff_csv_row, write_diff_png, &
        compute_radial_spectrum, write_radial_spectrum, &
        compute_helmholtz_2d, write_helmholtz_2d, &
-       compute_snapshot_pod, pod_destroy, write_pod_result, write_pod_mode_png, &
+       compute_snapshot_pod, pod_destroy, write_pod_result, &
        write_slice_1d, write_probe_table, write_hovmoller, write_hovmoller_png, &
        build_input_meta, evaluate_compare_contract, write_input_meta_json, &
        write_stats_contract_json, write_diff_contract_json, json_escape_ascii
+  use swirltran_plot, only: plot_spectrum_png, plot_line_png, plot_pod_png
   use swirltran_png, only: verify_png_file
   use swirltran_sha256, only: sha256_file
   use swirltran_cli_util, only: ends_with_ci, to_lower_str
@@ -41,6 +42,7 @@ module swirltran_data_cli
     character(len=64) :: nc_var = ''
     integer :: nc_level = 1
     logical :: nc_level_set = .false.
+    logical :: nc_all_levels = .false.
     logical :: raw_mode = .false.
     logical :: fseq_mode = .false.
     integer :: raw_nx = 0, raw_ny = 0, max_frames = 0
@@ -208,9 +210,23 @@ contains
            trim(cfg%raw_order) == 'f', trim(cfg%raw_endian) == 'be', cfg%raw_skip_bytes, sc, prov, rst)
     else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
       if (len_trim(cfg%nc_var) > 0) then
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var), level_idx=cfg%nc_level)
+        if (cfg%nc_all_levels) then
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var), &
+               load_all_levels=.true.)
+        else if (cfg%nc_level_set) then
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var), &
+               level_idx=cfg%nc_level)
+        else
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var))
+        end if
       else
-        call nc3_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
+        if (cfg%nc_all_levels) then
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst, load_all_levels=.true.)
+        else if (cfg%nc_level_set) then
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
+        else
+          call nc3_read_to_scene_pack(trim(path), sc, prov, rst)
+        end if
       end if
     else if (ends_with_ci(trim(path), '.vtk')) then
       call vtk_read_to_scene_pack(trim(path), sc, prov, rst, &
@@ -690,6 +706,18 @@ contains
         vals = sc%data(cfg%slice_x_idx, :, field_idx, q_frame)
         write(lbl, '(a,i0)') 'x=', cfg%slice_x_idx
         call write_slice_1d(output_unit, trim(lbl), vals, sc%ny, cfg%csv_out, cfg%json_out, nodata=sc%nodata_value)
+        if (len_trim(cfg%slice_png) > 0) then
+          call plot_line_png(trim(cfg%slice_png), trim(sc%field_names(field_idx)) // '  ' // trim(lbl), &
+               vals, sc%ny, sc%nodata_value, rst, x_label_opt='Y CELL INDEX', &
+               y_label_opt=trim(sc%field_units(field_idx)))
+          if (.not. status_is_ok(rst)) then
+            deallocate(vals, times); call scene_destroy(sc)
+            write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+          end if
+          if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+            write(output_unit, '(a,a)') 'saved 1D transect PNG: ', trim(cfg%slice_png)
+          end if
+        end if
         deallocate(vals)
       end if
     else if (cfg%has_slice_y) then
@@ -720,6 +748,18 @@ contains
         vals = sc%data(:, cfg%slice_y_idx, field_idx, q_frame)
         write(lbl, '(a,i0)') 'y=', cfg%slice_y_idx
         call write_slice_1d(output_unit, trim(lbl), vals, sc%nx, cfg%csv_out, cfg%json_out, nodata=sc%nodata_value)
+        if (len_trim(cfg%slice_png) > 0) then
+          call plot_line_png(trim(cfg%slice_png), trim(sc%field_names(field_idx)) // '  ' // trim(lbl), &
+               vals, sc%nx, sc%nodata_value, rst, x_label_opt='X CELL INDEX', &
+               y_label_opt=trim(sc%field_units(field_idx)))
+          if (.not. status_is_ok(rst)) then
+            deallocate(vals, times); call scene_destroy(sc)
+            write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+          end if
+          if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+            write(output_unit, '(a,a)') 'saved 1D transect PNG: ', trim(cfg%slice_png)
+          end if
+        end if
         deallocate(vals)
       end if
     else if (cfg%has_probe .or. cfg%has_probe_ll) then
@@ -754,6 +794,18 @@ contains
         vals = sc%data(px, py, field_idx, :)
         call write_slice_1d(output_unit, trim(lbl), vals, sc%nt, cfg%csv_out, cfg%json_out, &
              nodata=sc%nodata_value, times=times)
+        if (len_trim(cfg%slice_png) > 0 .and. sc%nt >= 2) then
+          call plot_line_png(trim(cfg%slice_png), trim(sc%field_names(field_idx)) // '  ' // trim(lbl), &
+               vals, sc%nt, sc%nodata_value, rst, x_label_opt='FRAME INDEX', &
+               y_label_opt=trim(sc%field_units(field_idx)))
+          if (.not. status_is_ok(rst)) then
+            deallocate(vals, times); call scene_destroy(sc)
+            write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+          end if
+          if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+            write(output_unit, '(a,a)') 'saved time-series PNG: ', trim(cfg%slice_png)
+          end if
+        end if
         deallocate(vals)
       end if
     end if
@@ -761,8 +813,8 @@ contains
     call scene_destroy(sc)
   end subroutine run_slice_cli
 
-  subroutine run_spectrum_cli(path, q_frame, field_idx, cfg)
-    character(len=*), intent(in) :: path
+  subroutine run_spectrum_cli(path, q_frame, field_idx, cap_path, cfg)
+    character(len=*), intent(in) :: path, cap_path
     integer, intent(in) :: q_frame, field_idx
     type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: sc
@@ -784,6 +836,16 @@ contains
     end if
     call write_radial_spectrum(output_unit, trim(sc%field_names(field_idx)), e_k, n_bins, &
          slope, cfg%csv_out, cfg%json_out)
+    if (len_trim(cap_path) > 0) then
+      call plot_spectrum_png(trim(cap_path), trim(sc%field_names(field_idx)), e_k, n_bins, slope, rst)
+      if (.not. status_is_ok(rst)) then
+        deallocate(e_k); call scene_destroy(sc)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      if (.not. cfg%json_out .and. .not. cfg%csv_out) then
+        write(output_unit, '(a,a)') 'saved spectrum log-log PNG: ', trim(cap_path)
+      end if
+    end if
     deallocate(e_k)
     call scene_destroy(sc)
   end subroutine run_spectrum_cli
@@ -898,13 +960,13 @@ contains
     end if
     call write_pod_result(output_unit, trim(sc%field_names(field_idx)), pod, cfg%csv_out, cfg%json_out)
     if (len_trim(cap_path) > 0) then
-      call write_pod_mode_png(trim(cap_path), pod%modes(:, :, 1), sc%nx, sc%ny, rst)
+      call plot_pod_png(trim(cap_path), trim(sc%field_names(field_idx)), pod, sc%nx, sc%ny, rst)
       if (.not. status_is_ok(rst)) then
         call pod_destroy(pod); call scene_destroy(sc)
         write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (.not. cfg%json_out .and. .not. cfg%csv_out) then
-        write(output_unit, '(a,a)') 'saved leading EOF #1 PNG: ', trim(cap_path)
+        write(output_unit, '(a,a)') 'saved POD scree + EOF figure PNG: ', trim(cap_path)
       end if
     end if
     call pod_destroy(pod)
