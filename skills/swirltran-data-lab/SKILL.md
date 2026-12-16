@@ -48,7 +48,9 @@ Always quote literal local paths, including paths containing spaces:
    - `scientific_pass` vs. `numerical_pass`
    - `caveat`, `mismatches`, `unknown_axes`, `provenance_note`, and `diff.mask_mismatch`
 
-   Never treat `"index_space_only"` (missing units, coordinates, valid time, or provenance) or `"index_space_override"` as a scientific pass. Never convert units, interpolate grids, or infer provenance from filenames. Pass `--index-space` only when the user explicitly asks for an index-space numerical difference despite known metadata disagreement.
+   Never treat `"index_space_only"` (missing units, coordinates, valid time, or provenance) or `"index_space_override"` as a scientific pass. Never convert units or infer provenance from filenames. Pass `--index-space` only when the user explicitly asks for an index-space numerical difference despite known metadata disagreement.
+
+   Resample only when the user asks for `diff --regrid` or `regrid`. A shape change under `--regrid` prints `{"contract":"regrid-disclosure",...}` with `native_comparable` false. Cite that disclosure. It is not a `swirltran.data.v1` comparable receipt. `clim`, `verify`, `ensemble`, and `doctor` are separate commands; see `swirltran help data`.
 
 4. **Show (optional, only when the user requests a visual artifact):**
    Write to a fresh explicit local path (no silent clobber; pass `--force` only if explicitly asked to overwrite), then verify CRC-32 integrity separately:

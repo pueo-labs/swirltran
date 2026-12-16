@@ -948,7 +948,12 @@ contains
       write(unit_no, '(a)') '  swirltran bench 3d|euler|euler3d|mhd|fft   3D LBM, 2D/3D Euler, MHD, 5-smooth FFT'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
-      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|mhd|fft  --steps N  --reps N  --size WxH'
+      write(unit_no, '(a)') '  swirltran bench archetypes        Model scorecard and roofline card'
+      write(unit_no, '(a)') '  swirltran bench mhd3d             3D Flux-CT MHD, small grid, div B reported'
+      write(unit_no, '(a)') '  swirltran swirlmark --all         Same scorecard; the 6-tier ladder stays default'
+      write(unit_no, '(a)') '  swirltran doctor [--json]         Version, kind sizes, arithmetic, compiler'
+      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|mhd|fft|archetypes|mhd3d'
+      write(unit_no, '(a)') '           --steps N  --reps N  --size WxH  --overlay FILE  --jsonl FILE'
       return
 
     case ('data', 'open', 'datasets')
@@ -958,6 +963,13 @@ contains
       write(unit_no, '(a)') '  swirltran diff "<A>" "<B>" --contract v1 [--tol R] [--index-space]'
       write(unit_no, '(a)') '                                              Scientific comparability gate + numeric diff'
       write(unit_no, '(a)') '  swirltran diff "<A>" "<B>" --contract v1 --screenshot "out.png" [--force]'
+      write(unit_no, '(a)') '  swirltran diff "<A>" "<B>" --regrid [bilinear|conservative]'
+      write(unit_no, '(a)') '                                              Resample B onto A, then numeric diff'
+      write(unit_no, '(a)') '  swirltran regrid <pack> --out DIR --shape WxH [--method bilinear|conservative]'
+      write(unit_no, '(a)') '  swirltran clim <pack> zonal|meridional|anomaly|trend'
+      write(unit_no, '(a)') '  swirltran verify <A> <B> [--regrid] [--method bilinear|conservative]'
+      write(unit_no, '(a)') '  swirltran ensemble <m1> <m2> ... --out DIR   Mean and spread (2 to 8 packs)'
+      write(unit_no, '(a)') '  swirltran doctor [--json]                    Host and arithmetic check'
       write(unit_no, '(a)') '  swirltran --verify-png "out.png"            Verify PNG CRC-32 integrity separately'
       write(unit_no, '(a)') '  Contract exits: 0=ok 1=read 2=usage 3=metadata mismatch 4=tol miss 5=write err'
       write(unit_no, '(a)') ''
@@ -997,10 +1009,14 @@ contains
            '  <scene>                 earth, jupiter, 3d, euler3d/blast3d, lava, euler, mhd, gyre, rt, kh,'
       write(unit_no, '(a)') &
            '                          smoke, clouds, thermal, karman, cyclone, fujiwhara, tsunami, runup, lbm'
-      write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder or bench'
+      write(unit_no, '(a)') '  swirlmark | bench       Retro -> 4K ladder, or bench all for the MAC + LBM sweep'
+      write(unit_no, '(a)') '  bench archetypes        Scorecard and roofline (swirlmark --all is the same card)'
+      write(unit_no, '(a)') '  bench mhd3d             3D Flux-CT timing, small grid, div B reported'
       write(unit_no, '(a)') '  explore | find          Interactive BYOD Data Explorer & in-dataset hotspot search'
       write(unit_no, '(a)') '  open <file|dir>         Auto-open .nc, .vtk, .npy, .csv, .asc, --raw, SWRLPK01, NOAA'
       write(unit_no, '(a)') '  info | stats | diff     Quantitative metadata, summary stats, and field diffing'
+      write(unit_no, '(a)') '  doctor | regrid | clim  Host check, remap, and zonal or trend profiles'
+      write(unit_no, '(a)') '  verify | ensemble       Forecast scores, or a mean and spread pack'
       write(unit_no, '(a)') '  slice | spectrum        1D spatial/temporal slices and 2D radial FFT spectrum E(k)'
       write(unit_no, '(a)') '  helmholtz | pod         2D Helmholtz-Hodge decomposition and Sirovich Snapshot POD'
       write(unit_no, '(a)') '  export | import         Bidirectional .nc, .vtk, .npy, .csv, .asc, and SWRLPK01 I/O'
@@ -1031,6 +1047,7 @@ contains
       write(unit_no, '(a)') '  --seconds S --frames N --interactive --record-input F --replay-input F'
       write(unit_no, '(a)') '  --screenshot PATH.png --record-apng PATH.png --record-gif PATH.gif --verify-png F --sha256 F'
       write(unit_no, '(a)') '  --json / --csv / --contract v1 / --index-space / --force / --all-frames / --all-fields'
+      write(unit_no, '(a)') '  --method bilinear|conservative / --regrid / --overlay FILE / --all'
       write(unit_no, '(a)') '  --window hann|none / --var NAME / --level N / --all-levels / --3d / --figure PATH.png'
       write(unit_no, '(a)') '  --slice-x I / --slice-y J / --probe I,J / --probe-latlon LAT,LON / --u-field U / --v-field V'
       write(unit_no, '(a)') '  --tol R / --format FMT / --vmin V / --vmax V / --log / --watch'
@@ -1082,7 +1099,7 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 71
+    integer, parameter :: N_CMDS = 76
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          'baroclinic      ', '3d              ', 'vortex3d        ', 'plume3d         ', &
@@ -1101,7 +1118,8 @@ contains
          'find            ', 'info            ', 'stats           ', 'diff            ', &
          'slice           ', 'spectrum        ', 'helmholtz       ', 'pod             ', &
          'export          ', 'hurdat2         ', 'buoy            ', 'solar           ', &
-         'list            ', 'themes          ', 'help            ' ]
+         'doctor          ', 'regrid          ', 'clim            ', 'verify          ', &
+         'ensemble        ', 'list            ', 'themes          ', 'help            ' ]
     character(len=32) :: low
     integer :: i, ic, k, d, best_d
 

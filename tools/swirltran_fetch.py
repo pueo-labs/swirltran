@@ -952,6 +952,9 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         if hours != 0 and not (2 <= hours <= 48):
             raise ValueError("open-meteo-earth --hours must be 0 (current) or in 2..48")
         upper_air = bool(getattr(args, "upper_air", False))
+        baro_dir = out_dir.parent / (out_dir.name + "_baroclinic")
+        if upper_air and (baro_dir.exists() or baro_dir.is_symlink()):
+            raise ValueError("Choose a new baroclinic snapshot directory")
         grid_spec = (getattr(args, "grid", "") or "24x12").lower().strip()
         if grid_spec == "24x12":
             nx, ny, rows_per_batch = 24, 12, 3
@@ -973,6 +976,8 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         t_slabs = [[NODATA] * (nx * ny) for _ in range(nt)]
         u250_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
         v250_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
+        u850_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
+        v850_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
         mslp_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
         z500_slabs = [[NODATA] * (nx * ny) for _ in range(nt)] if upper_air else []
         valid_times: List[str] = []
@@ -980,7 +985,8 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
         nbatches = (ny + rows_per_batch - 1) // rows_per_batch
         base_vars = "wind_speed_10m,wind_direction_10m,cloud_cover,temperature_2m"
         req_vars = (
-            base_vars + ",wind_speed_250hPa,wind_direction_250hPa,pressure_msl,geopotential_height_500hPa"
+            base_vars + ",wind_speed_250hPa,wind_direction_250hPa,"
+            "wind_speed_850hPa,wind_direction_850hPa,pressure_msl,geopotential_height_500hPa"
             if upper_air else base_vars
         )
         # Batch <= 96 points per HTTP call with polite spacing so Open-Meteo's free tier
@@ -1053,6 +1059,8 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                     tc_a = hr.get("temperature_2m") or []
                     ws2_a = (hr.get("wind_speed_250hPa") or []) if upper_air else []
                     wd2_a = (hr.get("wind_direction_250hPa") or []) if upper_air else []
+                    ws8_a = (hr.get("wind_speed_850hPa") or []) if upper_air else []
+                    wd8_a = (hr.get("wind_direction_850hPa") or []) if upper_air else []
                     p_a = (hr.get("pressure_msl") or []) if upper_air else []
                     z5_a = (hr.get("geopotential_height_500hPa") or []) if upper_air else []
                     for t in range(nt):
@@ -1085,6 +1093,14 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                                     rad2 = math.radians(wd2_f)
                                     u250_slabs[t][idx] = -ws2_f * math.sin(rad2)
                                     v250_slabs[t][idx] = -ws2_f * math.cos(rad2)
+                            ws8 = ws8_a[t] if t < len(ws8_a) else None
+                            wd8 = wd8_a[t] if t < len(wd8_a) else None
+                            if type(ws8) in (float, int) and type(wd8) in (float, int):
+                                ws8_f, wd8_f = float(ws8), float(wd8)
+                                if math.isfinite(ws8_f) and math.isfinite(wd8_f):
+                                    rad8 = math.radians(wd8_f)
+                                    u850_slabs[t][idx] = -ws8_f * math.sin(rad8)
+                                    v850_slabs[t][idx] = -ws8_f * math.cos(rad8)
                             if type(pv) in (float, int) and math.isfinite(float(pv)):
                                 mslp_slabs[t][idx] = float(pv)
                             if type(z5) in (float, int) and math.isfinite(float(z5)):
@@ -1153,8 +1169,30 @@ class OpenMeteoEarthAdapter(DatasetAdapter):
                 dt_s=3600 if nt > 1 else 900,
             )
             stage.rename(out_dir)
+        if upper_air:
+            baro_slabs: List[List[float]] = []
+            for t in range(nt):
+                baro_slabs.extend([u250_slabs[t], v250_slabs[t], u850_slabs[t], v850_slabs[t]])
+            write_swrlpk01_pack(
+                baro_dir, nx=nx, ny=ny, nt=nt,
+                field_names=["u250_ms", "v250_ms", "u850_ms", "v850_ms"],
+                field_units=["m/s", "m/s", "m/s", "m/s"],
+                slabs_col_major=baro_slabs,
+                scene_id="open_meteo_earth_baroclinic", scene_kind="model",
+                title="Live 250 hPa and 850 hPa winds",
+                source_desc=f"Open-Meteo 250/850 hPa wind retrieved {retrieved}",
+                product_id="Open-Meteo Global", source_url=self.endpoint,
+                archive_sha256=digest.hexdigest(),
+                archive_object=f"{nbatches} global latitude batches ({nx}x{ny}x{nt}) retrieved {retrieved}",
+                source_geometry=f"{nx}x{ny} WGS84 cell centers at {dlon:g} degrees, south to north",
+                missingness_policy="NODATA for absent cells",
+                redistribution="Open-Meteo CC BY 4.0, see provider terms",
+                valid_times=valid_times,
+                bbox=(-180, 180, -90, 90), dx_m=111194.93 * dlon, dy_m=111194.93 * dlat,
+                dt_s=3600 if nt > 1 else 900,
+            )
         span_note = f" ({nt}h loop)" if nt > 1 else ""
-        air_note = "+250hPa/MSLP/Z500" if upper_air else ""
+        air_note = "+250hPa/850hPa/MSLP/Z500" if upper_air else ""
         return f"Live global atmosphere ({nx}x{ny} u,v,clouds,T{air_note}{span_note}) valid {valid_times[0]} -> {out_dir} (checksum=0x{ck})"
 
 
@@ -1989,7 +2027,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--basin", default="atlantic", help="NOAA HURDAT2 basin (atlantic|pacific)")
     pf.add_argument("--grid", default="24x12", help="Global grid resolution for open-meteo-earth/marine (24x12|36x18|48x24)")
     pf.add_argument("--hours", type=int, default=0, help="Animated forecast hours for open-meteo-earth/marine (0=current, 2..48=loop)")
-    pf.add_argument("--upper-air", action="store_true", help="Include 250 hPa jet, MSLP, and 500 hPa height in open-meteo-earth")
+    pf.add_argument("--upper-air", action="store_true", help="Include 250 hPa and 850 hPa winds, MSLP, and 500 hPa height; 850 hPa is written to <out>_baroclinic")
     pf.add_argument("--feed", default="4.5_week", help="USGS earthquake feed (4.5_week|2.5_day|significant_month)")
     pf.add_argument("--min-mag", type=float, default=4.5, help="Minimum earthquake magnitude for usgs-quakes")
     pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")
@@ -2010,7 +2048,7 @@ def build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--span-deg", type=float, default=16.0, help="Box span in degrees when --region is LAT,LON (default: 16)")
     pl.add_argument("--grid", default="24x12", help="Global grid resolution (24x12|36x18|48x24)")
     pl.add_argument("--hours", type=int, default=0, help="Forecast hours (0=current, 2..48=animated loop)")
-    pl.add_argument("--upper-air", action="store_true", help="Include 250 hPa jet, MSLP, and 500 hPa height (global)")
+    pl.add_argument("--upper-air", action="store_true", help="Include 250 hPa and 850 hPa winds, MSLP, and 500 hPa height; 850 hPa is written to <out>_baroclinic")
     pl.add_argument("--with-events", action="store_true", help="Also bundle latest USGS earthquakes into earth_events.nml")
     pl.add_argument("--feed", default="4.5_week", help="USGS earthquake feed when --with-events is set")
     pl.add_argument("--min-mag", type=float, default=4.5, help="Minimum magnitude when --with-events is set")

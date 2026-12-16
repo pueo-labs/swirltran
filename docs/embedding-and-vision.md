@@ -14,7 +14,7 @@ With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (
 ```toml
 # In your project's fpm.toml
 [dependencies]
-swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.1.0" }
+swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.2.0" }
 ```
 
 ```fortran
@@ -110,12 +110,12 @@ Modern Fortran excels at chewing through plain-text and binary scientific archiv
 Keeping the default build 100% standard Fortran with zero C, zero OpenMP directives, and zero dependencies continues to open a rare, forward-looking trajectory:
 
 1. **Interactive 3D Volumetric BYOD Exploration & Pure-Fortran Publication Plotting (Shipped, Wave 55):**
-   - `swirltran explore --3d` raymarches any 3D VTK or 3D/4D NetCDF cube with live vertical level scrubbing (`v`), and terminal-free `swirltran_plot` writes publication field figures, log-log `E(k)` spectra, 1D transects, and POD scree/EOF grids (`swirl_save_figure_png`). Empirical Roofline scorecard PNGs remain with Wave 57.
-2. **Real-Data 2-Layer Baroclinic Forecasting & Geophysical Climate Verification:**
-   - Couple Wave 51's 2-layer spherical baroclinic SWE core directly to real 250 hPa + 850 hPa upper-air observations, alongside `cos(lat)`-weighted area-conservative regridding, climatology/OLS linear trends, NWP Anomaly Correlation Coefficient (ACC) scoring, and multi-file ensemble spread.
-3. **Unified 7-Archetype Empirical Roofline Engine, `swirltran doctor` & High-Scaling Coarrays:**
-   - Unify all 7 already-shipped GPU/CPU `do concurrent` archetypes (see live AMD `gfx1151` + 16C Zen 5 measurements in [docs/gpu-results.md](gpu-results.md)) into a single cross-platform Roofline scorecard + hardware/compiler self-diagnostic (`swirltran doctor`), and add a low-sync 2D hyperbolic coarray benchmark in `experiments/coarray/`.
-4. **True 3D Compressible Flux-CT MHD (Kernel K25):**
-   - Extend Wave 52's 3D compressible FV framework with 3D edge-centered Constrained Transport (`div_h(B) < 1e-14`) for 3D Alfven waves, 3D magnetized blasts, and coronal flux-rope reconnection.
+   - `swirltran explore --3d` raymarches any 3D VTK or 3D/4D NetCDF cube with live vertical level scrubbing (`v`), and terminal-free `swirltran_plot` writes publication field figures, log-log `E(k)` spectra, 1D transects, and POD scree/EOF grids (`swirl_save_figure_png`). Empirical Roofline scorecard PNGs shipped with Wave 57.
+2. **Real-Data 2-Layer Winds and a Geophysical Lab (Shipped, Wave 56):**
+   - `tools/swirltran_fetch.py --upper-air` also requests 850 hPa wind and writes a sibling `<out>_baroclinic` pack (`u250_ms`, `v250_ms`, `u850_ms`, `v850_ms`). The original eight-field pack is unchanged. The Fortran program still performs no network calls. `sphere_swe2_init_from_two_levels` maps 250 hPa onto the upper layer and 850 hPa onto the lower layer. `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid` operate on local packs. `scenarios/global_baroclinic_sample/` is the offline constant-wind fixture.
+3. **Archetype Scorecard, `swirltran doctor`, and a Coarray Euler Smoke (Shipped, Wave 57):**
+   - `swirltran bench archetypes`, `--solver archetypes`, and `swirltran swirlmark --all` time the seven PDE kernels plus an FMA microkernel and can write a roofline PNG. Model GFLOP/s on that card use the published arithmetic-intensity constants times the rate measured on the host. The live AMD `gfx1151` measurements stay in [docs/gpu-results.md](gpu-results.md). `swirltran bench all` remains the MAC and LBM sweep. `swirltran doctor` and `swirltran doctor --json` report the library version, real kind sizes, a small arithmetic check, the compiler, and the terminal size when the host can name one. `experiments/coarray/euler_coarray_solver.f90` is outside the default build and `fpm test`.
+4. **True 3D Compressible Flux-CT MHD (Shipped, Wave 58, Kernel K25):**
+   - `src/core/swirltran_mhd3d.f90` (Suite #48 `check_mhd3d`) advances eight conserved cell variables with staggered face magnetic fields and edge-centered EMFs. Constrained transport keeps `div_rel` under 1e-14 on the uniform field, circularly polarized Alfven wave, periodic Brio-Wu states, magnetized blast, and resistive flux rope. `swirltran bench mhd3d` times a small blast and prints cell updates per second and `div_rel`.
 5. **[External distribution](packaging.md) ([issue #41](https://github.com/pueo-labs/swirltran/issues/41))**
    - Publish `swirltran` to `fortran-lang.org/packages`, `fpm-registry`, Homebrew tap, and `conda-forge` so any scientist can install the CLI or add `swirltran` to their `fpm.toml` in one line.

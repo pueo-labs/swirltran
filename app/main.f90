@@ -191,7 +191,9 @@ program swirltran_main
   use swirltran_quad_cli, only: run_quad_cli
   use swirltran_studio_cli, only: run_studio_cli
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
-  use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli
+  use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli, run_bench_archetypes_cli
+  use swirltran_geo_cli, only: run_regrid_cli, run_clim_cli, run_verify_cli, &
+       run_ensemble_cli, run_doctor_cli
   implicit none
 
   type(tui_palette_state_t) :: solo_pstate
@@ -211,6 +213,9 @@ program swirltran_main
   character(len=256) :: slice_path, spectrum_path, export_path
   character(len=256) :: helmholtz_path, pod_path, export_vtk_path
   character(len=256) :: find_path, explore_path, figure_path
+  character(len=256) :: regrid_path, clim_path, verify_path_a, verify_path_b
+  character(len=256) :: ens_path(8), overlay_path
+  character(len=16) :: regrid_method_arg, clim_mode_arg, diff_regrid_method
   character(len=64) :: nc_var_arg
   character(len=16) :: export_fmt_arg, raw_dtype_arg, raw_order_arg, raw_endian_arg, contract_arg
   character(len=256) :: terrain_path, hurdat_path, buoy_path, solar_path
@@ -218,6 +223,8 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
+  logical :: run_doctor, swirlmark_all, bench_steps_set
+  integer :: n_ens
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg, quad_mode_arg
   character(len=24) :: earth_prog_arg
   character(len=32) :: earth_utc_arg
@@ -271,6 +278,19 @@ program swirltran_main
   gen_case = ''
   preset_name = ''
   solver_arg = 'mac'
+  run_doctor = .false.
+  swirlmark_all = .false.
+  bench_steps_set = .false.
+  n_ens = 0
+  regrid_path = ''
+  clim_path = ''
+  verify_path_a = ''
+  verify_path_b = ''
+  ens_path = ''
+  overlay_path = ''
+  regrid_method_arg = ''
+  clim_mode_arg = ''
+  diff_regrid_method = ''
   scale_arg = ''
   display_arg = 'oled'
   color_arg = 'auto'
@@ -627,6 +647,41 @@ program swirltran_main
     stop
   end if
 
+  if (run_doctor) then
+    call run_doctor_cli(json_out)
+    stop
+  end if
+
+  if (len_trim(regrid_path) > 0) then
+    if (.not. out_dir_set .or. .not. has_raw_shape) then
+      write(error_unit, '(a)') 'regrid requires --out DIR and --shape WxH'
+      stop 2, quiet=.true.
+    end if
+    call run_regrid_cli(trim(regrid_path), trim(out_dir), raw_nx, raw_ny, &
+         trim(regrid_method_arg), replay_field)
+    stop
+  end if
+
+  if (len_trim(clim_path) > 0) then
+    call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field)
+    stop
+  end if
+
+  if (len_trim(verify_path_a) > 0) then
+    call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
+         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method))
+    stop
+  end if
+
+  if (n_ens > 0) then
+    if (.not. out_dir_set) then
+      write(error_unit, '(a)') 'ensemble requires --out DIR'
+      stop 2, quiet=.true.
+    end if
+    call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field)
+    stop
+  end if
+
   if (len_trim(info_path) > 0) then
     call run_info_cli(trim(info_path), make_data_cli_cfg(), query_frame, replay_field)
     stop
@@ -757,8 +812,13 @@ program swirltran_main
   end if
 
   if (run_swirlmark) then
-    call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
-         trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
+    if (swirlmark_all) then
+      call run_bench_archetypes_cli(size_set, nx, ny, merge(bench_steps, 4, size_set), &
+           bench_reps, trim(jsonl_path), trim(screenshot_path), trim(overlay_path))
+    else
+      call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
+           trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
+    end if
     stop
   end if
 
@@ -2185,6 +2245,7 @@ contains
           write(error_unit, '(a)') '--steps must be in 1..100000'
           parsed_ok = .false.; return
         end if
+        bench_steps_set = .true.
       case ('--reps')
         i = i + 1
         if (i > argc) then
@@ -2204,6 +2265,37 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, jsonl_path)
+      case ('--overlay')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--overlay requires a JSONL file of name, ai, and gflops'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, overlay_path)
+      case ('--all')
+        swirlmark_all = .true.
+      case ('--method')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--method requires bilinear or conservative'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, regrid_method_arg)
+        regrid_method_arg = to_lower_str(trim(regrid_method_arg))
+        if (trim(regrid_method_arg) /= 'bilinear' .and. trim(regrid_method_arg) /= 'conservative') then
+          write(error_unit, '(a)') '--method must be bilinear or conservative'
+          parsed_ok = .false.; return
+        end if
+      case ('--regrid')
+        diff_regrid_method = 'conservative'
+        if (i < argc) then
+          call get_command_argument(i + 1, val)
+          val = to_lower_str(trim(val))
+          if (trim(val) == 'bilinear' .or. trim(val) == 'conservative') then
+            diff_regrid_method = trim(val)
+            i = i + 1
+          end if
+        end if
       case ('--advection')
         i = i + 1
         if (i > argc) then
@@ -2223,7 +2315,7 @@ contains
       case ('--solver')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|euler3d|mhd|fft'
+          write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|euler3d|mhd|mhd3d|fft|archetypes'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
@@ -2231,8 +2323,10 @@ contains
             trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
             trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler' .and. &
             trim(solver_arg) /= 'euler3d' .and. trim(solver_arg) /= 'blast3d' .and. &
-            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'fft') then
-          write(error_unit, '(a)') '--solver must be mac, lbm, both, 3d, euler, euler3d, mhd, or fft'
+            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'mhd3d' .and. &
+            trim(solver_arg) /= 'fft' .and. trim(solver_arg) /= 'archetypes') then
+          write(error_unit, '(a)') &
+               '--solver must be mac, lbm, both, 3d, euler, euler3d, mhd, mhd3d, fft, or archetypes'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2638,12 +2732,60 @@ contains
         else if (trim(nxt) == 'fft') then
           solver_arg = 'fft'
           arg_i = arg_i + 1
+        else if (trim(nxt) == 'mhd3d') then
+          solver_arg = 'mhd3d'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'archetypes') then
+          solver_arg = 'archetypes'
+          arg_i = arg_i + 1
         end if
       end if
     case ('bench-all')
       run_bench = .true.
       bench_sweep = .true.
       solver_arg = 'both'
+    case ('doctor')
+      run_doctor = .true.
+    case ('regrid')
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'regrid requires a scene pack, --out DIR, and --shape WxH'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, regrid_path)
+    case ('clim')
+      if (arg_i + 1 >= argc) then
+        write(error_unit, '(a)') 'clim requires a scene pack and zonal|meridional|anomaly|trend'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, clim_path)
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, clim_mode_arg)
+      clim_mode_arg = to_lower_str(trim(clim_mode_arg))
+    case ('verify')
+      if (arg_i + 1 >= argc) then
+        write(error_unit, '(a)') 'verify requires two scene packs: swirltran verify <forecast> <obs>'
+        parsed_ok = .false.; return
+      end if
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, verify_path_a)
+      arg_i = arg_i + 1
+      call get_command_argument(arg_i, verify_path_b)
+    case ('ensemble')
+      n_ens = 0
+      do while (arg_i < argc .and. n_ens < 8)
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) == 0) exit
+        if (nxt(1:1) == '-') exit
+        n_ens = n_ens + 1
+        ens_path(n_ens) = trim(nxt)
+        arg_i = arg_i + 1
+      end do
+      if (n_ens < 2) then
+        write(error_unit, '(a)') 'ensemble requires 2 to 8 scene packs and --out DIR'
+        parsed_ok = .false.; return
+      end if
     case ('swirlmark', 'crysis', 'can-it-run', 'ladder')
       run_swirlmark = .true.
     case ('quad', 'showcase', 'wall')
@@ -6862,6 +7004,7 @@ contains
     cfg%probe_lon      = probe_lon
     cfg%slice_png      = screenshot_path
     cfg%contract_ver   = contract_arg
+    cfg%regrid_method  = diff_regrid_method
     cfg%index_space    = index_space_on
     cfg%force_overwrite = force_overwrite_on
   end function make_data_cli_cfg

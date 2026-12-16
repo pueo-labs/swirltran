@@ -2,6 +2,8 @@
 
 **v2.1.0** completes Waves 51 through 53 across 46 pure-Fortran test suites: 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core (`sphere_swe2_t` in `src/core/swirltran_sphere_swe.f90`, exact thermal-wind balance `dM/M = 1.67E-16`, `dE/E = 2.17E-16`, Phillips 1954 baroclinic cyclogenesis & warm/cold fronts via `earth --prognostic baroclinic`); True 3D Compressible Euler Finite-Volume Solver (`src/core/swirltran_euler3d.f90`, Kernel K24, Suite #46 `check_euler3d`, 3D Toro HLLC + MUSCL + SSP-RK2, 3D Sedov-Taylor `t^(2/5)` blast & Mach-2.4 shock-sphere volumetric Schlieren cutaway raymarching via `blast3d`/`bubble3d`, `--export-vtk`, and 7th GPU-offloadable PDE archetype `bench euler3d` reaching **`283.2 MCUPS` / `320.1 FPS` / `67.8x` vs 1T / `70.9% BW`** on AMD `gfx1151` GPU); pure-Fortran 3D VTK multi-slice & `VECTORS` reader enabling end-to-end 3D volume exploration (`blast3d --export-vtk vol.vtk && explore vol.vtk`); and persistent multi-core/GPU fast binary installation via `tools/swirlmark.sh --install-fast PATH`. Wave 55 adds `explore --3d` volumetric raymarching, pure-Fortran publication figures (`swirltran_plot`, Suite #47), Studio Acts XVII-XVIII, and `quad --quad-mode 3d` across 47 test suites. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
+**v2.2.0** completes Waves 56 through 58 across 49 pure-Fortran test suites: a 250 hPa and 850 hPa sibling wind pack with `sphere_swe2_init_from_two_levels`, geophysical `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid`, `swirltran doctor`, the host scorecard `bench archetypes` and `swirlmark --all` (`bench all` remains the MAC and LBM sweep), a one-image coarray Euler smoke outside the default build, and 3D Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, Suite #48 `check_mhd3d`, `div_rel < 1e-14`).
+
 Numbers marked *target* are starting points to be revisited once measured. The reasoning behind them is in [docs/research.md](docs/research.md). Module boundaries, Fortran 2018 code quality rules, and toolchain setup are in [docs/architecture.md](docs/architecture.md). The mathematics of every kernel (equations, discrete operators, boundary conditions, stability analysis, test oracles and tolerances, GPU fit) is in [docs/math.md](docs/math.md), with its kernel-to-wave table.
 
 ## Wave overview
@@ -64,9 +66,9 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 53 | Pure-Fortran 3D VTK multi-slice & `VECTORS` reader (`explore`/`find`/`helmholtz` on 3D VTK volumes), `tools/swirlmark.sh --install-fast` persistent multi-core/GPU binary builder, 7-archetype Gorgon Halo scorecard refresh, and `v2.1.0` release (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 54 | Deep bug-hunt, zero-IEEE-exception hardening (`amdflang` CPU/GPU), interactive/CLI/VTK/explore fixes, TUI help parity, and full docs & roadmap overhaul (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 55 | Interactive 3D volumetric BYOD explorer (`explore --3d`, 4D NetCDF level scrub), pure-Fortran scientific plotting (`swirltran_plot.f90`, Suite #47), Studio Acts XVII-XVIII, `quad --quad-mode 3d`, and `app/swirltran_studio_cli.f90` (done) | - | Linux / macOS / Windows |
-| 56 | Real 250+850 hPa 2-layer baroclinic Earth forecasting (`sphere_swe2_init_from_two_levels`), `cos(lat)`-conservative `regrid`, climatology/trend `clim`, forecast `verify` (ACC), and multi-file `ensemble` (planned) | - | Linux / macOS / Windows |
-| 57 | Unified 7-archetype SwirlMark Roofline engine (`swirlmark --all`, pure-Fortran log-log Roofline PNG + multi-target JSONL overlay), `swirltran doctor`, hyperbolic 2D Euler coarray benchmark, and `v2.2.0` release (planned) | #41 (prep) | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
-| 58 | True 3D Compressible Ideal/Resistive Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, 3D edge-CT `divB < 1e-14`, coronal flux-rope raymarching, 8th GPU Roofline archetype) (planned) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 56 | Real 250+850 hPa sibling pack, `sphere_swe2_init_from_two_levels`, `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid` (done) | - | Linux / macOS / Windows |
+| 57 | Host scorecard (`bench archetypes`, `swirlmark --all`), `swirltran doctor`, one-image coarray Euler smoke, and `v2.2.0` release (done) | #41 (prep) | Linux / macOS / Windows |
+| 58 | 3D Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, Suite #48, `div_rel < 1e-14`, `bench mhd3d`) (done) | - | Linux / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -411,19 +413,19 @@ Eliminated speculative-lane IEEE `DIVBYZERO`/`INVALID`/`UNDERFLOW` signals acros
 
 Wired `fluid3d_render_rgb` into `swirltran explore --3d` (live `v` toggles 2D slice and 3D volumetric raymarching, 4D NetCDF vertical-level scrubbing, `--gfx` and `--contours`). Added terminal-free `src/core/swirltran_plot.f90` (Suite #47 `check_plot`: annotated 2D colorbar and transect figures, log-log `E(k)` spectra with `-5/3` and `-3` guides, 1D slices, POD scree and 2x2 EOF PNGs, plus `swirl_save_figure_png`). Promoted 2-layer baroclinic Earth and the 3D Euler blast into Studio Acts XVII-XVIII (`ART_NUM_ACTS = 18`) and `quad --quad-mode 3d`. Extracted `app/swirltran_quad_cli.f90` and `app/swirltran_studio_cli.f90`.
 
-## Next Frontier (Waves 56 through 58)
+### Wave 56. Two-level winds and a geophysical lab (done)
 
-### Wave 56. Real-data 2-layer baroclinic Earth and geophysical climate/verification lab
+`tools/swirltran_fetch.py --upper-air` also requests 850 hPa wind and writes a sibling `<out>_baroclinic` pack (`u250_ms`, `v250_ms`, `u850_ms`, `v850_ms`). The original eight-field pack is unchanged. `scenarios/global_baroclinic_sample/` is a constant-wind offline fixture. `sphere_swe2_init_from_two_levels` sets the upper layer from 250 hPa and the lower layer from 850 hPa. The Lorenz index is EKE / (EKE + APE). New commands: `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid`. A shape change under `--contract v1` prints a regrid disclosure and records that the inputs were resampled.
 
-Extend `tools/swirltran_fetch.py --upper-air` with `850 hPa` alongside `250 hPa` plus a compact verified offline fixture (`scenarios/global_baroclinic_sample/`), add `sphere_swe2_init_from_two_levels` for live real-atmosphere 2-layer forecasts with upper/lower/PV/Lorenz diagnostics, and add `swirltran regrid` (bilinear + `cos(lat)`-conservative + `diff --regrid` with honest `--contract v1` disclosure), `clim` (zonal/meridional means, temporal anomaly, OLS linear trend + `R^2`), `verify` (`cos(lat)`-weighted ACC/RMSE/bias), and multi-file `ensemble` mean/spread.
+### Wave 57. Archetype scorecard, doctor, coarray Euler smoke, and `v2.2.0` (done)
 
-### Wave 57. Unified 7-archetype Roofline engine, `swirltran doctor`, hyperbolic coarrays, and `v2.2.0` release
+`swirltran bench archetypes`, `--solver archetypes`, and `swirltran swirlmark --all` time the seven PDE kernels plus an FMA microkernel and can write a roofline PNG (`write_roofline_card_png`). Model GFLOP/s on that card use the published arithmetic-intensity constants times the host rate. `swirltran bench all` remains the MAC and LBM sweep. `swirltran doctor` and `swirltran doctor --json` report the library version, real kind sizes, a small arithmetic check, the compiler, and the terminal size when the host can name one. `experiments/coarray/euler_coarray_solver.f90` is a one-image periodic Lax-Friedrichs Euler program outside the default build and `fpm test`.
 
-Add single-binary `swirltran swirlmark --all` / `bench all` (all 7 PDE archetypes + Triad + FMA peak microkernel), pure-Fortran log-log Empirical Roofline + 7-archetype scorecard PNG (`write_roofline_card_png` with multi-target JSONL overlay refreshed live on Gorgon Halo), `swirltran doctor [--json]` hardware/compiler/terminal self-diagnostic, low-sync 2D Euler coarray benchmark (`experiments/coarray/euler_coarray_solver.f90`), and clean-host `v2.2.0` GitHub Release.
+### Wave 58. 3D compressible Flux-CT MHD (done)
 
-### Wave 58. True 3D compressible Flux-CT MHD (Kernel K25)
+Added `src/core/swirltran_mhd3d.f90` (Kernel K25, Suite #48 `test/check_mhd3d.f90`). Eight conserved cell variables, staggered face magnetic fields, and edge-centered EMFs. Constrained transport keeps `div_rel` under 1e-14 on a uniform field, a circularly polarized Alfven wave, periodic Brio-Wu states, a magnetized blast, and a resistive flux rope. The Alfven check on a 32x4x4 grid at t = 0.18 measured relative L2 of By 7.543e-2 and correlation 0.9996, with `div_rel = 0`. The blast `div_rel` was 6.325e-16. `swirltran bench mhd3d` times a small blast and prints cell updates per second and `div_rel`.
 
-Add `src/core/swirltran_mhd3d.f90` (Suite #48 `check_mhd3d`): 8 conserved cell variables + staggered 3D face magnetic fields and edge-centered EMFs preserving `div_h(B)_rel < 1e-14`, verified on 3D oblique circularly polarized Alfven waves, 3D Brio-Wu shock tubes, 3D magnetized blasts, and coronal flux-rope reconnection with volumetric `|J|`/`|B|` raymarching and 8th GPU Roofline archetype `bench mhd3d`.
+## Remaining
 
 ### Distribution
 

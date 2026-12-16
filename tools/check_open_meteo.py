@@ -397,6 +397,7 @@ class Snapshot(unittest.TestCase):
         def upper_response(url, **kwargs):
             params = parse_qs(urlsplit(url).query)
             self.assertIn("wind_speed_250hPa", params["hourly"][0])
+            self.assertIn("wind_speed_850hPa", params["hourly"][0])
             self.assertIn("geopotential_height_500hPa", params["hourly"][0])
             self.assertEqual(params["forecast_hours"], ["1"])
             qlats = [float(x) for x in params["latitude"][0].split(",")]
@@ -414,6 +415,8 @@ class Snapshot(unittest.TestCase):
                         "temperature_2m": [18.0 - 0.3 * abs(lat)],
                         "wind_speed_250hPa": [42.0],
                         "wind_direction_250hPa": [265.0],
+                        "wind_speed_850hPa": [12.0],
+                        "wind_direction_850hPa": [250.0],
                         "pressure_msl": [1013.25 - 0.1 * abs(lat)],
                         "geopotential_height_500hPa": [5600.0 - 4.0 * abs(lat)],
                     },
@@ -433,6 +436,13 @@ class Snapshot(unittest.TestCase):
                                text=True, capture_output=True)
         self.assertEqual(res_u.returncode, 0, res_u.stderr)
         self.assertIn("valid_range=5270.00..5570.00", res_u.stdout)
+        baro = upper_pack.parent / (upper_pack.name + "_baroclinic")
+        baro_nml = (baro / "scene.nml").read_text()
+        self.assertIn("u250_ms", baro_nml)
+        self.assertIn("u850_ms", baro_nml)
+        baro_hdr = struct.unpack("<8s8i", (baro / "fields.bin").read_bytes()[:40])
+        self.assertEqual(baro_hdr[0], b"SWRLPK01")
+        self.assertEqual(baro_hdr[6], 4)
 
         def marine_response(url, **kwargs):
             self.assertIn("marine-api.open-meteo.com", url)
