@@ -24,12 +24,12 @@ the transfer function. The gradient and hatching complement the plain
 text range and missing count. No claim of color-vision accessibility is
 based solely on use of OKLab.
 
-The next scientific experiment worth attempting is a separate
-well-balanced shoreline solver. Compare lake-at-rest error, cumulative
-volume, minimum depth, front position and cost against the existing
-wet-grid solver under space and time refinement. Require a dry-bed
-reference and a partial-wetting case before exposing a run-up preset.
-The present floor ledger gives a baseline for that comparison.
+Updated (Wave 35): the well-balanced shoreline solver is now implemented in
+`src/core/swirltran_shoreline.f90` (`swirltran runup`, `test/check_shoreline.f90`)
+using Audusse et al. (2004) hydrostatic reconstruction, verified on emerging-island
+lake-at-rest (`1.11e-16`), Ritter (1892) dry-bed dam break, Thacker (1981) 2D
+parabolic oscillating shoreline, and real Cascadia `.asc` coastal inundation
+with zero artificial depth floor (`floor_repairs = 0`).
 
 ## 1. Prior art
 
@@ -102,7 +102,7 @@ Both solvers are implemented, verified, and benchmarked head-to-head in CI (`tes
 
 - **NVIDIA, nvfortran:** latest release is **NVIDIA HPC SDK 26.11** (November 2026; also ships `26.11ng-beta`, an LLVM Flang-based next-generation `nvfortran`, **checked** 7 December 2026). `-stdpar=gpu` (or `-stdpar`, which defaults to GPU) offloads `do concurrent` to an NVIDIA GPU, Pascal or newer, with implicit data movement ([HPC Compilers User's Guide](https://docs.nvidia.com/hpc-sdk/compilers/hpc-compilers-user-guide/), section 8.3, **checked**). `-stdpar=multicore` is the CPU-thread counterpart.
 - **Intel, ifx:** consolidated into the **Intel oneAPI Toolkit 2026** (legacy `ifort` is discontinued, **checked** 7 December 2026). `-fiopenmp -fopenmp-targets=spir64 -fopenmp-target-do-concurrent` offloads `do concurrent` to Intel GPUs. The exact flag line was transcribed from the HipFT study ([arXiv:2408.07843](https://arxiv.org/abs/2408.07843), **checked** in the PDF). The compiler's official offload pages were not fetched from this environment (HTTP 403). Implicit host-device copies after each loop are the default; extra OpenMP data directives would violate the language rule and are not used.
-- **AMD:** LLVM flang's device mapping (`-fopenmp -fdo-concurrent-to-openmp=device`, plus a target architecture such as `--offload-arch`) is the portable path in this plan ([flang mapping page](https://flang.llvm.org/docs/DoConcurrentConversionToOpenMP.html), **checked**; GPU offload remains in progress in upstream LLVM 22/23). HPE's CCE has also been used for AMD offload in HipFT; it is not a required compiler here.
+- **AMD:** LLVM flang / ROCm `amdflang` device mapping (`-fopenmp -fdo-concurrent=device --offload-arch=gfx1151`, upstream `-fdo-concurrent-to-openmp=device`) is the portable path in this plan ([flang mapping page](https://flang.llvm.org/docs/DoConcurrentConversionToOpenMP.html), **checked**). Waves 33-53 verified live `amdflang 24.0.0` GPU offload across all 7 production archetypes on AMD Radeon 8065S (`gfx1151`, see [docs/gpu-results.md](gpu-results.md)). HPE's CCE has also been used for AMD offload in HipFT; it is not a required compiler here.
 - **Not supported in this plan:** gfortran has no `do concurrent` GPU offload. No Fortran compiler in the plan targets an Apple GPU (Apple Silicon is a CPU target only).
 
 - **LFortran.** Late-2026 releases are in the **0.67 to 0.69** alpha series (compiling `fpm` and LAPACK, with LLVM 23 alignment, **checked** 7 December 2026). The [user guide](https://docs.lfortran.org/en/usage/) calls it alpha, with partial Fortran 2023 support behind `--std=f23`. Not a target yet; worth a periodic build check.

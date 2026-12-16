@@ -353,6 +353,7 @@ contains
       call expect(ldx_e == 96, 'euler_bench_ldx produces odd-128B stride')
       allocate(ul(ldx_e, 4, 48), ud(ldx_e, 4, 48), u1e(ldx_e, 4, 48))
       allocate(we(ldx_e, 4, 48), sxe(ldx_e, 4, 48), sye(ldx_e, 4, 48))
+      u1e = 0.0_sp; we = 0.0_sp; sxe = 0.0_sp; sye = 0.0_sp
       call euler_bench_init_sp(ul, 48, 48, ldx_e, 1.4_sp)
       call euler_bench_init_sp(ud, 48, 48, ldx_e, 1.4_sp)
       do st_e = 1, 4

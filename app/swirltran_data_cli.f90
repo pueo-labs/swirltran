@@ -240,7 +240,7 @@ contains
     call verify_png_file(trim(png_path), vw, vh, vframes, vst)
     if (.not. status_is_ok(vst)) then
       write(error_unit, '(a)') trim(vst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,i0,a,i0,a,i0,a)') &
          'VERIFIED PNG: ', trim(png_path), ' (', vw, 'x', vh, &
@@ -257,11 +257,11 @@ contains
 
     call scene_read(sc, trim(dir_path), ast)
     if (.not. status_is_ok(ast)) then
-      write(error_unit, '(a)') trim(ast%message); error stop 1
+      write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
     end if
     call scene_read_provenance(sc, trim(dir_path), prov, ast)
     if (.not. status_is_ok(ast)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(ast%message); error stop 1
+      call scene_destroy(sc); write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sc, q_frame, field_idx)
     call analyze_scene_pack(sc, prov, q_frame, field_idx, rs)
@@ -278,15 +278,15 @@ contains
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call scene_write(sc, trim(odir), rst)
     if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call scene_write_provenance(prov, trim(odir), rst)
     if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,a,a,a,a)') 'imported ', trim(fmt_label), ' ', trim(path), &
          ' -> ', trim(odir), '  checksum=0x' // trim(sc%payload_checksum)
@@ -321,10 +321,14 @@ contains
         if (status_is_ok(ncst)) then
           write(output_unit, '(a)') '}'
           write(error_unit, '(a)') trim(rst%message)
-          error stop 2
+          stop 2, quiet=.true.
         else
           write(output_unit, '(a)') 'null}'
         end if
+      else if (is_nc .and. cfg%json_out) then
+        call nc3_write_info_json(output_unit, trim(path), ncst)
+        write(output_unit, '(a)') ''
+        if (status_is_ok(ncst)) return
       else if (is_nc .and. (.not. cfg%json_out)) then
         write(output_unit, '(a)') repeat('=', 72)
         write(output_unit, '(a,a)') 'SWIRLTRAN NETCDF-3 SCHEMA: ', trim(path)
@@ -333,7 +337,7 @@ contains
         write(output_unit, '(a)') repeat('=', 72)
         if (status_is_ok(ncst)) return
       end if
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (is_v1) then
       call check_scene_selection(sc, sel_frame, sel_field, path)
@@ -421,7 +425,7 @@ contains
     fmt_s = detect_input_format(path, cfg)
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sc, q_frame, field_idx, path)
     call detect_pack_vector_pair(sc, cfg%u_field, cfg%v_field, uv_u, uv_v)
@@ -479,7 +483,7 @@ contains
     type(status_t) :: rst
     integer :: t, t1, t2, nt_use, worst_mm
     real(dp) :: worst_rel
-    logical :: is_v1, art_req, art_prod, art_fail, dst_exists
+    logical :: is_v1, art_req, art_prod, art_fail, any_art_fail, dst_exists
     logical :: num_pass, sci_pass, all_num_pass, any_incompat
     character(len=16) :: fmt_a, fmt_b, framing
     character(len=32) :: outcome
@@ -490,11 +494,11 @@ contains
     fmt_b = detect_input_format(path_b, cfg)
     call load_any_grid_to_pack(trim(path_a), cfg, sca, prova, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call load_any_grid_to_pack(trim(path_b), cfg, scb, provb, rst)
     if (.not. status_is_ok(rst)) then
-      call scene_destroy(sca); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call scene_destroy(sca); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sca, q_frame, field_idx, path_a)
     call check_scene_selection(scb, q_frame, field_idx, path_b)
@@ -505,14 +509,14 @@ contains
       t2 = merge(nt_use, q_frame, cfg%all_frames)
       framing = merge('jsonl', 'json ', cfg%all_frames)
       art_req = (len_trim(cap_path) > 0)
-      all_num_pass = .true.; any_incompat = .false.; art_fail = .false.
+      all_num_pass = .true.; any_incompat = .false.; any_art_fail = .false.
       do t = t1, t2
         call build_input_meta(trim(path_a), trim(fmt_a), trim(cfg%nc_var), field_idx, t, &
              cfg%nc_level, sca, prova, ma)
         call build_input_meta(trim(path_b), trim(fmt_b), trim(cfg%nc_var), field_idx, t, &
              cfg%nc_level, scb, provb, mb)
         call evaluate_compare_contract(ma, mb, cfg%index_space, ev)
-        art_prod = .false.; art_err = ''; next_act = ''
+        art_prod = .false.; art_fail = .false.; art_err = ''; next_act = ''
         if (ev%status == CMP_INCOMPATIBLE) then
           any_incompat = .true.
           df = field_diff_t()
@@ -543,6 +547,7 @@ contains
             art_prod = .false.
             art_err = 'destination already exists (pass --force to overwrite)'
             art_fail = .true.
+            any_art_fail = .true.
             next_act = 'Choose a new --screenshot path or pass --force to overwrite the existing file.'
           else
             call write_diff_png(trim(cap_path), sca%data(:, :, field_idx, t), &
@@ -556,6 +561,7 @@ contains
               art_prod = .false.
               art_err = trim(rst%message)
               art_fail = .true.
+              any_art_fail = .true.
               next_act = 'Fix the destination directory/permissions and retry --screenshot.'
             end if
           end if
@@ -587,7 +593,7 @@ contains
       end do
       call scene_destroy(sca); call scene_destroy(scb)
       if (any_incompat) stop 3, quiet=.true.
-      if (art_fail) stop 5, quiet=.true.
+      if (any_art_fail) stop 5, quiet=.true.
       if (.not. all_num_pass) stop 4, quiet=.true.
       return
     end if
@@ -595,7 +601,7 @@ contains
     if (sca%nx /= scb%nx .or. sca%ny /= scb%ny) then
       call scene_destroy(sca); call scene_destroy(scb)
       write(error_unit, '(a)') 'diff: input grid shapes do not match'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     nt_use = min(sca%nt, scb%nt)
     t1 = merge(1, q_frame, cfg%all_frames)
@@ -618,14 +624,14 @@ contains
            nodata_b=scb%nodata_value)
       if (.not. status_is_ok(rst)) then
         call scene_destroy(sca); call scene_destroy(scb)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (.not. cfg%json_out .and. .not. cfg%csv_out) write(output_unit, '(a,a)') 'saved 3-panel diff PNG: ', trim(cap_path)
     end if
     call scene_destroy(sca)
     call scene_destroy(scb)
     if (cfg%has_diff_tol .and. (worst_rel > cfg%diff_tol .or. worst_mm > 0)) then
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_diff_cli
 
@@ -643,7 +649,7 @@ contains
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sc, q_frame, field_idx)
 
@@ -658,7 +664,7 @@ contains
 
     if (cfg%has_slice_x) then
       if (cfg%slice_x_idx < 1 .or. cfg%slice_x_idx > sc%nx) then
-        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; error stop 2
+        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-x exceeds grid nx'; stop 2, quiet=.true.
       end if
       if (cfg%all_frames) then
         allocate(hov(sc%ny, sc%nt))
@@ -672,7 +678,7 @@ contains
           call write_hovmoller_png(trim(cfg%slice_png), hov, sc%ny, sc%nt, sc%nodata_value, rst)
           if (.not. status_is_ok(rst)) then
             deallocate(hov, times); call scene_destroy(sc)
-            write(error_unit, '(a)') trim(rst%message); error stop 1
+            write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
           end if
           if (.not. cfg%json_out .and. .not. cfg%csv_out) then
             write(output_unit, '(a,a)') 'saved Hovmoller PNG: ', trim(cfg%slice_png)
@@ -688,7 +694,7 @@ contains
       end if
     else if (cfg%has_slice_y) then
       if (cfg%slice_y_idx < 1 .or. cfg%slice_y_idx > sc%ny) then
-        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; error stop 2
+        deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--slice-y exceeds grid ny'; stop 2, quiet=.true.
       end if
       if (cfg%all_frames) then
         allocate(hov(sc%nx, sc%nt))
@@ -702,7 +708,7 @@ contains
           call write_hovmoller_png(trim(cfg%slice_png), hov, sc%nx, sc%nt, sc%nodata_value, rst)
           if (.not. status_is_ok(rst)) then
             deallocate(hov, times); call scene_destroy(sc)
-            write(error_unit, '(a)') trim(rst%message); error stop 1
+            write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
           end if
           if (.not. cfg%json_out .and. .not. cfg%csv_out) then
             write(output_unit, '(a,a)') 'saved Hovmoller PNG: ', trim(cfg%slice_png)
@@ -722,14 +728,14 @@ contains
         if (.not. status_is_ok(rst)) then
           deallocate(times); call scene_destroy(sc)
           write(error_unit, '(a)') trim(rst%message)
-          error stop 2
+          stop 2, quiet=.true.
         end if
         write(lbl, '(a,f7.2,a,f8.2,a,i0,a,i0,a)') 'probe(', cfg%probe_lat, ',', cfg%probe_lon, &
              ' -> ', px, ',', py, ')'
       else
         px = cfg%probe_ix; py = cfg%probe_iy
         if (px < 1 .or. px > sc%nx .or. py < 1 .or. py > sc%ny) then
-          deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; error stop 2
+          deallocate(times); call scene_destroy(sc); write(error_unit, '(a)') '--probe exceeds grid bounds'; stop 2, quiet=.true.
         end if
         write(lbl, '(a,i0,a,i0,a)') 'probe(', px, ',', py, ')'
       end if
@@ -768,13 +774,13 @@ contains
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sc, q_frame, field_idx)
     call compute_radial_spectrum(sc%data(:, :, field_idx, q_frame), sc%nx, sc%ny, &
          sc%nodata_value, e_k, n_bins, slope, rst, use_hann=cfg%spectrum_hann)
     if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call write_radial_spectrum(output_unit, trim(sc%field_names(field_idx)), e_k, n_bins, &
          slope, cfg%csv_out, cfg%json_out)
@@ -793,7 +799,7 @@ contains
 
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call check_scene_selection(sc, q_frame, field_idx, path)
     if (trim(cfg%contract_ver) == 'v1' .and. (.not. cfg%force_overwrite)) then
@@ -819,7 +825,7 @@ contains
       rst = status_fail(STAT_INVALID_ARG, 'export: unsupported --format')
     end select
     if (.not. status_is_ok(rst)) then
-      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,a,a,a)') 'exported ', trim(fmt), ' ', trim(path), ' -> ', trim(out_path)
     call scene_destroy(sc)
@@ -846,8 +852,11 @@ contains
       write(error_unit, '(a)') 'helmholtz requires a multi-field input with at least 2 velocity fields (u, v)'
       stop 2, quiet=.true.
     end if
-    uf = merge(cfg%u_field, 1, cfg%u_field > 0)
-    vf = merge(cfg%v_field, 2, cfg%v_field > 0)
+    call detect_pack_vector_pair(sc, cfg%u_field, cfg%v_field, uf, vf)
+    if (uf <= 0 .or. vf <= 0) then
+      uf = merge(cfg%u_field, 1, cfg%u_field > 0)
+      vf = merge(cfg%v_field, 2, cfg%v_field > 0)
+    end if
     call check_scene_selection(sc, q_frame, uf, path)
     call check_scene_selection(sc, q_frame, vf, path)
     call compute_helmholtz_2d(sc%data(:, :, uf, q_frame), sc%data(:, :, vf, q_frame), &
@@ -907,13 +916,15 @@ contains
     type(scene_pack_t), intent(in) :: sc
     integer, intent(in) :: req_u, req_v
     integer, intent(out) :: u_idx, v_idx
-    integer, parameter :: N_PAIRS = 9
+    integer, parameter :: N_PAIRS = 12
     character(len=12), parameter :: U_NAMES(N_PAIRS) = [ &
          'u           ', 'u_ms        ', 'u250_ms     ', 'curr_u_ms   ', &
-         'vx          ', 'ux          ', 'bx          ', 'mx          ', 'velocity_1  ' ]
+         'vx          ', 'ux          ', 'bx          ', 'mx          ', &
+         'velocity_x  ', 'velocity_1  ', 'u_x         ', 'vec_x       ' ]
     character(len=12), parameter :: V_NAMES(N_PAIRS) = [ &
          'v           ', 'v_ms        ', 'v250_ms     ', 'curr_v_ms   ', &
-         'vy          ', 'uy          ', 'by          ', 'my          ', 'velocity_2  ' ]
+         'vy          ', 'uy          ', 'by          ', 'my          ', &
+         'velocity_y  ', 'velocity_2  ', 'u_y         ', 'vec_y       ' ]
     integer :: p, f, iu, iv
     character(len=32) :: fn
 

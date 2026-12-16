@@ -496,14 +496,19 @@ contains
     real(dp), parameter :: U_MAX = 80.0_dp
     real(dp), parameter :: PHI0  = PI_DP / 7.0_dp
     real(dp), parameter :: PHI1  = 0.5_dp * PI_DP - PHI0
-    real(dp) :: e_n, arg
+    real(dp) :: e_n, prod, arg
 
     if (lat_rad <= PHI0 .or. lat_rad >= PHI1) then
       uz = 0.0_dp
     else
-      e_n = exp(-4.0_dp / ((PHI1 - PHI0)**2))
-      arg = 1.0_dp / ((lat_rad - PHI0) * (lat_rad - PHI1))
-      uz = (U_MAX / e_n) * exp(arg)
+      prod = min(-1.0e-12_dp, (lat_rad - PHI0) * (lat_rad - PHI1))
+      arg = 1.0_dp / prod
+      if (arg <= -700.0_dp) then
+        uz = 0.0_dp
+      else
+        e_n = exp(-4.0_dp / ((PHI1 - PHI0)**2))
+        uz = (U_MAX / e_n) * exp(max(-700.0_dp, arg))
+      end if
     end if
   end function galewsky_u_profile
 
@@ -557,7 +562,12 @@ contains
       do i = 1, sim%nlon
         lon = sim%lon_c(i)
         if (abs(h_hat) > 0.0_dp) then
-          h_pert = h_hat * cos(lat) * exp(-(lon / ALP_GAL)**2 - ((PHI2_GAL - lat) / BET_GAL)**2)
+          dh_sub = -(lon / ALP_GAL)**2 - ((PHI2_GAL - lat) / BET_GAL)**2
+          if (dh_sub > -700.0_dp) then
+            h_pert = h_hat * cos(lat) * exp(max(-700.0_dp, dh_sub))
+          else
+            h_pert = 0.0_dp
+          end if
         else
           h_pert = 0.0_dp
         end if
@@ -890,7 +900,7 @@ contains
 
     ! 5. Optional scale-selective 4th-order spherical hyperdiffusion (-nu4 * lap^2).
     if (sim%hyperdiff_coef > 0.0_dp .and. dt_scale > 0.0_dp) then
-      hd_rate = sim%hyperdiff_coef / dt_scale
+      hd_rate = sim%hyperdiff_coef / max(1.0e-12_dp, dt_scale)
       call sphere_laplacian_c(sim, h_in, sim%lap_h)
       call sphere_laplacian_c(sim, sim%lap_h, sim%lap2_h)
       dhdt = dhdt - hd_rate * sim%lap2_h
@@ -1138,7 +1148,11 @@ contains
       return
     end if
     if (present(rho_ratio_in)) then
-      if (.not. ieee_is_finite(rho_ratio_in) .or. rho_ratio_in <= 0.1_dp .or. rho_ratio_in >= 0.99_dp) then
+      if (.not. ieee_is_finite(rho_ratio_in)) then
+        st = status_fail(STAT_INVALID_ARG, 'sphere_swe2_init: rho_ratio must be in (0.1, 0.99)')
+        return
+      end if
+      if (rho_ratio_in <= 0.1_dp .or. rho_ratio_in >= 0.99_dp) then
         st = status_fail(STAT_INVALID_ARG, 'sphere_swe2_init: rho_ratio must be in (0.1, 0.99)')
         return
       end if
@@ -1322,7 +1336,7 @@ contains
       end do
       mean_p = sum(sim%dmu_c * phi1_pot) / max(1.0e-12_dp, sum_dmu)
       do j = 1, ny
-        h1_lat(j) = max(500.0_dp, sim%h1_ref + (phi1_pot(j) - mean_p) / g_prime)
+        h1_lat(j) = max(500.0_dp, sim%h1_ref + (phi1_pot(j) - mean_p) / max(1.0e-6_dp, g_prime))
         h2_lat(j) = max(500.0_dp, sim%h2_ref - sim%rho_ratio * (h1_lat(j) - sim%h1_ref))
       end do
     end do
@@ -1372,7 +1386,11 @@ contains
       do i = 1, nx
         fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
         io = max(1, min(nlon_o, nint(fx)))
-        u_c = max(-65.0_dp, min(65.0_dp, real(u_obs(io, jo), dp)))
+        if (ieee_is_finite(u_obs(io, jo))) then
+          u_c = max(-65.0_dp, min(65.0_dp, real(u_obs(io, jo), dp)))
+        else
+          u_c = 0.0_dp
+        end if
         sim%u(i, j, 1) = 1.45_dp * u_c
         sim%u(i, j, 2) = 0.55_dp * u_c
         u1_z(j) = u1_z(j) + (sim%u(i, j, 1) - sim%u(i, j, 2))
@@ -1386,7 +1404,11 @@ contains
       do i = 1, nx
         fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(nlon_o - 1, dp)
         io = max(1, min(nlon_o, nint(fx)))
-        v_c = max(-55.0_dp, min(55.0_dp, real(v_obs(io, jo_s), dp)))
+        if (ieee_is_finite(v_obs(io, jo_s))) then
+          v_c = max(-55.0_dp, min(55.0_dp, real(v_obs(io, jo_s), dp)))
+        else
+          v_c = 0.0_dp
+        end if
         sim%v(i, j, 1) = 1.25_dp * v_c
         sim%v(i, j, 2) = 0.65_dp * v_c
       end do
@@ -1408,7 +1430,7 @@ contains
       end do
       mean_p = sum(sim%dmu_c * p1) / max(1.0e-12_dp, sum_dmu)
       do j = 1, ny
-        h1_z(j) = max(1000.0_dp, min(9000.0_dp, sim%h1_ref + (p1(j) - mean_p) / g_prime))
+        h1_z(j) = max(1000.0_dp, min(9000.0_dp, sim%h1_ref + (p1(j) - mean_p) / max(1.0e-6_dp, g_prime)))
         h2_z(j) = max(1000.0_dp, min(9000.0_dp, sim%h2_ref - sim%rho_ratio * (h1_z(j) - sim%h1_ref)))
       end do
     end do
@@ -1543,7 +1565,7 @@ contains
       end do
 
       if (sim%hyperdiff_coef > 0.0_dp .and. dt_scale > 0.0_dp) then
-        hd_rate = sim%hyperdiff_coef / dt_scale
+        hd_rate = sim%hyperdiff_coef / max(1.0e-12_dp, dt_scale)
         call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, h_in(:, :, l), sim%lap_h)
         call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_h, sim%lap2_h)
         dhdt(:, :, l) = dhdt(:, :, l) - hd_rate * sim%lap2_h

@@ -14,7 +14,7 @@ With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (
 ```toml
 # In your project's fpm.toml
 [dependencies]
-swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.0.0" }
+swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.1.0" }
 ```
 
 ```fortran
@@ -57,10 +57,10 @@ program monitor_my_solver
 end program monitor_my_solver
 ```
 
-### B. Direct-From-Fortran Publication PNG, APNG & 3D Volumetric Raymarching (Zero `libpng` / Zero OpenGL / Zero Python)
-Instead of writing raw binary dumps and maintaining separate Python or ParaView post-processing scripts just to inspect an experiment, any Fortran code can call `swirl_save_png` / `swirl_movie_*` (or low-level `swirltran_png`) to emit RFC-compliant, perceptually uniform **24-bit OKLab PNG snapshots** and **looping Animated PNG (APNG) movies** directly from the solver loop, plus verify its own output CRCs with `verify_png_file`.
+### B. Direct-From-Fortran Publication PNG, APNG, GIF89a & 3D Volumetric Raymarching (Zero `libpng` / Zero OpenGL / Zero Python)
+Instead of writing raw binary dumps and maintaining separate Python or ParaView post-processing scripts just to inspect an experiment, any Fortran code can call `swirl_save_png`, `swirl_save_diff_png`, `swirl_movie_*` (compressed APNG), or `swirl_gif_*` (delta-cropped GIF89a), plus terminal-adaptive `fit_terminal`, directly from the solver loop, and verify output CRCs with `verify_png_file`.
 
-For 3D solvers, [example/embed_3d_raymarch.f90](../example/embed_3d_raymarch.f90) (`fpm run --profile release --example embed_3d_raymarch`) shows how any external 3D Fortran scalar field can be passed directly into `fluid3d_render_rgb` + `write_rgb_png` (zero D3Q19 lattice allocation required) to render a 24-bit volumetric Beer-Lambert raymarched PNG with tetrahedral Blinn-Phong normals and optional cutaway slicing in under 60 lines of standard Fortran 2018.
+For 3D solvers, [example/embed_3d_raymarch.f90](../example/embed_3d_raymarch.f90) (`fpm run --profile release --example embed_3d_raymarch`) shows how any external 3D Fortran scalar field can be passed directly into `fluid3d_render_rgb` (or `euler3d_render_rgb`) + `write_rgb_png` (zero D3Q19 lattice allocation required) to render a 24-bit volumetric Beer-Lambert raymarched PNG with tetrahedral Blinn-Phong normals and optional cutaway slicing in under 60 lines of standard Fortran 2018.
 
 ```fortran
 use swirltran_png, only: write_field_png, apng_writer_t, apng_begin, &
@@ -77,8 +77,10 @@ Every module in `src/core/` is terminal-free and independently reusable in resea
 | Module | What another Fortran project gets for free |
 |---|---|
 | `swirltran_reduce` | Fixed-tree `real64` pairwise summation (`pairwise_sum2d_dp`) + canonicalized `-0.0` IEEE raw-bit checksums (`bit_checksum_dp`) for bit-exact CI regression testing across coarrays and compilers |
-| `swirltran_pressure` | Drop-in 2D elliptic Poisson solvers: exact `real64`-basis DCT-II, pure-Fortran radix-2 FFT + Makhoul DCT-II, stride-2 red-black SOR, and obstacle-masked geometric multigrid V(2,2) |
-| `swirltran_particles` | 2nd-order RK2 bilinear Lagrangian drifter/tracer advector (`particles_step_mac`, `particles_step_psi`, `particles_splat`) for visualizing flow streamlines over any MAC velocity grid or streamfunction |
+| `swirltran_pressure` & `swirltran_fft` | Drop-in 2D elliptic Poisson solvers (exact `real64` DCT-II, pure-Fortran 5-smooth mixed-radix 2/3/5 FFT + Makhoul DCT-II, stride-2 RB-SOR, obstacle-masked geometric multigrid V(2,2)) plus GPU-offloadable 2D 5-smooth FFT |
+| `swirltran_netcdf` & `swirltran_analysis` | Zero-dep NetCDF-3 (CDF-1/2/5), 2D/3D ASCII VTK (`SCALARS`+`VECTORS`), Fortran sequential binary, and raw binary I/O + `--contract v1` comparability gates, `find`, 2D radial `E(k)` spectra, Helmholtz-Hodge decomposition, and Sirovich Snapshot POD/EOF |
+| `swirltran_flowviz` & `swirltran_particles` | 2nd-order RK2 bilinear Lagrangian drifters + flow-aligned Line Integral Convolution (LIC), marching-squares iso-contours, and 2.5D shaded relief |
+| `swirltran_3d`, `swirltran_euler`, `swirltran_euler3d`, `swirltran_mhd`, `swirltran_sphere_swe`, `swirltran_shoreline` | Verified reusable solvers: 3D D3Q19 AA-LBM + Smagorinsky LES/Q-criterion, 2D/3D compressible Euler (MUSCL-HLLC & WENO5-Z/SSP-RK3), 2.5D Flux-CT MHD (`div(B)=0`), 1- & 2-layer prognostic spherical SWE, and Audusse 2004 wetting/drying shoreline run-up |
 | `swirltran_sha256` | Pure-Fortran FIPS 180-4 SHA-256 (`sha256_file`) for cryptographic data-provenance receipts inside air-gapped HPC jobs |
 | `swirltran_ingest` & `swirltran_scene` | Pure-Fortran ESRI ASCII Grid (`.asc`) GIS raster ingest, bilinear resampling, Marshall-Palmer radar analytics, and checksummed `SWRLPK01` archive replay |
 | `swirltran_rng` | Verified `xoshiro128**` (overflow-free `int64`) + order-independent counter-based hash safe inside `do concurrent` |
@@ -100,20 +102,20 @@ Modern Fortran excels at chewing through plain-text and binary scientific archiv
    - Parses real NOAA SWPC `DGD.txt` records (including packed `(8i2)` partial-day rows), classifying NOAA G1-G5 geomagnetic storms and Starkov (1994) auroral oval latitude (`scenarios/swpc_geomag_sample.txt`).
 4. **Earth Bathymetry & Mars MOLA Topography (Shipped, `--terrain`, `--import-asc`):**
    - Standard `.asc` cutouts (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`, plus external NOAA ETOPO 2022 and NASA PDS MOLA DEMs) feed straight into live tsunami refraction and Martian canyon dust wakes.
-5. **Hugging Face SciML PDE Suites (`polymathic-ai/the_well`, `pdebench`, `WeatherBench 2`):**
-   - Use the optional adapters to inspect exported arrays and compare them with the [verified cases](math/verification.md) when grids, units, initial conditions and boundary conditions match.
+5. **Interactive BYOD Data Lab & Machine Contract (`explore`, `find`, `helmholtz`, `pod`, `--contract v1`):**
+   - Pure-Fortran readers for NetCDF-3 (CDF-1/2/5), 2D/3D ASCII VTK (`SCALARS` + `VECTORS`), `.npy`, `.csv`, `.asc`, `--fortran-seq`, `--raw`, and `SWRLPK01` packs power interactive exploration (`explore --scope`), hotspot search (`find`), Helmholtz-Hodge decomposition, Snapshot POD/EOF, and strict `--contract v1` scientific comparison receipts. Optional Python adapters in `tools/swirltran_fetch.py` fetch live Open-Meteo weather/marine, USGS/EONET hazards, and Hugging Face SciML datasets (`polymathic-ai/the_well`, `pdebench`, `WeatherBench 2`).
 
 ## 3. Longer-Term Cutting-Edge Fortran Vision
 
-Keeping the default build 100% standard Fortran with zero C, zero OpenMP directives, and zero dependencies opens a rare, forward-looking trajectory:
+Keeping the default build 100% standard Fortran with zero C, zero OpenMP directives, and zero dependencies continues to open a rare, forward-looking trajectory:
 
-1. **Portable Multi-Core & Multi-GPU `do concurrent` Benchmarks:**
-   - Wave 18 already proved **1.42x-2.02x multi-core speedup** on **LLVM Flang 22.1.8** (`-fdo-concurrent-to-openmp=host`) with zero `!$omp` directives in source. As **Fortran 2023 `do concurrent ... reduce(+: ...)`** matures across GCC, LLVM Flang, Intel `ifx`, and NVIDIA `nvfortran`, the exact same unmodified PDE kernels can scale across CPU cores and discrete GPUs (`-stdpar=gpu` / `-fdo-concurrent-to-openmp=device`) while preserving our strict `0.00E+00` equivalence receipt.
-2. **First-Class Multi-Image Coarray Solver Profile:**
-   - Promote the verified bit-exact `libcaf_shmem` 2D domain-decomposed MAC solver from `experiments/coarray/` into a documented optional `fpm` profile for multi-image workstation and cluster runs (`GFORTRAN_NUM_IMAGES=N`).
-3. **Fortran-Native Terminal Science Widgets (`swirltran_widgets`):**
-   - Add small, composable, zero-dependency terminal instruments for embedding in other Fortran HPC codes: live residual/CFL sparklines, 2D contour/colorbar legends, and split-pane side-by-side field diffs (e.g., `MAC vs LBM` or `Fortran PDE vs Neural Surrogate` in one SSH window).
-4. **Pure-Fortran Binary Geophysical Readers:**
-   - Implement minimal, fuzz-tested, zero-dependency pure-Fortran readers for NetCDF-3 classic format (`CDF\x01`, simple big-endian header + contiguous arrays) and binary Mars MOLA `.img` / NOAA `.asc` rasters, letting HPC Fortran codes visualize and analyze real archive grids directly with zero C library linkage headaches.
+1. **Interactive 3D Volumetric BYOD Exploration & Pure-Fortran Publication Plotting:**
+   - Wire `fluid3d_render_rgb` directly into `swirltran explore --3d` (turning any 3D VTK or 3D/4D NetCDF cube into an interactive terminal volume renderer with live vertical level scrubbing) and build a terminal-free `swirltran_plot` module for publication-grade log-log `E(k)` spectra, 1D transects, POD scree/EOF grids, and empirical Roofline PNGs.
+2. **Real-Data 2-Layer Baroclinic Forecasting & Geophysical Climate Verification:**
+   - Couple Wave 51's 2-layer spherical baroclinic SWE core directly to real 250 hPa + 850 hPa upper-air observations, alongside `cos(lat)`-weighted area-conservative regridding, climatology/OLS linear trends, NWP Anomaly Correlation Coefficient (ACC) scoring, and multi-file ensemble spread.
+3. **Unified 7-Archetype Empirical Roofline Engine, `swirltran doctor` & High-Scaling Coarrays:**
+   - Unify all 7 already-shipped GPU/CPU `do concurrent` archetypes (see live AMD `gfx1151` + 16C Zen 5 measurements in [docs/gpu-results.md](gpu-results.md)) into a single cross-platform Roofline scorecard + hardware/compiler self-diagnostic (`swirltran doctor`), and add a low-sync 2D hyperbolic coarray benchmark in `experiments/coarray/`.
+4. **True 3D Compressible Flux-CT MHD (Kernel K25):**
+   - Extend Wave 52's 3D compressible FV framework with 3D edge-centered Constrained Transport (`div_h(B) < 1e-14`) for 3D Alfven waves, 3D magnetized blasts, and coronal flux-rope reconnection.
 5. **[External distribution](packaging.md) ([issue #41](https://github.com/pueo-labs/swirltran/issues/41))**
    - Publish `swirltran` to `fortran-lang.org/packages`, `fpm-registry`, Homebrew tap, and `conda-forge` so any scientist can install the CLI or add `swirltran` to their `fpm.toml` in one line.

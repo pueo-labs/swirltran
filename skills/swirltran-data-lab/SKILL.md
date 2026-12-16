@@ -1,6 +1,6 @@
 ---
 name: swirltran-data-lab
-description: Inspect, scientifically compare, and optionally visualize local gridded scientific files (.nc, .vtk, .npy, .csv, .asc, SWRLPK01) using the installed offline swirltran CLI with versioned swirltran.data.v1 receipts.
+description: Inspect, search, analyze, scientifically compare, and optionally visualize local gridded scientific files (.nc, 2D/3D .vtk, .npy, .csv, .asc, --fortran-seq, --raw, SWRLPK01) using the installed offline swirltran CLI with versioned swirltran.data.v1 receipts.
 ---
 
 # Swirltran Data Lab (`inspect -> compare -> show`)
@@ -27,11 +27,17 @@ Always quote literal local paths, including paths containing spaces:
    ```
    If a selection fails (exit `2`), read stderr for available `--field`, `--frame`, `--var`, or `--level` choices and re-run `info`.
 
-2. **Check distribution statistics and missing-data coverage:**
+2. **Check distribution statistics, missing-data coverage, derived physics, and hotspots:**
    ```sh
    swirltran stats "<path_a>" --contract v1
    swirltran stats "<path_a>" --all-frames --contract v1   # JSON Lines (framing="jsonl")
+   swirltran stats "<path_a>" --derived speed --json        # derived: grad|laplacian|anomaly|speed|vorticity|divergence|ke
+   swirltran find "<path_a>" --top 5 --all-frames --json    # hotspot & threshold search (--gt/--lt/--between/--bbox)
+   swirltran helmholtz "<path_a>" --json                    # 2D Helmholtz-Hodge rotational/divergent split
+   swirltran pod "<path_a>" --modes 5 --json                # Sirovich Snapshot POD / EOF modal analysis
    ```
+   3D ASCII VTK `STRUCTURED_POINTS` volumes load all Z-slices (`nt = nz`, `VTK-ZSLICE-XXXX`) plus 3-component `VECTORS` blocks (`<name>_x/_y/_z`); pass `--level N` for a single slice. Raw binaries and Fortran unformatted sequential binaries are supported via `--raw` / `--fortran-seq --shape WxH --dtype f32|f64 [--order c|f] [--endian le|be]`.
+   Interactive human exploration (never for headless automation): `swirltran explore "<path_a>" --scope`.
 
 3. **Compare scientifically with `--contract v1`:**
    ```sh
@@ -71,4 +77,4 @@ Test the full workflow offline using the bundled fixtures in `scenarios/compare_
 - `scenarios/compare_fixtures/model_a` vs. `scenarios/compare_fixtures/mismatch_time`: identical array values, `18:00Z` vs. `12:00Z` -> refused with `valid_time_mismatch` (exit `3`).
 - `scenarios/compare_fixtures/model_a` vs. `scenarios/compare_fixtures/unknown_meta.csv`: plain CSV without units/coords/time/provenance -> `"index_space_only"`, `"caveat":"index-space comparison only"`, `scientific_pass: false` (exit `0`).
 
-See [docs/datasets.md](../../docs/datasets.md#0-data-lab-inspect--compare--show---contract-v1) for full contract details.
+See [docs/datasets.md](../../docs/datasets.md#0-data-lab-inspect---compare---show---contract-v1) for full contract details.

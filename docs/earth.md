@@ -23,7 +23,7 @@ swirltran earth --storm KATRINA                   # real NOAA NHC HURDAT2 Hurric
 swirltran earth --storm PATRICIA                  # real NOAA NHC HURDAT2 Hurricane Patricia (2015) on 3D globe
 swirltran earth --proj map --layer clouds         # 2D equirectangular World Map, cloud deck
 swirltran earth --4k earth_4k.png                 # export 3840x2160 3D Earth wallpaper PNG
-swirltran earth my_era5_grid.npy                  # drape any local global .npy/.csv/.asc/SWRLPK01 onto the 3D globe
+swirltran earth my_era5_grid.nc                   # drape any local global .nc/.vtk/.npy/.csv/.asc/--fortran-seq/--raw/SWRLPK01 onto the 3D globe
 ```
 
 ## Prognostic Global Spherical Shallow-Water Atmosphere (Waves 48 & 51)
@@ -41,8 +41,12 @@ Run `swirltran earth --prognostic baroclinic` (2-layer coupled baroclinic cyclog
 Use the optional zero-API-key downloader (`tools/swirltran_fetch.py`) to pull multi-frame animated global atmosphere loops and live global hazard feeds, then render offline in pure Fortran:
 
 ```sh
-# 24-hour animated global wind, clouds & 2m temperature loop (smooth linear time interpolation):
-python3 tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --out data/earth_24h
+# One-command latest global weather + live seismic/volcanic events:
+python3 tools/swirltran_fetch.py latest --region global --with-events --out data/latest_earth
+swirltran earth data/latest_earth --events data/latest_earth/events.nml
+
+# 24-hour animated global wind, clouds, 2m temp & 250 hPa upper-air jet loop:
+python3 tools/swirltran_fetch.py fetch open-meteo-earth --hours 24 --upper-air --out data/earth_24h
 swirltran earth data/earth_24h
 
 # Live USGS M4.5+ earthquakes (public domain GeoJSON -> Fortran &earth_events namelist):
@@ -95,12 +99,7 @@ The CLI checks projection, layer and disaster names before rendering. A typo pro
 
 ## Preview a modeled Open-Meteo snapshot
 
-The application reads local files only. The existing optional Python tool
-can request [current model conditions](https://open-meteo.com/en/docs)
-for a coarse global preview. Read the [service terms](https://open-meteo.com/en/terms)
-before using it. The free endpoint is for non-commercial use. Credit
-Open-Meteo under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-and identify resampling when sharing an image.
+The application reads local files only. For multi-field animated global atmosphere loops (wind, clouds, 2m temperature, MSLP, and optional `--upper-air` 250 hPa jets), prefer `open-meteo-earth --hours 24` above; for a minimal single-field 24x12 preview, `open-meteo-global` requests [current model conditions](https://open-meteo.com/en/docs). Read the [service terms](https://open-meteo.com/en/terms) before using it. The free endpoint is for non-commercial use. Credit Open-Meteo under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and identify resampling when sharing an image.
 
 ```sh
 python tools/swirltran_fetch.py fetch open-meteo-global --field wind_speed_10m --out data/earth_live

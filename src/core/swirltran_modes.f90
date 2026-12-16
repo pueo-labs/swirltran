@@ -3,14 +3,15 @@
 !> Terminal-free pure standard Fortran 2018 helper module:
 !>   - Resolves --scale small|medium|large|ultra|auto into validated (nx, ny)
 !>     dimensions (with even ny) for both visual demos and benchmark runs.
-!>   - Defines the curated 15-act real-physics playlist (all verified solvers:
+!>   - Defines the curated 16-act real-physics playlist (all verified solvers:
 !>     MAC smoke, Kelvin-Helmholtz billows, cumulus clouds, Rayleigh-Taylor,
 !>     Rayleigh-Benard convection, Fujiwhara twin-cyclone merger, von Karman
 !>     vortex street, Rossby beta-plane vorticity, Gulf Stream double-gyre,
 !>     Jupiter zonal jets & Great Red Spot, rotating shallow water, P39
 !>     long-persistence LBM D2Q9+D2Q5, Cahn-Hilliard thermal Lava Lamp,
-!>     3D D3Q19 colliding vortex rings with volumetric raymarching, and
-!>     2D compressible Euler Mach-3 bow shock with optical Schlieren),
+!>     3D D3Q19 colliding vortex rings with volumetric raymarching,
+!>     2D compressible Euler Mach-3 bow shock with optical Schlieren, and
+!>     2.5D Flux-CT Magnetohydrodynamics Orszag-Tang turbulence),
 !>     whisper-quiet museum equation placards, smoothstep CRT fade envelope with
 !>     dark phosphor breath between acts, and deterministic per-cycle seed
 !>     progression.

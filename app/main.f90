@@ -2316,7 +2316,8 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') &
-               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|shallow-water|tsunami'
+               '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|' // &
+               'shallow-water|tsunami|runup|lava|3d|tg3d|euler|euler3d|blast3d|mhd'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -2581,9 +2582,16 @@ contains
       run_bench = .true.
       if (arg_i < argc) then
         call get_command_argument(arg_i + 1, nxt)
+        nxt = to_lower_str(trim(nxt))
         if (trim(nxt) == 'all') then
           bench_sweep = .true.
           solver_arg = 'both'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'mac') then
+          solver_arg = 'mac'
+          arg_i = arg_i + 1
+        else if (trim(nxt) == 'lbm') then
+          solver_arg = 'lbm'
           arg_i = arg_i + 1
         else if (trim(nxt) == '3d' .or. trim(nxt) == 'lbm3d') then
           solver_arg = '3d'
@@ -3586,9 +3594,11 @@ contains
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
-      write(output_unit, '(a,f6.2,a,f5.2,a,es10.3)') &
-           'cloud_frac=', 100.0_dp * dg%cloud_frac, '%  max_qc=', &
-           1000.0_dp * dg%max_qc, ' g/kg  total_water=', dg%total_water
+      if (.not. json_out) then
+        write(output_unit, '(a,f6.2,a,f5.2,a,es10.3)') &
+             'cloud_frac=', 100.0_dp * dg%cloud_frac, '%  max_qc=', &
+             1000.0_dp * dg%max_qc, ' g/kg  total_water=', dg%total_water
+      end if
     end if
 
     deallocate(disp)
@@ -3754,10 +3764,12 @@ contains
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
       srec%passed = (max_div <= max(1.0e-5_dp, 1.0e-7_dp * real(max(w, h), dp)))
       call write_run_summary(output_unit, srec, as_json=json_out)
-      write(output_unit, '(a,3f7.3,a,f6.3,a,f6.2,a,f7.2)') &
-           'Nu(wall,flux,diss)=', dg%nu_wall, dg%nu_flux, dg%nu_diss, &
-           '  spread=', dg%nu_spread, '  delta/h=', dg%delta_over_h, &
-           '  Re=', dg%re_rms
+      if (.not. json_out) then
+        write(output_unit, '(a,3f7.3,a,f6.3,a,f6.2,a,f7.2)') &
+             'Nu(wall,flux,diss)=', dg%nu_wall, dg%nu_flux, dg%nu_diss, &
+             '  spread=', dg%nu_spread, '  delta/h=', dg%delta_over_h, &
+             '  Re=', dg%re_rms
+      end if
     end if
 
     deallocate(disp)
@@ -4210,7 +4222,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4350,7 +4362,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target, cyc_seed
     real(dp) :: target_dt_s, max_div
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4507,7 +4519,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target, cyc_seed
     real(dp) :: target_dt_s, max_div, dt_rt
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, exhausted, show_part
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, do_apng, exhausted, show_part
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4697,7 +4709,7 @@ contains
     integer :: f, nframes, plain_stride, cur_tid, steps_done, m_btn, sub, shot_w, shot_h, apng_w, apng_h
     integer(i64) :: c_rate, c_run0, c_run1, c_target, lseed
     real(dp) :: target_dt_s, max_div
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, do_apng
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4886,7 +4898,7 @@ contains
     integer :: xkey, mwheel
     integer(i64) :: c_rate, c_run0, c_run1, c_target, fseed
     real(dp) :: target_dt_s, tau_3d
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, do_apng, has_prev
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -4998,6 +5010,8 @@ contains
         call fluid3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos + 0.10_sp)
       else if (xkey == iachar('b')) then
         sim%show_box = .not. sim%show_box
+        solo_toast = merge('wireframe: on ', 'wireframe: off', sim%show_box)
+        solo_toast_frames = 45
         solo_toast = merge('wireframe: on ', 'wireframe: off', sim%show_box)
         solo_toast_frames = 45
       else if (xkey == iachar('m')) then
@@ -5186,7 +5200,7 @@ contains
     integer :: shot_w, shot_h, apng_w, apng_h, xkey, mwheel
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, dt_u
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, do_apng, has_prev
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, do_apng, has_prev
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
@@ -5285,6 +5299,8 @@ contains
         call euler3d_set_cutaway(sim, merge(sim%cut_axis, 3, sim%cut_axis > 0), sim%cut_pos + 0.10_sp)
       else if (xkey == iachar('b')) then
         sim%show_box = .not. sim%show_box
+        solo_toast = merge('wireframe: on ', 'wireframe: off', sim%show_box)
+        solo_toast_frames = 45
       else if (xkey == iachar('m')) then
         call euler3d_set_view(sim, mod(sim%view_mode, 3) + 1)
         select case (sim%view_mode)
@@ -5459,7 +5475,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, circ, ke_v, enst_v, sep_next
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -6038,7 +6054,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, dx_swe, dt_swe
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -6170,9 +6186,11 @@ contains
       srec%nu_phys = sim%nu
       srec%checksum = swe_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      write(output_unit, '(a,es12.5,a,es12.5)') 'SWE mass=', dg%mass, ' geostrophic_residual=', dg%geo_imbalance
-      write(output_unit, '(a,es12.5,a,i0,a,es12.5)') 'SWE last_min_raw=', dg%floor%min_raw, &
-           ' last_clipped=', dg%floor%cells, ' floor_volume_total=', dg%floor%total_volume
+      if (.not. json_out) then
+        write(output_unit, '(a,es12.5,a,es12.5)') 'SWE mass=', dg%mass, ' geostrophic_residual=', dg%geo_imbalance
+        write(output_unit, '(a,es12.5,a,i0,a,es12.5)') 'SWE last_min_raw=', dg%floor%min_raw, &
+             ' last_clipped=', dg%floor%cells, ' floor_volume_total=', dg%floor%total_volume
+      end if
       srec%passed = (dg%energy > 0.0_dp .and. minval(sim%h) > 0.0_dp .and. dg%floor%total_volume <= 0.0_dp)
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
@@ -6206,7 +6224,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, dt_frame
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, exhausted
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next, exhausted
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -6354,9 +6372,11 @@ contains
       srec%nu_phys = sim%manning_n
       srec%checksum = shore_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      write(output_unit, '(a,es12.5,a,i0,a,i0,a,f6.4,a,i0)') &
-           'RUNUP mass=', dg%mass, ' wet=', dg%wet_cells, ' flooded=', dg%inundated_cells, &
-           ' peak_runup_z=', sim%max_runup_ever, ' floor_repairs=', dg%floor_repairs
+      if (.not. json_out) then
+        write(output_unit, '(a,es12.5,a,i0,a,i0,a,f6.4,a,i0)') &
+             'RUNUP mass=', dg%mass, ' wet=', dg%wet_cells, ' flooded=', dg%inundated_cells, &
+             ' peak_runup_z=', sim%max_runup_ever, ' floor_repairs=', dg%floor_repairs
+      end if
       srec%passed = (dg%min_h >= 0.0_dp .and. dg%floor_repairs == 0 .and. dg%wet_cells > 0)
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
@@ -6389,7 +6409,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target
     real(dp) :: target_dt_s, dt_frame, lx_dom, ly_dom
     real(sp) :: m_gx, m_gy
-    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit
+    logical :: paused, do_step, cur_hud, quit_now, pulse_req, m_hit, v_next
 
     nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
     cur_tid = tid
@@ -6447,8 +6467,19 @@ contains
       f = f + 1
       call poll_live_controls(tty, r, live_keys, is_headless, paused, do_step, &
            cur_hud, cur_tid, quit_now, pulse_req=pulse_req, &
-           w_grid=w, h_grid=h, mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, mouse_btn=m_btn)
+           w_grid=w, h_grid=h, mouse_hit=m_hit, mouse_gx=m_gx, mouse_gy=m_gy, &
+           mouse_btn=m_btn, view_next=v_next)
       if (quit_now) exit
+      if (v_next) then
+        sim%view_mode = mod(sim%view_mode, EULER_VIEW_PRESSURE) + 1
+        select case (sim%view_mode)
+        case (EULER_VIEW_SCHLIEREN); solo_toast = 'euler view: Schlieren'
+        case (EULER_VIEW_DENSITY);   solo_toast = 'euler view: Density'
+        case (EULER_VIEW_MACH);      solo_toast = 'euler view: Mach'
+        case default;                solo_toast = 'euler view: Pressure'
+        end select
+        solo_toast_frames = 45
+      end if
       if (m_hit) call euler_stir(sim, m_gx, m_gy, merge(1.5_sp, 1.0_sp, iand(m_btn, 3) == 2))
       if (pulse_req) call euler_pulse(sim)
       if (do_step) then
@@ -6479,8 +6510,11 @@ contains
             if (lic_on) then
               block
                 real(sp) :: u_eu(w, h), v_eu(w, h)
-                u_eu = real(sim%mx / max(1.0e-12_dp, sim%rho), sp)
-                v_eu = real(sim%my / max(1.0e-12_dp, sim%rho), sp)
+                integer :: lj
+                do lj = 1, h
+                  u_eu(:, h - lj + 1) =  real(sim%mx(:, lj) / max(1.0e-12_dp, sim%rho(:, lj)), sp)
+                  v_eu(:, h - lj + 1) = -real(sim%my(:, lj) / max(1.0e-12_dp, sim%rho(:, lj)), sp)
+                end do
                 call write_modern_frame(r, disp, output_unit, trim(plabel), &
                      trim(hud), cur_tid, cur_hud, paused, .false., rst, u_fld=u_eu, v_fld=v_eu)
               end block
@@ -6538,9 +6572,11 @@ contains
       srec%nu_phys = sim%gamma
       srec%checksum = euler_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      write(output_unit, '(a,a,a,es12.5,a,es12.5,a,f5.2,a,f5.2,a,i0)') &
-           'EULER ', trim(plabel), ' mass=', dg%mass, ' E=', dg%energy, &
-           ' maxM=', dg%max_mach, ' max_rho=', dg%max_rho, ' repairs=', dg%floor_repairs
+      if (.not. json_out) then
+        write(output_unit, '(a,a,a,es12.5,a,es12.5,a,f5.2,a,f5.2,a,i0)') &
+             'EULER ', trim(plabel), ' mass=', dg%mass, ' E=', dg%energy, &
+             ' maxM=', dg%max_mach, ' max_rho=', dg%max_rho, ' repairs=', dg%floor_repairs
+      end if
       srec%passed = (dg%min_rho > 0.0_dp .and. dg%min_p > 0.0_dp .and. dg%floor_repairs == 0)
       call write_run_summary(output_unit, srec, as_json=json_out)
     end if
@@ -6737,9 +6773,11 @@ contains
       srec%nu_phys = sim%eta
       srec%checksum = mhd_checksum(sim)
       srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
-      write(output_unit, '(a,a,a,es12.5,a,es12.5,a,es9.2,a,f6.2,a,i0)') &
-           'MHD ', trim(plabel), ' mass=', dg%mass, ' E=', dg%energy, &
-           ' divB_rel=', dg%max_div_b_rel, ' max|Jz|=', dg%max_jz, ' repairs=', dg%floor_repairs
+      if (.not. json_out) then
+        write(output_unit, '(a,a,a,es12.5,a,es12.5,a,es9.2,a,f6.2,a,i0)') &
+             'MHD ', trim(plabel), ' mass=', dg%mass, ' E=', dg%energy, &
+             ' divB_rel=', dg%max_div_b_rel, ' max|Jz|=', dg%max_jz, ' repairs=', dg%floor_repairs
+      end if
       srec%passed = (dg%min_rho > 0.0_dp .and. dg%min_p > 0.0_dp .and. &
                      dg%max_div_b_rel < 1.0e-13_dp .and. dg%floor_repairs == 0)
       call write_run_summary(output_unit, srec, as_json=json_out)
@@ -7094,13 +7132,15 @@ contains
     type(scene_pack_t), intent(in) :: sc
     integer, intent(in) :: req_u, req_v
     integer, intent(out) :: u_idx, v_idx
-    integer, parameter :: N_PAIRS = 9
+    integer, parameter :: N_PAIRS = 12
     character(len=12), parameter :: U_NAMES(N_PAIRS) = [ &
          'u           ', 'u_ms        ', 'u250_ms     ', 'curr_u_ms   ', &
-         'vx          ', 'ux          ', 'bx          ', 'mx          ', 'velocity_1  ' ]
+         'vx          ', 'ux          ', 'bx          ', 'mx          ', &
+         'velocity_x  ', 'velocity_1  ', 'u_x         ', 'vec_x       ' ]
     character(len=12), parameter :: V_NAMES(N_PAIRS) = [ &
          'v           ', 'v_ms        ', 'v250_ms     ', 'curr_v_ms   ', &
-         'vy          ', 'uy          ', 'by          ', 'my          ', 'velocity_2  ' ]
+         'vy          ', 'uy          ', 'by          ', 'my          ', &
+         'velocity_y  ', 'velocity_2  ', 'u_y         ', 'vec_y       ' ]
     integer :: p, f, iu, iv
     character(len=32) :: fn
 
@@ -7408,7 +7448,10 @@ contains
         if (status_is_ok(rst)) then
           do ws = 1, w_steps
             call lava_step(s_lava, rst)
-            if (.not. status_is_ok(rst)) exit
+            if (.not. status_is_ok(rst)) then
+              call lava_destroy(s_lava)
+              exit
+            end if
           end do
         end if
       case (ART_ACT_VORTEX3D)
@@ -7616,14 +7659,25 @@ contains
                 case (EULER_VIEW_MACH);      toast_msg = 'euler view: Mach'
                 case default;                toast_msg = 'euler view: Pressure'
                 end select
+                toast_frames = 40
               else if (act%solver_kind == ART_ACT_MHD) then
                 s_mhd%view_mode = mod(s_mhd%view_mode, MHD_VIEW_DENSITY) + 1
                 toast_msg = 'mhd view: ' // trim(mhd_view_name(s_mhd%view_mode))
-              else
+                toast_frames = 40
+              else if (act%solver_kind == ART_ACT_VORTEX3D) then
+                if (s_3d%view_mode == FLUID3D_VIEW_QCRIT) then
+                  call fluid3d_set_view(s_3d, FLUID3D_VIEW_EMISSION)
+                  toast_msg = '3d view: volumetric emission'
+                else
+                  call fluid3d_set_view(s_3d, FLUID3D_VIEW_QCRIT)
+                  toast_msg = '3d view: Q-criterion isosurface'
+                end if
+                toast_frames = 45
+              else if (act%solver_kind == ART_ACT_SMOKE) then
                 smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
                 toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
+                toast_frames = 40
               end if
-              toast_frames = 40
             else if (key_code == iachar('l')) then
               lic_on = .not. lic_on
               toast_msg = merge('flow LIC: on ', 'flow LIC: off', lic_on)
@@ -9018,18 +9072,36 @@ contains
             else if (kc == iachar('u')) then
               sim%use_utc_sun = .not. sim%use_utc_sun
             else if (kc == iachar('w')) then
+              rst = status_ok()
               if (.not. sim%use_prog_swe) then
                 call earth_enable_prognostic(sim, 'baroclinic', rst, pre_days=8.0_dp)
-                sim%alert_msg = '2-LAYER PROGNOSTIC SWE: Phillips Baroclinic Cyclogenesis'
+                if (status_is_ok(rst)) then
+                  sim%layer = EARTH_LAYER_TEMP
+                  sim%alert_msg = '2-LAYER PROGNOSTIC SWE: Phillips Baroclinic Cyclogenesis'
+                else
+                  sim%alert_msg = 'PROGNOSTIC SWE ERROR: ' // trim(rst%message)
+                end if
               else if (sim%use_prog_swe2) then
                 call earth_enable_prognostic(sim, 'galewsky', rst)
-                sim%alert_msg = 'PROGNOSTIC SWE: Galewsky Barotropic Jet'
+                if (status_is_ok(rst)) then
+                  sim%alert_msg = 'PROGNOSTIC SWE: Galewsky Barotropic Jet'
+                else
+                  sim%alert_msg = 'PROGNOSTIC SWE ERROR: ' // trim(rst%message)
+                end if
               else if (index(sim%prog_label, 'Galewsky') > 0) then
                 call earth_enable_prognostic(sim, 'williamson5', rst)
-                sim%alert_msg = 'PROGNOSTIC SWE: Williamson-5 Mountain Wave'
+                if (status_is_ok(rst)) then
+                  sim%alert_msg = 'PROGNOSTIC SWE: Williamson-5 Mountain Wave'
+                else
+                  sim%alert_msg = 'PROGNOSTIC SWE ERROR: ' // trim(rst%message)
+                end if
               else if (index(sim%prog_label, 'Mountain') > 0) then
                 call earth_enable_prognostic(sim, 'williamson6', rst)
-                sim%alert_msg = 'PROGNOSTIC SWE: Williamson-6 Rossby-Haurwitz'
+                if (status_is_ok(rst)) then
+                  sim%alert_msg = 'PROGNOSTIC SWE: Williamson-6 Rossby-Haurwitz'
+                else
+                  sim%alert_msg = 'PROGNOSTIC SWE ERROR: ' // trim(rst%message)
+                end if
               else
                 sim%use_prog_swe = .false.
                 sim%use_prog_swe2 = .false.
@@ -9093,6 +9165,12 @@ contains
               call earth_render_rgb(sim, lut, cur_disp, png_rgb, 1120, 640, 1.0_dp)
               call save_earth_view('earth_snap.png', sim, lut, png_rgb, data_title, data_details, rst)
               deallocate(png_rgb)
+              if (status_is_ok(rst)) then
+                sim%alert_msg = 'SAVED SNAPSHOT: earth_snap.png (1120x640)'
+              else
+                sim%alert_msg = 'SNAPSHOT FAILED: ' // trim(rst%message)
+              end if
+              sim%alert_frames = 75
             end if
           else if (ev%kind == EV_MOUSE) then
             e_hud_awake = max(60, 4 * max(1, target_fps))
@@ -9956,8 +10034,8 @@ contains
           lic_on = .not. lic_on
           solo_toast = merge('flow LIC: on ', 'flow LIC: off', lic_on)
           solo_toast_frames = 45
-        else if (key_code == iachar('m')) then
-          if (present(view_next)) view_next = .true.
+        else if (key_code == iachar('m') .and. present(view_next)) then
+          view_next = .true.
         else if (key_code == iachar('c')) then
           contours_on = .not. contours_on
           solo_toast = merge('contours: on ', 'contours: off', contours_on)

@@ -33,9 +33,9 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 22 | Jupiter Rhines zonal jets & Great Red Spot, NOAA SWPC space weather & aurora (`--solar`), 12-act adaptive OLED/CRT gallery, 3-round security/UX hardening (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 | 23 | 2026+ Pure-Fortran TUI Studio (`swirltran_tui`), floating Command Palette (`Tab`), zero-flag 1-word CLI (`swirltran play`, `jupiter`, `hurdat2`), 2026 terminal auto-detection & real terminal auto-fit (`v0.10.0`) (done) | #41 (prep) | Linux (GCC + Flang) / macOS / Windows |
 | 24 | Unified 2026+ TUI across all 12 standalone/specialized solvers, live `r` reset & `[`/`]` FPS speed, pure-Fortran Studio TUI showcase PNG (`swirltran-studio-tui.png`), and `v1.0.0` release (done) | #41 (`v1.0.0`) | Linux (GCC + Flang) / macOS / Windows |
-| 25 | Rectangular MAC reflection and signed curl, shallow-water repair volume and geostrophic residual | #64, #65, #66 | Linux / macOS / Windows |
-| 26 | Modeled snapshot provenance, geographic rendering, independent wave transport, import safety, APNG and executable coverage | #63, #68, #69, #70, #71, #72 | Linux / macOS / Windows |
-| 27 | Replay accuracy, import validation, capture conflicts, streaming PNG verification and documentation checks | #74 | Linux / macOS / Windows |
+| 25 | Rectangular MAC reflection and signed curl, shallow-water repair volume and geostrophic residual (done) | #64, #65, #66 | Linux / macOS / Windows |
+| 26 | Modeled snapshot provenance, geographic rendering, independent wave transport, import safety, APNG and executable coverage (done) | #63, #68, #69, #70, #71, #72 | Linux / macOS / Windows |
+| 27 | Replay accuracy, import validation, capture conflicts, streaming PNG verification and documentation checks (done) | #74 | Linux / macOS / Windows |
 | 28 | One-command installers, `swirlmark` naming, and full-size animated README GIF gallery (done) | - | Linux / macOS / Windows |
 | 29 | Low-CPU `--eco` pacing, SSH bandwidth governor, diffed RGB renderer, OKLab optics, pure-Fortran DEFLATE PNG & delta GIF (done) | - | Linux (GCC + Flang) / macOS / Windows |
 | 30 | Pure-Fortran Kitty/Sixel/Sextant/Braille graphics, animated LIC, contours, 2.5D relief, 8-vertex particle ribbons, 3D Earth sun glint & city lights (done) | - | Linux (GCC + Flang) / macOS / Windows |
@@ -62,6 +62,11 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 51 | 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core (`sphere_swe2_t`, exact thermal-wind balance `< 2.2e-16`, Phillips 1954 cyclogenesis & warm/cold fronts via `earth --prognostic baroclinic`, `docs/media/swirltran-earth-baroclinic.png`) (done) | - | Linux (GCC + Flang + AMD) / macOS / Windows |
 | 52 | True 3D Compressible Euler Finite-Volume Solver (`swirltran_euler3d`, Kernel K24, Suite #46 `check_euler3d`: 3D Toro HLLC + MUSCL + SSP-RK2, 3D Sedov-Taylor `t^(2/5)` blast & Mach-2.4 shock-sphere raymarcher, `--export-vtk`, and 7th GPU archetype `bench euler3d` at `283.2 MCUPS` / `320 FPS` / `67.8x` vs 1T on AMD `gfx1151`) (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 | 53 | Pure-Fortran 3D VTK multi-slice & `VECTORS` reader (`explore`/`find`/`helmholtz` on 3D VTK volumes), `tools/swirlmark.sh --install-fast` persistent multi-core/GPU binary builder, 7-archetype Gorgon Halo scorecard refresh, and `v2.1.0` release (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 54 | Deep bug-hunt, zero-IEEE-exception hardening (`amdflang` CPU/GPU), interactive/CLI/VTK/explore fixes, TUI help parity, and full docs & roadmap overhaul (done) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 55 | Interactive 3D volumetric BYOD explorer (`explore --3d`, 4D NetCDF level scrub), pure-Fortran scientific plotting (`swirltran_plot.f90`), Studio Acts XVII-XVIII + Quad 3D mode, and `app/swirltran_studio_cli.f90` (planned) | - | Linux / macOS / Windows |
+| 56 | Real 250+850 hPa 2-layer baroclinic Earth forecasting (`sphere_swe2_init_from_two_levels`), `cos(lat)`-conservative `regrid`, climatology/trend `clim`, forecast `verify` (ACC), and multi-file `ensemble` (planned) | - | Linux / macOS / Windows |
+| 57 | Unified 7-archetype SwirlMark Roofline engine (`swirlmark --all`, pure-Fortran log-log Roofline PNG + multi-target JSONL overlay), `swirltran doctor`, hyperbolic 2D Euler coarray benchmark, and `v2.2.0` release (planned) | #41 (prep) | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
+| 58 | True 3D Compressible Ideal/Resistive Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, 3D edge-CT `divB < 1e-14`, coronal flux-rope raymarching, 8th GPU Roofline archetype) (planned) | - | Linux (GCC + Flang + AMD GPU) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -274,25 +279,25 @@ Implemented and verified in CI (33 pure-Fortran test suites across Linux GCC 16.
 - Added `write_studio_tui_png` in `src/core/swirltran_png.f90` (pure-Fortran rounded translucent glass compositing + 5x7 bitmap pixel font) generating and CRC-32 verifying `docs/media/swirltran-studio-tui.png` in `--capture-readme` and CI.
 - Promoted `fpm.toml`, `CITATION.cff`, `app/main.f90`, and `CHANGELOG.md` to `1.0.0` and published `v1.0.0` clean-host-verified 3-OS archives + `SHA256SUMS.txt`.
 
-## From v1.0 to v1.3
+## From v1.0 to v1.4 (Waves 25 through 31)
 
-The [v1.1 and v1.2 releases](CHANGELOG.md) added the data lab, Quad Wall, Earth, cinema exports and benchmark optimizations.
+The [v1.1 through v1.4 releases](CHANGELOG.md) hardened verification, data safety, packaging, low-power terminal optics, inline Kitty/Sixel/Sextant graphics, and pure-Fortran NetCDF-3/VTK/FFT analysis.
 
-### Wave 25. Numerical verification
+### Wave 25. Numerical verification (done)
 
-The [MAC and shallow-water checks](docs/math/verification.md) cover grid reflection, a manufactured pressure solution, geostrophic force balance and the post-RK4 floor budget. The fully wet wave must recover fourth-order temporal convergence. A repaired step must report the added volume and fail the headless conservation gate.
+Verified [MAC and shallow-water checks](docs/math/verification.md) covering grid reflection, a manufactured pressure solution, geostrophic force balance, fourth-order temporal convergence on fully wet waves, and post-RK4 repair-volume accounting.
 
-### Wave 26. Data, art, security and QA
+### Wave 26. Data, art, security and QA (done)
 
-The offline Open-Meteo fixture must preserve all 288 cell positions, discriminate a gap from calm wind and carry one valid time through the Fortran viewer into the exported PNG. A malformed snapshot must leave no partial output. The planetary wave must satisfy the absolute-vorticity equation under refinement. Every standalone solver must emit a verifiable two-frame animation. CI measures the combined executable and library line coverage with an 80% minimum.
+Verified offline Open-Meteo snapshot provenance (`288` cells, gap discrimination, single valid time carried into exported PNGs), atomic malformed-snapshot rejection, second-order planetary wave vorticity transport, verifiable two-frame animations on every standalone solver, and 80%+ combined executable and library line coverage in CI.
 
-### Wave 27. File integrity and replay
+### Wave 27. File integrity and replay (done)
 
-A 513-frame Fortran-order tensor must keep its last frame and label through import and replay. Local sources must have matching SHA-256 digests. Frame ranges must use one-based indices and stop at the end of the pack. Conflicting output paths must fail before writing. The PNG verifier must reject a missing animation frame even when all remaining chunk CRCs match. CI compares the documented manifest with the Fortran generator.
+Verified 513-frame Fortran-order tensor round-trips, source SHA-256 receipts, one-based frame ranges, output path conflict rejection, missing-frame APNG rejection even with valid CRCs, and manifest sync between Fortran and documentation.
 
-### Wave 28. Installation, SwirlMark and animated gallery
+### Wave 28. Installation, SwirlMark and animated gallery (done)
 
-Each installer must verify the selected release, support a repeat install, reject an altered archive and launch the packaged examples outside a checkout. All eight README animations must link to full-size GIFs. SwirlMark must use the same name in the CLI, help, scorecard and quad wall.
+Shipped verified one-command installers (with repeat install, tamper rejection, and standalone packaged examples), eight full-size animated README GIFs, and unified SwirlMark naming across CLI, help, scorecard, and Quad Wall.
 
 ### Wave 29. Low-power pacing, OKLab optics, and pure-Fortran DEFLATE PNG / delta GIF (done)
 
@@ -305,6 +310,8 @@ Added pure-Fortran Kitty Graphics Protocol (chunked Base64 compressed PNG), Sixe
 ### Wave 31. Scientific CLI and pure-Fortran NetCDF-3 / VTK / raw binary interop (done)
 
 Added 5-smooth mixed-radix (2, 3, 5) Stockham FFT and Makhoul DCT-II (`src/core/swirltran_fft.f90`), pure-Fortran NetCDF-3 (`CDF-1`/`CDF-2`/`CDF-5`) and Legacy VTK / raw binary stream readers and bidirectional exporters (`src/core/swirltran_netcdf.f90`), field statistics / diffing / 3-panel diff PNG / 1D slices / 2D radial power spectrum (`src/core/swirltran_analysis.f90`), CLI subcommands (`info`, `stats`, `diff`, `slice`, `spectrum`, `export`, `--vmin/--vmax/--log`, `--watch`, `--seed`, `--json`), `swirl_save_diff_png`, and `swirl_live_open(..., fit_terminal=.true.)`.
+
+## From v1.5 to v1.8 (Waves 32 through 45)
 
 ### Wave 32. 4K O(N log N) spectral solvers, zero-heap MG, production SIMD LBM, and 2D-tile coarrays (done)
 
@@ -362,6 +369,8 @@ Implemented bit-exact (`0.00E+00`) 1-array AA-pattern streaming for 2D D2Q9+D2Q5
 
 Upgraded `swirltran_earth` with Spencer (1971) UTC solar terminator (`--utc`, `u`), mid-ocean ridge and subduction trench bathymetry hillshading, global population-corridor nightside city lights, 960 curved 5-point wind-speed-colored ribbons, spherical `cos(lat)` wind LIC (`--lic`, `f`), CLI camera flags (`--lon/--lat/--zoom`), and cached HiDPI terrain. Upgraded `swirltran_3d` with `do concurrent` tetrahedral-normal adaptive raymarching, interactive cutaway slice plane (`x`, `[`/`]`, `=`/`-`, `b`, arrows), unrolled `do concurrent` stepping, and 3D Taylor-Green vortex breakdown (`tg3d`, verified `1.93x` 3D vortex-stretching enstrophy growth). Added the Flagship 24-bit RGB 2x2 Quad Command Wall (`Earth + 3D + Mach-3 Euler + 2D MHD`, `write_quad_rgb_showcase_png`, live `m` classic toggle, inline `--gfx`), refreshed showcase media PNGs, and released `v1.8.0`.
 
+## From v2.0 to v2.1 (Waves 46 through 54)
+
 ### Wave 46. Scientific Data Lab Contract v1 (Issue #91) & Modular Benchmark CLI (done)
 
 Implemented the opt-in versioned `swirltran.data.v1` comparison contract (`--contract v1`, `--index-space`, `--force`) across `info`, `stats`, `diff`, and `export` in `swirltran_analysis`, `swirltran_netcdf`, and `swirltran_data_cli`, with distinct exit codes (`0..5`), non-inferential provenance disclosure, NetCDF-3 JSON schema inventory, no-clobber artifact protection separating `compute_ok` from `artifact.produced`, bundled sanitized fixtures (`scenarios/compare_fixtures/`), portable Agent Skill (`skills/swirltran-data-lab/SKILL.md`), 3-OS verification (`tools/check_data_contract.py`), and extraction of `app/swirltran_bench_cli.f90` from `app/main.f90`.
@@ -378,14 +387,52 @@ Added `src/core/swirltran_sphere_swe.f90` (Kernel K23, Suite #45 `test/check_sph
 
 Added `app/swirltran_explore_cli.f90` (`swirltran explore <path>`) with live crosshair probing, field/frame scrubbing, derived physics cycling (`--derived`: `grad`, `laplacian`, `anomaly`, `speed`, `vorticity`, `divergence`, `ke`), instant max/min jump, robust 2nd-98th percentile clipping, `log10`, and live Scientific Scope X-transect + histogram (`--scope`, `k`). Added pure-Fortran in-dataset hotspot & threshold search (`swirltran find <path>` with `--gt`, `--lt`, `--between`, `--top`, `--bottom`, `--bbox`, `--all-frames`, `--json`/`--csv`) in `swirltran_analysis` and `swirltran_data_cli`, plus zero-API-key `search`, `latest` (global + regional `LAT,LON` weather bundles), and `scan` commands in `tools/swirltran_fetch.py` verified offline in `tools/check_open_meteo.py`.
 
-### Distribution and future numerical work
+### Wave 50. 6-archetype Roofline GPU+CPU suite, 3D raymarch embedding, and `v2.0.0` release (done)
 
-[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution separately from the published release archives. The [packaging guide](docs/packaging.md) describes prerequisites. Wetting/drying coastal inundation is now implemented in `swirltran_shoreline` alongside the energy-conserving offshore Sadourny C-grid solver (`swirltran_swe`).
+Added flat-array GPU-offloadable 2.5D Flux-CT MHD (`bench mhd`: `328.5 MCUPS` / `1,253 FPS` / `111.2% BW` on AMD `gfx1151`) and 2D 5-Smooth Stockham FFT (`bench fft`: `48.89 GFLOP/s` / `466 FPS` / `87.3% BW`), runnable external 3D volumetric raymarching example (`example/embed_3d_raymarch.f90`), Galewsky prognostic Earth hero PNG (`docs/media/swirltran-earth-prognostic.png`), and `v2.0.0` version sync.
+
+### Wave 51. 2-Layer coupled baroclinic spherical shallow-water atmosphere (done)
+
+Added `sphere_swe2_t` in `src/core/swirltran_sphere_swe.f90` (Phillips 1954 / Sadourny 1975 C-grid, `rho_1/rho_2 = 0.80`, exact 40-iteration discrete thermal-wind balance `dM1/M1 = 1.67e-16`, `dE/E = 2.17e-16`, `max|v| = 1.08e-12 m/s`, Phillips subcritical vs supercritical baroclinic cyclogenesis converting APE into EKE with zero floor repairs), wired into `swirltran earth --prognostic baroclinic` + live `w` cycling and `docs/media/swirltran-earth-baroclinic.png`.
+
+### Wave 52. True 3D compressible Euler finite-volume solver & 7th GPU archetype (done)
+
+Added `src/core/swirltran_euler3d.f90` (Kernel K24, Suite #46 `test/check_euler3d.f90`): 5-variable MUSCL-minmod + Hu-Adams-Shu positivity + Toro 3D HLLC + SSP-RK2 (`blast3d`, `bubble3d`, `sod3d`, `vortex3d_comp`), volumetric 3D Optical Schlieren/Density/Mach cutaway raymarcher (`docs/media/swirltran-euler3d.png`), `--export-vtk`, and 7th GPU archetype `bench euler3d` reaching **`283.22 MCUPS` (`320.1 FPS`, `141.6 GB/s`, `70.9% BW`, `67.8x` vs 1T)** on AMD `gfx1151` GPU.
+
+### Wave 53. 3D VTK multi-slice & `VECTORS` reader, `--install-fast`, and `v2.1.0` (done)
+
+Upgraded `vtk_read_to_scene_pack` to load full 3D VTK `STRUCTURED_POINTS` volumes (`nt = nz`, `VTK-ZSLICE-XXXX`) and 3-component `VECTORS` blocks (`<name>_x/_y/_z`), added `tools/swirlmark.sh --install-fast PATH [--install-target auto|gpu|cpump|cpu1t]`, refreshed 7-archetype Gorgon Halo results, and synced `v2.1.0`.
+
+### Wave 54. Deep bug-hunt, zero-IEEE-exception hardening, QoL polish, and full docs/roadmap sync (done)
+
+Eliminated speculative-lane IEEE `DIVBYZERO`/`INVALID`/`UNDERFLOW` signals across `swirltran_mhd`, `swirltran_euler`, `swirltran_euler3d`, `swirltran_3d`, `swirltran_sphere_swe`, and `swirltran_earth` (verified clean on ROCm `amdflang 24.0.0` CPU and `gfx1151` GPU); fixed interactive `'m'` view switching in standalone `3d`/`euler3d`/`euler` and Studio Act XIV, VTK `velocity_x/y` auto-detection, `--json` stdout guards across 6 runners, `explore` optics/symlog/terminal-sizing/NODATA/snapshots, `diff --all-frames` `art_fail` latching, VTK/Fortran-seq reader safety, TUI help/catalog/suggestion parity, and brought all documentation and `ROADMAP.md` up to date.
+
+## Next Frontier (Waves 55 through 58)
+
+### Wave 55. Interactive 3D volumetric BYOD explorer, pure-Fortran plotting, and Studio/Quad cohesion
+
+Wire `fluid3d_render_rgb` directly into `swirltran explore --3d` (live `'v'` toggle between 2D slice and 3D volumetric raymarching + 4D NetCDF dynamic vertical level scrubbing + `--gfx`/`--contours`); add reusable terminal-free `src/core/swirltran_plot.f90` (Suite #47 `check_plot`: annotated 2D colorbar+transect figures, log-log `E(k)` spectra with `-5/3` and `-3` guides, 1D slices, POD scree + 2x2 EOF PNGs); promote 2-Layer Baroclinic Earth and 3D Euler Blast into Studio Acts XVII-XVIII (`ART_NUM_ACTS = 18`) and `quad --quad-mode 3d`; extract `app/swirltran_studio_cli.f90`.
+
+### Wave 56. Real-data 2-layer baroclinic Earth and geophysical climate/verification lab
+
+Extend `tools/swirltran_fetch.py --upper-air` with `850 hPa` alongside `250 hPa` plus a compact verified offline fixture (`scenarios/global_baroclinic_sample/`), add `sphere_swe2_init_from_two_levels` for live real-atmosphere 2-layer forecasts with upper/lower/PV/Lorenz diagnostics, and add `swirltran regrid` (bilinear + `cos(lat)`-conservative + `diff --regrid` with honest `--contract v1` disclosure), `clim` (zonal/meridional means, temporal anomaly, OLS linear trend + `R^2`), `verify` (`cos(lat)`-weighted ACC/RMSE/bias), and multi-file `ensemble` mean/spread.
+
+### Wave 57. Unified 7-archetype Roofline engine, `swirltran doctor`, hyperbolic coarrays, and `v2.2.0` release
+
+Add single-binary `swirltran swirlmark --all` / `bench all` (all 7 PDE archetypes + Triad + FMA peak microkernel), pure-Fortran log-log Empirical Roofline + 7-archetype scorecard PNG (`write_roofline_card_png` with multi-target JSONL overlay refreshed live on Gorgon Halo), `swirltran doctor [--json]` hardware/compiler/terminal self-diagnostic, low-sync 2D Euler coarray benchmark (`experiments/coarray/euler_coarray_solver.f90`), and clean-host `v2.2.0` GitHub Release.
+
+### Wave 58. True 3D compressible Flux-CT MHD (Kernel K25)
+
+Add `src/core/swirltran_mhd3d.f90` (Suite #48 `check_mhd3d`): 8 conserved cell variables + staggered 3D face magnetic fields and edge-centered EMFs preserving `div_h(B)_rel < 1e-14`, verified on 3D oblique circularly polarized Alfven waves, 3D Brio-Wu shock tubes, 3D magnetized blasts, and coronal flux-rope reconnection with volumetric `|J|`/`|B|` raymarching and 8th GPU Roofline archetype `bench mhd3d`.
+
+### Distribution
+
+[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution (`fortran-lang/packages`, `fpm-registry`, Homebrew tap, `conda-forge`) separately from the published GitHub Release archives. The [packaging guide](docs/packaging.md) describes prerequisites.
 
 ## Resolved and remaining open questions
 
 - **Optional extras module (resolved, Wave 1):** `[features]` and `[profiles]` in `fpm.toml` (`--profile extras` with `SWIRLTRAN_EXTRAS`) keep the default build 100% free of C/interop, enforced by `test/check_hygiene.f90`.
-- **Frame pacing without sleep (resolved, Waves 1 and 18):** measured `system_clock` busy-wait CPU use (`89.6-96.5%` on fast local terminals, `0.0%` on I/O-bound slow links), accepted for standard Fortran 2018 purity with `--headless` and finite `--frames` available for low-CPU batch runs.
+- **Frame pacing without sleep (resolved, Waves 1, 18, and 29):** Wave 1/18 measured `system_clock` busy-wait CPU use; Wave 29 added `--eco` and pause kernel-blocking POSIX `stty min 0 time 1` pacing for near-zero idle CPU on laptops and SSH links while keeping standard Fortran 2018 purity.
 - **Interrupt handling (resolved, Waves 1 and 8):** raw mode catches Ctrl-C (byte 3) and `'q'` (byte 113) and restores exact `stty -g`, verified in real Linux x86_64 and macOS arm64 PTYs ([docs/keyboard-results.md](docs/keyboard-results.md)).
 - **Single vs double precision (resolved, Waves 2, 3, and 6):** `real32` for display runs with `real64` transform bases and pairwise reductions; benchmarks report both `real32` and `real64` plus exact `rel_L2` drift (`3.5e-5` at `512x512`).
 - **Multi-terminal and multi-compiler verification (resolved, Wave 18):** 4 real terminals measured for 60 seconds ([docs/renderer-results.md](docs/renderer-results.md)) and 2 independent Fortran 2018 compilers (`GCC 16.2.0` + `LLVM Flang 22.1.8`) verified in CI ([docs/benchmarks.md](docs/benchmarks.md)).

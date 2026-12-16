@@ -1,4 +1,4 @@
-!> Wave 40 solver: 2D Ideal-Gas Compressible Euler Shock-Capturing Gas Dynamics (Kernel K19).
+!> Wave 40 solver: 2D Ideal-Gas Compressible Euler Shock-Capturing Gas Dynamics (Kernel K21d).
 !>
 !> Solves the conservative 2D compressible Euler equations:
 !>   d/dt [rho, rho*u, rho*v, E]^T + d/dx F(U) + d/dy G(U) = 0
@@ -501,78 +501,84 @@ contains
     real(dp), intent(out) :: fr_o, fmn_o, fmt_o, fe_o
     real(dp) :: cL, cR, eL, eR, p_pvrs, p_st, qL, qR, sL, sR, sM, den
     real(dp) :: fac, u_r, u_mn, u_mt, u_e, f0_r, f0_mn, f0_mt, f0_e
+    real(dp) :: rL_s, rR_s, pL_s, pR_s, dL, dR, den_s
 
-    cL = sqrt(gam * pL / rL)
-    cR = sqrt(gam * pR / rR)
-    eL = pL / (gam - 1.0_dp) + 0.5_dp * rL * (unL * unL + utL * utL)
-    eR = pR / (gam - 1.0_dp) + 0.5_dp * rR * (unR * unR + utR * utR)
+    rL_s = max(1.0e-12_dp, rL); rR_s = max(1.0e-12_dp, rR)
+    pL_s = max(1.0e-12_dp, pL); pR_s = max(1.0e-12_dp, pR)
+    cL = sqrt(gam * pL_s / rL_s)
+    cR = sqrt(gam * pR_s / rR_s)
+    eL = pL_s / (gam - 1.0_dp) + 0.5_dp * rL_s * (unL * unL + utL * utL)
+    eR = pR_s / (gam - 1.0_dp) + 0.5_dp * rR_s * (unR * unR + utR * utR)
 
     ! Pressure-based wave speed estimates (Toro Ch. 10.5.2).
-    p_pvrs = 0.5_dp * (pL + pR) - 0.125_dp * (unR - unL) * (rL + rR) * (cL + cR)
+    p_pvrs = 0.5_dp * (pL_s + pR_s) - 0.125_dp * (unR - unL) * (rL_s + rR_s) * (cL + cR)
     p_st = max(0.0_dp, p_pvrs)
-    if (p_st <= pL) then
+    if (p_st <= pL_s) then
       qL = 1.0_dp
     else
-      qL = sqrt(1.0_dp + (gam + 1.0_dp) / (2.0_dp * gam) * (p_st / pL - 1.0_dp))
+      qL = sqrt(max(1.0_dp, 1.0_dp + (gam + 1.0_dp) / (2.0_dp * gam) * (p_st / pL_s - 1.0_dp)))
     end if
-    if (p_st <= pR) then
+    if (p_st <= pR_s) then
       qR = 1.0_dp
     else
-      qR = sqrt(1.0_dp + (gam + 1.0_dp) / (2.0_dp * gam) * (p_st / pR - 1.0_dp))
+      qR = sqrt(max(1.0_dp, 1.0_dp + (gam + 1.0_dp) / (2.0_dp * gam) * (p_st / pR_s - 1.0_dp)))
     end if
 
     sL = min(unL - cL * qL, unR - cR)
     sR = max(unR + cR * qR, unL + cL)
 
     if (0.0_dp <= sL) then
-      fr_o  = rL * unL
-      fmn_o = rL * unL * unL + pL
-      fmt_o = rL * unL * utL
-      fe_o  = unL * (eL + pL)
+      fr_o  = rL_s * unL
+      fmn_o = rL_s * unL * unL + pL_s
+      fmt_o = rL_s * unL * utL
+      fe_o  = unL * (eL + pL_s)
       return
     end if
     if (0.0_dp >= sR) then
-      fr_o  = rR * unR
-      fmn_o = rR * unR * unR + pR
-      fmt_o = rR * unR * utR
-      fe_o  = unR * (eR + pR)
+      fr_o  = rR_s * unR
+      fmn_o = rR_s * unR * unR + pR_s
+      fmt_o = rR_s * unR * utR
+      fe_o  = unR * (eR + pR_s)
       return
     end if
 
-    den = rL * (sL - unL) - rR * (sR - unR)
+    dL  = min(-1.0e-12_dp, sL - unL)
+    dR  = max(1.0e-12_dp, sR - unR)
+    den = rL_s * dL - rR_s * dR
+    den_s = sign(max(abs(den), 1.0e-14_dp), den)
     if (abs(den) < 1.0e-14_dp) then
       sM = 0.5_dp * (unL + unR)
     else
-      sM = (pR - pL + rL * unL * (sL - unL) - rR * unR * (sR - unR)) / den
+      sM = (pR_s - pL_s + rL_s * unL * dL - rR_s * unR * dR) / den_s
     end if
 
     if (0.0_dp <= sM) then
-      f0_r  = rL * unL
-      f0_mn = rL * unL * unL + pL
-      f0_mt = rL * unL * utL
-      f0_e  = unL * (eL + pL)
-      fac   = rL * (sL - unL) / sign(max(abs(sL - sM), 1.0e-14_dp), sL - sM)
+      f0_r  = rL_s * unL
+      f0_mn = rL_s * unL * unL + pL_s
+      f0_mt = rL_s * unL * utL
+      f0_e  = unL * (eL + pL_s)
+      fac   = rL_s * dL / sign(max(abs(sL - sM), 1.0e-14_dp), sL - sM)
       u_r   = fac
       u_mn  = fac * sM
       u_mt  = fac * utL
-      u_e   = fac * (eL / rL + (sM - unL) * (sM + pL / (rL * (sL - unL))))
-      fr_o  = f0_r  + sL * (u_r  - rL)
-      fmn_o = f0_mn + sL * (u_mn - rL * unL)
-      fmt_o = f0_mt + sL * (u_mt - rL * utL)
+      u_e   = fac * (eL / rL_s + (sM - unL) * (sM + pL_s / (rL_s * dL)))
+      fr_o  = f0_r  + sL * (u_r  - rL_s)
+      fmn_o = f0_mn + sL * (u_mn - rL_s * unL)
+      fmt_o = f0_mt + sL * (u_mt - rL_s * utL)
       fe_o  = f0_e  + sL * (u_e  - eL)
     else
-      f0_r  = rR * unR
-      f0_mn = rR * unR * unR + pR
-      f0_mt = rR * unR * utR
-      f0_e  = unR * (eR + pR)
-      fac   = rR * (sR - unR) / sign(max(abs(sR - sM), 1.0e-14_dp), sR - sM)
+      f0_r  = rR_s * unR
+      f0_mn = rR_s * unR * unR + pR_s
+      f0_mt = rR_s * unR * utR
+      f0_e  = unR * (eR + pR_s)
+      fac   = rR_s * dR / sign(max(abs(sR - sM), 1.0e-14_dp), sR - sM)
       u_r   = fac
       u_mn  = fac * sM
       u_mt  = fac * utR
-      u_e   = fac * (eR / rR + (sM - unR) * (sM + pR / (rR * (sR - unR))))
-      fr_o  = f0_r  + sR * (u_r  - rR)
-      fmn_o = f0_mn + sR * (u_mn - rR * unR)
-      fmt_o = f0_mt + sR * (u_mt - rR * utR)
+      u_e   = fac * (eR / rR_s + (sM - unR) * (sM + pR_s / (rR_s * dR)))
+      fr_o  = f0_r  + sR * (u_r  - rR_s)
+      fmn_o = f0_mn + sR * (u_mn - rR_s * unR)
+      fmt_o = f0_mt + sR * (u_mt - rR_s * utR)
       fe_o  = f0_e  + sR * (u_e  - eR)
     end if
   end subroutine hllc_flux_1d
@@ -1528,8 +1534,8 @@ contains
       rho_ex = RL; u_ex = UL; p_ex = PL
     else if (xi <= stL) then
       u_ex = g5 * (cL + g7 * UL + xi)
-      rho_ex = RL * (g5 + (g6 / cL) * (UL - xi))**g4
-      p_ex = PL * (g5 + (g6 / cL) * (UL - xi))**g3
+      rho_ex = RL * max(1.0e-12_dp, g5 + (g6 / cL) * (UL - xi))**g4
+      p_ex = PL * max(1.0e-12_dp, g5 + (g6 / cL) * (UL - xi))**g3
     else if (xi <= u_st) then
       rho_ex = r_stL; u_ex = u_st; p_ex = p_st
     else if (xi <= s_sh) then
@@ -1842,10 +1848,10 @@ contains
         w11 = wx            * wy            * real(sim%mask(i1, j1), dp)
         wsum = w00 + w10 + w01 + w11
         if (wsum > 1.0e-6_dp) then
-          g_b = (w00*sim%vis_g(i0,j0) + w10*sim%vis_g(i1,j0) + w01*sim%vis_g(i0,j1) + w11*sim%vis_g(i1,j1)) / wsum
-          r_b = (w00*sim%rho(i0,j0)   + w10*sim%rho(i1,j0)   + w01*sim%rho(i0,j1)   + w11*sim%rho(i1,j1))   / wsum
-          m_b = (w00*sim%vis_m(i0,j0) + w10*sim%vis_m(i1,j0) + w01*sim%vis_m(i0,j1) + w11*sim%vis_m(i1,j1)) / wsum
-          p_b = (w00*sim%vis_p(i0,j0) + w10*sim%vis_p(i1,j0) + w01*sim%vis_p(i0,j1) + w11*sim%vis_p(i1,j1)) / wsum
+          g_b = (w00*sim%vis_g(i0,j0) + w10*sim%vis_g(i1,j0) + w01*sim%vis_g(i0,j1) + w11*sim%vis_g(i1,j1)) / max(1.0e-6_dp, wsum)
+          r_b = (w00*sim%rho(i0,j0)   + w10*sim%rho(i1,j0)   + w01*sim%rho(i0,j1)   + w11*sim%rho(i1,j1))   / max(1.0e-6_dp, wsum)
+          m_b = (w00*sim%vis_m(i0,j0) + w10*sim%vis_m(i1,j0) + w01*sim%vis_m(i0,j1) + w11*sim%vis_m(i1,j1)) / max(1.0e-6_dp, wsum)
+          p_b = (w00*sim%vis_p(i0,j0) + w10*sim%vis_p(i1,j0) + w01*sim%vis_p(i0,j1) + w11*sim%vis_p(i1,j1)) / max(1.0e-6_dp, wsum)
         else
           g_b = sim%vis_g(i, j); r_b = sim%rho(i, j); m_b = sim%vis_m(i, j); p_b = sim%vis_p(i, j)
         end if
@@ -1957,7 +1963,8 @@ contains
         u(i, 3, j) = real(rho_v * v_v, sp)
         u(i, 4, j) = real(p_v * inv_gm1 + 0.5_dp * rho_v * (u_v * u_v + v_v * v_v), sp)
       else
-        u(i, 1, j) = 1.0_sp; u(i, 2, j) = 0.0_sp; u(i, 3, j) = 0.0_sp; u(i, 4, j) = 1.0_sp
+        u(i, 1, j) = 1.0_sp; u(i, 2, j) = 0.0_sp; u(i, 3, j) = 0.0_sp
+        u(i, 4, j) = real(inv_gm1, sp)
       end if
     end do
   end subroutine euler_bench_init_sp
@@ -1977,53 +1984,61 @@ contains
   pure subroutine hllc_flux_sp(rL, unL, utL, pL, rR, unR, utR, pR, gam, f1, f2, f3, f4)
     real(sp), intent(in) :: rL, unL, utL, pL, rR, unR, utR, pR, gam
     real(sp), intent(out) :: f1, f2, f3, f4
-    real(sp) :: inv_gm1, cL, cR, sL, sR, denom, sM
+    real(sp) :: inv_gm1, cL, cR, sL, sR, denom, denom_s, sM
+    real(sp) :: rL_s, rR_s, pL_s, pR_s, dL, dR, sL_m, sR_m
     real(sp) :: eL, eR, fl1, fl2, fl3, fl4, fr1, fr2, fr3, fr4, coeff, e_s
 
     inv_gm1 = 1.0_sp / (gam - 1.0_sp)
-    cL = sqrt(gam * pL / rL)
-    cR = sqrt(gam * pR / rR)
+    rL_s = max(1.0e-6_sp, rL); rR_s = max(1.0e-6_sp, rR)
+    pL_s = max(1.0e-6_sp, pL); pR_s = max(1.0e-6_sp, pR)
+    cL = sqrt(gam * pL_s / rL_s)
+    cR = sqrt(gam * pR_s / rR_s)
     sL = min(unL - cL, unR - cR)
     sR = max(unL + cL, unR + cR)
 
-    eL  = pL * inv_gm1 + 0.5_sp * rL * (unL * unL + utL * utL)
-    fl1 = rL * unL
-    fl2 = rL * unL * unL + pL
-    fl3 = rL * unL * utL
-    fl4 = (eL + pL) * unL
+    eL  = pL_s * inv_gm1 + 0.5_sp * rL_s * (unL * unL + utL * utL)
+    fl1 = rL_s * unL
+    fl2 = rL_s * unL * unL + pL_s
+    fl3 = rL_s * unL * utL
+    fl4 = (eL + pL_s) * unL
     if (sL >= 0.0_sp) then
       f1 = fl1; f2 = fl2; f3 = fl3; f4 = fl4; return
     end if
 
-    eR  = pR * inv_gm1 + 0.5_sp * rR * (unR * unR + utR * utR)
-    fr1 = rR * unR
-    fr2 = rR * unR * unR + pR
-    fr3 = rR * unR * utR
-    fr4 = (eR + pR) * unR
+    eR  = pR_s * inv_gm1 + 0.5_sp * rR_s * (unR * unR + utR * utR)
+    fr1 = rR_s * unR
+    fr2 = rR_s * unR * unR + pR_s
+    fr3 = rR_s * unR * utR
+    fr4 = (eR + pR_s) * unR
     if (sR <= 0.0_sp) then
       f1 = fr1; f2 = fr2; f3 = fr3; f4 = fr4; return
     end if
 
-    denom = rL * (sL - unL) - rR * (sR - unR)
+    dL = min(-1.0e-6_sp, sL - unL)
+    dR = max(1.0e-6_sp, sR - unR)
+    denom = rL_s * dL - rR_s * dR
+    denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
     if (abs(denom) > 1.0e-12_sp) then
-      sM = (pR - pL + rL * unL * (sL - unL) - rR * unR * (sR - unR)) / denom
+      sM = (pR_s - pL_s + rL_s * unL * dL - rR_s * unR * dR) / denom_s
     else
       sM = 0.5_sp * (unL + unR)
     end if
 
     if (sM >= 0.0_sp) then
-      coeff = rL * (sL - unL) / (sL - sM)
-      e_s = eL / rL + (sM - unL) * (sM + pL / (rL * (sL - unL)))
-      f1 = fl1 + sL * (coeff - rL)
-      f2 = fl2 + sL * (coeff * sM - rL * unL)
-      f3 = fl3 + sL * (coeff * utL - rL * utL)
+      sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
+      coeff = rL_s * dL / sL_m
+      e_s = eL / rL_s + (sM - unL) * (sM + pL_s / (rL_s * dL))
+      f1 = fl1 + sL * (coeff - rL_s)
+      f2 = fl2 + sL * (coeff * sM - rL_s * unL)
+      f3 = fl3 + sL * (coeff * utL - rL_s * utL)
       f4 = fl4 + sL * (coeff * e_s - eL)
     else
-      coeff = rR * (sR - unR) / (sR - sM)
-      e_s = eR / rR + (sM - unR) * (sM + pR / (rR * (sR - unR)))
-      f1 = fr1 + sR * (coeff - rR)
-      f2 = fr2 + sR * (coeff * sM - rR * unR)
-      f3 = fr3 + sR * (coeff * utR - rR * utR)
+      sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
+      coeff = rR_s * dR / sR_m
+      e_s = eR / rR_s + (sM - unR) * (sM + pR_s / (rR_s * dR))
+      f1 = fr1 + sR * (coeff - rR_s)
+      f2 = fr2 + sR * (coeff * sM - rR_s * unR)
+      f3 = fr3 + sR * (coeff * utR - rR_s * utR)
       f4 = fr4 + sR * (coeff * e_s - eR)
     end if
   end subroutine hllc_flux_sp
@@ -2128,7 +2143,7 @@ contains
   pure subroutine euler_bench_step_sp(u, u1, w, sx, sy, nx, ny, ldx, gam, dt_dx, use_dc)
     integer, intent(in) :: nx, ny, ldx
     real(sp), intent(inout) :: u(ldx, 4, ny)
-    real(sp), intent(out) :: u1(ldx, 4, ny), w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
+    real(sp), intent(inout) :: u1(ldx, 4, ny), w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
     real(sp), intent(in) :: gam, dt_dx
     logical, intent(in) :: use_dc
     integer :: i, j, k, im, ip, jm, jp, stg

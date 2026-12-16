@@ -1,6 +1,6 @@
-# GPU Offload Spike Results (Issue #14)
+# GPU Offload & 7-Archetype Roofline Results (Issue #14, Waves 3-53)
 
-Test program: [experiments/gpu/dc_offload_spike.f90](../experiments/gpu/dc_offload_spike.f90) (100% standard Fortran 2018 `do concurrent` with zero `!$omp`, zero `!$acc`, zero CUDA, zero C). Runs 10 steps x 20 stride-2 red-black SOR sweeps on a `512x512` `real32` grid, keeps state resident across timed steps, and measures MCUPS and short-horizon drift against the explicit-loop CPU reference.
+Covers both the Wave 3 `512x512` MAC offload spike ([experiments/gpu/dc_offload_spike.f90](../experiments/gpu/dc_offload_spike.f90)) and all 7 production standard Fortran 2018 `do concurrent` benchmark archetypes (`swirlmark`, `bench 3d|euler|euler3d|mhd|fft`, orchestrated via `bash tools/swirlmark.sh` with zero `!$omp`, zero `!$acc`, zero CUDA/HIP, zero C). Every run keeps state resident on the device across timed steps and verifies short-horizon drift against the explicit-loop CPU reference.
 
 ## Target & Compiler Status Table
 

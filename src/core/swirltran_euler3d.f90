@@ -189,12 +189,19 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'euler3d_init: grid must be in [4..128]^3')
       return
     end if
-    if (.not. ieee_is_finite(lx) .or. .not. ieee_is_finite(ly) .or. .not. ieee_is_finite(lz) .or. &
-        lx <= 0.0_dp .or. ly <= 0.0_dp .or. lz <= 0.0_dp) then
+    if (.not. ieee_is_finite(lx) .or. .not. ieee_is_finite(ly) .or. .not. ieee_is_finite(lz)) then
       st = status_fail(STAT_INVALID_ARG, 'euler3d_init: domain lengths must be positive and finite')
       return
     end if
-    if (.not. ieee_is_finite(gamma) .or. gamma <= 1.05_dp .or. gamma > 3.0_dp) then
+    if (lx <= 0.0_dp .or. ly <= 0.0_dp .or. lz <= 0.0_dp) then
+      st = status_fail(STAT_INVALID_ARG, 'euler3d_init: domain lengths must be positive and finite')
+      return
+    end if
+    if (.not. ieee_is_finite(gamma)) then
+      st = status_fail(STAT_INVALID_ARG, 'euler3d_init: gamma must be in (1.05, 3.0]')
+      return
+    end if
+    if (gamma <= 1.05_dp .or. gamma > 3.0_dp) then
       st = status_fail(STAT_INVALID_ARG, 'euler3d_init: gamma must be in (1.05, 3.0]')
       return
     end if
@@ -516,57 +523,65 @@ contains
        fr, fmn, fmt1, fmt2, fe)
     real(dp), intent(in) :: rL, unL, ut1L, ut2L, pL, rR, unR, ut1R, ut2R, pR, gam
     real(dp), intent(out) :: fr, fmn, fmt1, fmt2, fe
-    real(dp) :: inv_gm1, cL, cR, sL, sR, denom, sM
+    real(dp) :: inv_gm1, cL, cR, sL, sR, denom, denom_s, sM
+    real(dp) :: rL_s, rR_s, pL_s, pR_s, dL, dR, sL_m, sR_m
     real(dp) :: eL, eR, fl1, fl2, fl3, fl4, fl5, fr1, fr2, fr3, fr4, fr5, coeff, e_s
 
     inv_gm1 = 1.0_dp / (gam - 1.0_dp)
-    cL = sqrt(gam * pL / rL)
-    cR = sqrt(gam * pR / rR)
+    rL_s = max(1.0e-12_dp, rL); rR_s = max(1.0e-12_dp, rR)
+    pL_s = max(1.0e-12_dp, pL); pR_s = max(1.0e-12_dp, pR)
+    cL = sqrt(gam * pL_s / rL_s)
+    cR = sqrt(gam * pR_s / rR_s)
     sL = min(unL - cL, unR - cR)
     sR = max(unL + cL, unR + cR)
 
-    eL  = pL * inv_gm1 + 0.5_dp * rL * (unL * unL + ut1L * ut1L + ut2L * ut2L)
-    fl1 = rL * unL
-    fl2 = rL * unL * unL + pL
-    fl3 = rL * unL * ut1L
-    fl4 = rL * unL * ut2L
-    fl5 = (eL + pL) * unL
+    eL  = pL_s * inv_gm1 + 0.5_dp * rL_s * (unL * unL + ut1L * ut1L + ut2L * ut2L)
+    fl1 = rL_s * unL
+    fl2 = rL_s * unL * unL + pL_s
+    fl3 = rL_s * unL * ut1L
+    fl4 = rL_s * unL * ut2L
+    fl5 = (eL + pL_s) * unL
     if (sL >= 0.0_dp) then
       fr = fl1; fmn = fl2; fmt1 = fl3; fmt2 = fl4; fe = fl5; return
     end if
 
-    eR  = pR * inv_gm1 + 0.5_dp * rR * (unR * unR + ut1R * ut1R + ut2R * ut2R)
-    fr1 = rR * unR
-    fr2 = rR * unR * unR + pR
-    fr3 = rR * unR * ut1R
-    fr4 = rR * unR * ut2R
-    fr5 = (eR + pR) * unR
+    eR  = pR_s * inv_gm1 + 0.5_dp * rR_s * (unR * unR + ut1R * ut1R + ut2R * ut2R)
+    fr1 = rR_s * unR
+    fr2 = rR_s * unR * unR + pR_s
+    fr3 = rR_s * unR * ut1R
+    fr4 = rR_s * unR * ut2R
+    fr5 = (eR + pR_s) * unR
     if (sR <= 0.0_dp) then
       fr = fr1; fmn = fr2; fmt1 = fr3; fmt2 = fr4; fe = fr5; return
     end if
 
-    denom = rL * (sL - unL) - rR * (sR - unR)
+    dL = min(-1.0e-12_dp, sL - unL)
+    dR = max(1.0e-12_dp, sR - unR)
+    denom = rL_s * dL - rR_s * dR
+    denom_s = sign(max(1.0e-15_dp, abs(denom)), denom)
     if (abs(denom) > 1.0e-15_dp) then
-      sM = (pR - pL + rL * unL * (sL - unL) - rR * unR * (sR - unR)) / denom
+      sM = (pR_s - pL_s + rL_s * unL * dL - rR_s * unR * dR) / denom_s
     else
       sM = 0.5_dp * (unL + unR)
     end if
 
     if (sM >= 0.0_dp) then
-      coeff = rL * (sL - unL) / (sL - sM)
-      e_s = eL / rL + (sM - unL) * (sM + pL / (rL * (sL - unL)))
-      fr   = fl1 + sL * (coeff - rL)
-      fmn  = fl2 + sL * (coeff * sM - rL * unL)
-      fmt1 = fl3 + sL * (coeff * ut1L - rL * ut1L)
-      fmt2 = fl4 + sL * (coeff * ut2L - rL * ut2L)
+      sL_m = sign(max(1.0e-15_dp, abs(sL - sM)), sL - sM)
+      coeff = rL_s * dL / sL_m
+      e_s = eL / rL_s + (sM - unL) * (sM + pL_s / (rL_s * dL))
+      fr   = fl1 + sL * (coeff - rL_s)
+      fmn  = fl2 + sL * (coeff * sM - rL_s * unL)
+      fmt1 = fl3 + sL * (coeff * ut1L - rL_s * ut1L)
+      fmt2 = fl4 + sL * (coeff * ut2L - rL_s * ut2L)
       fe   = fl5 + sL * (coeff * e_s - eL)
     else
-      coeff = rR * (sR - unR) / (sR - sM)
-      e_s = eR / rR + (sM - unR) * (sM + pR / (rR * (sR - unR)))
-      fr   = fr1 + sR * (coeff - rR)
-      fmn  = fr2 + sR * (coeff * sM - rR * unR)
-      fmt1 = fr3 + sR * (coeff * ut1R - rR * ut1R)
-      fmt2 = fr4 + sR * (coeff * ut2R - rR * ut2R)
+      sR_m = sign(max(1.0e-15_dp, abs(sR - sM)), sR - sM)
+      coeff = rR_s * dR / sR_m
+      e_s = eR / rR_s + (sM - unR) * (sM + pR_s / (rR_s * dR))
+      fr   = fr1 + sR * (coeff - rR_s)
+      fmn  = fr2 + sR * (coeff * sM - rR_s * unR)
+      fmt1 = fr3 + sR * (coeff * ut1R - rR_s * ut1R)
+      fmt2 = fr4 + sR * (coeff * ut2R - rR_s * ut2R)
       fe   = fr5 + sR * (coeff * e_s - eR)
     end if
   end subroutine hllc3d_flux_dp
@@ -1060,13 +1075,16 @@ contains
     real(dp) :: smax, dt_cfl
 
     if (present(dt_max)) then
-      if (.not. ieee_is_finite(dt_max) .or. dt_max <= 0.0_dp) then
+      if (.not. ieee_is_finite(dt_max)) then
+        dt_used = 0.0_dp; return
+      end if
+      if (dt_max <= 0.0_dp) then
         dt_used = 0.0_dp; return
       end if
     end if
     smax = max_inv_dt_3d(sim)
     if (smax > 1.0e-12_dp) then
-      dt_cfl = sim%cfl / smax
+      dt_cfl = sim%cfl / max(1.0e-12_dp, smax)
     else
       dt_cfl = sim%cfl * min(sim%dx, min(sim%dy, sim%dz))
     end if
@@ -1085,13 +1103,14 @@ contains
     real(dp) :: rem, smax, dt_sub
     integer :: sub
 
-    if (.not. ieee_is_finite(dt_target) .or. dt_target <= 0.0_dp) return
+    if (.not. ieee_is_finite(dt_target)) return
+    if (dt_target <= 0.0_dp) return
     rem = dt_target
     do sub = 1, MAX_SUB
       if (rem <= 1.0e-12_dp) exit
       smax = max_inv_dt_3d(sim)
       if (smax > 1.0e-12_dp) then
-        dt_sub = min(rem, sim%cfl / smax)
+        dt_sub = min(rem, sim%cfl / max(1.0e-12_dp, smax))
       else
         dt_sub = rem
       end if
@@ -1112,8 +1131,10 @@ contains
   pure subroutine euler3d_zoom(sim, factor)
     type(euler3d_sim_t), intent(inout) :: sim
     real(sp), intent(in) :: factor
-    if (ieee_is_finite(factor) .and. factor > 0.0_sp) then
-      sim%cam_dist = max(1.85_sp, min(5.50_sp, sim%cam_dist * factor))
+    if (ieee_is_finite(factor)) then
+      if (factor > 0.0_sp) then
+        sim%cam_dist = max(1.85_sp, min(5.50_sp, sim%cam_dist * factor))
+      end if
     end if
   end subroutine euler3d_zoom
 
@@ -1206,7 +1227,7 @@ contains
     dg%mom_y  = pairwise_sum_dp(sl_py, 1, nz)
     dg%mom_z  = pairwise_sum_dp(sl_pz, 1, nz)
     dg%energy = pairwise_sum_dp(sl_e, 1, nz)
-    if (w_sum > 1.0e-12_dp) dg%shock_radius = rw_sum / w_sum
+    if (w_sum > 1.0e-12_dp) dg%shock_radius = rw_sum / max(1.0e-12_dp, w_sum)
   end subroutine euler3d_diagnostics
 
   pure integer(i64) function euler3d_checksum(sim) result(ck)
@@ -1227,7 +1248,7 @@ contains
     real(sp), intent(in) :: ro(3), rd(3)
     real(sp), intent(out) :: t_near, t_far
     logical, intent(out) :: hit
-    real(sp) :: inv_d, t1, t2, tmin, tmax
+    real(sp) :: inv_d, rd_safe, t1, t2, tmin, tmax
     integer :: a
 
     t_near = -1.0e30_sp; t_far = 1.0e30_sp; hit = .false.
@@ -1235,7 +1256,8 @@ contains
       if (abs(rd(a)) < 1.0e-7_sp) then
         if (ro(a) < -1.0_sp .or. ro(a) > 1.0_sp) return
       else
-        inv_d = 1.0_sp / rd(a)
+        rd_safe = merge(rd(a), 1.0_sp, abs(rd(a)) >= 1.0e-7_sp)
+        inv_d = 1.0_sp / rd_safe
         t1 = (-1.0_sp - ro(a)) * inv_d
         t2 = (1.0_sp - ro(a)) * inv_d
         tmin = min(t1, t2); tmax = max(t1, t2)
@@ -1253,7 +1275,7 @@ contains
     real(sp), intent(inout) :: t_near, t_far
     logical, intent(inout) :: hit
     logical, intent(out) :: hit_cut
-    real(sp) :: r_o, r_d, t_cut
+    real(sp) :: r_o, r_d, rd_safe, t_cut
 
     hit_cut = .false.
     if (.not. hit .or. cut_axis < 1 .or. cut_axis > 3) return
@@ -1262,7 +1284,8 @@ contains
       if (r_o > cut_pos) hit = .false.
       return
     end if
-    t_cut = (cut_pos - r_o) / r_d
+    rd_safe = merge(r_d, 1.0_sp, abs(r_d) >= 1.0e-7_sp)
+    t_cut = (cut_pos - r_o) / rd_safe
     if (r_d < 0.0_sp) then
       if (t_cut > t_near) then
         t_near = t_cut; hit_cut = .true.
@@ -1312,7 +1335,7 @@ contains
     right = [fwd(2), -fwd(1), 0.0_sp]
     rlen = sqrt(right(1) * right(1) + right(2) * right(2))
     if (rlen > 1.0e-6_sp) then
-      right = right / rlen
+      right = right / max(1.0e-6_sp, rlen)
     else
       right = [1.0_sp, 0.0_sp, 0.0_sp]
     end if
@@ -1549,6 +1572,10 @@ contains
 
     inv_gm1 = 1.0_sp / (gam - 1.0_sp)
     u = 0.0_sp
+    if (ldx > nx) then
+      u(nx + 1:ldx, 1, :, :) = 1.0_sp
+      u(nx + 1:ldx, 5, :, :) = inv_gm1
+    end if
     do k = 1, nz
       z = (real(k, sp) - 0.5_sp) / real(nz, sp) - 0.5_sp
       do j = 1, ny
@@ -1586,57 +1613,65 @@ contains
        f1, f2, f3, f4, f5)
     real(sp), intent(in) :: rL, unL, ut1L, ut2L, pL, rR, unR, ut1R, ut2R, pR, gam
     real(sp), intent(out) :: f1, f2, f3, f4, f5
-    real(sp) :: inv_gm1, cL, cR, sL, sR, denom, sM
+    real(sp) :: inv_gm1, cL, cR, sL, sR, denom, denom_s, sM
+    real(sp) :: rL_s, rR_s, pL_s, pR_s, dL, dR, sL_m, sR_m
     real(sp) :: eL, eR, fl1, fl2, fl3, fl4, fl5, fr1, fr2, fr3, fr4, fr5, coeff, e_s
 
     inv_gm1 = 1.0_sp / (gam - 1.0_sp)
-    cL = sqrt(gam * pL / rL)
-    cR = sqrt(gam * pR / rR)
+    rL_s = max(1.0e-6_sp, rL); rR_s = max(1.0e-6_sp, rR)
+    pL_s = max(1.0e-6_sp, pL); pR_s = max(1.0e-6_sp, pR)
+    cL = sqrt(gam * pL_s / rL_s)
+    cR = sqrt(gam * pR_s / rR_s)
     sL = min(unL - cL, unR - cR)
     sR = max(unL + cL, unR + cR)
 
-    eL  = pL * inv_gm1 + 0.5_sp * rL * (unL * unL + ut1L * ut1L + ut2L * ut2L)
-    fl1 = rL * unL
-    fl2 = rL * unL * unL + pL
-    fl3 = rL * unL * ut1L
-    fl4 = rL * unL * ut2L
-    fl5 = (eL + pL) * unL
+    eL  = pL_s * inv_gm1 + 0.5_sp * rL_s * (unL * unL + ut1L * ut1L + ut2L * ut2L)
+    fl1 = rL_s * unL
+    fl2 = rL_s * unL * unL + pL_s
+    fl3 = rL_s * unL * ut1L
+    fl4 = rL_s * unL * ut2L
+    fl5 = (eL + pL_s) * unL
     if (sL >= 0.0_sp) then
       f1 = fl1; f2 = fl2; f3 = fl3; f4 = fl4; f5 = fl5; return
     end if
 
-    eR  = pR * inv_gm1 + 0.5_sp * rR * (unR * unR + ut1R * ut1R + ut2R * ut2R)
-    fr1 = rR * unR
-    fr2 = rR * unR * unR + pR
-    fr3 = rR * unR * ut1R
-    fr4 = rR * unR * ut2R
-    fr5 = (eR + pR) * unR
+    eR  = pR_s * inv_gm1 + 0.5_sp * rR_s * (unR * unR + ut1R * ut1R + ut2R * ut2R)
+    fr1 = rR_s * unR
+    fr2 = rR_s * unR * unR + pR_s
+    fr3 = rR_s * unR * ut1R
+    fr4 = rR_s * unR * ut2R
+    fr5 = (eR + pR_s) * unR
     if (sR <= 0.0_sp) then
       f1 = fr1; f2 = fr2; f3 = fr3; f4 = fr4; f5 = fr5; return
     end if
 
-    denom = rL * (sL - unL) - rR * (sR - unR)
+    dL = min(-1.0e-6_sp, sL - unL)
+    dR = max(1.0e-6_sp, sR - unR)
+    denom = rL_s * dL - rR_s * dR
+    denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
     if (abs(denom) > 1.0e-12_sp) then
-      sM = (pR - pL + rL * unL * (sL - unL) - rR * unR * (sR - unR)) / denom
+      sM = (pR_s - pL_s + rL_s * unL * dL - rR_s * unR * dR) / denom_s
     else
       sM = 0.5_sp * (unL + unR)
     end if
 
     if (sM >= 0.0_sp) then
-      coeff = rL * (sL - unL) / (sL - sM)
-      e_s = eL / rL + (sM - unL) * (sM + pL / (rL * (sL - unL)))
-      f1 = fl1 + sL * (coeff - rL)
-      f2 = fl2 + sL * (coeff * sM - rL * unL)
-      f3 = fl3 + sL * (coeff * ut1L - rL * ut1L)
-      f4 = fl4 + sL * (coeff * ut2L - rL * ut2L)
+      sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
+      coeff = rL_s * dL / sL_m
+      e_s = eL / rL_s + (sM - unL) * (sM + pL_s / (rL_s * dL))
+      f1 = fl1 + sL * (coeff - rL_s)
+      f2 = fl2 + sL * (coeff * sM - rL_s * unL)
+      f3 = fl3 + sL * (coeff * ut1L - rL_s * ut1L)
+      f4 = fl4 + sL * (coeff * ut2L - rL_s * ut2L)
       f5 = fl5 + sL * (coeff * e_s - eL)
     else
-      coeff = rR * (sR - unR) / (sR - sM)
-      e_s = eR / rR + (sM - unR) * (sM + pR / (rR * (sR - unR)))
-      f1 = fr1 + sR * (coeff - rR)
-      f2 = fr2 + sR * (coeff * sM - rR * unR)
-      f3 = fr3 + sR * (coeff * ut1R - rR * ut1R)
-      f4 = fr4 + sR * (coeff * ut2R - rR * ut2R)
+      sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
+      coeff = rR_s * dR / sR_m
+      e_s = eR / rR_s + (sM - unR) * (sM + pR_s / (rR_s * dR))
+      f1 = fr1 + sR * (coeff - rR_s)
+      f2 = fr2 + sR * (coeff * sM - rR_s * unR)
+      f3 = fr3 + sR * (coeff * ut1R - rR_s * ut1R)
+      f4 = fr4 + sR * (coeff * ut2R - rR_s * ut2R)
       f5 = fr5 + sR * (coeff * e_s - eR)
     end if
   end subroutine hllc3d_flux_sp
@@ -1785,8 +1820,8 @@ contains
   pure subroutine euler3d_bench_step_sp(u, u1, w, sx, sy, sz, nx, ny, nz, ldx, gam, dt_dx, use_dc)
     integer, intent(in) :: nx, ny, nz, ldx
     real(sp), intent(inout) :: u(ldx, 5, ny, nz)
-    real(sp), intent(out) :: u1(ldx, 5, ny, nz), w(ldx, 5, ny, nz)
-    real(sp), intent(out) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
+    real(sp), intent(inout) :: u1(ldx, 5, ny, nz), w(ldx, 5, ny, nz)
+    real(sp), intent(inout) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
     real(sp), intent(in) :: gam, dt_dx
     logical, intent(in) :: use_dc
     integer :: i, j, k, m, im, ip, jm, jp, km, kp, stg

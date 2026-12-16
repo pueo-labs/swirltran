@@ -1,6 +1,6 @@
 # Architecture, code quality, and toolchain guide
 
-Status: live design contract (Waves 0 through 50, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
+Status: live design contract (Waves 0 through 53, enforced permanently by `test/check_hygiene.f90` across Linux x86_64, macOS arm64, and Windows x86_64 on GCC gfortran and LLVM Flang). Every module, test, and build target obeys [the language rule](../README.md#the-language-rule): standard Fortran 2018 only, no C, no OpenMP, no libraries, and optional extras isolated in one module that is off by default.
 
 ## 1. Core separation: headless library, thin terminal client
 
@@ -28,7 +28,7 @@ src/
     swirltran_convect.f90        ! Boussinesq Rayleigh-Benard convection & budgets (K10)
     swirltran_moist.f90          ! Bolton e_s, Newton sat-adjust, Kessler clouds (K11)
     swirltran_lbm.f90            ! Pull-fused SoA D2Q9 + D2Q5 Lattice Boltzmann (K12)
-    swirltran_3d.f90             ! True 3D D3Q19 Lattice Boltzmann + Beer-Lambert volumetric raymarcher
+    swirltran_3d.f90             ! True 3D D3Q19 AA-LBM + Smagorinsky LES + Q-criterion + volumetric raymarcher (K21b)
     swirltran_karman.f90         ! Masked cylinder von Karman vortex street (--preset karman)
     swirltran_vorticity.f90      ! Barotropic beta-plane cyclone & Fujiwhara merger (K14)
     swirltran_gyre.f90           ! Stommel/Munk wind-driven ocean double-gyre & Gulf Stream
@@ -38,11 +38,11 @@ src/
     swirltran_rt.f90             ! Boussinesq Rayleigh-Taylor mushroom plumes (--preset rt)
     swirltran_lava.f90           ! Coupled Cahn-Hilliard + Boussinesq two-phase Lava Lamp (--preset lava)
     swirltran_swe.f90            ! Sadourny C-grid rotating shallow-water & tsunami shoaling
-    swirltran_sphere_swe.f90     ! Global prognostic spherical Arakawa C-grid SWE + 5-smooth polar FFT (K23)
-    swirltran_shoreline.f90      ! Audusse (2004) Hydrostatic-Reconstruction wetting/drying coastal run-up
+    swirltran_sphere_swe.f90     ! 1- & 2-layer coupled baroclinic spherical Arakawa C-grid SWE + 5-smooth polar FFT (K23)
+    swirltran_shoreline.f90      ! Audusse (2004) Hydrostatic-Reconstruction wetting/drying coastal run-up (K21c)
     swirltran_flowviz.f90        ! Animated RK2 LIC, anti-aliased contours, 2.5D relief, particle ribbons
     swirltran_analysis.f90       ! Stats, diff, slices, FFT E(k), Helmholtz-Hodge, Snapshot POD, derived fields, find
-    swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), Legacy VTK, Fortran sequential & raw binary I/O
+    swirltran_netcdf.f90         ! Pure-Fortran NetCDF-3 (CDF-1/2/5), 2D/3D VTK (SCALARS+VECTORS), Fortran-seq & raw binary I/O
     swirltran_bench.f90          ! Multi-variant MAC/LBM benchmark harness + SwirlMark + triad BW + JSONL
     swirltran_modes.f90          ! --scale presets (tiny..4k/auto), 16-act --art & adaptive dwell
     swirltran_viz.f90            ! 3-line external Fortran embedding API (PNG/APNG/GIF/diff/normalize)
@@ -55,8 +55,9 @@ src/
     swirltran_buoy.f90           ! Pure-Fortran NOAA NDBC ocean buoy & deep-water wave-power engine
     swirltran_space.f90          ! Pure-Fortran NOAA SWPC geomagnetic indices & auroral oval engine
     swirltran_earth.f90          ! 3D Blue Marble Earth, spherical wind, real Open-Meteo & NOAA HURDAT2 overlays
-    swirltran_euler.f90          ! 2D Compressible Euler MUSCL-HLLC shock solver + Optical Schlieren RGB renderer
-    swirltran_mhd.f90            ! 2.5D Compressible Ideal/Resistive MHD + Flux-CT div(B)=0 + magnetic LIC RGB renderer
+    swirltran_euler.f90          ! 2D Compressible Euler MUSCL-HLLC & WENO5-Z/SSP-RK3 + Optical Schlieren RGB renderer (K21d)
+    swirltran_euler3d.f90        ! True 3D Compressible Euler MUSCL-HLLC + SSP-RK2 + volumetric Schlieren/Mach raymarcher (K24)
+    swirltran_mhd.f90            ! 2.5D Compressible Ideal/Resistive MHD + Flux-CT div(B)=0 + magnetic LIC RGB renderer (K22)
     swirltran_summary.f90        ! 1957-heritage 80-column plain-text run summary
   term/
     swirltran_ansi.f90           ! Escape sequences, UTF-8 box/UI glyphs, 2026 terminal truecolor detection
@@ -72,7 +73,7 @@ app/
   swirltran_cli_util.f90         ! Shared CLI parsing, string utilities, iterative heapsort/percentiles, scene PNG helper
   swirltran_data_cli.f90         ! Scientific Data Lab CLI (info, stats, diff --contract v1, find, slice, spectrum, helmholtz, pod, export, import)
   swirltran_explore_cli.f90      ! Interactive BYOD Data Explorer (live probe, derived physics, hotspot jump, scope, PNG)
-  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and 6-archetype Roofline benchmark CLI (MAC/LBM/3D/Euler/MHD/FFT)
+  swirltran_bench_cli.f90        ! SwirlMark multi-resolution ladder and 7-archetype Roofline benchmark CLI (MAC/LBM/3D/Euler/Euler3D/MHD/FFT)
   swirltran_noaa_cli.f90         ! Real NOAA archive CLI (HURDAT2 tropical cyclones, NDBC ocean buoys, SWPC space weather)
   swirltran_gallery.f90          ! README sampling, Earth palette and paired GIF captures
   main.f90                       ! CLI dispatch, 1-word subcommands, terminal lifecycle guard, Studio, solvers
@@ -83,7 +84,7 @@ skills/
   swirltran-data-lab/SKILL.md    ! Portable Agent Skill for the offline Data Lab --contract v1 flow
 scenarios/                       ! Versioned .nml presets, .asc terrains (Earth + Mars), NOAA samples, Data Lab fixtures
 test/
-  check*.f90                     ! 45 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
+  check*.f90                     ! 46 pure-Fortran unit, oracle, convergence, TUI & hygiene suites
 experiments/                     ! Non-fpm spikes (keyboard #4, coarray #10, GPU #14)
 ```
 
@@ -139,6 +140,7 @@ Code quality is enforced by compiler flags, automated hygiene tests, and review 
 | `--profile strict` | Language-rule conformance gate | `-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface` |
 | `--profile debug` | Bounds, overflow, and NaN traps | `-std=f2018 -g -O0 -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan` |
 | `--profile release` | Display and benchmark optimization | `-std=f2018 -O3` (never `-fexternal-blas` or `-fexternal-blas64`) |
+| `--profile release_native` | Native-ISA host SIMD optimization | `-std=f2018 -O3 -march=native` |
 | `--profile determinism` | Bitwise-repeatable verification | `-std=f2018 -O2 -ffp-contract=off -fprotect-parens` |
 | `--profile extras` | Opt-in C-interop module (off by default) | Enables the preprocessed interop branch in `src/extras/` |
 

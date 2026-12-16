@@ -4,10 +4,10 @@ A terminal fluid and weather simulation and numerical benchmark written in 100% 
 
 ## Layout and seams
 
-- `src/core/` (and current `src/`): terminal-free Fortran modules (kinds, status, pairwise reductions, RNG, OKLab palette, MAC/LBM/vorticity solvers, offline scene-pack I/O, run summaries). Never imports `src/term/` or `src/extras/`, never emits escape codes, and never calls `stop` or `error stop`.
-- `src/term/`: ANSI sequences, preallocated half-block frame buffer, plain screen-reader mode, and the sole module (`swirltran_tty`) allowed to invoke `stty` via `execute_command_line`.
+- `src/core/`: terminal-free Fortran modules (kinds, status, pairwise reductions, RNG, OKLab palette, MAC/LBM/vorticity/SWE/Euler/MHD/3D/spherical-SWE solvers, NetCDF-3/VTK/scene-pack I/O, analysis, run summaries). Never imports `src/term/` or `src/extras/`, never emits escape codes, and never calls `stop` or `error stop`.
+- `src/term/`: ANSI sequences, Kitty/Sixel/Sextant/Braille graphics (`swirltran_gfx`), preallocated half-block frame buffer, TUI studio (`swirltran_tui`), live embed facade (`swirltran_live`), plain screen-reader mode, and the sole module (`swirltran_tty`) allowed to invoke `stty` via `execute_command_line`.
 - `src/extras/`: optional C-interop fallback, compiled only when explicitly enabled; never linked into the default build.
-- `app/`: CLI executable (`main.f90`, including offline synthetic `--gen-scene` backed by `src/core/swirltran_scene_gen.f90`) owning terminal lifecycle and cleanup.
+- `app/`: CLI executable (`main.f90` plus `swirltran_cli_util`, `swirltran_data_cli`, `swirltran_explore_cli`, `swirltran_bench_cli`, `swirltran_noaa_cli`, `swirltran_gallery`) owning terminal lifecycle and cleanup.
 - `test/`: `fpm test` unit, oracle, determinism, and source-hygiene checks.
 - Sources of truth: [README.md](README.md), [ROADMAP.md](ROADMAP.md), [docs/architecture.md](docs/architecture.md), [docs/math.md](docs/math.md), [docs/scene-pack.md](docs/scene-pack.md), and [fpm.toml](fpm.toml). Source, tests and manifests outrank prose.
 - Agent scratch directory: `.agents/` (gitignored).
@@ -56,6 +56,8 @@ fpm test
 fpm build --profile strict && fpm test --profile strict
 fpm test --profile debug
 fpm run
+python3 -B tools/check_data_contract.py
+python3 -B tools/check_open_meteo.py
 ```
 
 Toolchain: configured in [.github/workflows/ci.yml](.github/workflows/ci.yml) and [fpm.toml](fpm.toml). Do not restate versions here.

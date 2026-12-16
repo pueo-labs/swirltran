@@ -27,9 +27,14 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 | `runup` / `shoreline` (`--preset runup`) | 2D nonlinear shallow-water coastal inundation with genuine wet-dry fronts (`scenarios/runup.nml`) | Audusse (2004) Hydrostatic Reconstruction + 2nd-order MUSCL minmod + HLL Riemann flux + SSP-RK2 adaptive CFL + Manning bed friction (`h >= 0`, zero depth floor, supports `--terrain FILE.asc`) |
 | `--terrain FILE.asc` | Real-topography fluid flow from ESRI `.asc` rasters | Bilinearly resamples local DEM/bathymetry rasters (`scenarios/cascadia_trench.asc`, `scenarios/cascade_ridge.asc`, `scenarios/mars_valles_marineris.asc`) into `--preset tsunami` seafloor `b(x,y)` or `--demo smoke` masked obstacles (auto-switches to masked MG V(2,2)) |
 | `--preset lava` | 2D two-phase Cahn-Hilliard + Boussinesq thermal Lava Lamp (`scenarios/lava.nml`) | Immiscible wax phase-field `phi`, chemical potential `mu = 2*phi*(1-phi)*(1-2*phi) - eps^2 lap(phi)`, Korteweg surface tension, thermal buoyancy inversion, tapered hourglass glass vessel, interactive `v` heat pulse & drag stir |
-| `3d` / `plume3d` (`--preset vortex3d`) | True 3D weakly compressible Navier-Stokes + 3D dye advection (`scenarios/vortex3d.nml`) | Pull-fused SoA 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann, trilinear 3D semi-Lagrangian dye, Kay-Kajiya ray-box Beer-Lambert volumetric raymarcher with directional self-shadowing and wireframe cube, GPU/multi-core `bench 3d` |
-| `euler` / `shock` / `bubble` / `blast` / `riemann` / `sod` | 2D compressible ideal-gas Euler gas dynamics (`scenarios/euler.nml`) | 2nd-order primitive MUSCL minmod + Toro (1994) HLLC Riemann flux + SSP-RK2 adaptive CFL + reflective obstacle mask + optical Schlieren / Mach / Density / Pressure RGB renderer |
+| `earth` (`--prognostic ...`) | 3D Blue Marble Earth, real weather, NOAA tracks, and 1-layer / 2-layer prognostic spherical SWE (`baroclinic`, `galewsky`, `williamson2`, `williamson5`, `williamson6`, `open-meteo`) | Sadourny (1975) C-grid + 5-smooth zonal polar FFT filter + RK4 (`sphere_swe_t` & coupled Phillips 1954 2-layer `sphere_swe2_t`), real Open-Meteo / USGS / EONET / HURDAT2 overlays |
+| `3d` / `plume3d` / `tg3d` (`--preset vortex3d`, `--les`, `--qcrit`, `--export-vtk`) | True 3D weakly compressible Navier-Stokes + 3D dye advection (`scenarios/vortex3d.nml`) | Pull-fused SoA 3D D3Q19 BGK + Guo (2002) forced Lattice Boltzmann + Smagorinsky LES + Hunt-Wray-Moin Q-criterion isosurfaces, trilinear 3D dye, Kay-Kajiya Beer-Lambert raymarcher, 3D VTK export, GPU/multi-core `bench 3d` |
+| `euler3d` / `blast3d` / `bubble3d` / `sod3d` (`--export-vtk`) | True 3D compressible ideal-gas Euler gas dynamics (`scenarios/euler3d.nml`) | 5-var `[rho, mx, my, mz, E]` MUSCL-minmod + Hu-Adams-Shu positivity + Toro 3D HLLC + SSP-RK2 + volumetric 3D Optical Schlieren/Density/Mach cutaway raymarcher + 3D VTK export + GPU `bench euler3d` |
+| `euler` / `shock` / `bubble` / `blast` / `riemann` / `sod` / `shuosher` | 2D compressible ideal-gas Euler gas dynamics (`scenarios/euler.nml`, `--order 2|5`) | 2nd-order primitive MUSCL-HLLC + SSP-RK2 or 5th-order WENO5-Z + GLF + SSP-RK3 (`--order 5`) + reflective obstacle mask + optical Schlieren / Mach / Density / Pressure RGB renderer |
 | `mhd` / `orszag` / `reconnection` / `briowu` / `alfven` | 2D compressible ideal/resistive MHD plasma (`scenarios/mhd.nml`) | 8-var 2.5D HLLE + MUSCL minmod + Evans-Hawley/Toth staggered Constrained Transport (`div_h(B) < 1e-14`) + Ohmic Poynting flux + NOAA SWPC `--solar` Kp driving + 24-bit plasma / `|Jz|` current-sheet / B-LIC RGB renderer |
+| `quad` (`--quad-mode flagship|classic`) | Simultaneous 4-PDE live 2x2 Command Wall | Flagship 24-bit RGB wall (`Earth + 3D + Mach-3 Euler + 2.5D MHD`, default) or Classic 4-palette wall (`Jupiter + Gyre + RT + KH`, toggle live with `m`) |
+| `explore` / `find` / `info` / `stats` / `diff` / `slice` / `spectrum` / `helmholtz` / `pod` / `export` / `import` | Offline BYOD Scientific Data Lab (`.nc`, 2D/3D `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, `--raw`, `SWRLPK01`) | Interactive crosshair/scope explorer, derived physics (`grad`/`laplacian`/`anomaly`/`speed`/`vorticity`/`divergence`/`ke`), hotspot search, `--contract v1` comparability receipts, 5-smooth FFT `E(k)`, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF |
+| `swirlmark` / `bench 3d|euler|euler3d|mhd|fft` | 6-tier Retro -> 4K ladder and 7-archetype CPU/GPU Roofline suite | Unmodified Fortran 2018 `do concurrent` benchmarks across MAC, 2D/3D AA-LBM, 2D/3D Euler, 2.5D MHD, and 2D 5-smooth FFT (`tools/swirlmark.sh --install-fast`) |
 | `--art` | Endless 16-act museum CRT/OLED phosphor exhibition | Physics-adaptive cycling across all 16 real physics acts (`smoke`, `kh`, `clouds`, `rt`, `thermal`, `fujiwhara`, `karman`, `cyclone`, `gyre`, `jupiter`, `shallow-water`, `lbm`, `lava`, `3d`, `euler`, `mhd`) with 24-bit multi-material RGB rendering on Lava/3D/Euler/MHD acts, smoothstep fades, dark breaths, per-tube CRT afterglow, `--display oled|crt|vector|lcd` (`d` key), `--gfx` Kitty/Sixel/Sextant/Braille, live `l`/`c`/`e` (LIC/contours/relief), SGR 1006 mouse stirring, act keys, `p` pause, `.` single-step, `m` views, `o` drifters, `v` pulse, `s` WYSIWYG PNG snap with toast feedback, `h` placard, and `?` live help |
 | `--display PROFILE` | Physical display optics (`oled`, `crt`, `vector`, `lcd`; live `d` key, also supported in `&swirltran_scenario` namelists) | True `[0,0,0]` OLED black (`oled`), Gaussian beam halation + current-modulated scanlines + vignette (`crt`), Tektronix 4010 storage-tube gradient glow (`vector`), and BT.1886 shadow-toe lift (`lcd`); see [docs/display-optics.md](display-optics.md) |
 | `--import-asc` / `--analyze-pack` | Pure-Fortran ESRI `.asc` GIS ingest & radar analytics | Compiles local `.asc` DEM/bathymetry/precip rasters to `SWRLPK01`; computes Marshall-Palmer rain rates (`Z=200 R^1.6`), centroid `(lat, lon)`, and lowland-vs-mountain orographic split |
@@ -41,11 +46,12 @@ Use the [one-command installers](../README.md#quickstart) or [build from source]
 
 ## 2. How the kernels are verified
 
-All 43 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
+All 46 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in the default and strict profiles. Linux also runs the debug traps and a second compiler, LLVM Flang. CI requires at least 80% line coverage across the application and library combined. The table gives representative measurements, including a native Windows GCC 16.2 run. Last digits, timings and terminal byte counts can vary by build. The [verification notes](math/verification.md) explain the tolerances and limits.
 
 | Suite | Physical or numerical check | Representative result |
 |---|---|---|
-| `check_earth` | Absolute vorticity transport, prognostic RK4 spherical barotropic convergence, multi-frame 24h atmosphere, `--events` namelist overlays, solar cloud drop shadows, longitude seam, polar rows & gap mask | Residual `3.325e-14 s^-2`; prognostic `64x32 -> 128x64` ratio `3.97` (`relL2 = 7.05e-4`); 8-event overlay & 3-frame loop verified |
+| `check_earth` | Absolute vorticity transport, prognostic RK4 spherical barotropic convergence, 1- & 2-layer prognostic Earth mode (`galewsky`/`baroclinic`), multi-frame 24h atmosphere, `--events` overlays, solar cloud shadows, seam, poles & gap mask | Residual `3.325e-14 s^-2`; prognostic `64x32 -> 128x64` ratio `3.97` (`relL2 = 7.05e-4`); 2-layer baroclinic Earth, 8-event overlay & 3-frame loop verified |
+| `check_sphere_swe` | Williamson-2 steady zonal flow (2nd order), Williamson-5 mountain Rossby wave, Williamson-6 Rossby-Haurwitz, Galewsky (2004) barotropic jet, 2-layer exact discrete thermal-wind balance, and Phillips (1954) baroclinic cyclogenesis (`APE -> EKE`) | W2 `p = 2.04`, `dM/M = 0.00`; 2-layer balanced `dM1/M1 = 1.67e-16`, `dE/E = 2.17e-16`, `max|v| = 1.08e-12`; Phillips supercritical `EKE_x = 19.5x` (`64x32` 8d) |
 | `check_tui` | Studio keyboard, hit testing, help and accessible output | Command palette and terminal controls checked headlessly |
 | `check_palette` | OKLab perceptual uniformity + true `[0,0,0]` black + xterm-256 + 4 display optics profiles (`oled`/`crt`/`vector`/`lcd`) | `max_jnd = 0.0074 <= 0.02`, 7 themes exact, CRT halation/scanlines & Vector/LCD verified |
 | `check_rng` | xoshiro128** 16 reference vectors + 64-bit seed fold + chi2 | `chi2 = 249.91`, 16/16 reference vectors |
@@ -75,13 +81,14 @@ All 43 Fortran suites run on Linux, macOS arm64 and Windows x86_64 with GCC in t
 | `check_scenario` & `check_scene_pack` | Versioned `.nml` presets, input replay, `SWRLPK01` fault injection | Bit-exact recorded session replay; tampered/truncated/NaN packs rejected |
 | `check_scene_display` | Fixed dBZ scale, uniform nonzero frame, no-echo vs no-coverage, gap clearing, `provenance.nml`, cell query | Proves old per-frame min-max fails (`drift > 0.50`); distinct `/` no-coverage + gap diff exact |
 | `check_lava` | Cahn-Hilliard two-phase Lava Lamp mass conservation, `div_sf`, buoyancy convection, stir/pulse & determinism | `div_sf <= 1e-5`, wax mass conserved cleanly, bit-exact determinism |
-| `check_3d` | True 3D D3Q19 moments, 3D mass/momentum conservation, 3D shear-wave viscosity, 3D plane-Poiseuille, Kay-Kajiya ray-box & Beer-Lambert raymarching, peeled `lbm3d_bench_step_sp` parity & determinism | Mass `< 1e-13`, shear `nu` `1.42e-3`, 3D Poiseuille `relL2 = 3.67e-3` (`xz_span = 0.00`), bench parity `< 1e-5`, bit-exact |
+| `check_3d` | True 3D D3Q19 moments, 3D mass/momentum conservation, 3D shear-wave viscosity, 3D plane-Poiseuille, Smagorinsky LES & Hunt-Wray-Moin Q-criterion, Kay-Kajiya ray-box & Beer-Lambert raymarching, AA-LBM `lbm3d_bench_step_aa_sp` parity & determinism | Mass `< 1e-13`, shear `nu` `1.42e-3`, 3D Poiseuille `relL2 = 3.67e-3`, LES & Q-criterion verified, bench parity `< 1e-5`, bit-exact |
 | `check_shoreline` | Emerging-island lake-at-rest, Ritter (1892) dry-bed dam break convergence, Thacker (1981) 2D parabolic oscillating shoreline, real Cascadia `.asc` coastal run-up, Manning friction & determinism | Lake-at-rest `1.11e-16`, Ritter `L1 = 7.68e-3`, Thacker `relL2 = 3.79e-2`, Cascadia `dM/M = 4.24e-16`, `floor_repairs = 0`, bit-exact |
-| `check_euler` | Exact 1D Sod (1978) shock tube, 2D Shu (1998) isentropic vortex 2nd-order convergence, 2D Sedov-Taylor point blast symmetry & `t^(1/2)` scaling, Mach-3 cylinder bow shock (Billig 1967) & obstacle-wake Schlieren oracle | Sod `L1(400) = 2.49e-3`, `dE/E = 2.02e-16`; Shu `p = 2.39/2.64`; Sedov `sym = 8.88e-15`; Bow Shock `delta/R = 0.521`, `repairs = 0` |
-| `check_mhd` | Oblique 45 deg circularly polarized Alfven wave (Toth 2000), Brio-Wu (1988) MHD shock tube, Orszag-Tang (1979) turbulence, resistive Harris reconnection & SWPC Kp drive | Alfven `p = 1.76`, `divB_rel = 5.19e-15`; Brio-Wu `max|divB| = 0.00`, `y_sym = 0.00`; Orszag-Tang `max|Jz| 5.27 -> 23.01`, `dE/E = 0.00`; Reconnection `dE/E = 1.18e-16` |
-| `check_fft` | 5-smooth mixed-radix (2, 3, 5) Stockham FFT & Makhoul DCT-II forward/inverse round-trip (even & odd `n`) | Machine-precision round-trip & orthonormal DCT-II parity (`<= 1e-12`) |
-| `check_netcdf` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`), Legacy VTK, and raw binary read/write round-trip & fault rejection | Exact scalar/2D/record round-trips, signed `NC_BYTE`, path/bounds guards |
-| `check_analysis` | Field stats (quantiles, skew, histogram), `diff` metrics, 1D slices & 2D isotropic radial spectrum `E(k)` | Exact synthetic sine/Gaussian invariants and 3-panel diff PNG verification |
+| `check_euler` | Exact 1D Sod (1978), 2D Shu (1998) vortex (MUSCL & 5th-order WENO5-Z/SSP-RK3), 2D Sedov-Taylor blast, Mach-3 bow shock, Shu-Osher (1989) shock-entropy & flat-array GPU bench parity | Sod `L1(400) = 2.49e-3`; Shu `p = 2.39/2.64` (MUSCL), `p = 4.37` (WENO5-Z); Shu-Osher 6 peaks; GPU bench `dc_diff = 0.00` |
+| `check_euler3d` | True 3D Sod X/Y/Z axis-permutation symmetry, 3D Sedov-Taylor `t^(2/5)` blast & octant symmetry, 3D periodic vortex conservation, volumetric 3D Schlieren/Density/Mach raymarching & GPU bench parity | 3D Sod `L1 = 1.09e-2`, `|X-Y|=0`, `|X-Z|=6.66e-16`; Sedov `oct_sym = 4.22e-15`, `dM/M = 6.66e-16`, `dE/E = 2.21e-16`; GPU bench `dc_vs_loop = 0.00` |
+| `check_mhd` | Oblique 45 deg circularly polarized Alfven wave (Toth 2000), Brio-Wu (1988) shock tube, Orszag-Tang (1979) turbulence, resistive Harris reconnection, SWPC Kp drive & flat-array GPU bench parity | Alfven `p = 1.76`, `divB_rel = 5.19e-15`; Brio-Wu `max|divB| = 0.00`; Orszag-Tang `dE/E = 0.00`; GPU bench `dc_diff = 0.00` |
+| `check_fft` | 5-smooth mixed-radix (2, 3, 5) Stockham FFT, Makhoul DCT-II forward/inverse round-trip (even & odd `n`) & GPU-offloadable 2D 5-smooth FFT bench parity | Machine-precision round-trip & orthonormal DCT-II parity (`<= 1e-12`), GPU 2D FFT `dc_diff = 0.00` |
+| `check_netcdf` | Pure-Fortran NetCDF-3 (`CDF-1/2/5`) + `nc3_write_info_json`, 2D/3D Legacy VTK (`SCALARS` + `VECTORS` multi-slice), `--fortran-seq`, `--raw` round-trips & safety/DoS rejection | Exact multi-slice 3D VTK + `VECTORS`, Fortran sequential `sp`/`dp`, CDF-5, path/bounds/dataset/multi-comp guards verified |
+| `check_analysis` | Field stats, `diff` + `--contract v1` comparability gates, 1D slices, 2D radial FFT `E(k)`, 2D Helmholtz-Hodge split, Sirovich Snapshot POD/EOF, derived physics & `find` hotspot search | Helmholtz `ortho = 7.36e-17`, POD `|<EOF1,EOF2>| = 4.49e-16`, `E1=0.90/E2=0.10`, `--contract v1` refusal & `find` verified |
 | `check_gfx` | Kitty Graphics Base64 PNG, Sixel RLE, Unicode 13 Sextant & Braille rendering + `MODE_256`/plain guards | Valid protocol framing (`ST` / `APC`), zero 24-bit SGR leakage in 256-color |
 | `check_flowviz` | Animated RK2 LIC, anti-aliased contours, 2.5D Lambertian + Blinn-Phong relief & particle ribbons | Deterministic normalized outputs and gradient shading orientation checks |
 | `check_modes` | `--scale` visual/bench presets, `tiny`/`ultra`/`auto` clamping, 16-act `--art`, physics-adaptive dwell & smooth early fade | All scale presets, 16 alternating-theme acts, smoothstep + early-fade envelope, activity plateau detection & 3-way placard verified |
@@ -97,20 +104,31 @@ fpm install --profile release
 # Keys: Tab Command Palette, <-/-> switch scenes, Space pause, t theme, d optics, o drifters, l LIC, c contours, e relief, s snap, ? help, q quit
 swirltran play
 
-# Jump directly into live solvers (locked in Studio with Tab menu always live)
+# Jump directly into live solvers & 3D flagship scenes
+swirltran earth --prognostic baroclinic
+swirltran blast3d --export-vtk blast3d.vtk
+swirltran tg3d --les --qcrit
+swirltran shuosher --order 5
+swirltran quad
 swirltran euler
 swirltran mhd
 swirltran reconnection --solar scenarios/swpc_geomag_sample.txt
 swirltran 3d
 swirltran lava
 swirltran jupiter
-swirltran gyre --theme thermal
-swirltran kh --theme p31 --display vector
-swirltran rt --theme p31 --display crt
 
-# Quick ergonomic benchmark presets (small=160x96, medium=256x256, large=512x512, or all)
-swirltran bench --scale small
+# BYOD Scientific Data Lab (NetCDF-3, 2D/3D VTK, NPY, CSV, ASC, --fortran-seq, SWRLPK01)
+swirltran explore blast3d.vtk --scope
+swirltran find blast3d.vtk --top 5 --all-frames --json
+swirltran helmholtz blast3d.vtk --json
+swirltran info scenarios/compare_fixtures/model_a --contract v1
+swirltran diff scenarios/compare_fixtures/model_a scenarios/compare_fixtures/obs_b_match --contract v1 --tol 0.05
+
+# 6-tier SwirlMark ladder, 7-archetype benchmarks & one-command fast multi-core/GPU install
+swirltran swirlmark --max-tier 4
+swirltran bench euler3d --steps 20 --reps 3
 swirltran bench all --jsonl bench.jsonl
+bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran
 
 # Bundled NOAA hurricane, ocean buoy, and space-weather archives (zero API keys)
 swirltran hurdat2 --storm PATRICIA
@@ -165,11 +183,11 @@ swirltran --verify-png shear.png
 
 Each recorded frame uses the current field and palette. The file loops with
 a playback rate capped at 30 frames per second for the fluid scenes. All
-standalone solver scenes including tsunami, plus `play`, `noise` and
-`hurdat2`, support animation. Earth and Quad Wall support stills. Give
-the still and the animation distinct paths. Existing output files are
-replaced. Use a short test capture to check dimensions and disk usage
-before recording a long uncompressed sequence.
+standalone solver scenes including `tsunami`, `3d`, and `blast3d`/`euler3d`, plus `play`,
+`noise` and `hurdat2`, support DEFLATE-compressed APNG and delta-cropped GIF89a animation.
+Earth and Quad Wall support stills. Give the still and the animation distinct paths. Existing
+output files are replaced. Use a short test capture to check dimensions and disk usage before
+recording a long animation sequence.
 
 Use forward slashes in PNG paths on every platform. Keep them within 240 bytes and avoid `..`, backslashes, drive prefixes and doubled separators. The CLI compares paths after removing `./` components and folding ASCII case. Use separate destinations for each output and avoid aliases through links. The comparison cannot resolve filesystem links.
 

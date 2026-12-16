@@ -256,6 +256,14 @@ program check_tui
   call expect(index(spark_s, achar(27)) == 0 .and. len(spark_s) == 8, &
        'MODE_PLAIN sparkline emits 8-char zero-ESC ASCII bars')
 
+  ! Wave 54: updated typo suggestions include Wave 51-52 commands.
+  call expect(trim(tui_suggest_command('blst3d')) == 'blast3d', &
+       'tui_suggest_command suggests blast3d for blst3d')
+  call expect(trim(tui_suggest_command('baroclnic')) == 'baroclinic', &
+       'tui_suggest_command suggests baroclinic for baroclnic')
+  call expect(trim(tui_suggest_command('eulr3d')) == 'euler3d', &
+       'tui_suggest_command suggests euler3d for eulr3d')
+
   if (failures > 0) then
     write(output_unit, '(a,i0,a)') 'check_tui: ', failures, ' failed'
     error stop 1

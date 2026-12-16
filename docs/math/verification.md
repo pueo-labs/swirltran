@@ -42,9 +42,12 @@ entries are zero. For unforced steps compare the volume change with the
 sum of repairs. Interactive injections are independent external sources.
 The separate corner-depth denominator guard changes momentum, not the
 continuity budget. A repaired run fails the summary gate. The floor cannot
-model shoreline motion. A future wetting and drying method would need an
-independent positivity and lake-at-rest study, for example using
-[hydrostatic reconstruction](https://publications.imp.fu-berlin.de/478/).
+model shoreline motion. Genuine wetting and drying shoreline inundation is
+implemented separately in `swirltran_shoreline.f90` (Wave 35, `check_shoreline`),
+using [Audusse et al. (2004) hydrostatic reconstruction](https://publications.imp.fu-berlin.de/478/)
+with non-negative depth preservation (`h >= 0`), emerging-island lake-at-rest
+exactness (`1.11e-16`), Ritter (1892) dry-bed convergence, and Thacker (1981)
+2D parabolic shoreline oscillation.
 
 `check_swe` exercises uniform depths on either side of the threshold,
 a two-cell deficit at non-unit area and a traveling wave of mean depth
@@ -66,9 +69,12 @@ and local tendencies are excluded from this balance diagnostic.
 uses the Rossby-Haurwitz wave as an initial condition. As
 [St-Cyr et al. explain](https://www.image.ucar.edu/staff/amik/manuscripts/st-cyr_MWR.pdf),
 the analytic traveling wave solves the nondivergent barotropic vorticity
-equation. Global shallow-water evolution is a different problem. In the
-viewer the wave is prescribed. Storms, clouds and disaster effects are
-illustrative overlays and are excluded from the analytic test.
+equation. In default viewer mode (`swirltran earth`) the wave is prescribed;
+true global prognostic 1-layer and 2-layer baroclinic spherical shallow-water
+evolution is implemented separately in `swirltran_sphere_swe.f90` (Waves 48
+and 51, `--prognostic galewsky|baroclinic|williamson2|williamson5|williamson6`)
+and verified independently in `check_sphere_swe`. Storms, clouds and disaster
+effects remain illustrative overlays and are excluded from the analytic test.
 
 Let $\lambda$ be longitude, $\phi$ latitude, $a$ the sphere radius,
 $\zeta$ the vertical component of relative vorticity and
@@ -96,3 +102,11 @@ refinements. Reversing only the instantaneous propagation direction gives
 a finest residual under 1e-13 and at least a factor of 1000 separation
 from that negative control. It measures differential consistency of this
 analytic field. It gives no error bound on atmospheric predictions.
+
+## Wave 46-52 solvers and scientific diagnostics
+
+- **1-layer & 2-layer spherical SWE (`swirltran_sphere_swe`, `check_sphere_swe`):** Sadourny (1975) C-grid with 5-smooth zonal polar FFT filter and RK4; verified on Williamson-2 (`p = 2.04`, `dM/M = 0`), Williamson-5, Williamson-6, Galewsky (2004) barotropic jet, 2-layer exact discrete thermal-wind balance (`max|v| = 1.08e-12 m/s`, `dE/E = 2.17e-16`), and Phillips (1954) subcritical-vs-supercritical baroclinic cyclogenesis (`APE -> EKE`).
+- **2D WENO5-Z/SSP-RK3 (`swirltran_euler`, `check_euler`):** 5th-order WENO5-Z + GLF + SSP-RK3 verified on Shu (1998) isentropic vortex (`p = 4.37`) and Shu-Osher (1989) Mach-3 shock-entropy wave interaction (6 post-shock acoustic peaks preserved without oscillations).
+- **True 3D Compressible Euler (`swirltran_euler3d`, `check_euler3d`):** 5-variable MUSCL-minmod + Hu-Adams-Shu positivity + Toro 3D HLLC + SSP-RK2 verified on 3D Sod X/Y/Z axis-permutation symmetry (`|X-Y| = 0`, `|X-Z| = 6.66e-16`), 3D Sedov-Taylor `t^(2/5)` blast (`oct_sym = 4.22e-15`, `dM/M = 6.66e-16`, `dE/E = 2.21e-16`), and 3D periodic vortex conservation.
+- **3D Smagorinsky LES & Q-Criterion (`swirltran_3d`, `check_3d`):** Verified eddy viscosity activation and Hunt-Wray-Moin `Q = 0.5*(||Omega||^2 - ||S||^2)` vortex-core detection.
+- **Helmholtz-Hodge & Snapshot POD (`swirltran_analysis`, `check_analysis`):** Verified exact L2 orthogonality (`7.36e-17`) of rotational/divergent components via 5-smooth FFT and exact orthonormal spatial EOF modes (`|<EOF1,EOF2>| = 4.49e-16`) via Jacobi eigendecomposition.

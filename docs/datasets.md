@@ -7,29 +7,6 @@ tracks, ocean buoy swells, topography, weather radar volumes, and SciML PDE data
 
 ## 0. Data Lab: Inspect -> Compare -> Show (`--contract v1`)
 
-## 0b. BYOD Interactive Data Explorer, In-Dataset Search & Live Weather Discovery (Wave 49)
-
-Drop any local NetCDF-3 (`.nc`), Legacy VTK (`.vtk`), NumPy (`.npy`), `.csv`/`.tsv`, ESRI `.asc`, `--raw`, `--fortran-seq`, or `SWRLPK01` dataset into the pure-Fortran interactive explorer or hotspot search engine:
-
-```sh
-# Interactive BYOD Data Explorer (crosshair probe, f:fields, g:derived physics, ,/.:frames, x/y:max/min, p:2-98% clip, k:scope, s:PNG)
-swirltran explore scenarios/global_weather_sample
-swirltran explore scenarios/global_weather_sample --derived speed --scope --headless --screenshot wind_speed.png
-
-# Pure-Fortran in-dataset hotspot & regional threshold search (--derived, --bbox, --gt/--lt/--between, --top/--bottom, --json/--csv)
-swirltran find scenarios/global_weather_sample --derived speed --top 5
-swirltran find scenarios/global_weather_sample --derived vorticity --bbox 20,65,-140,-50 --top 5 --json
-swirltran stats scenarios/global_weather_sample --derived speed --json
-
-# Zero-API-key Discovery & One-Command Latest Weather Hub (optional Python adapter)
-python tools/swirltran_fetch.py search "Seattle" --near 47.6,-122.3
-python tools/swirltran_fetch.py latest --region global --with-events --out data/latest_earth
-python tools/swirltran_fetch.py latest --region 47.61,-122.33 --span-deg 14 --hours 12 --out data/seattle_wx
-python tools/swirltran_fetch.py scan scenarios
-```
-
-### Legacy Data Lab Contract (`--contract v1`)
-
 For reproducible workflows (human terminals, CI gates, or automated agents using the
 bundled [skills/swirltran-data-lab/SKILL.md](../skills/swirltran-data-lab/SKILL.md)),
 lead with `info -> stats -> diff --contract v1 -> optional --screenshot + --verify-png`
@@ -73,9 +50,41 @@ indices/variables and prints the exact `swirltran info` recovery command.
 ### Machine-mode stdout, stderr, and exit semantics (`--contract v1`)
 
 - **Stdout:** strictly ANSI-free, valid JSON (`"framing":"json"`) or JSON Lines (`"framing":"jsonl"` for `--all-frames`) with `"schema":"swirltran.data.v1"`. No terminal UI or prompts.
-- **No silent inference:** standalone `.nc`, `.vtk`, `.npy`, `.csv`, `.asc`, and `--raw` inputs never infer provenance from filenames (`"provenance_kind":"unknown"`). No implicit unit conversion, interpolation, or reprojection is ever performed.
+- **No silent inference:** standalone `.nc`, `.vtk`, `.npy`, `.csv`, `.asc`, `--fortran-seq`, and `--raw` inputs never infer provenance from filenames (`"provenance_kind":"unknown"`). No implicit unit conversion, interpolation, or reprojection is ever performed.
 - **Separate compute vs. export status:** `diff --contract v1` reports `"compute_ok"` independently of `"artifact":{"requested", "path", "produced", "error"}`. Pre-existing files are never overwritten unless `--force` is passed.
 - **Exit codes:** `0` = success, `1` = read/malformed input error, `2` = usage or invalid selection, `3` = metadata incompatibility refusal (override explicitly with `--index-space`), `4` = numerical tolerance exceeded (`--tol` or `mask_mismatch > 0`), `5` = artifact write refused (destination exists without `--force`) or write I/O failure.
+
+## 0b. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-53)
+
+Drop any local NetCDF-3 (`.nc`), 2D or 3D ASCII VTK (`.vtk`, loading all `nt = nz` Z-slices as `VTK-ZSLICE-XXXX` plus 3-component `VECTORS` blocks as `<name>_x/_y/_z`), NumPy (`.npy`), `.csv`/`.tsv`, ESRI `.asc`, `--raw`, `--fortran-seq` (standard Fortran unformatted sequential binary records), or `SWRLPK01` dataset into the pure-Fortran explorer and analysis tools:
+
+```sh
+# Interactive BYOD Data Explorer (probe, f:fields, g:derived, ,/.:frames/Z-slices, x/y:extrema, p:2-98% clip, L:symlog, k:scope, t:theme, d:optics, s:PNG)
+swirltran explore scenarios/global_weather_sample
+swirltran explore scenarios/global_weather_sample --derived speed --scope --headless --screenshot wind_speed.png
+
+# End-to-end 3D solver VTK export -> multi-slice 3D Data Lab exploration, search & Helmholtz-Hodge split
+swirltran blast3d --headless --frames 20 --export-vtk blast3d.vtk
+swirltran info blast3d.vtk --json
+swirltran explore blast3d.vtk --scope --headless --screenshot blast3d_slice.png
+swirltran find blast3d.vtk --top 5 --all-frames --json
+swirltran helmholtz blast3d.vtk --json     # auto-detects velocity_x / velocity_y
+
+# Sirovich Snapshot POD / EOF modal analysis & Fortran unformatted sequential binary ingest
+swirltran pod scenarios/global_weather_sample --modes 3 --json --screenshot eof1.png
+swirltran stats sim_dump.bin --fortran-seq --shape 64x64 --dtype f32 --json
+
+# Pure-Fortran in-dataset hotspot & regional threshold search (--derived, --bbox, --gt/--lt/--between, --top/--bottom, --json/--csv)
+swirltran find scenarios/global_weather_sample --derived speed --top 5
+swirltran find scenarios/global_weather_sample --derived vorticity --bbox 20,65,-140,-50 --top 5 --json
+swirltran stats scenarios/global_weather_sample --derived speed --json
+
+# Zero-API-key Discovery & One-Command Latest Weather Hub (optional Python adapter)
+python tools/swirltran_fetch.py search "Seattle" --near 47.6,-122.3
+python tools/swirltran_fetch.py latest --region global --with-events --out data/latest_earth
+python tools/swirltran_fetch.py latest --region 47.61,-122.33 --span-deg 14 --hours 12 --out data/seattle_wx
+python tools/swirltran_fetch.py scan scenarios
+```
 
 ## 1. NOAA NHC HURDAT2 Tropical Cyclone Archive (`--hurdat2`)
 
@@ -229,7 +238,9 @@ This separate Python utility prepares local files for offline viewing. Some adap
 | `weatherbench2` | Google WeatherBench 2 / Copernicus ERA5 | Local Zarr/NetCDF slices. Check axis order and coordinates before geographic use |
 | `hf-generic` | Any Hugging Face Hub dataset (`--repo` + `--file`) | Single-file download with SHA-256 receipt. Supported arrays can be converted to `SWRLPK01` |
 | `noaa-hurdat2` / `noaa-ndbc` / `noaa-swpc` | NOAA Public Domain Feeds (zero API keys) | Latest full HURDAT2 archive, any of 1,300+ live NDBC buoys, live SWPC geomagnetic DGD |
-| `open-meteo-earth` / `open-meteo-global` | Modeled weather | [Timestamped global atmosphere snapshot](earth.md) (wind, clouds, 2m temperature, pressure) with explicit units and missing-cell mask |
+| `open-meteo-earth` / `open-meteo-global` | Modeled weather | [Timestamped global atmosphere snapshot](earth.md) (`--hours`, `--upper-air` 250 hPa jets, wind, clouds, 2m temp, MSLP) with explicit units and missing-cell mask |
+| `open-meteo-marine` | Modeled ocean/swell | Global/regional wave height, swell period, and surface currents into `SWRLPK01` |
+| `usgs-quakes` / `nasa-eonet` | Public hazard feeds (zero API keys) | Live USGS M4.5+ earthquakes and NASA EONET v3 volcanoes, severe storms, and wildfires into `&earth_events` namelists |
 | `local` & `--adapter-file` | Home and custom pipelines | `.npy`, `.npz`, `.csv`, `.tsv`, `.h5`, `.hdf5` or a trusted custom converter |
 
 ```sh

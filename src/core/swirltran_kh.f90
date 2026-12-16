@@ -1,4 +1,4 @@
-!> Wave 13 Kelvin-Helmholtz stratified shear-layer solver (Kernel K13).
+!> Wave 13 Kelvin-Helmholtz stratified shear-layer solver (Kernel K16).
 !>
 !> Evolves a 2D incompressible Boussinesq stratified double shear layer on a
 !> doubly periodic staggered MAC grid using perturbation buoyancy

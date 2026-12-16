@@ -80,7 +80,7 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | ![swirltran Blue Marble Earth with global weather and hazard beacons](media/swirltran-earth-events.png) | ![swirltran prognostic spherical shallow-water Galewsky 2004 barotropic jet on 3D globe](media/swirltran-earth-prognostic.png) |
 
-| 2-Layer Baroclinic Cyclogenesis (`swirltran earth --prognostic baroclinic`) | 6-Archetype SwirlMark Roofline Card (`swirltran swirlmark`) |
+| 2-Layer Baroclinic Cyclogenesis (`swirltran earth --prognostic baroclinic`) | SwirlMark 6-Tier Ladder Card (`swirltran swirlmark`) |
 |---|---|
 | ![swirltran 2-layer baroclinic spherical shallow-water cyclogenesis and warm/cold fronts](media/swirltran-earth-baroclinic.png) | ![swirltran SwirlMark performance benchmark card](media/swirltran-bench-card.png) |
 
@@ -100,5 +100,5 @@ Top to bottom:
 Inspect every palette's lightness endpoints and peak OKLab chroma directly in your
 terminal with `fpm run -- --palette-test`, compare OLED, CRT halation/scanlines,
 Tektronix vector storage-tube, and IPS LCD optics in [docs/display-optics.md](display-optics.md)
-(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 15-act CRT/OLED
+(`--display oled|crt|vector|lcd`, live `d` key), or launch the endless 16-act CRT/OLED
 museum exhibition with `COLORTERM=truecolor fpm run --profile release -- --art --scale auto`.
