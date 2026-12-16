@@ -54,26 +54,27 @@ swirltran swirlmark --max-tier 1
 swirltran kh --headless --frames 120 --record-apng billows.png
 swirltran --verify-png billows.png
 swirltran play                         # 16-scene OLED/CRT studio (auto-hiding HUD, Tab = menu)
-swirltran earth --prognostic galewsky  # true global prognostic spherical SWE (Williamson 2/5/6, Galewsky 2004, open-meteo)
+swirltran earth --prognostic baroclinic # true 2-layer Phillips baroclinic cyclogenesis & warm/cold fronts (also galewsky, w5, w6, open-meteo)
 swirltran earth scenarios/global_weather_sample --events scenarios/global_events_sample.nml # 3D Blue Marble Earth + weather + hazards
 swirltran earth --storm KATRINA        # real NOAA NHC HURDAT2 Hurricane Katrina (2005) track & Holland vortex
 swirltran 3d                           # true 3D D3Q19 vortex rings + volumetric raymarcher (--les, --qcrit, --export-vtk)
+swirltran blast3d --export-vtk vol.vtk # true 3D compressible Euler HLLC Sedov-Taylor blast & shock-sphere (bubble3d) + VTK
 swirltran tg3d --les --qcrit           # 3D Taylor-Green vortex breakdown with Smagorinsky LES & Q-criterion cores
 swirltran euler                        # Mach-3 compressible Euler bow shock + Optical Schlieren (--order 2|5, shuosher, bubble, sod)
 swirltran mhd                          # 2.5D compressible MHD Orszag-Tang turbulence (Flux-CT div B = 0, magnetic LIC)
 swirltran runup --terrain scenarios/cascadia_trench.asc # Audusse 2004 wetting/drying coastal tsunami run-up
 swirltran lava                         # thermal two-phase Cahn-Hilliard lava lamp (v = heat pulse, drag = stir)
 swirltran quad                         # Flagship 24-bit RGB 2x2 wall: Earth + 3D + Mach-3 Euler + 2D MHD (m: classic)
-swirltran explore scenarios/global_weather_sample --derived speed --scope # interactive BYOD Data Explorer (probe, derive, jump, scope)
+swirltran explore vol.vtk --scope      # interactive BYOD 2D/3D Data Explorer (Z-slice scrub, probe, --derived, hotspot jump, scope)
 swirltran find scenarios/global_weather_sample --derived speed --top 10 --bbox 0,90,-180,180 # pure-Fortran hotspot & threshold search
 swirltran helmholtz scenarios/global_weather_sample --u-field 1 --v-field 2 # spectral 2D Helmholtz-Hodge velocity split
 swirltran pod my_run/ --modes 5 --screenshot eof1.png # pure-Fortran Sirovich Snapshot POD/EOF (zero LAPACK)
-swirltran open my_field.nc --level 1   # inspect CF-1.8 NetCDF-3 (.nc), VTK (.vtk), .npy, .csv, .asc, --fortran-seq, --raw, SWRLPK01
+swirltran open my_field.nc --level 1   # inspect CF-1.8 NetCDF-3 (.nc), 2D/3D VTK (.vtk), .npy, .csv, .asc, --fortran-seq, --raw, SWRLPK01
 swirltran diff run_a.nc run_b.nc --contract v1 --tol 1e-5 --screenshot diff.png # scientific metadata gate + 3-panel diff PNG
 swirltran export pack/ --format nc --out field.nc # convert between SWRLPK01, NetCDF-3, VTK, .npy, .csv, .asc
 swirltran swirlmark --screenshot card.png # 6-tier Retro -> 4K CPU/GPU Roofline benchmark scorecard
-swirltran bench mhd --size 512x512     # GPU-offloadable Flux-CT MHD, FFT (bench fft), Euler (bench euler), 3D LBM (bench 3d)
-bash tools/swirlmark.sh                # 6-archetype CPU 1T + CPU Multi-Core + GPU rig suite (MAC+LBM+3D+Euler+MHD+FFT)
+swirltran bench euler3d --size 96x96   # GPU-offloadable 3D Euler, 3D LBM (bench 3d), 2D Euler, Flux-CT MHD, and 5-smooth FFT
+bash tools/swirlmark.sh                # 7-archetype CPU 1T + CPU Multi-Core + GPU rig suite (--install-fast PATH for fast binary)
 python3 tools/swirltran_fetch.py search "Seattle" && python3 tools/swirltran_fetch.py latest --region pnw --out pnw_now # zero-API-key discovery & live weather
 swirltran jupiter --4k jupiter_4k.png  # export silky 3840x2160 compressed pure-Fortran PNG
 swirltran kh --gfx kitty --lic --contours --shade # Kitty/Sixel/Sextant/Braille inline graphics + live LIC + contours + 2.5D relief
@@ -83,23 +84,23 @@ swirltran help                         # 1-screen accessible quickstart + topic 
 
 For a finite, non-interactive run, add `--frames N --headless`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
-Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`). See the [user guide](docs/users-guide.md) for controls and [version 2.0.0](CHANGELOG.md) for changes.
+Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds). See the [user guide](docs/users-guide.md) for controls and [version 2.1.0](CHANGELOG.md) for changes.
 
-## Highlights (45 Pure-Fortran Test Suites)
+## Highlights (46 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|
-| **3D Blue Marble Earth & Prognostic Spherical SWE** | `earth --prognostic galewsky`, `earth scenarios/global_weather_sample`, `earth --storm KATRINA` | True Sadourny (1975) Arakawa C-grid global spherical shallow-water dynamical core + 5-smooth polar FFT + RK4 (`check_sphere_swe` #45: Williamson 2/5/6, Galewsky 2004 barotropic jet roll-up, live Open-Meteo prognostic init), Spencer (1971) UTC solar terminator, mid-ocean ridges/trenches, city corridors, 960 curved wind ribbons, USGS/EONET hazard beacons, and NOAA HURDAT2 tracks ([docs/earth.md](docs/earth.md)) |
-| **18 Verified Physics Solvers (2D, 3D LES, WENO5-Z, MHD)** | `mhd`, `euler --order 5`, `shuosher`, `3d --les --qcrit`, `tg3d`, `runup`, `jupiter`, `lava`, `gyre` | 3D D3Q19 LBM with Smagorinsky LES (`--les`), Hunt-Wray-Moin Q-criterion isosurfaces (`--qcrit`), cutaway slice, and ParaView VTK export (`--export-vtk`); 5th-order WENO5-Z + SSP-RK3 (`p = 4.37`); 2.5D Flux-CT MHD (`div_h(B)_rel < 1e-14`); Audusse (2004) wetting/drying tsunami run-up ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
-| **Interactive BYOD Data Explorer & Scientific Lab** | `explore`, `find`, `helmholtz`, `pod`, `diff --contract v1`, `info`, `stats`, `slice`, `spectrum`, `export` | Interactive BYOD Explorer (mouse/keyboard probe, `--derived` grad/laplacian/anomaly/speed/vorticity/divergence/ke, hotspot jump, 2-98% contrast, ASCII `--scope`), pure-Fortran `find` (`--gt`/`--lt`/`--between`/`--top`/`--bbox`), spectral Helmholtz-Hodge (`ortho = 2.86E-17`), Snapshot POD/EOF (zero LAPACK), `--fortran-seq` / NetCDF-3 / VTK / `.npy` / `.csv` / `.asc`, `--contract v1` receipts, and zero-API-key `tools/swirltran_fetch.py search\|latest\|scan` ([docs/datasets.md](docs/datasets.md)) |
-| **6-Archetype CPU + GPU Roofline Benchmarks** | `swirlmark`, `bench 3d\|euler\|mhd\|fft`, `bash tools/swirlmark.sh` | Zero-directive standard Fortran 2018 `do concurrent` offloading all 6 PDE archetypes (`MAC`, `2D LBM`, `3D D3Q19 LBM`, `2D Euler HLLC`, `2.5D Flux-CT MHD`, `2D 5-Smooth FFT`) on AMD `gfx1151`: `328.5 MCUPS` MHD (`1,253 FPS`, `111.5% BW`), `48.89 GFLOP/s` FFT (`466 FPS`, `86.2% BW`), `1,070.7 MLUPS` 3D LBM, `765.8 MCUPS` Euler, `13,170` GPU / `25,653` CPU 16C SwirlMark ([docs/benchmarks.md](docs/benchmarks.md), [docs/gpu-results.md](docs/gpu-results.md)) |
+| **3D Blue Marble Earth & 1-/2-Layer Prognostic SWE** | `earth --prognostic baroclinic`, `earth --prognostic galewsky`, `earth --storm KATRINA` | True Sadourny (1975) Arakawa C-grid global 1-layer and 2-layer coupled baroclinic spherical shallow-water dynamical cores + 5-smooth polar FFT + RK4 (`check_sphere_swe` #45: Williamson 2/5/6, Galewsky 2004 jet, Phillips 1954 baroclinic cyclogenesis & warm/cold fronts, live Open-Meteo prognostic init), Spencer (1971) UTC twilight, mid-ocean ridges/trenches, city corridors, USGS/EONET hazard beacons, and NOAA HURDAT2 tracks ([docs/earth.md](docs/earth.md)) |
+| **19 Verified Physics Solvers (2D, 3D Euler/LBM, LES, MHD)** | `blast3d`, `bubble3d`, `3d --les --qcrit`, `mhd`, `euler --order 5`, `shuosher`, `runup`, `jupiter`, `lava` | True 3D compressible Euler finite-volume solver (`swirltran_euler3d`, Suite #46 `check_euler3d`: Toro 3D HLLC, MUSCL, SSP-RK2, 3D Sedov-Taylor `t^(2/5)` blast & Mach-2.4 shock-sphere volumetric Schlieren raymarching, `--export-vtk`); 3D D3Q19 LBM with Smagorinsky LES (`--les`) & Q-criterion (`--qcrit`); 5th-order WENO5-Z + SSP-RK3 (`p = 4.37`); 2.5D Flux-CT MHD (`div_h(B)_rel < 1e-14`); Audusse (2004) wetting/drying tsunami run-up ([docs/users-guide.md](docs/users-guide.md), [docs/math.md](docs/math.md)) |
+| **Interactive 2D/3D BYOD Data Explorer & Scientific Lab** | `explore`, `find`, `helmholtz`, `pod`, `diff --contract v1`, `info`, `stats`, `slice`, `spectrum`, `export` | Interactive BYOD Explorer (3D VTK Z-slice & `VECTORS` scrubbing, mouse/keyboard probe, `--derived` grad/laplacian/anomaly/speed/vorticity/divergence/ke, hotspot jump, 2-98% contrast, ASCII `--scope`), pure-Fortran `find`, spectral Helmholtz-Hodge (`ortho = 7.40E-17`), Snapshot POD/EOF (zero LAPACK), `--fortran-seq` / NetCDF-3 / 2D+3D VTK / `.npy` / `.csv` / `.asc`, `--contract v1` receipts, and zero-API-key `tools/swirltran_fetch.py search\|latest\|scan` ([docs/datasets.md](docs/datasets.md)) |
+| **7-Archetype CPU + GPU Roofline Benchmarks** | `swirlmark`, `bench 3d\|euler\|euler3d\|mhd\|fft`, `bash tools/swirlmark.sh` | Zero-directive standard Fortran 2018 `do concurrent` offloading all 7 PDE archetypes (`MAC`, `2D LBM`, `3D D3Q19 LBM`, `2D Euler`, `3D Euler`, `2.5D Flux-CT MHD`, `2D 5-Smooth FFT`) on AMD `gfx1151`: `283.2 MCUPS` (`320 FPS`, `67.8x` vs 1T, `70.9% BW`) 3D Euler `96^3`, `327.8 MCUPS` (`1,250 FPS`, `111.2% BW`) MHD, `49.65 GFLOP/s` (`474 FPS`, `87.3% BW`) FFT, `1,068 MLUPS` 3D LBM, `782.4 MCUPS` 2D Euler, `12,924 - 13,401` GPU / `17,739 - 25,653` CPU 16C SwirlMark ([docs/benchmarks.md](docs/benchmarks.md), [docs/gpu-results.md](docs/gpu-results.md)) |
 | **Drop-In 2D & 3D Fortran Library** | `use swirltran_viz` / `swirltran_live` / `swirltran_3d` | Add to any `fpm.toml` for zero-dep OKLab PNGs, RGB APNGs, delta GIFs, 3-panel diff PNGs, SSH/Slurm live monitors ([example/embed_heat_demo.f90](example/embed_heat_demo.f90)), and external 3D volumetric raymarching ([example/embed_3d_raymarch.f90](example/embed_3d_raymarch.f90)) ([docs/embedding-and-vision.md](docs/embedding-and-vision.md)) |
 
 ## SwirlMark (`swirltran swirlmark`)
 
 ![SwirlMark scorecard for a six-tier CPU and GPU run](docs/media/swirltran-bench-card.png)
 
-Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Boltzmann kernels at six sizes from 160 x 96 through 3840 x 2160, or run `bash tools/swirlmark.sh` to benchmark CPU 1-Core, CPU Multi-Core, and GPU Offload across all 6 PDE archetypes (2D MAC, 2D LBM, 3D D3Q19 LBM, 2D Euler HLLC, 2.5D Flux-CT MHD, and 2D 5-Smooth FFT) with Roofline `%BW` and `FLOP/B` intensity from the exact same standard Fortran 2018 source. Each tier checks the result against the reference loop before scoring. Add `--compare-cpu`, `--screenshot card.png`, or `--jsonl rows.jsonl` for CPU-vs-target comparison and machine-readable logs.
+Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Boltzmann kernels at six sizes from 160 x 96 through 3840 x 2160, or run `bash tools/swirlmark.sh` to benchmark CPU 1-Core, CPU Multi-Core, and GPU Offload across all 7 PDE archetypes (2D MAC, 2D LBM, 3D D3Q19 LBM, 2D Euler HLLC, 3D Euler HLLC, 2.5D Flux-CT MHD, and 2D 5-Smooth FFT) with Roofline `%BW` and `FLOP/B` intensity from the exact same standard Fortran 2018 source. Each tier checks the result against the reference loop before scoring. Add `--compare-cpu`, `--screenshot card.png`, `--jsonl rows.jsonl`, or `--install-fast PATH` to save a persistent accelerated binary.
 
 The scorecard above shows a real six-tier GPU offload run with its in-binary CPU single-core speedup on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`). Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
 

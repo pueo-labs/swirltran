@@ -40,6 +40,7 @@ module swirltran_data_cli
     character(len=:), allocatable :: examples
     character(len=64) :: nc_var = ''
     integer :: nc_level = 1
+    logical :: nc_level_set = .false.
     logical :: raw_mode = .false.
     logical :: fseq_mode = .false.
     integer :: raw_nx = 0, raw_ny = 0, max_frames = 0
@@ -212,7 +213,8 @@ contains
         call nc3_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
       end if
     else if (ends_with_ci(trim(path), '.vtk')) then
-      call vtk_read_to_scene_pack(trim(path), sc, prov, rst, level_idx=cfg%nc_level)
+      call vtk_read_to_scene_pack(trim(path), sc, prov, rst, &
+           level_idx=merge(cfg%nc_level, 0, cfg%nc_level_set))
     else if (ends_with_ci(trim(path), '.npy')) then
       call npy_read_to_scene_pack(trim(path), 'tensor_field', '1', sc, prov, rst)
     else if (ends_with_ci(trim(path), '.csv') .or. ends_with_ci(trim(path), '.tsv')) then

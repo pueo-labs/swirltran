@@ -233,7 +233,7 @@ program swirltran_main
   logical :: index_space_on, force_overwrite_on
   logical :: has_diff_tol, has_slice_x, has_slice_y, has_probe, has_probe_ll
   logical :: raw_mode, fseq_mode, has_raw_shape, has_vmin, has_vmax, log_scale_on, watch_mode, seed_set
-  logical :: les_on, qcrit_on, euler_order_set, scope_on
+  logical :: les_on, qcrit_on, euler_order_set, scope_on, nc_level_set
   logical :: has_gt, has_lt, has_between, find_bottom, has_bbox
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
   integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
@@ -315,6 +315,7 @@ program swirltran_main
   explore_path = ''
   nc_var_arg = ''
   nc_level_idx = 1
+  nc_level_set = .false.
   export_fmt_arg = ''
   raw_dtype_arg = 'f32'
   raw_order_arg = 'c'
@@ -1557,6 +1558,7 @@ contains
           write(error_unit, '(a)') '--level must be an integer >= 1'
           parsed_ok = .false.; return
         end if
+        nc_level_set = .true.
       case ('--tol')
         i = i + 1
         if (i > argc) then
@@ -6751,6 +6753,7 @@ contains
     cfg%examples       = examples
     cfg%nc_var         = nc_var_arg
     cfg%nc_level       = nc_level_idx
+    cfg%nc_level_set   = nc_level_set
     cfg%raw_mode       = raw_mode
     cfg%fseq_mode      = fseq_mode
     cfg%raw_nx         = raw_nx

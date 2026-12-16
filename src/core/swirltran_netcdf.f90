@@ -1283,22 +1283,24 @@ contains
   end subroutine vtk_next_real
 
   !> Read a Legacy ASCII VTK Structured Points (.vtk) file into scene_pack_t.
-  !> Supports POINT_DATA and CELL_DATA, multiple SCALARS blocks, and 3D level_idx slicing.
+  !> Supports POINT_DATA and CELL_DATA, multiple SCALARS and VECTORS blocks,
+  !> full 3D multi-slice Z-volume loading (when level_idx is omitted or <= 0),
+  !> and explicit single-slice selection (when level_idx >= 1).
   subroutine vtk_read_to_scene_pack(path, spk, prov, st, level_idx)
     character(len=*), intent(in) :: path
     type(scene_pack_t), intent(out) :: spk
     type(scene_prov_t), intent(out) :: prov
     type(status_t), intent(out) :: st
     integer, intent(in), optional :: level_idx
-    integer :: u, ios, cios, nx, ny, nz, gx, gy, gz, req_lev, i, j, k, f, idx, n_sc
-    integer :: pos, blen
+    integer :: u, ios, cios, nx, ny, nz, gx, gy, gz, req_lev, i, j, k, f, b, idx
+    integer :: n_sc, n_blk, nt_load, n_utc, pos, blen, b_kind(SCENE_MAX_FIELDS), b_f0(SCENE_MAX_FIELDS)
     character(len=256) :: line, kw
     character(len=1024) :: buf
-    character(len=32) :: snames(SCENE_MAX_FIELDS)
+    character(len=32) :: snames(SCENE_MAX_FIELDS), bname
     character(len=64) :: sha_hex
-    real(sp) :: v
+    real(sp) :: v, vx, vy, vz
     real(dp) :: spx, spy, spz
-    logical :: found_dims, is_cell_data, ok_v, have_spacing
+    logical :: found_dims, is_cell_data, ok_v, ok_x, ok_y, ok_z, have_spacing, all_z
 
     st = status_ok()
     call scene_prov_init_default(prov)
@@ -1310,11 +1312,11 @@ contains
       st = status_fail(STAT_IO_ERROR, 'vtk_read: cannot open ' // trim(path)); return
     end if
 
-    ! Pass 1: inspect header geometry, POINT_DATA/CELL_DATA, and count SCALARS blocks.
+    ! Pass 1: inspect header geometry, POINT_DATA/CELL_DATA, and count SCALARS & VECTORS blocks.
     nx = 0; ny = 0; nz = 1
     spx = 1.0_dp; spy = 1.0_dp; spz = 1.0_dp
     found_dims = .false.; is_cell_data = .false.; have_spacing = .false.
-    n_sc = 0; snames = 'vtk_field'
+    n_sc = 0; n_blk = 0; snames = 'vtk_field'; b_kind = 0; b_f0 = 0
     do
       read(u, '(a)', iostat=ios) line
       if (ios /= 0) exit
@@ -1336,14 +1338,34 @@ contains
       else if (index(kw, 'POINT_DATA ') == 1) then
         is_cell_data = .false.
       else if (index(kw, 'SCALARS ') == 1) then
-        if (n_sc < SCENE_MAX_FIELDS) then
+        if (n_sc < SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
           n_sc = n_sc + 1
+          n_blk = n_blk + 1
+          b_kind(n_blk) = 1
+          b_f0(n_blk) = n_sc
           idx = index(kw(9:), ' ')
           if (idx > 1) then
             snames(n_sc) = kw(9:min(8 + idx - 1, 8 + 32))
           else
             snames(n_sc) = trim(kw(9:min(len_trim(kw), 8 + 32)))
           end if
+        end if
+      else if (index(kw, 'VECTORS ') == 1) then
+        if (n_sc + 3 <= SCENE_MAX_FIELDS .and. n_blk < SCENE_MAX_FIELDS) then
+          n_blk = n_blk + 1
+          b_kind(n_blk) = 2
+          b_f0(n_blk) = n_sc + 1
+          idx = index(kw(9:), ' ')
+          if (idx > 1) then
+            bname = kw(9:min(8 + idx - 1, 8 + 28))
+          else
+            bname = trim(kw(9:min(len_trim(kw), 8 + 28)))
+          end if
+          if (len_trim(bname) == 0) bname = 'vec'
+          snames(n_sc + 1) = trim(bname) // '_x'
+          snames(n_sc + 2) = trim(bname) // '_y'
+          snames(n_sc + 3) = trim(bname) // '_z'
+          n_sc = n_sc + 3
         end if
       end if
     end do
@@ -1353,20 +1375,32 @@ contains
     else
       gx = nx; gy = ny; gz = nz
     end if
+    all_z = .true.
     req_lev = 1
-    if (present(level_idx)) req_lev = level_idx
+    if (present(level_idx)) then
+      if (level_idx >= 1) then
+        all_z = .false.
+        req_lev = level_idx
+      end if
+    end if
     if (.not. found_dims .or. n_sc < 1 .or. gx < 2 .or. gy < 2 .or. gz < 1 .or. &
-        gx > SCENE_MAX_DIM .or. gy > SCENE_MAX_DIM .or. req_lev < 1 .or. req_lev > gz) then
+        gx > SCENE_MAX_DIM .or. gy > SCENE_MAX_DIM .or. &
+        ((.not. all_z) .and. (req_lev < 1 .or. req_lev > gz))) then
       close(u, iostat=cios)
       st = status_fail(STAT_INVALID_ARG, 'vtk_read: invalid or unsupported VTK STRUCTURED_POINTS header')
       return
     end if
 
-    call scene_init(spk, gx, gy, 1, n_sc, st)
+    nt_load = merge(min(gz, SCENE_MAX_FRAMES), 1, all_z)
+    call scene_init(spk, gx, gy, nt_load, n_sc, st)
     if (.not. status_is_ok(st)) then; close(u, iostat=cios); return; end if
     spk%scene_kind = 'model'
     spk%scene_id = trim(snames(1))
-    spk%title = 'VTK ' // trim(snames(1))
+    if (nt_load > 1) then
+      spk%title = 'VTK 3D ' // trim(snames(1))
+    else
+      spk%title = 'VTK ' // trim(snames(1))
+    end if
     do f = 1, n_sc
       spk%field_names(f) = trim(snames(f))
       spk%field_units(f) = '1'
@@ -1377,46 +1411,92 @@ contains
     spk%nodata_value = NC_NODATA
     spk%source_desc = 'VTK: ' // trim(path)
 
-    ! Pass 2: read each SCALARS block strictly via token parser.
+    ! Pass 2: read each SCALARS or VECTORS block strictly via token parser.
     rewind(u, iostat=ios)
     if (ios /= 0) then
       close(u, iostat=cios); call scene_destroy(spk)
       st = status_fail(STAT_IO_ERROR, 'vtk_read: rewind failed'); return
     end if
-    do f = 1, n_sc
-      ! Advance to next LOOKUP_TABLE line following SCALARS.
-      block
-        logical :: saw_sc, saw_lt
-        saw_sc = .false.; saw_lt = .false.
-        do
-          read(u, '(a)', iostat=ios) line
-          if (ios /= 0) exit
-          kw = adjustl(line)
-          if (index(kw, 'SCALARS ') == 1) saw_sc = .true.
-          if (saw_sc .and. index(kw, 'LOOKUP_TABLE') == 1) then
-            saw_lt = .true.; exit
-          end if
-        end do
-        if (.not. saw_lt) then
-          close(u, iostat=cios); call scene_destroy(spk)
-          st = status_fail(STAT_IO_ERROR, 'vtk_read: missing LOOKUP_TABLE for SCALARS block'); return
-        end if
-      end block
-      buf = ''; pos = 1; blen = 0
-      do k = 1, gz
-        do j = 1, gy
-          do i = 1, gx
-            call vtk_next_real(u, buf, pos, blen, v, ok_v, ios)
-            if (ios /= 0) then
-              close(u, iostat=cios); call scene_destroy(spk)
-              st = status_fail(STAT_IO_ERROR, 'vtk_read: truncated or invalid scalar payload'); return
-            end if
-            if (k == req_lev) then
-              spk%data(i, j, f, 1) = merge(v, NC_NODATA, ok_v)
+    do b = 1, n_blk
+      f = b_f0(b)
+      if (b_kind(b) == 1) then
+        block
+          logical :: saw_sc, saw_lt
+          saw_sc = .false.; saw_lt = .false.
+          do
+            read(u, '(a)', iostat=ios) line
+            if (ios /= 0) exit
+            kw = adjustl(line)
+            if (index(kw, 'SCALARS ') == 1) saw_sc = .true.
+            if (saw_sc .and. index(kw, 'LOOKUP_TABLE') == 1) then
+              saw_lt = .true.; exit
             end if
           end do
+          if (.not. saw_lt) then
+            close(u, iostat=cios); call scene_destroy(spk)
+            st = status_fail(STAT_IO_ERROR, 'vtk_read: missing LOOKUP_TABLE for SCALARS block'); return
+          end if
+        end block
+        buf = ''; pos = 1; blen = 0
+        do k = 1, gz
+          do j = 1, gy
+            do i = 1, gx
+              call vtk_next_real(u, buf, pos, blen, v, ok_v, ios)
+              if (ios /= 0) then
+                close(u, iostat=cios); call scene_destroy(spk)
+                st = status_fail(STAT_IO_ERROR, 'vtk_read: truncated or invalid scalar payload'); return
+              end if
+              if (all_z) then
+                if (k <= nt_load) spk%data(i, j, f, k) = merge(v, NC_NODATA, ok_v)
+              else if (k == req_lev) then
+                spk%data(i, j, f, 1) = merge(v, NC_NODATA, ok_v)
+              end if
+            end do
+          end do
         end do
-      end do
+      else
+        block
+          logical :: saw_vec
+          saw_vec = .false.
+          do
+            read(u, '(a)', iostat=ios) line
+            if (ios /= 0) exit
+            kw = adjustl(line)
+            if (index(kw, 'VECTORS ') == 1) then
+              saw_vec = .true.; exit
+            end if
+          end do
+          if (.not. saw_vec) then
+            close(u, iostat=cios); call scene_destroy(spk)
+            st = status_fail(STAT_IO_ERROR, 'vtk_read: missing VECTORS header'); return
+          end if
+        end block
+        buf = ''; pos = 1; blen = 0
+        do k = 1, gz
+          do j = 1, gy
+            do i = 1, gx
+              call vtk_next_real(u, buf, pos, blen, vx, ok_x, ios)
+              if (ios == 0) call vtk_next_real(u, buf, pos, blen, vy, ok_y, ios)
+              if (ios == 0) call vtk_next_real(u, buf, pos, blen, vz, ok_z, ios)
+              if (ios /= 0) then
+                close(u, iostat=cios); call scene_destroy(spk)
+                st = status_fail(STAT_IO_ERROR, 'vtk_read: truncated or invalid vector payload'); return
+              end if
+              if (all_z) then
+                if (k <= nt_load) then
+                  spk%data(i, j, f,     k) = merge(vx, NC_NODATA, ok_x)
+                  spk%data(i, j, f + 1, k) = merge(vy, NC_NODATA, ok_y)
+                  spk%data(i, j, f + 2, k) = merge(vz, NC_NODATA, ok_z)
+                end if
+              else if (k == req_lev) then
+                spk%data(i, j, f,     1) = merge(vx, NC_NODATA, ok_x)
+                spk%data(i, j, f + 1, 1) = merge(vy, NC_NODATA, ok_y)
+                spk%data(i, j, f + 2, 1) = merge(vz, NC_NODATA, ok_z)
+              end if
+            end do
+          end do
+        end do
+      end if
     end do
     close(u, iostat=cios)
     spk%payload_checksum = scene_compute_checksum(spk)
@@ -1426,8 +1506,15 @@ contains
     prov%product_id = trim(snames(1))
     prov%archive_object = trim(path)
     prov%archive_sha256 = sha_hex
-    prov%n_times = 1
-    prov%valid_utc(1) = 'VTK-FRAME-0001'
+    n_utc = min(nt_load, size(prov%valid_utc))
+    prov%n_times = n_utc
+    if (nt_load > 1) then
+      do k = 1, n_utc
+        write(prov%valid_utc(k), '(a,i4.4)') 'VTK-ZSLICE-', k
+      end do
+    else
+      prov%valid_utc(1) = 'VTK-FRAME-0001'
+    end if
   end subroutine vtk_read_to_scene_pack
 
   !> Read raw binary stream data (f32/f64/i32/u8, C/F order, le/be endian) into scene_pack_t.
