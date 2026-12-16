@@ -19,6 +19,8 @@ JSONL_DIR=""
 USER_FC="${FC:-}"
 GPU_ARCH=""
 CPU_ONLY=0
+INSTALL_FAST=""
+INSTALL_TARGET="auto"
 
 usage() {
   cat <<'EOF'
@@ -37,6 +39,8 @@ Options:
   --compiler BIN      Explicit Fortran compiler (amdflang, nvfortran, flang, gfortran)
   --gpu-arch ARCH     Explicit AMD GPU arch (e.g. gfx1151, gfx1100, gfx942)
   --cpu-only          Skip GPU offload target
+  --install-fast PATH Build and install a persistent fast swirltran binary to PATH (skipping sweep)
+  --install-target T  Target for --install-fast: auto|gpu|cpump|cpu1t (default: auto)
   -h, --help          Show this help text
 EOF
 }
@@ -70,6 +74,14 @@ while [ $# -gt 0 ]; do
     --cpu-only)
       CPU_ONLY=1
       shift
+      ;;
+    --install-fast)
+      INSTALL_FAST="${2:-}"
+      shift 2
+      ;;
+    --install-target)
+      INSTALL_TARGET="${2:-}"
+      shift 2
       ;;
     -h|--help)
       usage
@@ -316,14 +328,18 @@ LABELS=()
 BINS=()
 
 # 1. CPU Single-Core
-echo "[build] Target 1: CPU Single-Core..."
-if ! BIN_CPU1T="$(build_target "cpu1t" "${CPU_OPT_FLAGS[*]}" "${CPU_OPT_FLAGS[*]}" "${CPU_OPT_FLAGS[*]}")"; then
-  echo "CPU Single-Core build failed." >&2
-  exit 1
+if [ -z "$INSTALL_FAST" ] || [ "$INSTALL_TARGET" = "cpu1t" ] || [ "$INSTALL_TARGET" = "auto" ]; then
+  if [ -z "$INSTALL_FAST" ] || [ "$INSTALL_TARGET" = "cpu1t" ] || { [ "$FC_KIND" = "gfortran" ] && [ -z "$DETECTED_GPU" ]; }; then
+    echo "[build] Target 1: CPU Single-Core..."
+    if ! BIN_CPU1T="$(build_target "cpu1t" "${CPU_OPT_FLAGS[*]}" "${CPU_OPT_FLAGS[*]}" "${CPU_OPT_FLAGS[*]}")"; then
+      echo "CPU Single-Core build failed." >&2
+      exit 1
+    fi
+    TARGETS+=("cpu1t")
+    LABELS+=("CPU Single-Core")
+    BINS+=("$BIN_CPU1T")
+  fi
 fi
-TARGETS+=("cpu1t")
-LABELS+=("CPU Single-Core")
-BINS+=("$BIN_CPU1T")
 
 # 2. CPU Multi-Core (Fortran 2018 do concurrent -> host threads)
 MP_KFLAGS=""
@@ -348,7 +364,7 @@ case "$FC_KIND" in
     ;;
 esac
 
-if [ -n "$MP_KFLAGS" ]; then
+if [ -n "$MP_KFLAGS" ] && { [ -z "$INSTALL_FAST" ] || [ "$INSTALL_TARGET" = "cpump" ] || { [ "$INSTALL_TARGET" = "auto" ] && [ -z "$DETECTED_GPU" ]; }; }; then
   echo "[build] Target 2: CPU Multi-Core (${MP_KFLAGS})..."
   if BIN_CPUMP="$(build_target "cpump" "$MP_KFLAGS" "$MP_KFLAGS" "$MP_LFLAGS" 2>"$WORK/cpump_build.err")"; then
     TARGETS+=("cpump")
@@ -361,7 +377,7 @@ if [ -n "$MP_KFLAGS" ]; then
 fi
 
 # 3. GPU Offload (Fortran 2018 do concurrent -> GPU device)
-if [ -n "$DETECTED_GPU" ]; then
+if [ -n "$DETECTED_GPU" ] && { [ -z "$INSTALL_FAST" ] || [ "$INSTALL_TARGET" = "gpu" ] || [ "$INSTALL_TARGET" = "auto" ]; }; then
   GPU_KFLAGS=""
   GPU_MFLAGS=""
   GPU_LFLAGS=""
@@ -385,6 +401,20 @@ if [ -n "$DETECTED_GPU" ]; then
       head -n 10 "$WORK/gpu_build.err" >&2 || true
     fi
   fi
+fi
+
+if [ -n "$INSTALL_FAST" ]; then
+  if [ "${#BINS[@]}" -eq 0 ]; then
+    echo "Failed to build requested --install-target ${INSTALL_TARGET}." >&2
+    exit 1
+  fi
+  FAST_IDX=$((${#BINS[@]} - 1))
+  mkdir -p "$(dirname "$INSTALL_FAST")"
+  cp -f "${BINS[$FAST_IDX]}" "$INSTALL_FAST"
+  chmod +x "$INSTALL_FAST"
+  echo "Installed fast swirltran binary (${LABELS[$FAST_IDX]}): ${INSTALL_FAST}"
+  "$INSTALL_FAST" --version
+  exit 0
 fi
 
 NTGT="${#TARGETS[@]}"

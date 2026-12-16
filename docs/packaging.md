@@ -7,6 +7,8 @@ Fortran 2018 compiler (`gfortran >= 15` or `LLVM Flang >= 21`) and `fpm >= 0.13`
 fpm build --profile release
 fpm test
 fpm install --profile release --prefix /usr/local
+# Optional: persistent multi-core or GPU-offloaded standard Fortran 2018 binary (ROCm/NVIDIA/Flang):
+bash tools/swirlmark.sh --install-fast "$HOME/.local/bin/swirltran"
 ```
 
 ## One-command install
@@ -36,7 +38,7 @@ rejection, and publish self-contained archives (bundling `LICENSE`, `README.md`,
 ## Fortran Ecosystem Registries (Tracked in Issue #41)
 
 `fpm.toml` already carries full package metadata (`version`, `license = "Apache-2.0"`,
-`author`, `homepage`, `categories`, `keywords`). The 1.0 milestone shipped. The current source version is `2.0.0`. Track independent publication status in [#41](https://github.com/pueo-labs/swirltran/issues/41).
+`author`, `homepage`, `categories`, `keywords`). The 1.0 milestone shipped. The current source version is `2.1.0`. Track independent publication status in [#41](https://github.com/pueo-labs/swirltran/issues/41).
 
 ### 1. `fortran-lang.org/packages` (`fortran-lang/webpage`)
 

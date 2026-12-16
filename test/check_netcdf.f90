@@ -10,8 +10,8 @@ program check_netcdf
        npy_read_to_scene_pack, csv_read_to_scene_pack
   use swirltran_netcdf, only: nc3_read_to_scene_pack, nc3_write_scene_pack, &
        nc3_write_info, nc3_write_info_json, &
-       vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
-       fseq_read_to_scene_pack, &
+       vtk_read_to_scene_pack, vtk_write_scene_pack, vtk_write_volume_3d, &
+       raw_read_to_scene_pack, fseq_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
   implicit none
 
@@ -24,6 +24,7 @@ program check_netcdf
   call test_vtk_roundtrip()
   call test_raw_binary_streams()
   call test_npy_csv_asc_exports()
+  call test_vtk_3d_volume_roundtrip()
 
   if (failures == 0) then
     write(output_unit, '(a)') 'check_netcdf: all passed'
@@ -573,6 +574,55 @@ contains
     open(newunit=u, file=F_CSV, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
     open(newunit=u, file=F_ASC, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
   end subroutine test_npy_csv_asc_exports
+
+  subroutine test_vtk_3d_volume_roundtrip()
+    character(len=*), parameter :: F_V3D = 'build_test_vol3d.vtk'
+    real(sp) :: vis(8, 6, 5)
+    real(dp) :: ux(8, 6, 5), uy(8, 6, 5), uz(8, 6, 5)
+    type(scene_pack_t) :: spk_all, spk_one
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+    integer :: i, j, k, u, ios
+
+    do k = 1, 5
+      do j = 1, 6
+        do i = 1, 8
+          vis(i, j, k) = real(k * 100 + j * 10 + i, sp) * 0.001_sp
+          ux(i, j, k)  = real(i - 4, dp) * 0.25_dp
+          uy(i, j, k)  = real(j - 3, dp) * 0.50_dp
+          uz(i, j, k)  = real(k - 2, dp) * 0.75_dp
+        end do
+      end do
+    end do
+
+    call vtk_write_volume_3d(F_V3D, vis, ux, uy, uz, 8, 6, 5, st)
+    call expect(status_is_ok(st), 'vtk_write_volume_3d writes 8x6x5 VTK volume ok')
+
+    call vtk_read_to_scene_pack(F_V3D, spk_all, prov, st)
+    call expect(status_is_ok(st) .and. spk_all%nx == 8 .and. spk_all%ny == 6 .and. &
+                spk_all%nt == 5 .and. spk_all%nfields == 4, &
+         'vtk_read_to_scene_pack loads full 3D volume (nt=5 Z-slices, 4 fields: vis + velocity_x/y/z)')
+    if (status_is_ok(st)) then
+      call expect(trim(spk_all%field_names(1)) == 'vis' .and. &
+                  trim(spk_all%field_names(2)) == 'velocity_x' .and. &
+                  trim(spk_all%field_names(4)) == 'velocity_z', &
+           '3D VTK reader exposes vis and velocity_x/y/z field names')
+      call expect(abs(spk_all%data(5, 4, 1, 3) - vis(5, 4, 3)) < 1.0e-5_sp .and. &
+                  abs(spk_all%data(7, 2, 2, 4) - real(ux(7, 2, 4), sp)) < 1.0e-4_sp .and. &
+                  abs(spk_all%data(3, 5, 4, 5) - real(uz(3, 5, 5), sp)) < 1.0e-4_sp .and. &
+                  trim(prov%valid_utc(5)) == 'VTK-ZSLICE-0005', &
+           '3D VTK multi-slice scalar and vector values match exact source across Z-slices')
+      call scene_destroy(spk_all)
+    end if
+
+    call vtk_read_to_scene_pack(F_V3D, spk_one, prov, st, level_idx=3)
+    call expect(status_is_ok(st) .and. spk_one%nt == 1 .and. spk_one%nfields == 4 .and. &
+                abs(spk_one%data(6, 3, 1, 1) - vis(6, 3, 3)) < 1.0e-5_sp, &
+         'vtk_read_to_scene_pack level_idx=3 extracts exact single Z-slice')
+    if (status_is_ok(st)) call scene_destroy(spk_one)
+
+    open(newunit=u, file=F_V3D, status='old', iostat=ios); if (ios == 0) close(u, status='delete')
+  end subroutine test_vtk_3d_volume_roundtrip
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

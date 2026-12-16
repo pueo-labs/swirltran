@@ -5,7 +5,12 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-16
+
+### Wave 53: Pure-Fortran 3D VTK Multi-Slice & Vector Explorer, Persistent Fast Binary Builder & v2.1.0 Release
+- Upgraded `vtk_read_to_scene_pack` in `src/core/swirltran_netcdf.f90` (and `load_any_grid_to_pack` in `app/swirltran_data_cli.f90` / `app/main.f90`) to load full 3D VTK `STRUCTURED_POINTS` volumes (`nx x ny x nz`) as multi-slice packs (`nt = nz`, `VTK-ZSLICE-XXXX`) AND parse `VECTORS <name>` blocks into 3 component fields (`<name>_x`, `<name>_y`, `<name>_z`), while preserving explicit `--level N` single-slice selection. Enables full end-to-end pure-Fortran 3D workflows (`swirltran blast3d --export-vtk vol.vtk && swirltran explore vol.vtk`, `find --all-frames`, and `helmholtz --u-field 2 --v-field 3`), verified in `test/check_netcdf.f90`.
+- Added `--install-fast PATH [--install-target auto|gpu|cpump|cpu1t]` to `tools/swirlmark.sh` so Linux/ROCm/HPC users can build and install a persistent multi-core or GPU-offloaded `swirltran` binary from unmodified standard Fortran 2018 source with one command.
+- Measured all 7 PDE archetypes live on Gorgon Halo (`AMD Ryzen AI Max+ PRO 495` + `Radeon 8065S gfx1151`, ROCm `amdflang 24.0.0`, `OMPX_EAGER_ZERO_COPY_MAPS=1`, zero `!$omp` or HIP in source): 3D Compressible Euler `96^3` reached **`283.22 MCUPS` (`320.12 FPS`, `141.61 GB/s`, `70.9% BW`, `67.8x` vs CPU 1T, `dc_vs_loop = 1.73E-08`)** on AMD GPU and `62.24 MCUPS` (`14.9x` vs 1T) on 16 Zen 5 CPU cores, alongside `1,067.7 MLUPS` 3D LBM, `782.4 MCUPS` 2D Euler, `327.8 MCUPS` Flux-CT MHD, and `49.65 GFLOP/s` 2D 5-smooth FFT; synchronized all `v2.1.0` manifests, docs, and 46 pure-Fortran test suites.
 
 ### Wave 52: True 3D Compressible Euler Finite-Volume Solver (`swirltran euler3d|blast3d|bubble3d`) & 7th GPU-Offloadable PDE Archetype
 - Added `src/core/swirltran_euler3d.f90` (Kernel K24, 100% pure Fortran 2018): 5-variable conservative 3D compressible Euler solver (`[rho, rho*u, rho*v, rho*w, E]`) with 2nd-order primitive MUSCL-minmod reconstruction + Hu-Adams-Shu positivity fallback, exact 3D Toro (1994) HLLC approximate Riemann solver, 2nd-order SSP-RK2 under 3D unsplit CFL, built-in 3D presets (`blast3d` spherical Sedov-Taylor point blast, `bubble3d` Mach-2.4 shock-sphere interaction, `sod3d` X/Y/Z shock tubes, `vortex3d_comp` isentropic vortex tube), volumetric 3D Optical Schlieren / Density / Mach cutaway raymarcher (`docs/media/swirltran-euler3d.png`), and 3D ParaView VTK export (`--export-vtk`).
