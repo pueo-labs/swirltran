@@ -4,9 +4,9 @@
 !> 3D periodic vortex conservation (<1e-13), Mach-2.4 shock-sphere raymarching,
 !> and flat real32 GPU benchmark bit-exact do concurrent parity (0.00E+00).
 program check_euler3d
-  use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: iso_fortran_env, only: output_unit, compiler_options
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_kinds, only: sp, dp, i64, i32
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: palette_lut_t, palette_init, THEME_THERMAL, DISPLAY_OLED
   use swirltran_euler, only: euler_sod_exact
@@ -213,6 +213,8 @@ contains
   end subroutine test_shock_sphere_raymarch_and_guards
 
   subroutine test_bench_3d_euler_gpu_parity()
+    real(sp), allocatable :: face(:, :, :, :), flux(:, :, :, :, :)
+    real(dp) :: relative
     integer, parameter :: N = 16
     integer :: ldx, s, i, j, k, m
     real(sp), allocatable :: u_dc(:, :, :, :), u_lp(:, :, :, :), u1(:, :, :, :)
@@ -229,9 +231,19 @@ contains
     call euler3d_bench_init_sp(u_dc, N, N, N, ldx, 1.4_sp)
     u_lp = u_dc
 
+    allocate(face(ldx, 5, N, N), flux(ldx, 5, N, N, 3))
+    face = u_lp
     do s = 1, 4
       call euler3d_bench_step_sp(u_dc, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
       call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
+      call euler3d_bench_step_sp(face, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true., flux)
+      relative = sqrt(sum((real(face(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
+           sum(real(u_lp(1:N, :, :, :), dp)**2))
+      call expect(relative <= 1.e-5_dp, 'euler3d shared face fluxes agree with all conserved fields')
+      if (index(compiler_options(), '-ffp-contract=off') > 0) then
+        call expect(all(transfer(face(1:N, :, :, :), [0_i32]) == transfer(u_lp(1:N, :, :, :), [0_i32])), &
+             'euler3d shared face fluxes match every bit with contraction disabled')
+      end if
     end do
 
     err2 = 0.0_dp; ref2 = 0.0_dp

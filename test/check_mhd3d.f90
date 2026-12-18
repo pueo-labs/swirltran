@@ -232,7 +232,8 @@ contains
       end if
       prev = error(l)
       if (l == size(sizes)) then
-        call expect(error(l) < 0.25_dp .and. abs(phase) < 0.05_dp, 'fine wave transports amplitude and phase')
+        call expect(error(l) < 0.25_dp .and. abs(phase) < 0.05_dp .and. abs(gain-1.0_dp) < 0.15_dp, &
+             'fine wave transports amplitude and phase')
         ! A half-cycle rotation preserves divergence and amplitude. The
         ! component-wise propagation oracle must still reject the field.
         sim%bxf = 2*axis(1)-sim%bxf

@@ -1691,7 +1691,8 @@ contains
 
   pure subroutine euler3d_bench_cell_stage_sp(u_cur, w, sx, sy, sz, u_out, nx, ny, nz, ldx, &
        i, j, k, gam, dt_dx, stage2)
-    integer, intent(in) :: nx, ny, nz, ldx, i, j, k
+    integer, intent(in) :: nx, ny, nz, ldx
+    integer, value, intent(in) :: i, j, k
     real(sp), intent(in) :: u_cur(ldx, 5, ny, nz)
     real(sp), intent(in) :: w(ldx, 5, ny, nz), sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
     real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
@@ -1702,12 +1703,19 @@ contains
     real(sp) :: fl1, fl2, fl3, fl4, fl5, fr1, fr2, fr3, fr4, fr5
     real(sp) :: gb1, gb2, gb3, gb4, gb5, gt1, gt2, gt3, gt4, gt5
     real(sp) :: hb1, hb2, hb3, hb4, hb5, ht1, ht2, ht3, ht4, ht5
-    real(sp) :: d1, d2, d3, d4, d5, rc, mxc, myc, mzc, enc, ke, emin, inv_gm1
+    real(sp) :: d1, d2, d3, d4, d5
     real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
 
-    im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-    jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
-    km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+    ! Explicit periodic bounds also preserve interior updates on NVFortran GPU builds.
+    im = i - 1; ip = i + 1
+    if (i == 1) im = nx
+    if (i == nx) ip = 1
+    jm = j - 1; jp = j + 1
+    if (j == 1) jm = ny
+    if (j == ny) jp = 1
+    km = k - 1; kp = k + 1
+    if (k == 1) km = nz
+    if (k == nz) kp = 1
 
     ! X-left face (im | i)
     rL = w(im, 1, j, k) + 0.5_sp * sx(im, 1, j, k); uL = w(im, 2, j, k) + 0.5_sp * sx(im, 2, j, k)
@@ -1805,6 +1813,18 @@ contains
     d4 = dt_dx * ((fl4 - fr4) + (gb4 - gt4) + (hb4 - ht4))
     d5 = dt_dx * ((fl5 - fr5) + (gb5 - gt5) + (hb5 - ht5))
 
+    call apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, d1, d2, d3, d4, d5)
+  end subroutine euler3d_bench_cell_stage_sp
+
+  ! Both benchmark variants use this exact SSP-RK2 and positivity update.
+  pure subroutine apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, d1, d2, d3, d4, d5)
+    integer, intent(in) :: nx, ny, nz, ldx, i, j, k
+    real(sp), intent(in) :: u_cur(ldx, 5, ny, nz), gam, d1, d2, d3, d4, d5
+    real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
+    logical, intent(in) :: stage2
+    real(sp) :: rc, mxc, myc, mzc, enc, ke, emin, inv_gm1
+    real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
+
     if (stage2) then
       rc  = 0.5_sp * (u_out(i, 1, j, k) + u_cur(i, 1, j, k) + d1)
       mxc = 0.5_sp * (u_out(i, 2, j, k) + u_cur(i, 2, j, k) + d2)
@@ -1825,18 +1845,83 @@ contains
     if (enc - ke < emin) enc = ke + emin
     u_out(i, 1, j, k) = rc; u_out(i, 2, j, k) = mxc; u_out(i, 3, j, k) = myc
     u_out(i, 4, j, k) = mzc; u_out(i, 5, j, k) = enc
-  end subroutine euler3d_bench_cell_stage_sp
+  end subroutine apply_euler3d_stage
+
+  ! Store one HLLC solve per periodic face. Only the second pass updates
+  ! cells, in the same directional order as the cell-based reference.
+  pure subroutine euler3d_face_stage(u_cur, w, sx, sy, sz, u_out, flux, nx, ny, nz, ldx, gam, dt_dx, stage2)
+    integer, intent(in) :: nx, ny, nz, ldx
+    real(sp), intent(in) :: u_cur(ldx, 5, ny, nz), w(ldx, 5, ny, nz), gam, dt_dx
+    real(sp), intent(in) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
+    real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
+    real(sp), intent(out) :: flux(ldx, 5, ny, nz, 3)
+    logical, intent(in) :: stage2
+    integer :: i, j, k, m, im, ip, jm, jp, km, kp
+    real(sp) :: left(5), right(5), delta(5)
+    real(sp), parameter :: rmin = 1.0e-6_sp, pmin = 1.0e-6_sp
+
+    do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local(ip,jp,kp,m,left,right)
+      ! Positive X face. Use the same first-order fallback as the cell kernel.
+      ip = merge(1, i+1, i == nx)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sx(i,m,j,k)
+        right(m) = w(ip,m,j,k) - 0.5_sp*sx(ip,m,j,k)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(ip,:,j,k)
+      call hllc3d_flux_sp(left(1),left(2),left(3),left(4),left(5), &
+           right(1),right(2),right(3),right(4),right(5),gam, &
+           flux(i,1,j,k,1),flux(i,2,j,k,1),flux(i,3,j,k,1),flux(i,4,j,k,1),flux(i,5,j,k,1))
+      ! Positive Y face. Use the same first-order fallback as the cell kernel.
+      jp = merge(1, j+1, j == ny)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sy(i,m,j,k)
+        right(m) = w(i,m,jp,k) - 0.5_sp*sy(i,m,jp,k)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(i,:,jp,k)
+      call hllc3d_flux_sp(left(1),left(3),left(2),left(4),left(5), &
+           right(1),right(3),right(2),right(4),right(5),gam, &
+           flux(i,1,j,k,2),flux(i,3,j,k,2),flux(i,2,j,k,2),flux(i,4,j,k,2),flux(i,5,j,k,2))
+      ! Positive Z face. Use the same first-order fallback as the cell kernel.
+      kp = merge(1, k+1, k == nz)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sz(i,m,j,k)
+        right(m) = w(i,m,j,kp) - 0.5_sp*sz(i,m,j,kp)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(i,:,j,kp)
+      call hllc3d_flux_sp(left(1),left(4),left(2),left(3),left(5), &
+           right(1),right(4),right(2),right(3),right(5),gam, &
+           flux(i,1,j,k,3),flux(i,4,j,k,3),flux(i,2,j,k,3),flux(i,3,j,k,3),flux(i,5,j,k,3))
+    end do
+    do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local(im,jm,km,m,delta)
+      im = merge(nx, i-1, i == 1)
+      jm = merge(ny, j-1, j == 1)
+      km = merge(nz, k-1, k == 1)
+      do m = 1, 5
+        delta(m) = dt_dx * ((flux(im,m,j,k,1) - flux(i,m,j,k,1)) + &
+             (flux(i,m,jm,k,2) - flux(i,m,j,k,2)) + &
+             (flux(i,m,j,km,3) - flux(i,m,j,k,3)))
+      end do
+      call apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, &
+           delta(1), delta(2), delta(3), delta(4), delta(5))
+    end do
+  end subroutine euler3d_face_stage
 
   !> Wave 52 Flat-Array GPU-Offloadable SSP-RK2 MUSCL-HLLC 3D Compressible Euler benchmark step.
   !> Zero derived-type accesses inside do concurrent -> native AMD ROCm / NVIDIA GPU offload.
   !> Modeled DRAM traffic: 500 B/cell per full SSP-RK2 step (real32); AI = 2.56 FLOP/B.
-  pure subroutine euler3d_bench_step_sp(u, u1, w, sx, sy, sz, nx, ny, nz, ldx, gam, dt_dx, use_dc)
+  pure subroutine euler3d_bench_step_sp(u, u1, w, sx, sy, sz, nx, ny, nz, ldx, gam, dt_dx, use_dc, flux)
     integer, intent(in) :: nx, ny, nz, ldx
     real(sp), intent(inout) :: u(ldx, 5, ny, nz)
     real(sp), intent(inout) :: u1(ldx, 5, ny, nz), w(ldx, 5, ny, nz)
     real(sp), intent(inout) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
     real(sp), intent(in) :: gam, dt_dx
     logical, intent(in) :: use_dc
+    ! A caller-owned flux workspace selects the shared-face DC variant.
+    ! The explicit reference (use_dc=false) always uses the cell kernel.
+    real(sp), intent(inout), optional :: flux(ldx, 5, ny, nz, 3)
     integer :: i, j, k, m, im, ip, jm, jp, km, kp, stg
     real(sp) :: gm1, rc, uc, vc, wc, pc
     real(sp), parameter :: TH = 1.3_sp, RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
@@ -1874,7 +1959,13 @@ contains
                  0.5_sp * (w(i, m, j, kp) - w(i, m, j, km)), TH * (w(i, m, j, kp) - w(i, m, j, k)))
           end do
         end do
-        if (stg == 1) then
+        if (present(flux)) then
+          if (stg == 1) then
+            call euler3d_face_stage(u, w, sx, sy, sz, u1, flux, nx, ny, nz, ldx, gam, dt_dx, .false.)
+          else
+            call euler3d_face_stage(u1, w, sx, sy, sz, u, flux, nx, ny, nz, ldx, gam, dt_dx, .true.)
+          end if
+        else if (stg == 1) then
           do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
             call euler3d_bench_cell_stage_sp(u, w, sx, sy, sz, u1, nx, ny, nz, ldx, i, j, k, gam, dt_dx, .false.)
           end do

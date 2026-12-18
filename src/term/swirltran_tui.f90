@@ -947,13 +947,14 @@ contains
       write(unit_no, '(a)') '  swirltran swirlmark --jsonl F      Export machine-readable JSONL rows'
       write(unit_no, '(a)') '  bash tools/swirlmark.sh           Run 7-archetype CPU 1T + Multi-Core + GPU rig suite'
       write(unit_no, '(a)') '  swirltran bench 3d|euler|euler3d|mhd|fft   3D LBM, 2D/3D Euler, MHD, 5-smooth FFT'
+      write(unit_no, '(a)') '  swirltran bench euler-faces|euler3d-faces   Store each face flux once (extra memory)'
       write(unit_no, '(a)') '  swirltran bench --scale 4k        Single-grid MAC/LBM multi-variant benchmark'
       write(unit_no, '(a)') '  swirltran bench all               Full MAC + LBM sweep across 3 reference grids'
       write(unit_no, '(a)') '  swirltran bench archetypes        Model scorecard and roofline card'
       write(unit_no, '(a)') '  swirltran bench mhd3d             3D Flux-CT MHD, small grid, div B reported'
       write(unit_no, '(a)') '  swirltran swirlmark --all         Same scorecard; the 6-tier ladder stays default'
       write(unit_no, '(a)') '  swirltran doctor [--json]         Version, kind sizes, arithmetic, compiler'
-      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|mhd|fft|archetypes|mhd3d'
+      write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|euler-faces|euler3d-faces|mhd|fft|archetypes|mhd3d'
       write(unit_no, '(a)') '           --steps N  --reps N  --size WxH  --overlay FILE  --jsonl FILE'
       return
 

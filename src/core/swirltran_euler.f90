@@ -2045,7 +2045,8 @@ contains
 
   pure subroutine euler_bench_cell_stage_sp(u_cur, w, sx, sy, u_out, nx, ny, ldx, &
        i, j, gam, dt_dx, stage2)
-    integer, intent(in) :: nx, ny, ldx, i, j
+    integer, intent(in) :: nx, ny, ldx
+    integer, value, intent(in) :: i, j
     real(sp), intent(in) :: u_cur(ldx, 4, ny)
     real(sp), intent(in) :: w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
     real(sp), intent(inout) :: u_out(ldx, 4, ny)
@@ -2055,11 +2056,16 @@ contains
     real(sp) :: rL, uL, vL, pL, rR, uR, vR, pR
     real(sp) :: fl1, fl2, fl3, fl4, fr1, fr2, fr3, fr4
     real(sp) :: gb1, gb2, gb3, gb4, gt1, gt2, gt3, gt4
-    real(sp) :: d1, d2, d3, d4, rc, uc, vc, pc, ke, emin, inv_gm1
+    real(sp) :: d1, d2, d3, d4
     real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
 
-    im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-    jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+    ! Explicit periodic bounds also preserve interior updates on NVFortran GPU builds.
+    im = i - 1; ip = i + 1
+    if (i == 1) im = nx
+    if (i == nx) ip = 1
+    jm = j - 1; jp = j + 1
+    if (j == 1) jm = ny
+    if (j == ny) jp = 1
 
     ! Left X face (im | i).
     rL = w(im, 1, j) + 0.5_sp * sx(im, 1, j); uL = w(im, 2, j) + 0.5_sp * sx(im, 2, j)
@@ -2118,6 +2124,18 @@ contains
     d3 = dt_dx * ((fl3 - fr3) + (gb3 - gt3))
     d4 = dt_dx * ((fl4 - fr4) + (gb4 - gt4))
 
+    call apply_euler_stage(u_cur, u_out, nx, ny, ldx, i, j, gam, stage2, d1, d2, d3, d4)
+  end subroutine euler_bench_cell_stage_sp
+
+  ! Both benchmark variants use this exact SSP-RK2 and positivity update.
+  pure subroutine apply_euler_stage(u_cur, u_out, nx, ny, ldx, i, j, gam, stage2, d1, d2, d3, d4)
+    integer, intent(in) :: nx, ny, ldx, i, j
+    real(sp), intent(in) :: u_cur(ldx, 4, ny), gam, d1, d2, d3, d4
+    real(sp), intent(inout) :: u_out(ldx, 4, ny)
+    logical, intent(in) :: stage2
+    real(sp) :: rc, uc, vc, pc, ke, emin, inv_gm1
+    real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
+
     if (stage2) then
       rc = 0.5_sp * (u_out(i, 1, j) + u_cur(i, 1, j) + d1)
       uc = 0.5_sp * (u_out(i, 2, j) + u_cur(i, 2, j) + d2)
@@ -2135,17 +2153,69 @@ contains
     emin = PMIN * inv_gm1
     if (pc - ke < emin) pc = ke + emin
     u_out(i, 1, j) = rc; u_out(i, 2, j) = uc; u_out(i, 3, j) = vc; u_out(i, 4, j) = pc
-  end subroutine euler_bench_cell_stage_sp
+  end subroutine apply_euler_stage
+
+  ! Store one HLLC solve per periodic face. Only the second pass updates
+  ! cells, in the same directional order as the cell-based reference.
+  pure subroutine euler_face_stage(u_cur, w, sx, sy, u_out, flux, nx, ny, ldx, gam, dt_dx, stage2)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: u_cur(ldx, 4, ny), w(ldx, 4, ny), gam, dt_dx
+    real(sp), intent(in) :: sx(ldx, 4, ny), sy(ldx, 4, ny)
+    real(sp), intent(inout) :: u_out(ldx, 4, ny)
+    real(sp), intent(out) :: flux(ldx, 4, ny, 2)
+    logical, intent(in) :: stage2
+    integer :: i, j, m, im, ip, jm, jp
+    real(sp) :: left(4), right(4), delta(4)
+    real(sp), parameter :: rmin = 1.0e-6_sp, pmin = 1.0e-6_sp
+
+    do concurrent (j = 1:ny, i = 1:nx) local(ip,jp,m,left,right)
+      ! Positive X face. Use the same first-order fallback as the cell kernel.
+      ip = merge(1, i+1, i == nx)
+      do m = 1, 4
+        left(m)  = w(i,m,j) + 0.5_sp*sx(i,m,j)
+        right(m) = w(ip,m,j) - 0.5_sp*sx(ip,m,j)
+      end do
+      if (left(1) <= rmin .or. left(4) <= pmin) left = w(i,:,j)
+      if (right(1) <= rmin .or. right(4) <= pmin) right = w(ip,:,j)
+      call hllc_flux_sp(left(1),left(2),left(3),left(4), &
+           right(1),right(2),right(3),right(4),gam, &
+           flux(i,1,j,1),flux(i,2,j,1),flux(i,3,j,1),flux(i,4,j,1))
+      ! Positive Y face. Use the same first-order fallback as the cell kernel.
+      jp = merge(1, j+1, j == ny)
+      do m = 1, 4
+        left(m)  = w(i,m,j) + 0.5_sp*sy(i,m,j)
+        right(m) = w(i,m,jp) - 0.5_sp*sy(i,m,jp)
+      end do
+      if (left(1) <= rmin .or. left(4) <= pmin) left = w(i,:,j)
+      if (right(1) <= rmin .or. right(4) <= pmin) right = w(i,:,jp)
+      call hllc_flux_sp(left(1),left(3),left(2),left(4), &
+           right(1),right(3),right(2),right(4),gam, &
+           flux(i,1,j,2),flux(i,3,j,2),flux(i,2,j,2),flux(i,4,j,2))
+    end do
+    do concurrent (j = 1:ny, i = 1:nx) local(im,jm,m,delta)
+      im = merge(nx, i-1, i == 1)
+      jm = merge(ny, j-1, j == 1)
+      do m = 1, 4
+        delta(m) = dt_dx * ((flux(im,m,j,1) - flux(i,m,j,1)) + &
+             (flux(i,m,jm,2) - flux(i,m,j,2)))
+      end do
+      call apply_euler_stage(u_cur, u_out, nx, ny, ldx, i, j, gam, stage2, &
+           delta(1), delta(2), delta(3), delta(4))
+    end do
+  end subroutine euler_face_stage
 
   !> Wave 44 Flat-Array GPU-Offloadable SSP-RK2 MUSCL-HLLC 2D Compressible Euler benchmark step.
   !> Zero derived-type accesses inside do concurrent -> native AMD ROCm / NVIDIA GPU offload.
   !> Modeled DRAM traffic: 336 B/cell per full SSP-RK2 step (real32).
-  pure subroutine euler_bench_step_sp(u, u1, w, sx, sy, nx, ny, ldx, gam, dt_dx, use_dc)
+  pure subroutine euler_bench_step_sp(u, u1, w, sx, sy, nx, ny, ldx, gam, dt_dx, use_dc, flux)
     integer, intent(in) :: nx, ny, ldx
     real(sp), intent(inout) :: u(ldx, 4, ny)
     real(sp), intent(inout) :: u1(ldx, 4, ny), w(ldx, 4, ny), sx(ldx, 4, ny), sy(ldx, 4, ny)
     real(sp), intent(in) :: gam, dt_dx
     logical, intent(in) :: use_dc
+    ! A caller-owned flux workspace selects the shared-face DC variant.
+    ! The explicit reference (use_dc=false) always uses the cell kernel.
+    real(sp), intent(inout), optional :: flux(ldx, 4, ny, 2)
     integer :: i, j, k, im, ip, jm, jp, stg
     real(sp) :: gm1, rc, uc, vc, pc
     real(sp), parameter :: TH = 1.3_sp, RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
@@ -2180,7 +2250,13 @@ contains
                                      TH * (w(i, k, jp) - w(i, k, j)))
           end do
         end do
-        if (stg == 1) then
+        if (present(flux)) then
+          if (stg == 1) then
+            call euler_face_stage(u, w, sx, sy, u1, flux, nx, ny, ldx, gam, dt_dx, .false.)
+          else
+            call euler_face_stage(u1, w, sx, sy, u, flux, nx, ny, ldx, gam, dt_dx, .true.)
+          end if
+        else if (stg == 1) then
           do concurrent (j = 1:ny, i = 1:nx)
             call euler_bench_cell_stage_sp(u, w, sx, sy, u1, nx, ny, ldx, i, j, gam, dt_dx, .false.)
           end do

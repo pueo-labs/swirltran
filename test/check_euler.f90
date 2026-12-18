@@ -11,9 +11,9 @@
 !>      Rankine-Hugoniot compression, zero floor failures), plus Shock-Bubble RM,
 !>      2D Riemann, optical Schlieren/RGB renderers, determinism, and argument guards.
 program check_euler
-  use, intrinsic :: iso_fortran_env, only: output_unit
+  use, intrinsic :: iso_fortran_env, only: output_unit, compiler_options
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp, dp, i64
+  use swirltran_kinds, only: sp, dp, i64, i32
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: palette_lut_t, palette_init, THEME_THERMAL, &
        DISPLAY_OLED, DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD
@@ -346,6 +346,8 @@ contains
 
     ! 5. Wave 44 flat-array GPU-offloadable Euler benchmark kernel bit-exact parity.
     block
+      real(sp), allocatable :: face(:, :, :), flux(:, :, :, :)
+      real(dp) :: relative
       integer :: ldx_e, st_e
       real(sp), allocatable :: ul(:, :, :), ud(:, :, :), u1e(:, :, :), we(:, :, :), sxe(:, :, :), sye(:, :, :)
       real(sp) :: diff_e
@@ -356,8 +358,18 @@ contains
       u1e = 0.0_sp; we = 0.0_sp; sxe = 0.0_sp; sye = 0.0_sp
       call euler_bench_init_sp(ul, 48, 48, ldx_e, 1.4_sp)
       call euler_bench_init_sp(ud, 48, 48, ldx_e, 1.4_sp)
+      allocate(face(ldx_e, 4, 48), flux(ldx_e, 4, 48, 2))
+      face = ul
       do st_e = 1, 4
         call euler_bench_step_sp(ul, u1e, we, sxe, sye, 48, 48, ldx_e, 1.4_sp, 0.08_sp, .false.)
+        call euler_bench_step_sp(face, u1e, we, sxe, sye, 48, 48, ldx_e, 1.4_sp, 0.08_sp, .true., flux)
+        relative = sqrt(sum((real(face(1:48, :, :), dp) - real(ul(1:48, :, :), dp))**2) / &
+             sum(real(ul(1:48, :, :), dp)**2))
+        call expect(relative <= 1.e-5_dp, 'euler shared face fluxes agree with all conserved fields')
+        if (index(compiler_options(), '-ffp-contract=off') > 0) then
+          call expect(all(transfer(face(1:48, :, :), [0_i32]) == transfer(ul(1:48, :, :), [0_i32])), &
+               'euler shared face fluxes match every bit with contraction disabled')
+        end if
         call euler_bench_step_sp(ud, u1e, we, sxe, sye, 48, 48, ldx_e, 1.4_sp, 0.08_sp, .true.)
       end do
       diff_e = maxval(abs(ul(1:48, 1:4, 1:48) - ud(1:48, 1:4, 1:48)))
