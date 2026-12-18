@@ -16,6 +16,7 @@ module swirltran_explore_cli
   use, intrinsic :: iso_fortran_env, only: output_unit, error_unit
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_is_ok
+  use swirltran_cli_util, only: next_snapshot_path
   use swirltran_palette, only: NUM_THEMES, NUM_DISPLAY_PROFILES, THEME_ANOMALY, &
        DISPLAY_CRT, DISPLAY_VECTOR, DISPLAY_LCD, &
        palette_lut_t, palette_init, palette_theme_name, display_profile_name
@@ -83,7 +84,7 @@ contains
     integer(i64) :: c_rate, c_target, c_now, dt_ticks
     logical :: has_vec, clip_on, log_on, scope_on, contours_on, paused, quit_now
     logical :: need_recompute, need_vol_build, vol_mode, can_3d, vol_ready
-    logical :: sz_ok, snap_ex, have_prev_m
+    logical :: sz_ok, have_prev_m
     character(len=220) :: footer
     character(len=160) :: scope_s
     character(len=96) :: toast_s
@@ -345,15 +346,10 @@ contains
               else if (kc == KEY_SPACE) then
                 paused = .not. paused
               else if (kc == iachar('s') .or. kc == iachar('S')) then
-                do
-                  snap_seq = snap_seq + 1
-                  write(snap_path, '(a,i4.4,a)') 'explore_snap_', snap_seq, '.png'
-                  inquire(file=trim(snap_path), exist=snap_ex)
-                  if ((.not. snap_ex) .or. snap_seq >= 9999) exit
-                end do
-                if (vol_mode .and. vol_ready) then
-                  call save_explore_3d_png(trim(snap_path), vol, lut, cur_disp, trim(sc%title), rst)
-                else
+                call next_snapshot_path('explore_snap_', snap_seq, snap_path, rst)
+                if (status_is_ok(rst) .and. vol_mode .and. vol_ready) then
+                  call save_explore_3d_png(trim(snap_path), vol, lut, cur_disp, trim(sc%title), rst, new_file=.true.)
+                else if (status_is_ok(rst)) then
                   call save_explore_png(trim(snap_path), work, sc%nx, sc%ny, sc%nodata_value, &
                        vlo, vhi, log_on, lut, cur_disp, cx, cy, contours_on, trim(sc%title), rst)
                 end if
@@ -364,16 +360,11 @@ contains
                 end if
                 toast_ttl = 24
               else if (kc == iachar('w') .or. kc == iachar('W')) then
-                do
-                  fig_seq = fig_seq + 1
-                  write(snap_path, '(a,i4.4,a)') 'explore_fig_', fig_seq, '.png'
-                  inquire(file=trim(snap_path), exist=snap_ex)
-                  if ((.not. snap_ex) .or. fig_seq >= 9999) exit
-                end do
-                call plot_field_figure_png(trim(snap_path), work, sc%nx, sc%ny, sc%nodata_value, &
+                call next_snapshot_path('explore_fig_', fig_seq, snap_path, rst)
+                if (status_is_ok(rst)) call plot_field_figure_png(trim(snap_path), work, sc%nx, sc%ny, sc%nodata_value, &
                      vlo, vhi, log_on, cur_tid, cur_disp, cx, cy, trim(sc%title), &
                      trim(sc%field_names(cur_fld)) // ' [' // trim(derive_kind_label(cur_dk)) // ']', &
-                     trim(units_s), rst, prov_opt=prov)
+                     trim(units_s), rst, prov_opt=prov, new_file=.true.)
                 if (status_is_ok(rst)) then
                   toast_s = 'saved figure: ' // trim(snap_path)
                 else
@@ -679,8 +670,9 @@ contains
     end do
   end subroutine build_explore_volume
 
-  subroutine save_explore_3d_png(out_path, vol, lut, disp_prof, title, st)
+  subroutine save_explore_3d_png(out_path, vol, lut, disp_prof, title, st, new_file)
     character(len=*), intent(in) :: out_path, title
+    logical, intent(in), optional :: new_file
     type(fluid3d_sim_t), intent(in) :: vol
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: disp_prof
@@ -690,7 +682,7 @@ contains
 
     allocate(img(3, W3, H3))
     call fluid3d_render_rgb(vol, lut, disp_prof, img, W3, H3)
-    call write_rgb_png(out_path, img, W3, H3, st, description='swirltran 3D explorer: ' // trim(title))
+    call write_rgb_png(out_path, img, W3, H3, st, description='swirltran 3D explorer: ' // trim(title), new_file=new_file)
     deallocate(img)
   end subroutine save_explore_3d_png
 
@@ -840,7 +832,7 @@ contains
     allocate(img(3, w, h))
     call render_explore_rgb(fld, nx, ny, nodata, vlo, vhi, log_on, lut, disp_prof, &
          cx, cy, contours_on, img, w, h)
-    call write_rgb_png(out_path, img, w, h, st, description='swirltran explorer: ' // trim(title))
+    call write_rgb_png(out_path, img, w, h, st, description='swirltran explorer: ' // trim(title), new_file=.true.)
     deallocate(img)
   end subroutine save_explore_png
 

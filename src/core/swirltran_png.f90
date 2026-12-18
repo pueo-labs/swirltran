@@ -363,8 +363,10 @@ contains
 
   !> Write an 8-bit RGB truecolor PNG from rgb(3, width, height) in 0..255.
   !> Row y=1 is the top row of the image.
-  subroutine write_rgb_png(path, rgb, width, height, st, description)
+  subroutine write_rgb_png(path, rgb, width, height, st, description, new_file)
     character(len=*), intent(in), optional :: description
+    logical, intent(in), optional :: new_file
+    character(len=7) :: disposition
     character(len=1), allocatable :: payload(:)
     character(len=:), allocatable :: metadata
     integer :: i
@@ -388,9 +390,13 @@ contains
 
     call encode_rgb_zlib(rgb, width, height, zbuf, z_len)
 
-    ! Write PNG file via Fortran 2008 stream I/O.
+    ! Automatic snapshots must still refuse a collision at open time.
+    disposition = 'replace'
+    if (present(new_file)) then
+      if (new_file) disposition = 'new'
+    end if
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
-         action='write', status='replace', iostat=ios)
+         action='write', status=trim(disposition), iostat=ios)
     if (ios /= 0) then
       deallocate(zbuf)
       st = status_fail(STAT_IO_ERROR, 'write_rgb_png: failed to open ' // trim(path))
@@ -431,12 +437,13 @@ contains
 
   !> Render a normalized (nx, ny) scalar field with OKLab palette, optional
   !> display optics profile (OLED/CRT/Vector/LCD), crisp pixel scaling, and dark bezel.
-  subroutine write_field_png(path, field, nx, ny, theme_id, scale, st, display_profile)
+  subroutine write_field_png(path, field, nx, ny, theme_id, scale, st, display_profile, new_file)
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, theme_id, scale
     real(sp), intent(in) :: field(nx, ny)
     type(status_t), intent(out) :: st
     integer, intent(in), optional :: display_profile
+    logical, intent(in), optional :: new_file
     integer, allocatable :: img(:, :, :)
     integer :: pad, sc, img_w, img_h, dprof
 
@@ -462,7 +469,7 @@ contains
     img_h = ny * sc + 2 * pad
     allocate(img(3, img_w, img_h))
     call render_field_rgb(field, nx, ny, theme_id, sc, pad, img, st, display_profile=dprof)
-    if (status_is_ok(st)) call write_rgb_png(path, img, img_w, img_h, st)
+    if (status_is_ok(st)) call write_rgb_png(path, img, img_w, img_h, st, new_file=new_file)
     deallocate(img)
   end subroutine write_field_png
 
@@ -913,12 +920,14 @@ contains
   end subroutine encode_rgb_zlib
 
   !> Start streaming a zero-dependency Animated PNG (APNG) file.
-  subroutine apng_begin(aw, path, nx, ny, scale, fps, st, pad)
+  subroutine apng_begin(aw, path, nx, ny, scale, fps, st, pad, new_file)
     type(apng_writer_t), intent(inout) :: aw
     character(len=*), intent(in) :: path
     integer, intent(in) :: nx, ny, scale, fps
     type(status_t), intent(out) :: st
     integer, intent(in), optional :: pad
+    logical, intent(in), optional :: new_file
+    character(len=7) :: disposition
     integer :: pad_px, sc, img_w, img_h, ios, cios
     character(len=1) :: sig(8), ihdr(13), actl(8)
 
@@ -950,8 +959,12 @@ contains
       return
     end if
 
+    disposition = 'replace'
+    if (present(new_file)) then
+      if (new_file) disposition = 'new'
+    end if
     open(newunit=aw%unit_no, file=trim(path), access='stream', form='unformatted', &
-         action='readwrite', status='replace', iostat=ios)
+         action='readwrite', status=disposition, iostat=ios)
     if (ios /= 0) then
       aw%unit_no = -1
       st = status_fail(STAT_IO_ERROR, 'apng_begin: cannot open ' // trim(path))

@@ -1222,7 +1222,9 @@ contains
         end if
       end do
       do j = 1, size(inputs)
-        if (conflicts_with_input(out_key, inputs(j))) then
+        ! --out can itself be a pack directory containing a named input.
+        if (conflicts_with_input(out_key, inputs(j)) .or. &
+            (i == 6 .and. conflicts_with_input(path_key(inputs(j)), out_key))) then
           write(error_unit, '(a)') 'Output path conflicts with an input file'
           stop 2, quiet=.true.
         end if
@@ -5217,7 +5219,7 @@ contains
           solo_toast = 'view: volumetric emission'
         else
           call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
-          solo_toast = 'view: Q-criterion isosurface'
+          solo_toast = 'view: positive Q volume'
         end if
         solo_toast_frames = 55
       else if (xkey == iachar('=')) then
@@ -5281,8 +5283,8 @@ contains
             write(hud, '(a,i0,a,es8.1,a,a,a,a,a,i0,a)') &
                  ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, &
                  merge(' LES', '    ', sim%use_les), &
-                 merge(' Q-iso', ' emiss', sim%view_mode == FLUID3D_VIEW_QCRIT), &
-                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:Q-iso x:slice b:box'
+                 merge('   Q>0', ' emiss', sim%view_mode == FLUID3D_VIEW_QCRIT), &
+                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:Q>0 x:slice b:box'
           end if
           if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
             call write_modern_frame(r, disp, output_unit, trim(p_title), &

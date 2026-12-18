@@ -900,7 +900,8 @@ contains
       write(unit_no, '(a)') '  Left / Right  or  n     Switch to previous / next physics scene'
       write(unit_no, '(a)') '  t  /  d                 Cycle 7 OKLab palettes / 4 display optics profiles'
       write(unit_no, '(a)') '  o  /  l  /  c  /  e     Toggle RK2 drifters / flow LIC / contours / 2.5D relief'
-      write(unit_no, '(a)') '  v  /  m  /  r           Inject pulse / cycle view mode (smoke, euler, mhd) / reset'
+      write(unit_no, '(a)') '  v  /  m  /  r           Inject pulse / cycle view mode / reset scene'
+      write(unit_no, '(a)') '  Studio 3d (Act XIV)     f hold/orbit, i/k lift/lower viewpoint, z center, drag to orbit'
       write(unit_no, '(a)') '  Space  /  .  /  [ ]     Pause / single-step / adjust live speed (10..60 fps)'
       write(unit_no, '(a)') '  s  /  ?  /  q           Save PNG snapshot / Controls help / clean quit'
       write(unit_no, '(a)') '  Mouse Left-Drag         Stir fluid or spin vortices live; click HUD buttons'
@@ -908,7 +909,7 @@ contains
       write(unit_no, '(a)') &
            '  Earth Viewer: p (Globe/Map) l (Layer) w (Prognostic SWE/Baroclinic) 1-6 (Disasters)'
       write(unit_no, '(a)') &
-           '  3D Solvers:   Arrows/Drag (orbit) =/- (zoom) x (cutaway) [/] (slice) b (box) m (view)'
+           '  Standalone 3D  Arrows/Drag (orbit) =/- (zoom) x (cutaway) [/] (slice) b (box) m (view)'
       write(unit_no, '(a)') &
            '  Explore Lab:  v (2D/3D) w (figure) f (field) g (derive) ,/. (frame) t/d (look) s (snap)'
       write(unit_no, '(a)') &
@@ -1272,6 +1273,7 @@ contains
     case (10); left_txt = 'Mouse Left-Drag';   right_txt = 'Stir fluid or spin vortices live'
     case (11); left_txt = 'Mouse Right-Drag';  right_txt = 'Paint solid walls (smoke) / counter-spin'
     case (12); left_txt = 'q  /  Ctrl-C';      right_txt = 'Cleanly restore terminal and quit'
+    case (13); left_txt = '3d  f / i k / z';   right_txt = 'Hold orbit / lift or lower / center'
     end select
   end subroutine help_row_text
 

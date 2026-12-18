@@ -57,6 +57,13 @@ program check_png
   ! 3. Write tiny 4x3 RGB PNG and inspect binary header + IEND trailer.
   call write_rgb_png(TMP_PNG, rgb, 4, 3, st)
   call expect(status_is_ok(st), 'write_rgb_png 4x3 succeeded')
+  field = 0.5_sp
+  call write_field_png(TMP_PNG, field, 16, 12, THEME_AMBER, 1, st, new_file=.true.)
+  call expect(.not. status_is_ok(st), 'numbered field snapshot refuses to replace an existing file')
+  call write_rgb_png(TMP_PNG, rgb, 4, 3, st, new_file=.true.)
+  call expect(.not. status_is_ok(st), 'numbered RGB snapshot refuses to replace an existing file')
+  call apng_begin(aw, TMP_PNG, 4, 3, 1, 16, st, pad=0, new_file=.true.)
+  call expect(.not. status_is_ok(st) .and. .not. aw%active, 'exclusive APNG preserves existing file')
 
   inquire(file=TMP_PNG, size=fsize, iostat=ios)
   call expect(ios == 0 .and. fsize > 60, 'PNG file size valid')

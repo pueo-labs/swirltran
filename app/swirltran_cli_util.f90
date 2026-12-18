@@ -2,7 +2,7 @@
 module swirltran_cli_util
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
-  use swirltran_status, only: status_t
+  use swirltran_status, only: status_t, status_ok, status_fail, STAT_IO_ERROR
   use swirltran_palette, only: palette_theme_name
   use swirltran_png, only: write_field_png, write_cinema_png
   implicit none
@@ -13,8 +13,34 @@ module swirltran_cli_util
   public :: normalize_key_lower, step_studio_fps
   public :: percentiles, quicksort_dp
   public :: save_scene_png_with_opts
+  public :: next_snapshot_path
 
 contains
+
+  !> Find a free numbered filename. The PNG writer enforces STATUS='NEW'.
+  subroutine next_snapshot_path(prefix, seq, path, st)
+    character(len=*), intent(in) :: prefix
+    integer, intent(inout) :: seq
+    character(len=*), intent(out) :: path
+    type(status_t), intent(out) :: st
+    logical :: exists
+    integer :: ios
+
+    path = ''
+    do while (seq < 9999)
+      seq = seq + 1
+      write(path, '(a,i4.4,a)', iostat=ios) prefix, seq, '.png'
+      if (ios /= 0) exit
+      inquire(file=trim(path), exist=exists, iostat=ios)
+      if (ios /= 0) exit
+      if (.not. exists) then
+        st = status_ok()
+        return
+      end if
+    end do
+    path = ''
+    st = status_fail(STAT_IO_ERROR, 'no free snapshot name')
+  end subroutine next_snapshot_path
 
   pure function ends_with_ci(str, suffix) result(matched)
     character(len=*), intent(in) :: str, suffix

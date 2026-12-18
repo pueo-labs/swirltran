@@ -97,7 +97,7 @@ contains
   !> Publication-quality 2D scientific figure: OKLab field + vertical colorbar +
   !> X/Y crosshair transects + 16-bin histogram + quantitative statistics footer.
   subroutine plot_field_figure_png(path, fld, nx, ny, nodata, vlo_in, vhi_in, log_on, &
-       theme_id, disp_prof, cx_in, cy_in, title, field_lbl, units, st, prov_opt)
+       theme_id, disp_prof, cx_in, cy_in, title, field_lbl, units, st, prov_opt, new_file)
     character(len=*), intent(in) :: path, title, field_lbl, units
     integer, intent(in) :: nx, ny, theme_id, disp_prof, cx_in, cy_in
     real(sp), intent(in) :: fld(nx, ny), nodata
@@ -105,6 +105,7 @@ contains
     logical, intent(in) :: log_on
     type(status_t), intent(out) :: st
     type(scene_prov_t), intent(in), optional :: prov_opt
+    logical, intent(in), optional :: new_file
 
     integer, parameter :: W = 1080, H = 680
     integer, parameter :: FX0 = 52, FY0 = 66, FW = 588, FH = 492
@@ -377,7 +378,7 @@ contains
     call draw_sdf_text(img, W, H, 44.0_sp, real(H - 39, sp), 10.5_sp, 0.066_sp, trim(stat_s), TXT_MID, tw)
 
     call write_rgb_png(trim(path), img, W, H, st, &
-         description='swirltran scientific figure: ' // trim(hdr_s))
+         description='swirltran scientific figure: ' // trim(hdr_s), new_file=new_file)
     deallocate(img)
   end subroutine plot_field_figure_png
 
