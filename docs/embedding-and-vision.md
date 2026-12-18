@@ -14,7 +14,7 @@ With `swirltran` added as an `fpm` dependency, **3 lines of standard Fortran** (
 ```toml
 # In your project's fpm.toml
 [dependencies]
-swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.2.0" }
+swirltran = { git = "https://github.com/pueo-labs/swirltran", tag = "v2.3.0" }
 ```
 
 ```fortran
