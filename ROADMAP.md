@@ -1,6 +1,6 @@
 # Roadmap
 
-**On main after v2.2.0** Wave 59 adds a fixed view of the [3D rings](docs/studio.md#hold-the-vortex-rings), an [illustrated night watch](docs/night-watch.md) and [numerical checks](docs/math/ring-view.md). The application remains offline standard Fortran 2018. See [unreleased changes](CHANGELOG.md#unreleased) for file and terminal fixes.
+**v2.3.0** completes Waves 59 through 63. Hold a [3D view](docs/studio.md#hold-the-vortex-rings), follow the [night watch](docs/night-watch.md), test a [traveling magnetic wave](docs/math/oblique-wave.md), compare [Euler kernels](docs/euler-results.md) and audit an [installed comparison](docs/data-qualification.md). The application remains offline standard Fortran 2018. See the [changelog](CHANGELOG.md) for file and terminal fixes.
 
 **v2.1.0** completes Waves 51 through 53 across 46 pure-Fortran test suites: 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core (`sphere_swe2_t` in `src/core/swirltran_sphere_swe.f90`, exact thermal-wind balance `dM/M = 1.67E-16`, `dE/E = 2.17E-16`, Phillips 1954 baroclinic cyclogenesis & warm/cold fronts via `earth --prognostic baroclinic`); True 3D Compressible Euler Finite-Volume Solver (`src/core/swirltran_euler3d.f90`, Kernel K24, Suite #46 `check_euler3d`, 3D Toro HLLC + MUSCL + SSP-RK2, 3D Sedov-Taylor `t^(2/5)` blast & Mach-2.4 shock-sphere volumetric Schlieren cutaway raymarching via `blast3d`/`bubble3d`, `--export-vtk`, and 7th GPU-offloadable PDE archetype `bench euler3d` reaching **`283.2 MCUPS` / `320.1 FPS` / `67.8x` vs 1T / `70.9% BW`** on AMD `gfx1151` GPU); pure-Fortran 3D VTK multi-slice & `VECTORS` reader enabling end-to-end 3D volume exploration (`blast3d --export-vtk vol.vtk && explore vol.vtk`); and persistent multi-core/GPU fast binary installation via `tools/swirlmark.sh --install-fast PATH`. Wave 55 adds `explore --3d` volumetric raymarching, pure-Fortran publication figures (`swirltran_plot`, Suite #47), Studio Acts XVII-XVIII, and `quad --quad-mode 3d` across 47 test suites. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
@@ -72,6 +72,10 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 57 | Host scorecard (`bench archetypes`, `swirlmark --all`), `swirltran doctor`, one-image coarray Euler smoke, and `v2.2.0` release (done) | #41 (prep) | Linux / macOS / Windows |
 | 58 | 3D Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, Suite #48, `div_rel < 1e-14`, `bench mhd3d`) (done) | - | Linux / macOS / Windows |
 | 59 | Frozen ring views, rotation and strain tests, CLI and file safeguards | #109, #110, #111, #115 | POSIX live keys, portable Fortran example |
+| 60 | Oblique circularly polarized magnetic wave, four grids and a negative control | #112 | Portable Fortran |
+| 61 | Independent Euler planes, ordered flux accumulation and whole-state comparison | #114 | Serial and threaded Flang |
+| 62 | Optional Euler face fluxes and corrected GPU neighbor indexing | #113 | CPU and NVIDIA GPU measurements |
+| 63 | Installed Data Lab host trace and v2.3.0 distribution checks | #91, #41 (prep) | Windows host and three release platforms |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -434,15 +438,27 @@ Added `src/core/swirltran_mhd3d.f90` (Kernel K25, Suite #48 `test/check_mhd3d.f9
 
 Acceptance checks cover preserved solver state, signed motion, recentering, positive-Q mapping and numbered snapshots. The command-line review also covers input and output collisions, manifest controls, directory creation, quiet handled exits and the absence of a controlling terminal.
 
+### Wave 60. Propagation across all three axes
+
+The [wave test](docs/math/oblique-wave.md) tracks amplitude, phase, vector error, target time and magnetic divergence independently. The last grid refines only y and z. The two measured uniform-refinement slopes are diagnostics.
+
+### Wave 61. Threading interactive Euler
+
+The [trajectory comparison](docs/euler-results.md#interactive-3d-euler) keeps the same per-cell accumulation order. CI compares four steps of blast and axial Sod on each of four grids between serial and host-parallel builds.
+
+### Wave 62. Face reuse in benchmark Euler
+
+Separate [benchmark rows](docs/euler-results.md#stored-face-fluxes) expose extra storage and traffic. Keep the historical scorecard kernels. Explicit periodic neighbor indices restore transport on the optimized NVIDIA build. Every CLI Euler row checks all conserved fields before timing.
+
+### Wave 63. Installed comparison and distribution checks
+
+The [host trace](docs/data-qualification.md) separates manifest validation, read-only comparison and explicit artifact testing. The [release workflow](.github/workflows/release.yml) stages three archives, checks tampering and runs clean-host smoke tests.
+
 ## Remaining
-
-### Scientific and performance follow-up
-
-[Oblique Alfven verification](https://github.com/pueo-labs/swirltran/issues/112) and the [first](https://github.com/pueo-labs/swirltran/issues/113) and [second](https://github.com/pueo-labs/swirltran/issues/114) Euler performance proposals remain independent of the viewport. [Data Lab qualification](https://github.com/pueo-labs/swirltran/issues/91) tracks the host checks.
 
 ### Distribution
 
-[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution (`fortran-lang/packages`, `fpm-registry`, Homebrew tap, `conda-forge`) separately from the published GitHub Release archives. The [packaging guide](docs/packaging.md) describes prerequisites.
+[Issue #41](https://github.com/pueo-labs/swirltran/issues/41) tracks third-party distribution (`fortran-lang/webpage`, `fpm-registry`, Homebrew tap, `conda-forge`) separately from the published GitHub Release archives. The [packaging guide](docs/packaging.md) describes prerequisites.
 
 ## Resolved and remaining open questions
 

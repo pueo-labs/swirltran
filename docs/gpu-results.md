@@ -1,5 +1,7 @@
 # GPU Offload & 7-Archetype Roofline Results (Issue #14, Waves 3-53)
 
+For the newer NVIDIA Euler measurements, including the corrected periodic cell path, see [the paired results](euler-results.md). The historical tables below describe earlier experiments.
+
 Covers both the Wave 3 `512x512` MAC offload spike ([experiments/gpu/dc_offload_spike.f90](../experiments/gpu/dc_offload_spike.f90)) and all 7 production standard Fortran 2018 `do concurrent` benchmark archetypes (`swirlmark`, `bench 3d|euler|euler3d|mhd|fft`, orchestrated via `bash tools/swirlmark.sh` with zero `!$omp`, zero `!$acc`, zero CUDA/HIP, zero C). Every run keeps state resident on the device across timed steps and verifies short-horizon drift against the explicit-loop CPU reference.
 
 ## Target & Compiler Status Table

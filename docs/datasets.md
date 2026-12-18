@@ -1,5 +1,7 @@
 # Public Scientific Datasets Lab (Zero API Keys, 100% Pure Fortran 2018)
 
+The [installed CLI comparison](data-qualification.md) shows how identical arrays can pass numerically while scientific comparability is unknown.
+
 `swirltran` performs **zero network calls** from Fortran. Instead, it reads standard
 plain-text and binary scientific archives directly from disk in 100% standard Fortran
 2018, letting you inspect, scientifically compare, and visualize local grids, hurricane

@@ -2,6 +2,12 @@
 
 Collected 5 December 2026 and updated 17 December 2026. The original architectural research is preserved below the verification review. See [the roadmap](../ROADMAP.md) for the wave history and measured results in [benchmarks.md](benchmarks.md), [renderer-results.md](renderer-results.md), [keyboard-results.md](keyboard-results.md), [coarray-results.md](coarray-results.md), [gpu-results.md](gpu-results.md), and [display-optics.md](display-optics.md). Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
 
+## Waves 60 through 63
+
+- **Checked.** A sign reversal in the [oblique Alfven test](math/oblique-wave.md) preserves discrete divergence and fails the phase-sensitive check. The measured errors bound this implementation on these grids.
+- **Derived and checked.** Sharing Euler fluxes removes half the face solves, adding 128 or 240 modeled bytes per cell per step. [Paired measurements](euler-results.md) separate that tradeoff from host threading in the interactive solver.
+- **Checked.** All five inputs in the [Data Lab host run](data-qualification.md) have mean 12. Only one candidate supports a scientific comparison with the reference under contract v1.
+
 ## How to read a moving volume
 
 **Checked.** [One field, many views](math/ring-view.md) compares the Act XIV camera with pitch orbit at three terminal sizes. On a frozen field, the measured displacement of an off-center reference was 0.060 RGB sample. At 120 x 36 the prototype used 3.4% more encoded bytes per frame than pitch. The sideways trial added 27.7% relative to yaw. The vertical control is limited to the rings. The [reproducible plate](night-watch.md#rebuild-the-loop) uses the production renderer.

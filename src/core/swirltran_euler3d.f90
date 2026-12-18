@@ -607,8 +607,14 @@ contains
     inv_dy = 1.0_dp / sim%dy
     inv_dz = 1.0_dp / sim%dz
 
+    associate (density => sim%wr, wu => sim%wu, wv => sim%wv, ww => sim%ww, &
+         wp => sim%wp, bc_z => sim%bc_z, bc_y => sim%bc_y, bc_x => sim%bc_x, &
+         sxr => sim%sxr, sxu => sim%sxu, sxv => sim%sxv, sxw => sim%sxw, &
+         sxp => sim%sxp, syr => sim%syr, syu => sim%syu, syv => sim%syv, &
+         syw => sim%syw, syp => sim%syp, szr => sim%szr, szu => sim%szu, &
+         szv => sim%szv, szw => sim%szw, szp => sim%szp, gamma => sim%gamma)
     ! 1. Conserved -> primitive variables.
-    do k = 1, nz
+    do concurrent (k = 1:nz) local(i,j,rc,uc,vc,wc,pc)
       do j = 1, ny
         do i = 1, nx
           rc = max(RHO_MIN_D, rho_a(i, j, k))
@@ -616,8 +622,8 @@ contains
           vc = my_a(i, j, k) / rc
           wc = mz_a(i, j, k) / rc
           pc = max(P_MIN_D, gm1 * (en_a(i, j, k) - 0.5_dp * rc * (uc * uc + vc * vc + wc * wc)))
-          sim%wr(i, j, k) = rc; sim%wu(i, j, k) = uc; sim%wv(i, j, k) = vc
-          sim%ww(i, j, k) = wc; sim%wp(i, j, k) = pc
+          density(i, j, k) = rc; wu(i, j, k) = uc; wv(i, j, k) = vc
+          ww(i, j, k) = wc; wp(i, j, k) = pc
           dr(i, j, k) = 0.0_dp; dmx(i, j, k) = 0.0_dp; dmy(i, j, k) = 0.0_dp
           dmz(i, j, k) = 0.0_dp; den(i, j, k) = 0.0_dp
         end do
@@ -625,119 +631,120 @@ contains
     end do
 
     ! 2. MUSCL generalized-minmod limited slopes along X, Y, Z.
-    do k = 1, nz
-      if (sim%bc_z == EULER3D_BC_PERIODIC) then
+    do concurrent (k = 1:nz) local(i,j,im,ip,jm,jp,km,kp)
+      if (bc_z == EULER3D_BC_PERIODIC) then
         km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
       else
         km = max(1, k - 1); kp = min(nz, k + 1)
       end if
       do j = 1, ny
-        if (sim%bc_y == EULER3D_BC_PERIODIC) then
+        if (bc_y == EULER3D_BC_PERIODIC) then
           jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
         else
           jm = max(1, j - 1); jp = min(ny, j + 1)
         end if
         do i = 1, nx
-          if (sim%bc_x == EULER3D_BC_PERIODIC) then
+          if (bc_x == EULER3D_BC_PERIODIC) then
             im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
           else
             im = max(1, i - 1); ip = min(nx, i + 1)
           end if
 
-          sim%sxr(i, j, k) = minmod3_dp(th * (sim%wr(i, j, k) - sim%wr(im, j, k)), &
-               0.5_dp * (sim%wr(ip, j, k) - sim%wr(im, j, k)), th * (sim%wr(ip, j, k) - sim%wr(i, j, k)))
-          sim%sxu(i, j, k) = minmod3_dp(th * (sim%wu(i, j, k) - sim%wu(im, j, k)), &
-               0.5_dp * (sim%wu(ip, j, k) - sim%wu(im, j, k)), th * (sim%wu(ip, j, k) - sim%wu(i, j, k)))
-          sim%sxv(i, j, k) = minmod3_dp(th * (sim%wv(i, j, k) - sim%wv(im, j, k)), &
-               0.5_dp * (sim%wv(ip, j, k) - sim%wv(im, j, k)), th * (sim%wv(ip, j, k) - sim%wv(i, j, k)))
-          sim%sxw(i, j, k) = minmod3_dp(th * (sim%ww(i, j, k) - sim%ww(im, j, k)), &
-               0.5_dp * (sim%ww(ip, j, k) - sim%ww(im, j, k)), th * (sim%ww(ip, j, k) - sim%ww(i, j, k)))
-          sim%sxp(i, j, k) = minmod3_dp(th * (sim%wp(i, j, k) - sim%wp(im, j, k)), &
-               0.5_dp * (sim%wp(ip, j, k) - sim%wp(im, j, k)), th * (sim%wp(ip, j, k) - sim%wp(i, j, k)))
+          sxr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(im, j, k)), &
+               0.5_dp * (density(ip, j, k) - density(im, j, k)), th * (density(ip, j, k) - density(i, j, k)))
+          sxu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(im, j, k)), &
+               0.5_dp * (wu(ip, j, k) - wu(im, j, k)), th * (wu(ip, j, k) - wu(i, j, k)))
+          sxv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(im, j, k)), &
+               0.5_dp * (wv(ip, j, k) - wv(im, j, k)), th * (wv(ip, j, k) - wv(i, j, k)))
+          sxw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(im, j, k)), &
+               0.5_dp * (ww(ip, j, k) - ww(im, j, k)), th * (ww(ip, j, k) - ww(i, j, k)))
+          sxp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(im, j, k)), &
+               0.5_dp * (wp(ip, j, k) - wp(im, j, k)), th * (wp(ip, j, k) - wp(i, j, k)))
 
-          sim%syr(i, j, k) = minmod3_dp(th * (sim%wr(i, j, k) - sim%wr(i, jm, k)), &
-               0.5_dp * (sim%wr(i, jp, k) - sim%wr(i, jm, k)), th * (sim%wr(i, jp, k) - sim%wr(i, j, k)))
-          sim%syu(i, j, k) = minmod3_dp(th * (sim%wu(i, j, k) - sim%wu(i, jm, k)), &
-               0.5_dp * (sim%wu(i, jp, k) - sim%wu(i, jm, k)), th * (sim%wu(i, jp, k) - sim%wu(i, j, k)))
-          sim%syv(i, j, k) = minmod3_dp(th * (sim%wv(i, j, k) - sim%wv(i, jm, k)), &
-               0.5_dp * (sim%wv(i, jp, k) - sim%wv(i, jm, k)), th * (sim%wv(i, jp, k) - sim%wv(i, j, k)))
-          sim%syw(i, j, k) = minmod3_dp(th * (sim%ww(i, j, k) - sim%ww(i, jm, k)), &
-               0.5_dp * (sim%ww(i, jp, k) - sim%ww(i, jm, k)), th * (sim%ww(i, jp, k) - sim%ww(i, j, k)))
-          sim%syp(i, j, k) = minmod3_dp(th * (sim%wp(i, j, k) - sim%wp(i, jm, k)), &
-               0.5_dp * (sim%wp(i, jp, k) - sim%wp(i, jm, k)), th * (sim%wp(i, jp, k) - sim%wp(i, j, k)))
+          syr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(i, jm, k)), &
+               0.5_dp * (density(i, jp, k) - density(i, jm, k)), th * (density(i, jp, k) - density(i, j, k)))
+          syu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(i, jm, k)), &
+               0.5_dp * (wu(i, jp, k) - wu(i, jm, k)), th * (wu(i, jp, k) - wu(i, j, k)))
+          syv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(i, jm, k)), &
+               0.5_dp * (wv(i, jp, k) - wv(i, jm, k)), th * (wv(i, jp, k) - wv(i, j, k)))
+          syw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(i, jm, k)), &
+               0.5_dp * (ww(i, jp, k) - ww(i, jm, k)), th * (ww(i, jp, k) - ww(i, j, k)))
+          syp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(i, jm, k)), &
+               0.5_dp * (wp(i, jp, k) - wp(i, jm, k)), th * (wp(i, jp, k) - wp(i, j, k)))
 
-          sim%szr(i, j, k) = minmod3_dp(th * (sim%wr(i, j, k) - sim%wr(i, j, km)), &
-               0.5_dp * (sim%wr(i, j, kp) - sim%wr(i, j, km)), th * (sim%wr(i, j, kp) - sim%wr(i, j, k)))
-          sim%szu(i, j, k) = minmod3_dp(th * (sim%wu(i, j, k) - sim%wu(i, j, km)), &
-               0.5_dp * (sim%wu(i, j, kp) - sim%wu(i, j, km)), th * (sim%wu(i, j, kp) - sim%wu(i, j, k)))
-          sim%szv(i, j, k) = minmod3_dp(th * (sim%wv(i, j, k) - sim%wv(i, j, km)), &
-               0.5_dp * (sim%wv(i, j, kp) - sim%wv(i, j, km)), th * (sim%wv(i, j, kp) - sim%wv(i, j, k)))
-          sim%szw(i, j, k) = minmod3_dp(th * (sim%ww(i, j, k) - sim%ww(i, j, km)), &
-               0.5_dp * (sim%ww(i, j, kp) - sim%ww(i, j, km)), th * (sim%ww(i, j, kp) - sim%ww(i, j, k)))
-          sim%szp(i, j, k) = minmod3_dp(th * (sim%wp(i, j, k) - sim%wp(i, j, km)), &
-               0.5_dp * (sim%wp(i, j, kp) - sim%wp(i, j, km)), th * (sim%wp(i, j, kp) - sim%wp(i, j, k)))
+          szr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(i, j, km)), &
+               0.5_dp * (density(i, j, kp) - density(i, j, km)), th * (density(i, j, kp) - density(i, j, k)))
+          szu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(i, j, km)), &
+               0.5_dp * (wu(i, j, kp) - wu(i, j, km)), th * (wu(i, j, kp) - wu(i, j, k)))
+          szv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(i, j, km)), &
+               0.5_dp * (wv(i, j, kp) - wv(i, j, km)), th * (wv(i, j, kp) - wv(i, j, k)))
+          szw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(i, j, km)), &
+               0.5_dp * (ww(i, j, kp) - ww(i, j, km)), th * (ww(i, j, kp) - ww(i, j, k)))
+          szp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(i, j, km)), &
+               0.5_dp * (wp(i, j, kp) - wp(i, j, km)), th * (wp(i, j, kp) - wp(i, j, k)))
         end do
       end do
     end do
 
+    ! Each X and Y sweep owns a full k plane. Adjacent faces share
+    ! cells and must remain ordered inside their plane.
     ! 3. X-direction HLLC face fluxes (exact flux conservation across shared interior faces).
-    do k = 1, nz
+    do concurrent (k = 1:nz) local(i,j,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
       do j = 1, ny
-        do i = 0, nx
+        do i = merge(1,0,bc_x == EULER3D_BC_PERIODIC), nx
           if (i == 0) then
-            if (sim%bc_x == EULER3D_BC_PERIODIC) cycle
-            rR = sim%wr(1, j, k); uR = sim%wu(1, j, k); vR = sim%wv(1, j, k)
-            wR = sim%ww(1, j, k); pR = sim%wp(1, j, k)
+            rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k)
+            wR = ww(1, j, k); pR = wp(1, j, k)
             rL = rR; vL = vR; wL = wR; pL = pR
-            uL = merge(-uR, uR, sim%bc_x == EULER3D_BC_WALL)
+            uL = merge(-uR, uR, bc_x == EULER3D_BC_WALL)
           else if (i == nx) then
-            if (sim%bc_x == EULER3D_BC_PERIODIC) then
-              rL = sim%wr(nx, j, k) + 0.5_dp * sim%sxr(nx, j, k)
-              uL = sim%wu(nx, j, k) + 0.5_dp * sim%sxu(nx, j, k)
-              vL = sim%wv(nx, j, k) + 0.5_dp * sim%sxv(nx, j, k)
-              wL = sim%ww(nx, j, k) + 0.5_dp * sim%sxw(nx, j, k)
-              pL = sim%wp(nx, j, k) + 0.5_dp * sim%sxp(nx, j, k)
+            if (bc_x == EULER3D_BC_PERIODIC) then
+              rL = density(nx, j, k) + 0.5_dp * sxr(nx, j, k)
+              uL = wu(nx, j, k) + 0.5_dp * sxu(nx, j, k)
+              vL = wv(nx, j, k) + 0.5_dp * sxv(nx, j, k)
+              wL = ww(nx, j, k) + 0.5_dp * sxw(nx, j, k)
+              pL = wp(nx, j, k) + 0.5_dp * sxp(nx, j, k)
               if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = sim%wr(nx, j, k); uL = sim%wu(nx, j, k); vL = sim%wv(nx, j, k)
-                wL = sim%ww(nx, j, k); pL = sim%wp(nx, j, k)
+                rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k)
+                wL = ww(nx, j, k); pL = wp(nx, j, k)
               end if
-              rR = sim%wr(1, j, k) - 0.5_dp * sim%sxr(1, j, k)
-              uR = sim%wu(1, j, k) - 0.5_dp * sim%sxu(1, j, k)
-              vR = sim%wv(1, j, k) - 0.5_dp * sim%sxv(1, j, k)
-              wR = sim%ww(1, j, k) - 0.5_dp * sim%sxw(1, j, k)
-              pR = sim%wp(1, j, k) - 0.5_dp * sim%sxp(1, j, k)
+              rR = density(1, j, k) - 0.5_dp * sxr(1, j, k)
+              uR = wu(1, j, k) - 0.5_dp * sxu(1, j, k)
+              vR = wv(1, j, k) - 0.5_dp * sxv(1, j, k)
+              wR = ww(1, j, k) - 0.5_dp * sxw(1, j, k)
+              pR = wp(1, j, k) - 0.5_dp * sxp(1, j, k)
               if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = sim%wr(1, j, k); uR = sim%wu(1, j, k); vR = sim%wv(1, j, k)
-                wR = sim%ww(1, j, k); pR = sim%wp(1, j, k)
+                rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k)
+                wR = ww(1, j, k); pR = wp(1, j, k)
               end if
             else
-              rL = sim%wr(nx, j, k); uL = sim%wu(nx, j, k); vL = sim%wv(nx, j, k)
-              wL = sim%ww(nx, j, k); pL = sim%wp(nx, j, k)
+              rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k)
+              wL = ww(nx, j, k); pL = wp(nx, j, k)
               rR = rL; vR = vL; wR = wL; pR = pL
-              uR = merge(-uL, uL, sim%bc_x == EULER3D_BC_WALL)
+              uR = merge(-uL, uL, bc_x == EULER3D_BC_WALL)
             end if
           else
-            rL = sim%wr(i, j, k) + 0.5_dp * sim%sxr(i, j, k)
-            uL = sim%wu(i, j, k) + 0.5_dp * sim%sxu(i, j, k)
-            vL = sim%wv(i, j, k) + 0.5_dp * sim%sxv(i, j, k)
-            wL = sim%ww(i, j, k) + 0.5_dp * sim%sxw(i, j, k)
-            pL = sim%wp(i, j, k) + 0.5_dp * sim%sxp(i, j, k)
+            rL = density(i, j, k) + 0.5_dp * sxr(i, j, k)
+            uL = wu(i, j, k) + 0.5_dp * sxu(i, j, k)
+            vL = wv(i, j, k) + 0.5_dp * sxv(i, j, k)
+            wL = ww(i, j, k) + 0.5_dp * sxw(i, j, k)
+            pL = wp(i, j, k) + 0.5_dp * sxp(i, j, k)
             if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = sim%wr(i, j, k); uL = sim%wu(i, j, k); vL = sim%wv(i, j, k)
-              wL = sim%ww(i, j, k); pL = sim%wp(i, j, k)
+              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
+              wL = ww(i, j, k); pL = wp(i, j, k)
             end if
-            rR = sim%wr(i + 1, j, k) - 0.5_dp * sim%sxr(i + 1, j, k)
-            uR = sim%wu(i + 1, j, k) - 0.5_dp * sim%sxu(i + 1, j, k)
-            vR = sim%wv(i + 1, j, k) - 0.5_dp * sim%sxv(i + 1, j, k)
-            wR = sim%ww(i + 1, j, k) - 0.5_dp * sim%sxw(i + 1, j, k)
-            pR = sim%wp(i + 1, j, k) - 0.5_dp * sim%sxp(i + 1, j, k)
+            rR = density(i + 1, j, k) - 0.5_dp * sxr(i + 1, j, k)
+            uR = wu(i + 1, j, k) - 0.5_dp * sxu(i + 1, j, k)
+            vR = wv(i + 1, j, k) - 0.5_dp * sxv(i + 1, j, k)
+            wR = ww(i + 1, j, k) - 0.5_dp * sxw(i + 1, j, k)
+            pR = wp(i + 1, j, k) - 0.5_dp * sxp(i + 1, j, k)
             if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = sim%wr(i + 1, j, k); uR = sim%wu(i + 1, j, k); vR = sim%wv(i + 1, j, k)
-              wR = sim%ww(i + 1, j, k); pR = sim%wp(i + 1, j, k)
+              rR = density(i + 1, j, k); uR = wu(i + 1, j, k); vR = wv(i + 1, j, k)
+              wR = ww(i + 1, j, k); pR = wp(i + 1, j, k)
             end if
           end if
 
-          call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, sim%gamma, f1, f2, f3, f4, f5)
+          call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, gamma, f1, f2, f3, f4, f5)
           if (i >= 1) then
             dr(i, j, k)  = dr(i, j, k)  - inv_dx * f1
             dmx(i, j, k) = dmx(i, j, k) - inv_dx * f2
@@ -751,7 +758,7 @@ contains
             dmy(i + 1, j, k) = dmy(i + 1, j, k) + inv_dx * f3
             dmz(i + 1, j, k) = dmz(i + 1, j, k) + inv_dx * f4
             den(i + 1, j, k) = den(i + 1, j, k) + inv_dx * f5
-          else if (sim%bc_x == EULER3D_BC_PERIODIC) then
+          else if (bc_x == EULER3D_BC_PERIODIC) then
             dr(1, j, k)  = dr(1, j, k)  + inv_dx * f1
             dmx(1, j, k) = dmx(1, j, k) + inv_dx * f2
             dmy(1, j, k) = dmy(1, j, k) + inv_dx * f3
@@ -763,63 +770,62 @@ contains
     end do
 
     ! 4. Y-direction HLLC face fluxes.
-    do k = 1, nz
-      do j = 0, ny
-        if (j == 0 .and. sim%bc_y == EULER3D_BC_PERIODIC) cycle
+    do concurrent (k = 1:nz) local(i,j,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
+      do j = merge(1,0,bc_y == EULER3D_BC_PERIODIC), ny
         do i = 1, nx
           if (j == 0) then
-            rR = sim%wr(i, 1, k); uR = sim%wu(i, 1, k); vR = sim%wv(i, 1, k)
-            wR = sim%ww(i, 1, k); pR = sim%wp(i, 1, k)
+            rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k)
+            wR = ww(i, 1, k); pR = wp(i, 1, k)
             rL = rR; uL = uR; wL = wR; pL = pR
-            vL = merge(-vR, vR, sim%bc_y == EULER3D_BC_WALL)
+            vL = merge(-vR, vR, bc_y == EULER3D_BC_WALL)
           else if (j == ny) then
-            if (sim%bc_y == EULER3D_BC_PERIODIC) then
-              rL = sim%wr(i, ny, k) + 0.5_dp * sim%syr(i, ny, k)
-              uL = sim%wu(i, ny, k) + 0.5_dp * sim%syu(i, ny, k)
-              vL = sim%wv(i, ny, k) + 0.5_dp * sim%syv(i, ny, k)
-              wL = sim%ww(i, ny, k) + 0.5_dp * sim%syw(i, ny, k)
-              pL = sim%wp(i, ny, k) + 0.5_dp * sim%syp(i, ny, k)
+            if (bc_y == EULER3D_BC_PERIODIC) then
+              rL = density(i, ny, k) + 0.5_dp * syr(i, ny, k)
+              uL = wu(i, ny, k) + 0.5_dp * syu(i, ny, k)
+              vL = wv(i, ny, k) + 0.5_dp * syv(i, ny, k)
+              wL = ww(i, ny, k) + 0.5_dp * syw(i, ny, k)
+              pL = wp(i, ny, k) + 0.5_dp * syp(i, ny, k)
               if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = sim%wr(i, ny, k); uL = sim%wu(i, ny, k); vL = sim%wv(i, ny, k)
-                wL = sim%ww(i, ny, k); pL = sim%wp(i, ny, k)
+                rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k)
+                wL = ww(i, ny, k); pL = wp(i, ny, k)
               end if
-              rR = sim%wr(i, 1, k) - 0.5_dp * sim%syr(i, 1, k)
-              uR = sim%wu(i, 1, k) - 0.5_dp * sim%syu(i, 1, k)
-              vR = sim%wv(i, 1, k) - 0.5_dp * sim%syv(i, 1, k)
-              wR = sim%ww(i, 1, k) - 0.5_dp * sim%syw(i, 1, k)
-              pR = sim%wp(i, 1, k) - 0.5_dp * sim%syp(i, 1, k)
+              rR = density(i, 1, k) - 0.5_dp * syr(i, 1, k)
+              uR = wu(i, 1, k) - 0.5_dp * syu(i, 1, k)
+              vR = wv(i, 1, k) - 0.5_dp * syv(i, 1, k)
+              wR = ww(i, 1, k) - 0.5_dp * syw(i, 1, k)
+              pR = wp(i, 1, k) - 0.5_dp * syp(i, 1, k)
               if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = sim%wr(i, 1, k); uR = sim%wu(i, 1, k); vR = sim%wv(i, 1, k)
-                wR = sim%ww(i, 1, k); pR = sim%wp(i, 1, k)
+                rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k)
+                wR = ww(i, 1, k); pR = wp(i, 1, k)
               end if
             else
-              rL = sim%wr(i, ny, k); uL = sim%wu(i, ny, k); vL = sim%wv(i, ny, k)
-              wL = sim%ww(i, ny, k); pL = sim%wp(i, ny, k)
+              rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k)
+              wL = ww(i, ny, k); pL = wp(i, ny, k)
               rR = rL; uR = uL; wR = wL; pR = pL
-              vR = merge(-vL, vL, sim%bc_y == EULER3D_BC_WALL)
+              vR = merge(-vL, vL, bc_y == EULER3D_BC_WALL)
             end if
           else
-            rL = sim%wr(i, j, k) + 0.5_dp * sim%syr(i, j, k)
-            uL = sim%wu(i, j, k) + 0.5_dp * sim%syu(i, j, k)
-            vL = sim%wv(i, j, k) + 0.5_dp * sim%syv(i, j, k)
-            wL = sim%ww(i, j, k) + 0.5_dp * sim%syw(i, j, k)
-            pL = sim%wp(i, j, k) + 0.5_dp * sim%syp(i, j, k)
+            rL = density(i, j, k) + 0.5_dp * syr(i, j, k)
+            uL = wu(i, j, k) + 0.5_dp * syu(i, j, k)
+            vL = wv(i, j, k) + 0.5_dp * syv(i, j, k)
+            wL = ww(i, j, k) + 0.5_dp * syw(i, j, k)
+            pL = wp(i, j, k) + 0.5_dp * syp(i, j, k)
             if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = sim%wr(i, j, k); uL = sim%wu(i, j, k); vL = sim%wv(i, j, k)
-              wL = sim%ww(i, j, k); pL = sim%wp(i, j, k)
+              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
+              wL = ww(i, j, k); pL = wp(i, j, k)
             end if
-            rR = sim%wr(i, j + 1, k) - 0.5_dp * sim%syr(i, j + 1, k)
-            uR = sim%wu(i, j + 1, k) - 0.5_dp * sim%syu(i, j + 1, k)
-            vR = sim%wv(i, j + 1, k) - 0.5_dp * sim%syv(i, j + 1, k)
-            wR = sim%ww(i, j + 1, k) - 0.5_dp * sim%syw(i, j + 1, k)
-            pR = sim%wp(i, j + 1, k) - 0.5_dp * sim%syp(i, j + 1, k)
+            rR = density(i, j + 1, k) - 0.5_dp * syr(i, j + 1, k)
+            uR = wu(i, j + 1, k) - 0.5_dp * syu(i, j + 1, k)
+            vR = wv(i, j + 1, k) - 0.5_dp * syv(i, j + 1, k)
+            wR = ww(i, j + 1, k) - 0.5_dp * syw(i, j + 1, k)
+            pR = wp(i, j + 1, k) - 0.5_dp * syp(i, j + 1, k)
             if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = sim%wr(i, j + 1, k); uR = sim%wu(i, j + 1, k); vR = sim%wv(i, j + 1, k)
-              wR = sim%ww(i, j + 1, k); pR = sim%wp(i, j + 1, k)
+              rR = density(i, j + 1, k); uR = wu(i, j + 1, k); vR = wv(i, j + 1, k)
+              wR = ww(i, j + 1, k); pR = wp(i, j + 1, k)
             end if
           end if
 
-          call hllc3d_flux_dp(rL, vL, uL, wL, pL, rR, vR, uR, wR, pR, sim%gamma, f1, f3, f2, f4, f5)
+          call hllc3d_flux_dp(rL, vL, uL, wL, pL, rR, vR, uR, wR, pR, gamma, f1, f3, f2, f4, f5)
           if (j >= 1) then
             dr(i, j, k)  = dr(i, j, k)  - inv_dy * f1
             dmx(i, j, k) = dmx(i, j, k) - inv_dy * f2
@@ -833,7 +839,7 @@ contains
             dmy(i, j + 1, k) = dmy(i, j + 1, k) + inv_dy * f3
             dmz(i, j + 1, k) = dmz(i, j + 1, k) + inv_dy * f4
             den(i, j + 1, k) = den(i, j + 1, k) + inv_dy * f5
-          else if (sim%bc_y == EULER3D_BC_PERIODIC) then
+          else if (bc_y == EULER3D_BC_PERIODIC) then
             dr(i, 1, k)  = dr(i, 1, k)  + inv_dy * f1
             dmx(i, 1, k) = dmx(i, 1, k) + inv_dy * f2
             dmy(i, 1, k) = dmy(i, 1, k) + inv_dy * f3
@@ -845,63 +851,64 @@ contains
     end do
 
     ! 5. Z-direction HLLC face fluxes.
-    do k = 0, nz
-      if (k == 0 .and. sim%bc_z == EULER3D_BC_PERIODIC) cycle
-      do j = 1, ny
+    ! A row owns all its Z faces, including the periodic wrap. Keep the
+    ! k order within each row to preserve the original accumulation order.
+    do concurrent (j = 1:ny) local(i,k,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
+      do k = merge(1,0,bc_z == EULER3D_BC_PERIODIC), nz
         do i = 1, nx
           if (k == 0) then
-            rR = sim%wr(i, j, 1); uR = sim%wu(i, j, 1); vR = sim%wv(i, j, 1)
-            wR = sim%ww(i, j, 1); pR = sim%wp(i, j, 1)
+            rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1)
+            wR = ww(i, j, 1); pR = wp(i, j, 1)
             rL = rR; uL = uR; vL = vR; pL = pR
-            wL = merge(-wR, wR, sim%bc_z == EULER3D_BC_WALL)
+            wL = merge(-wR, wR, bc_z == EULER3D_BC_WALL)
           else if (k == nz) then
-            if (sim%bc_z == EULER3D_BC_PERIODIC) then
-              rL = sim%wr(i, j, nz) + 0.5_dp * sim%szr(i, j, nz)
-              uL = sim%wu(i, j, nz) + 0.5_dp * sim%szu(i, j, nz)
-              vL = sim%wv(i, j, nz) + 0.5_dp * sim%szv(i, j, nz)
-              wL = sim%ww(i, j, nz) + 0.5_dp * sim%szw(i, j, nz)
-              pL = sim%wp(i, j, nz) + 0.5_dp * sim%szp(i, j, nz)
+            if (bc_z == EULER3D_BC_PERIODIC) then
+              rL = density(i, j, nz) + 0.5_dp * szr(i, j, nz)
+              uL = wu(i, j, nz) + 0.5_dp * szu(i, j, nz)
+              vL = wv(i, j, nz) + 0.5_dp * szv(i, j, nz)
+              wL = ww(i, j, nz) + 0.5_dp * szw(i, j, nz)
+              pL = wp(i, j, nz) + 0.5_dp * szp(i, j, nz)
               if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = sim%wr(i, j, nz); uL = sim%wu(i, j, nz); vL = sim%wv(i, j, nz)
-                wL = sim%ww(i, j, nz); pL = sim%wp(i, j, nz)
+                rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz)
+                wL = ww(i, j, nz); pL = wp(i, j, nz)
               end if
-              rR = sim%wr(i, j, 1) - 0.5_dp * sim%szr(i, j, 1)
-              uR = sim%wu(i, j, 1) - 0.5_dp * sim%szu(i, j, 1)
-              vR = sim%wv(i, j, 1) - 0.5_dp * sim%szv(i, j, 1)
-              wR = sim%ww(i, j, 1) - 0.5_dp * sim%szw(i, j, 1)
-              pR = sim%wp(i, j, 1) - 0.5_dp * sim%szp(i, j, 1)
+              rR = density(i, j, 1) - 0.5_dp * szr(i, j, 1)
+              uR = wu(i, j, 1) - 0.5_dp * szu(i, j, 1)
+              vR = wv(i, j, 1) - 0.5_dp * szv(i, j, 1)
+              wR = ww(i, j, 1) - 0.5_dp * szw(i, j, 1)
+              pR = wp(i, j, 1) - 0.5_dp * szp(i, j, 1)
               if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = sim%wr(i, j, 1); uR = sim%wu(i, j, 1); vR = sim%wv(i, j, 1)
-                wR = sim%ww(i, j, 1); pR = sim%wp(i, j, 1)
+                rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1)
+                wR = ww(i, j, 1); pR = wp(i, j, 1)
               end if
             else
-              rL = sim%wr(i, j, nz); uL = sim%wu(i, j, nz); vL = sim%wv(i, j, nz)
-              wL = sim%ww(i, j, nz); pL = sim%wp(i, j, nz)
+              rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz)
+              wL = ww(i, j, nz); pL = wp(i, j, nz)
               rR = rL; uR = uL; vR = vL; pR = pL
-              wR = merge(-wL, wL, sim%bc_z == EULER3D_BC_WALL)
+              wR = merge(-wL, wL, bc_z == EULER3D_BC_WALL)
             end if
           else
-            rL = sim%wr(i, j, k) + 0.5_dp * sim%szr(i, j, k)
-            uL = sim%wu(i, j, k) + 0.5_dp * sim%szu(i, j, k)
-            vL = sim%wv(i, j, k) + 0.5_dp * sim%szv(i, j, k)
-            wL = sim%ww(i, j, k) + 0.5_dp * sim%szw(i, j, k)
-            pL = sim%wp(i, j, k) + 0.5_dp * sim%szp(i, j, k)
+            rL = density(i, j, k) + 0.5_dp * szr(i, j, k)
+            uL = wu(i, j, k) + 0.5_dp * szu(i, j, k)
+            vL = wv(i, j, k) + 0.5_dp * szv(i, j, k)
+            wL = ww(i, j, k) + 0.5_dp * szw(i, j, k)
+            pL = wp(i, j, k) + 0.5_dp * szp(i, j, k)
             if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = sim%wr(i, j, k); uL = sim%wu(i, j, k); vL = sim%wv(i, j, k)
-              wL = sim%ww(i, j, k); pL = sim%wp(i, j, k)
+              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
+              wL = ww(i, j, k); pL = wp(i, j, k)
             end if
-            rR = sim%wr(i, j, k + 1) - 0.5_dp * sim%szr(i, j, k + 1)
-            uR = sim%wu(i, j, k + 1) - 0.5_dp * sim%szu(i, j, k + 1)
-            vR = sim%wv(i, j, k + 1) - 0.5_dp * sim%szv(i, j, k + 1)
-            wR = sim%ww(i, j, k + 1) - 0.5_dp * sim%szw(i, j, k + 1)
-            pR = sim%wp(i, j, k + 1) - 0.5_dp * sim%szp(i, j, k + 1)
+            rR = density(i, j, k + 1) - 0.5_dp * szr(i, j, k + 1)
+            uR = wu(i, j, k + 1) - 0.5_dp * szu(i, j, k + 1)
+            vR = wv(i, j, k + 1) - 0.5_dp * szv(i, j, k + 1)
+            wR = ww(i, j, k + 1) - 0.5_dp * szw(i, j, k + 1)
+            pR = wp(i, j, k + 1) - 0.5_dp * szp(i, j, k + 1)
             if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = sim%wr(i, j, k + 1); uR = sim%wu(i, j, k + 1); vR = sim%wv(i, j, k + 1)
-              wR = sim%ww(i, j, k + 1); pR = sim%wp(i, j, k + 1)
+              rR = density(i, j, k + 1); uR = wu(i, j, k + 1); vR = wv(i, j, k + 1)
+              wR = ww(i, j, k + 1); pR = wp(i, j, k + 1)
             end if
           end if
 
-          call hllc3d_flux_dp(rL, wL, uL, vL, pL, rR, wR, uR, vR, pR, sim%gamma, f1, f4, f2, f3, f5)
+          call hllc3d_flux_dp(rL, wL, uL, vL, pL, rR, wR, uR, vR, pR, gamma, f1, f4, f2, f3, f5)
           if (k >= 1) then
             dr(i, j, k)  = dr(i, j, k)  - inv_dz * f1
             dmx(i, j, k) = dmx(i, j, k) - inv_dz * f2
@@ -915,7 +922,7 @@ contains
             dmy(i, j, k + 1) = dmy(i, j, k + 1) + inv_dz * f3
             dmz(i, j, k + 1) = dmz(i, j, k + 1) + inv_dz * f4
             den(i, j, k + 1) = den(i, j, k + 1) + inv_dz * f5
-          else if (sim%bc_z == EULER3D_BC_PERIODIC) then
+          else if (bc_z == EULER3D_BC_PERIODIC) then
             dr(i, j, 1)  = dr(i, j, 1)  + inv_dz * f1
             dmx(i, j, 1) = dmx(i, j, 1) + inv_dz * f2
             dmy(i, j, 1) = dmy(i, j, 1) + inv_dz * f3
@@ -925,6 +932,7 @@ contains
         end do
       end do
     end do
+    end associate
   end subroutine euler3d_rhs
 
   pure subroutine enforce_positivity_3d(sim, r_a, mx_a, my_a, mz_a, en_a)
@@ -934,14 +942,17 @@ contains
     real(dp), intent(inout) :: en_a(sim%nx, sim%ny, sim%nz)
     integer :: i, j, k
     real(dp) :: gm1, rc, uc, vc, wc, ke, emin
+    integer :: repairs(EULER3D_MAX_DIM), count_k, nx, ny, nz
 
     gm1 = sim%gamma - 1.0_dp
-    do k = 1, sim%nz
-      do j = 1, sim%ny
-        do i = 1, sim%nx
+    nx = sim%nx; ny = sim%ny; nz = sim%nz
+    do concurrent (k = 1:nz) local(i,j,count_k,rc,uc,vc,wc,ke,emin)
+      count_k = 0
+      do j = 1, ny
+        do i = 1, nx
           if (r_a(i, j, k) < RHO_MIN_D) then
             r_a(i, j, k) = RHO_MIN_D
-            sim%floor_repairs = sim%floor_repairs + 1
+            count_k = count_k + 1
           end if
           rc = r_a(i, j, k)
           uc = mx_a(i, j, k) / rc
@@ -951,11 +962,13 @@ contains
           emin = ke + P_MIN_D / gm1
           if (en_a(i, j, k) < emin) then
             en_a(i, j, k) = emin
-            sim%floor_repairs = sim%floor_repairs + 1
+            count_k = count_k + 1
           end if
         end do
       end do
+      repairs(k) = count_k
     end do
+    sim%floor_repairs = sim%floor_repairs + sum(repairs(1:nz))
   end subroutine enforce_positivity_3d
 
   pure real(dp) function max_inv_dt_3d(sim) result(smax)
@@ -1678,7 +1691,8 @@ contains
 
   pure subroutine euler3d_bench_cell_stage_sp(u_cur, w, sx, sy, sz, u_out, nx, ny, nz, ldx, &
        i, j, k, gam, dt_dx, stage2)
-    integer, intent(in) :: nx, ny, nz, ldx, i, j, k
+    integer, intent(in) :: nx, ny, nz, ldx
+    integer, value, intent(in) :: i, j, k
     real(sp), intent(in) :: u_cur(ldx, 5, ny, nz)
     real(sp), intent(in) :: w(ldx, 5, ny, nz), sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
     real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
@@ -1689,12 +1703,19 @@ contains
     real(sp) :: fl1, fl2, fl3, fl4, fl5, fr1, fr2, fr3, fr4, fr5
     real(sp) :: gb1, gb2, gb3, gb4, gb5, gt1, gt2, gt3, gt4, gt5
     real(sp) :: hb1, hb2, hb3, hb4, hb5, ht1, ht2, ht3, ht4, ht5
-    real(sp) :: d1, d2, d3, d4, d5, rc, mxc, myc, mzc, enc, ke, emin, inv_gm1
+    real(sp) :: d1, d2, d3, d4, d5
     real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
 
-    im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-    jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
-    km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+    ! Explicit periodic bounds also preserve interior updates on NVFortran GPU builds.
+    im = i - 1; ip = i + 1
+    if (i == 1) im = nx
+    if (i == nx) ip = 1
+    jm = j - 1; jp = j + 1
+    if (j == 1) jm = ny
+    if (j == ny) jp = 1
+    km = k - 1; kp = k + 1
+    if (k == 1) km = nz
+    if (k == nz) kp = 1
 
     ! X-left face (im | i)
     rL = w(im, 1, j, k) + 0.5_sp * sx(im, 1, j, k); uL = w(im, 2, j, k) + 0.5_sp * sx(im, 2, j, k)
@@ -1792,6 +1813,18 @@ contains
     d4 = dt_dx * ((fl4 - fr4) + (gb4 - gt4) + (hb4 - ht4))
     d5 = dt_dx * ((fl5 - fr5) + (gb5 - gt5) + (hb5 - ht5))
 
+    call apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, d1, d2, d3, d4, d5)
+  end subroutine euler3d_bench_cell_stage_sp
+
+  ! Both benchmark variants use this exact SSP-RK2 and positivity update.
+  pure subroutine apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, d1, d2, d3, d4, d5)
+    integer, intent(in) :: nx, ny, nz, ldx, i, j, k
+    real(sp), intent(in) :: u_cur(ldx, 5, ny, nz), gam, d1, d2, d3, d4, d5
+    real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
+    logical, intent(in) :: stage2
+    real(sp) :: rc, mxc, myc, mzc, enc, ke, emin, inv_gm1
+    real(sp), parameter :: RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
+
     if (stage2) then
       rc  = 0.5_sp * (u_out(i, 1, j, k) + u_cur(i, 1, j, k) + d1)
       mxc = 0.5_sp * (u_out(i, 2, j, k) + u_cur(i, 2, j, k) + d2)
@@ -1812,18 +1845,83 @@ contains
     if (enc - ke < emin) enc = ke + emin
     u_out(i, 1, j, k) = rc; u_out(i, 2, j, k) = mxc; u_out(i, 3, j, k) = myc
     u_out(i, 4, j, k) = mzc; u_out(i, 5, j, k) = enc
-  end subroutine euler3d_bench_cell_stage_sp
+  end subroutine apply_euler3d_stage
+
+  ! Store one HLLC solve per periodic face. Only the second pass updates
+  ! cells, in the same directional order as the cell-based reference.
+  pure subroutine euler3d_face_stage(u_cur, w, sx, sy, sz, u_out, flux, nx, ny, nz, ldx, gam, dt_dx, stage2)
+    integer, intent(in) :: nx, ny, nz, ldx
+    real(sp), intent(in) :: u_cur(ldx, 5, ny, nz), w(ldx, 5, ny, nz), gam, dt_dx
+    real(sp), intent(in) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
+    real(sp), intent(inout) :: u_out(ldx, 5, ny, nz)
+    real(sp), intent(out) :: flux(ldx, 5, ny, nz, 3)
+    logical, intent(in) :: stage2
+    integer :: i, j, k, m, im, ip, jm, jp, km, kp
+    real(sp) :: left(5), right(5), delta(5)
+    real(sp), parameter :: rmin = 1.0e-6_sp, pmin = 1.0e-6_sp
+
+    do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local(ip,jp,kp,m,left,right)
+      ! Positive X face. Use the same first-order fallback as the cell kernel.
+      ip = merge(1, i+1, i == nx)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sx(i,m,j,k)
+        right(m) = w(ip,m,j,k) - 0.5_sp*sx(ip,m,j,k)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(ip,:,j,k)
+      call hllc3d_flux_sp(left(1),left(2),left(3),left(4),left(5), &
+           right(1),right(2),right(3),right(4),right(5),gam, &
+           flux(i,1,j,k,1),flux(i,2,j,k,1),flux(i,3,j,k,1),flux(i,4,j,k,1),flux(i,5,j,k,1))
+      ! Positive Y face. Use the same first-order fallback as the cell kernel.
+      jp = merge(1, j+1, j == ny)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sy(i,m,j,k)
+        right(m) = w(i,m,jp,k) - 0.5_sp*sy(i,m,jp,k)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(i,:,jp,k)
+      call hllc3d_flux_sp(left(1),left(3),left(2),left(4),left(5), &
+           right(1),right(3),right(2),right(4),right(5),gam, &
+           flux(i,1,j,k,2),flux(i,3,j,k,2),flux(i,2,j,k,2),flux(i,4,j,k,2),flux(i,5,j,k,2))
+      ! Positive Z face. Use the same first-order fallback as the cell kernel.
+      kp = merge(1, k+1, k == nz)
+      do m = 1, 5
+        left(m)  = w(i,m,j,k) + 0.5_sp*sz(i,m,j,k)
+        right(m) = w(i,m,j,kp) - 0.5_sp*sz(i,m,j,kp)
+      end do
+      if (left(1) <= rmin .or. left(5) <= pmin) left = w(i,:,j,k)
+      if (right(1) <= rmin .or. right(5) <= pmin) right = w(i,:,j,kp)
+      call hllc3d_flux_sp(left(1),left(4),left(2),left(3),left(5), &
+           right(1),right(4),right(2),right(3),right(5),gam, &
+           flux(i,1,j,k,3),flux(i,4,j,k,3),flux(i,2,j,k,3),flux(i,3,j,k,3),flux(i,5,j,k,3))
+    end do
+    do concurrent (k = 1:nz, j = 1:ny, i = 1:nx) local(im,jm,km,m,delta)
+      im = merge(nx, i-1, i == 1)
+      jm = merge(ny, j-1, j == 1)
+      km = merge(nz, k-1, k == 1)
+      do m = 1, 5
+        delta(m) = dt_dx * ((flux(im,m,j,k,1) - flux(i,m,j,k,1)) + &
+             (flux(i,m,jm,k,2) - flux(i,m,j,k,2)) + &
+             (flux(i,m,j,km,3) - flux(i,m,j,k,3)))
+      end do
+      call apply_euler3d_stage(u_cur, u_out, nx, ny, nz, ldx, i, j, k, gam, stage2, &
+           delta(1), delta(2), delta(3), delta(4), delta(5))
+    end do
+  end subroutine euler3d_face_stage
 
   !> Wave 52 Flat-Array GPU-Offloadable SSP-RK2 MUSCL-HLLC 3D Compressible Euler benchmark step.
   !> Zero derived-type accesses inside do concurrent -> native AMD ROCm / NVIDIA GPU offload.
   !> Modeled DRAM traffic: 500 B/cell per full SSP-RK2 step (real32); AI = 2.56 FLOP/B.
-  pure subroutine euler3d_bench_step_sp(u, u1, w, sx, sy, sz, nx, ny, nz, ldx, gam, dt_dx, use_dc)
+  pure subroutine euler3d_bench_step_sp(u, u1, w, sx, sy, sz, nx, ny, nz, ldx, gam, dt_dx, use_dc, flux)
     integer, intent(in) :: nx, ny, nz, ldx
     real(sp), intent(inout) :: u(ldx, 5, ny, nz)
     real(sp), intent(inout) :: u1(ldx, 5, ny, nz), w(ldx, 5, ny, nz)
     real(sp), intent(inout) :: sx(ldx, 5, ny, nz), sy(ldx, 5, ny, nz), sz(ldx, 5, ny, nz)
     real(sp), intent(in) :: gam, dt_dx
     logical, intent(in) :: use_dc
+    ! A caller-owned flux workspace selects the shared-face DC variant.
+    ! The explicit reference (use_dc=false) always uses the cell kernel.
+    real(sp), intent(inout), optional :: flux(ldx, 5, ny, nz, 3)
     integer :: i, j, k, m, im, ip, jm, jp, km, kp, stg
     real(sp) :: gm1, rc, uc, vc, wc, pc
     real(sp), parameter :: TH = 1.3_sp, RMIN = 1.0e-6_sp, PMIN = 1.0e-6_sp
@@ -1861,7 +1959,13 @@ contains
                  0.5_sp * (w(i, m, j, kp) - w(i, m, j, km)), TH * (w(i, m, j, kp) - w(i, m, j, k)))
           end do
         end do
-        if (stg == 1) then
+        if (present(flux)) then
+          if (stg == 1) then
+            call euler3d_face_stage(u, w, sx, sy, sz, u1, flux, nx, ny, nz, ldx, gam, dt_dx, .false.)
+          else
+            call euler3d_face_stage(u1, w, sx, sy, sz, u, flux, nx, ny, nz, ldx, gam, dt_dx, .true.)
+          end if
+        else if (stg == 1) then
           do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
             call euler3d_bench_cell_stage_sp(u, w, sx, sy, sz, u1, nx, ny, nz, ldx, i, j, k, gam, dt_dx, .false.)
           end do

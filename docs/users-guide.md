@@ -1,5 +1,7 @@
 # swirltran Users' Guide
 
+Use the [ring controls](studio.md#hold-the-vortex-rings) for a stationary 3D view, [Data Lab receipts](data-qualification.md) to check a comparison and the [Euler experiments](euler-results.md) to measure the cost of storing face fluxes.
+
 `swirltran` is a 100% standard Fortran 2018 fluid and weather simulation,
 terminal renderer, and multi-variant Fortran benchmark with zero external
 dependencies, zero network access, and zero telemetry.

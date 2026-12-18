@@ -57,7 +57,9 @@ swirltran help                              # one screen. help data, studio, ben
 
 For a finite, non-interactive run, add `--frames N --headless`. The [users' guide](docs/users-guide.md) has every command, flag, and live key. The [studio notes](docs/studio.md) cover the menu, HUD, and quad walls. The [data guide](docs/datasets.md) covers NetCDF, VTK, figures, and `--contract v1`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. Output paths use forward slashes, including `C:/out.png`. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
-Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds). The new [Studio view controls](docs/studio.md#hold-the-vortex-rings) are on main. The [changelog](CHANGELOG.md) separates them from the v2.2.0 release.
+Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds).
+
+**New in [v2.3.0](CHANGELOG.md)** Hold the [3D rings](docs/studio.md#hold-the-vortex-rings) with `f`, lift the eye with `i` or `k` and recenter with `z`. Try `swirltran bench euler-faces` or `swirltran bench euler3d-faces` to [measure the cost of storing fluxes](docs/euler-results.md). See the [oblique magnetic wave](docs/math/oblique-wave.md) for a test that distinguishes magnetic divergence from propagation.
 
 ## Highlights (49 Pure-Fortran Test Suites)
 

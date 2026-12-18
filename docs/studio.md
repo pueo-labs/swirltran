@@ -4,7 +4,7 @@ Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with
 
 ## Hold the vortex rings
 
-Run `swirltran 3d` in a live color POSIX terminal, or select Act XIV from `swirltran play`. On native Windows, [play or rebuild the loop](night-watch.md#rebuild-the-loop) or run the Linux build under WSL2. Use a build from main for these keys.
+Run `swirltran 3d` in a live color POSIX terminal, or select Act XIV from `swirltran play`. On native Windows, [play or rebuild the loop](night-watch.md#rebuild-the-loop) or run the Linux build under WSL2. These keys require v2.3.0 or later.
 
 | Control | What changes in Act XIV with the menu closed |
 |---|---|
