@@ -978,6 +978,28 @@ jobs:
           test "$nlines" -eq 0
           rm -f /tmp/check_write300k.f90 /tmp/check_write300k /tmp/write300k.out
 
+      - name: Compare complete 3D Euler trajectories in serial and host-parallel builds
+        shell: bash
+        run: |
+          set -eu
+          root=$PWD
+          work=$(mktemp -d)
+          ompdir="$(dirname "$(find /usr/lib -name 'libomp.so*' -print -quit)")"
+          for variant in serial host; do
+            mkdir "$work/$variant"
+            cd "$work/$variant"
+            flags=()
+            if [ "$variant" = host ]; then
+              flags=(-fopenmp -fdo-concurrent-to-openmp=host "-L$ompdir" "-Wl,-rpath,$ompdir")
+            fi
+            "$FC" -O3 -ffp-contract=off "${flags[@]}" \
+              "$root"/src/core/swirltran_{kinds,status,rng,reduce,palette,euler3d}.f90 \
+              "$root/experiments/euler/trajectory.f90" -o trajectory
+            OMP_NUM_THREADS=2 ./trajectory
+            sha256sum trajectory.bin
+          done
+          cmp "$work/serial/trajectory.bin" "$work/host/trajectory.bin"
+
       - name: Benchmark LLVM Flang serial vs -fdo-concurrent-to-openmp=host (zero !$omp in source)
         run: |
           echo "=== LLVM Flang -O3 serial ==="
