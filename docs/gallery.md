@@ -2,7 +2,9 @@
 
 ## Animated gallery
 
-Open a preview for the full-size GIF. The synthetic globes use 48 consecutive simulation steps rendered at 1152 x 720, with a shared palette for each loop. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
+[The two lights of Bell Sound](night-watch.md) tells a short story through three scenes. Its [animated plate](media/ring-watch.png) shows 64 different views of a single step of the 3D solver.
+
+Open a preview for the full-size GIF. The 1152 x 720 globe loops use the bundled Open-Meteo sample and the NOAA Katrina track with modeled winds. The default Earth scene without data is synthetic. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
 
 | Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
 |---|---|

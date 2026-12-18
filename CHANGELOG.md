@@ -5,6 +5,14 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [Unreleased]
+
+- Hold the virtual eye in Studio Act XIV with `f`, lift with `i` or `k` and recenter with `z`. A mouse press no longer changes pitch. The [night watch](docs/night-watch.md) includes a runnable Fortran example and [measured limits](docs/math/ring-view.md).
+- Distinguish rotation from shear with three linear velocity tests. Label the positive-Q view as a shaded volume.
+- Preserve existing numbered Studio and Explorer images, reject conflicting output paths, restrict shell-based directory creation and check scene text for control characters.
+- Keep handled CLI errors concise and suppress terminal-probe noise when no controlling terminal is present.
+- Keep two previews in the README and link the [complete gallery](docs/gallery.md).
+
 ## [2.2.0] - 2026-12-16
 
 ### Wave 58: 3D compressible Flux-CT MHD

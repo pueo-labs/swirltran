@@ -2,6 +2,27 @@
 
 Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with zero C libraries, zero external fonts, and atomic DEC 2026 synchronized terminal frames.
 
+## Hold the vortex rings
+
+Run `swirltran 3d` in a live color POSIX terminal, or select Act XIV from `swirltran play`. On native Windows, [play or rebuild the loop](night-watch.md#rebuild-the-loop) or run the Linux build under WSL2. Use a build from main for these keys.
+
+| Control | What changes in Act XIV with the menu closed |
+|---|---|
+| Space, then `.` | Freeze time. Each tap of `.` advances one displayed frame, two lattice steps. |
+| `f` | Toggle between a fixed camera and auto-orbit. Either transition clears the lift. Physics can still run. |
+| `i` / `k` | Hold the camera and raise or lower the eye by 0.10 in screen-up units. Six taps from center reach either limit. |
+| `z` | Return to zero lift at the current yaw and pitch. The orbit setting stays as it was. |
+| Drag | Clear lift and orbit manually. A press alone leaves the view still. |
+| `m` | Switch between colored emission and the positive-Q volume. |
+| `s` | Save a PNG from the current viewpoint. Numbered snapshots skip existing names from 0001 through 9999. |
+| `a` / `r` | Change scene cycling / restart the scene. Scene changes and restarts discard the lift. |
+
+Try moving the eye while paused, then pressing `z` and stepping with the eye fixed. Watch the opening in the upper ring. The [projection test](math/ring-view.md) explains why the near and far rims move in opposite directions. The camera is virtual and keyboard controlled. No sensors are involved.
+
+This applies to the live Studio only. Specialized flags such as `--les` and `--qcrit` launch the standalone solver. The explorer, Quad, finite headless runs and other Studio acts keep their own controls.
+
+## Studio and Quad
+
 ![swirltran simultaneous 4-PDE Quad-Physics Command Wall](media/swirltran-quad-showcase.png)
 
 ![swirltran pure-Fortran 2026+ Studio Command Palette and status bar](media/swirltran-studio-tui.png)
@@ -39,7 +60,7 @@ Every visual mode in `swirltran` renders in 100% pure standard Fortran 2018 with
 ## Live Controls & Accessibility
 
 - **Studio keys:** `Tab`/`/` menu, `h` HUD mode, `Left`/`Right` switch scene, `t` cycle 7 OKLab themes, `d` cycle 4 optics profiles (`oled`, `crt`, `vector`, `lcd`), `o` toggle RK2 drifters, `l` toggle flow LIC, `c` toggle contours, `e` toggle 2.5D relief, `m` cycle view mode (`smoke`/`3d`/`euler`/`mhd`), `v` vortex/blast/flux-rope pulse, `r` reset, `Space` pause, `.` single-step, `[`/`]` playback speed (`10..60 fps`), `a` auto-cycle lock, `s` PNG snapshot (24-bit HiDPI RGB on Lava/3D/Euler/MHD acts), `?` help, `q` quit.
-- **Standalone 3D & Data Explorer controls:** In `3d`/`tg3d` (`--les --qcrit`) and `euler3d`/`blast3d`/`bubble3d` (`--export-vtk`), use arrows or mouse drag to orbit, `=`/`-` or wheel to zoom, `x` & `[`/`]` for cutaway slicing, `b` wireframe box, and `m` to cycle volumetric views (`Q-iso`/`emission` or `Schlieren`/`Density`/`Mach`). In `swirltran explore`, use arrows/click to probe cells, `f` cycle fields, `g` cycle derived physics, `,/.` scrub frames or vertical levels, `v` toggle 2D slice and 3D raymarch (`--3d`), `t`/`d` cycle palette and optics, `p` percentile clip, `L` symlog scale, `k` toggle live Scientific Scope, `c` toggle contours, and `w` / `--figure` write a colorbar and transect PNG. In the 2D view, `x`/`y` jump to extrema. In the 3D view, arrows or drag orbit, `+`/`-` zoom, `c` cycles the cutaway, `[`/`]` move the slice, `b` toggles the box, and `a` toggles auto-orbit. `--headless --frames N` steps N stored frames in the 2D view and the screenshot is the last one. The 3D view keeps the whole volume. Output paths may use a forward-slash drive prefix such as `C:/out.png`. Backslashes stay rejected.
+- **Standalone 3D & Data Explorer controls:** In `3d`/`tg3d` (`--les --qcrit`) and `euler3d`/`blast3d`/`bubble3d` (`--export-vtk`), use arrows or mouse drag to orbit, `=`/`-` or wheel to zoom, `x` & `[`/`]` for cutaway slicing, `b` wireframe box, and `m` to cycle volumetric views (`positive Q`/`emission` or `Schlieren`/`Density`/`Mach`). In `swirltran explore`, use arrows/click to probe cells, `f` cycle fields, `g` cycle derived physics, `,/.` scrub frames or vertical levels, `v` toggle 2D slice and 3D raymarch (`--3d`), `t`/`d` cycle palette and optics, `p` percentile clip, `L` symlog scale, `k` toggle live Scientific Scope, `c` toggle contours, and `w` / `--figure` write a colorbar and transect PNG. In the 2D view, `x`/`y` jump to extrema. In the 3D view, arrows or drag orbit, `+`/`-` zoom, `c` cycles the cutaway, `[`/`]` move the slice, `b` toggles the box, and `a` toggles auto-orbit. `--headless --frames N` steps N stored frames in the 2D view and the screenshot is the last one. The 3D view keeps the whole volume. Output paths may use a forward-slash drive prefix such as `C:/out.png`. Backslashes stay rejected.
 - **Mouse controls:** SGR 1006 left-drag stirs fluid/vortices across 10 studio solvers (and `runup`, right-drag paints obstacles in `smoke`), orbits 3D volumes (`3d`/`euler3d`), spins/probes the 3D Earth globe, and clicks HUD buttons or Command Palette items.
 - **Multi-resolution & 4K UHD export:** auto-detects 24-bit truecolor and terminal dimensions (`--scale tiny|retro|small|medium|large|ultra|720p|1080p|1440p|4k|auto`, `--size WxH` up to `4096x4096`). Export smooth bicubic `1080p` or `4K UHD (3840x2160)` PNGs with `--cinema --screenshot hd.png` or `--4k out.png`. Use `--record-apng movie.png` or `--record-gif movie.gif` for Studio or standalone fluid scenes. Quad Wall and Earth export still images. [Capture and verification limits](users-guide.md#6-record-a-standalone-scene) apply.
 - **Accessible CLI & screen-reader safety:** `swirltran help` prints a scannable 1-screen quickstart with focused topic guides (`swirltran help scenes|studio|optics|bench|data|all`), Levenshtein typo hints (`swirltran jupter` -> `jupiter`), and spotless zero-ESC prose under `NO_COLOR=1` or `--plain`.

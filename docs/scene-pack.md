@@ -14,6 +14,8 @@ An external user or lab can also bring their own gridded observations, terrain, 
 
 ## 2. Scene pack format (version 1)
 
+Keep manifest metadata and provenance text on one line per value. ASCII controls (0 through 31, including tab and ESC, and 127) are rejected in checked text fields. Use spaces in labels. See [output path handling](datasets.md#protect-local-files) before writing a derived pack.
+
 A scene pack is a single directory containing a human-readable standard Fortran namelist manifest (`scene.nml`) and a flat stream-binary field payload (`fields.bin`).
 
 ```text

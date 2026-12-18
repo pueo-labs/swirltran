@@ -1,6 +1,14 @@
 # Research notes
 
-Collected 5 December 2026 and updated 14 December 2026. The original architectural research is preserved below the verification review. See [the roadmap](../ROADMAP.md) for the wave history and measured results in [benchmarks.md](benchmarks.md), [renderer-results.md](renderer-results.md), [keyboard-results.md](keyboard-results.md), [coarray-results.md](coarray-results.md), [gpu-results.md](gpu-results.md), and [display-optics.md](display-optics.md). Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
+Collected 5 December 2026 and updated 17 December 2026. The original architectural research is preserved below the verification review. See [the roadmap](../ROADMAP.md) for the wave history and measured results in [benchmarks.md](benchmarks.md), [renderer-results.md](renderer-results.md), [keyboard-results.md](keyboard-results.md), [coarray-results.md](coarray-results.md), [gpu-results.md](gpu-results.md), and [display-optics.md](display-optics.md). Each claim carries a tag: **checked** (confirmed in a primary source or by running it, with the source or setup stated), **derived** (arithmetic done here), or **to verify** (not confirmed yet).
+
+## How to read a moving volume
+
+**Checked.** [One field, many views](math/ring-view.md) compares the Act XIV camera with pitch orbit at three terminal sizes. On a frozen field, the measured displacement of an off-center reference was 0.060 RGB sample. At 120 x 36 the prototype used 3.4% more encoded bytes per frame than pitch. The sideways trial added 27.7% relative to yaw. The vertical control is limited to the rings. The [reproducible plate](night-watch.md#rebuild-the-loop) uses the production renderer.
+
+**Derived.** Signed travel depends on inverse depth relative to a fixed plane. A separate linear-flow experiment holds curl constant while changing strain. Read the [derivation and numerical checks](math/ring-view.md) before interpreting bright edges as vortices. [The two lights of Bell Sound](night-watch.md) pairs the checks with a fictional watch log and notes on composition.
+
+**To verify.** Measure end-to-end latency on real terminals and ask viewers to rank rim order under orbit and lift in a randomized, matched comparison. Record time to answer and incorrect or uncertain responses. Byte counts cannot settle that question.
 
 ## December 2026 verification review
 

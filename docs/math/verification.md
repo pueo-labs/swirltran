@@ -1,5 +1,9 @@
 # Verification and limits
 
+## Frozen volume and local rotation
+
+[The Act XIV tests](ring-view.md) compare signed displacements in the rendered RGB image with a pinhole prediction at three depths. They check an off-axis point on the fixed plane, exact recentering and equality after the next solver step. Three linear velocity fields have the same curl and different rotation excess. These tests check projection and scalar mapping. They cannot establish a vortex reconnection event or a viewer's ability to judge depth.
+
 ## MAC grid reflection
 
 [Manufactured solutions](https://www.sandia.gov/research/publications/details/code-verification-by-the-method-of-manufactured-solutions-2000-06-01/)

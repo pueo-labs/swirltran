@@ -4,6 +4,7 @@ The [roadmap](../ROADMAP.md) links the solvers and their validation history. The
 
 | File | Content |
 |---|---|
+| [ring view](math/ring-view.md) | off-axis projection, motion parallax, rotation versus strain, dye and opacity, measurements at terminal resolution |
 | [operators](math/operators.md) | grid, exact discrete operators, boundary conditions, the projection theorem, time splitting |
 | [pressure](math/pressure.md) | the Poisson problem: exact transform solve, own FFT, Jacobi, red-black SOR, multigrid, with measured rates and a recommendation |
 | [advection](math/advection.md) | semi-Lagrangian advection, its modified equation and von Neumann analysis, MacCormack and its limiter |
@@ -70,7 +71,7 @@ The [roadmap](../ROADMAP.md) links the solvers and their validation history. The
 | K20 | Jovian Rhines banded zonal jets & Marcus Great Red Spot (`swirltran_jupiter`) | 22 | Biharmonic damping, Rossby phase, Rhines (1975) jets | K14 |
 | K21 | Prescribed spherical flow and geographic data display (`swirltran_earth`) | 24 to 27 | [Absolute vorticity transport and coverage](math/verification.md) | K2, K3 |
 | K21a | Two-phase Cahn-Hilliard + Boussinesq Lava Lamp (`swirltran_lava`) | 33 | Wax mass conservation, `div_sf <= 1e-5` (`check_lava`) | K5, K6 |
-| K21b | 3D D3Q19 AA-LBM + Smagorinsky LES + Q-criterion raymarching (`swirltran_3d`) | 34, 47 | 3D Poiseuille `3.67e-3`, shear `nu`, Q-iso (`check_3d`) | K9, K12 |
+| K21b | 3D D3Q19 AA-LBM + Smagorinsky LES + Q-criterion raymarching (`swirltran_3d`) | 34, 47 | 3D Poiseuille `3.67e-3`, shear `nu`, rotation excess and signed eye motion (`check_3d`) | K9, K12 |
 | K21c | Audusse (2004) Hydrostatic-Reconstruction wetting/drying shoreline (`swirltran_shoreline`) | 35 | Lake-at-rest `1.11e-16`, Ritter, Thacker (`check_shoreline`) | K17 |
 | K21d | 2D compressible Euler MUSCL-HLLC & 5th-order WENO5-Z/SSP-RK3 (`swirltran_euler`) | 40, 47 | Sod, Shu vortex (`p=4.37`), Sedov, Bow Shock, Shu-Osher (`check_euler`) | K2, K9 |
 | K22 | 2.5D compressible ideal/resistive MHD with staggered Constrained Transport (`swirltran_mhd`) | 43 | Toth (2000) Alfven (`p=1.76`), Brio-Wu (1988), Orszag-Tang, Harris (`divB_rel < 1e-14`) | K2, K9 |

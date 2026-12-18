@@ -9,21 +9,13 @@
 
 [What the numerical tests prove](docs/math/verification.md) · [Synthetic Earth and modeled weather](docs/earth.md) · [Roadmap](ROADMAP.md)
 
-**Click any animation for the full-size loop.** The two Earth views open at 1152 x 720 (real Open-Meteo global atmosphere and real NOAA NHC HURDAT2 Hurricane Katrina 2005). The six field animations open at 1024 x 640.
-
-| Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
+| Amber smoke · `smoke` | Global weather · `earth scenarios/global_weather_sample` |
 |---|---|
-| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](docs/media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](docs/media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![A plume of amber smoke rising and curling](docs/media/swirltran-smoke-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-smoke.gif) | [![Open-Meteo wind, clouds and temperature on a rotating globe](docs/media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) |
 
-| Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
-|---|---|---|
-| [![A plume of amber smoke rising and curling](docs/media/swirltran-smoke-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-smoke.gif) | [![Two shear layers rolling into billows](docs/media/swirltran-kh-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-kh.gif) | [![Green plumes rising through a heavier fluid](docs/media/swirltran-rt-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-rt.gif) |
+[Open the full gallery](docs/gallery.md) for all eight animations, stills and the SwirlMark scorecard.
 
-| Gulf Stream · `gyre` | Jupiter · `jupiter` | Hurricane Patricia · `hurdat2` |
-|---|---|---|
-| [![Drifters following a double gyre](docs/media/swirltran-gyre-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-gyre.gif) | [![Banded jets around the Great Red Spot](docs/media/swirltran-jupiter-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-jupiter.gif) | [![Wind reconstruction along the NOAA best track for Hurricane Patricia](docs/media/swirltran-patricia-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-patricia.gif) |
-
-The [gallery](docs/gallery.md) includes stills and 24-bit APNGs. All eight GIFs come from the same Fortran simulations and offline data readers.
+**Can a vortex ring close while time stands still?** [Take the night watch at Bell Sound](docs/night-watch.md), a short story with a four-second Fortran animation and three experiments. The [science notes](docs/math/ring-view.md) explain how to tell motion of the fluid from motion of the eye.
 
 ## Quickstart
 
@@ -52,6 +44,7 @@ swirltran swirlmark --max-tier 1
 
 ```sh
 swirltran play                              # 18-scene studio. Tab opens the menu.
+swirltran 3d                                # Studio rings. Space pauses, i/k lift, z centers.
 swirltran earth --storm KATRINA             # NOAA HURDAT2 track on the globe
 swirltran quad --quad-mode 3d               # 2x2 wall: flagship, 3d, or classic
 swirltran blast3d --export-vtk vol.vtk      # 3D Euler blast, then a VTK volume
@@ -64,7 +57,7 @@ swirltran help                              # one screen. help data, studio, ben
 
 For a finite, non-interactive run, add `--frames N --headless`. The [users' guide](docs/users-guide.md) has every command, flag, and live key. The [studio notes](docs/studio.md) cover the menu, HUD, and quad walls. The [data guide](docs/datasets.md) covers NetCDF, VTK, figures, and `--contract v1`. Live keyboard controls require a POSIX terminal. On native Windows, use finite runs or launch the Linux build in WSL2. Output paths use forward slashes, including `C:/out.png`. The installers make the bundled NOAA examples available from any directory. Local files take precedence. The Earth demo is synthetic. Imported fields show their own coverage and units. The optional downloader in `tools/` runs separately from the offline Fortran application.
 
-Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds). See the [user guide](docs/users-guide.md) for controls and [version 2.2.0](CHANGELOG.md) for changes.
+Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds). The new [Studio view controls](docs/studio.md#hold-the-vortex-rings) are on main. The [changelog](CHANGELOG.md) separates them from the v2.2.0 release.
 
 ## Highlights (49 Pure-Fortran Test Suites)
 
@@ -78,11 +71,9 @@ Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or 
 
 ## SwirlMark (`swirltran swirlmark`)
 
-![SwirlMark scorecard for a six-tier CPU and GPU run](docs/media/swirltran-bench-card.png)
-
 Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Boltzmann kernels at six sizes from 160 x 96 through 3840 x 2160, or run `bash tools/swirlmark.sh` to benchmark CPU 1-Core, CPU Multi-Core, and GPU Offload across all 7 PDE archetypes (2D MAC, 2D LBM, 3D D3Q19 LBM, 2D Euler HLLC, 3D Euler HLLC, 2.5D Flux-CT MHD, and 2D 5-Smooth FFT) with Roofline `%BW` and `FLOP/B` intensity from the exact same standard Fortran 2018 source. Each tier checks the result against the reference loop before scoring. Add `--compare-cpu`, `--screenshot card.png`, `--jsonl rows.jsonl`, or `--install-fast PATH` to save a persistent accelerated binary. `swirltran bench archetypes` and `swirltran swirlmark --all` print a host model card for those seven kernels plus an FMA microkernel. `swirltran bench mhd3d` times a small 3D Flux-CT blast and prints `div_rel`. The Gorgon Halo rows above stay the published machine results.
 
-The scorecard above shows a real six-tier GPU offload run with its in-binary CPU single-core speedup on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`). Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
+The [gallery scorecard](docs/gallery.md) shows a real six-tier GPU offload run with its in-binary CPU single-core speedup on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`). Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
 
 ## The language rule
 
