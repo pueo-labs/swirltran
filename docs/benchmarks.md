@@ -1,5 +1,7 @@
 # CPU, Vectorization, and Multi-Compiler Benchmark Results
 
+For the optional `bench euler-faces` and `bench euler3d-faces` rows, see [paired CPU and GPU measurements](euler-results.md). The original cell kernels remain the scorecard rows.
+
 Measured on GitHub-hosted Linux x86_64 CI (`gcc:latest`, GCC 16.2.0, `fpm 0.14.0`, `-std=f2018 -O3 -march=x86-64`).
 
 Reproduce both solvers with one command:

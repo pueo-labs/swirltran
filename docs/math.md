@@ -77,7 +77,7 @@ The [roadmap](../ROADMAP.md) links the solvers and their validation history. The
 | K22 | 2.5D compressible ideal/resistive MHD with staggered Constrained Transport (`swirltran_mhd`) | 43 | Toth (2000) Alfven (`p=1.76`), Brio-Wu (1988), Orszag-Tang, Harris (`divB_rel < 1e-14`) | K2, K9 |
 | K23 | 1-layer & 2-layer coupled baroclinic spherical Arakawa C-grid SWE (`swirltran_sphere_swe`) | 48, 51 | Williamson-2/5/6, Galewsky (2004), Phillips (1954) baroclinic cyclogenesis (`check_sphere_swe`) | K6b, K21 |
 | K24 | True 3D compressible Euler MUSCL-HLLC + SSP-RK2 & volumetric Schlieren (`swirltran_euler3d`) | 52 | 3D Sod X/Y/Z symmetry, 3D Sedov-Taylor `t^(2/5)` (`oct_sym=4.22e-15`), GPU bench (`check_euler3d`) | K2, K9 |
-| K25 | 3D compressible ideal/resistive MHD with staggered Flux-CT (`swirltran_mhd3d`) | 58 | 3D Alfven, periodic Brio-Wu states, blast, flux rope (`div_rel < 1e-14`, `check_mhd3d`) | K22 |
+| K25 | 3D compressible ideal/resistive MHD with staggered Flux-CT (`swirltran_mhd3d`) | 58, 60 | Axis and [oblique Alfven](math/oblique-wave.md) waves, periodic Brio-Wu states, blast, flux rope (`div_rel < 1e-14`, `check_mhd3d`) | K22 |
 
 ## Numerical methods and scope
 

@@ -5,7 +5,12 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
-## [Unreleased]
+## [2.3.0] - 2026-12-17
+
+- Check [oblique magnetic-wave transport](docs/math/oblique-wave.md) on four meshes and reject a deliberately reversed perturbation even when divergence stays small.
+- Parallelize independent planes of the interactive 3D Euler solver in host builds that support it. Compare all five conserved fields and step metadata byte for byte in CI.
+- Add optional [Euler face-flux benchmarks](docs/euler-results.md) with separate memory models and JSONL labels. Fix an optimized NVIDIA build that could leave the interior nearly stationary. Verify four steps against the serial reference.
+- Record an [installed Data Lab comparison](docs/data-qualification.md) including known mismatches and a bit-exact array with unknown metadata.
 
 - Hold the virtual eye in Studio Act XIV with `f`, lift with `i` or `k` and recenter with `z`. A mouse press no longer changes pitch. The [night watch](docs/night-watch.md) includes a runnable Fortran example and [measured limits](docs/math/ring-view.md).
 - Distinguish rotation from shear with three linear velocity tests. Label the positive-Q view as a shaded volume.
