@@ -20,6 +20,7 @@ program check_mhd3d
   call test_init_rejects()
   call test_uniform()
   call test_alfven()
+  call test_oblique_wave()
   call test_brio()
   call test_blast()
   call test_fluxrope()
@@ -163,6 +164,126 @@ contains
     call expect(rel < 0.12_dp .and. corr > 0.99_dp, 'alfven By rel L2 < 0.12 and correlation > 0.99')
     call mhd3d_destroy(sim)
   end subroutine test_alfven
+
+  ! One cycle along each side of a 3 x 1.5 x 1.5 periodic box. The face
+  ! averages are exact integrals of the wave, so their discrete divergence
+  ! vanishes by the divergence theorem, including across periodic seams.
+  subroutine test_oblique_wave()
+    type(mhd3d_t) :: sim
+    type(mhd3d_diag_t) :: dg
+    type(status_t) :: st
+    ! The last mesh doubles the two short axes after x reaches the 48-cell cap.
+    ! Report orders only for uniform refinements.
+    integer, parameter :: sizes(4) = [6, 12, 24, 48]
+    real(dp), parameter :: pi = acos(-1.0_dp), stop_time = 0.25_dp
+    real(dp), parameter :: axis(3) = [1,2,2]/3.0_dp
+    real(dp), parameter :: e(3) = [-2,1,0]/sqrt(5.0_dp), g(3) = [-2,-4,5]/sqrt(45.0_dp)
+    real(dp) :: dphi(3), sinc(3), area(3), theta, face(3), field(3), v(3), b(3)
+    real(dp) :: error(size(sizes)), gain, phase, div0, order, wrong, prev
+    integer :: l, n, nx, i, j, k
+
+    prev = 0.0_dp
+    do l = 1, size(sizes)
+      n = sizes(l)
+      nx = min(2*n,48)
+      call mhd3d_init(sim, nx, n, n, 3.0_dp, 1.5_dp, 1.5_dp, 5.0_dp/3, st)
+      call expect(status_is_ok(st), 'oblique wave grid allocated')
+      if (.not. status_is_ok(st)) return
+      dphi = pi * axis * [sim%dx,sim%dy,sim%dz]
+      sinc = sin(dphi)/dphi
+      area = product(sinc)/sinc
+      do k = 1,n
+        do j = 1,n
+          do i = 1,nx
+            theta = dot_product(dphi, real([2*i-1,2*j-1,2*k-1],dp))
+            face = theta + dphi
+            field = axis + 0.1_dp * area * (e*cos(face) + g*sin(face))
+            sim%bxf(i,j,k) = field(1)
+            sim%byf(i,j,k) = field(2)
+            sim%bzf(i,j,k) = field(3)
+            v = -0.1_dp * product(sinc) * (e*cos(theta) + g*sin(theta))
+            ! Cell B is the average of the two bounding faces. Set energy
+            ! from this same discrete B so the recovered pressure is 0.1.
+            b = axis + 0.1_dp * area * cos(dphi) * (e*cos(theta) + g*sin(theta))
+            sim%u(1,i,j,k) = 1.0_dp
+            sim%u(2:4,i,j,k) = v
+            sim%u(5,i,j,k) = 0.1_dp/(sim%gamma-1.0_dp) + 0.5_dp*(dot_product(v,v)+dot_product(b,b))
+            sim%u(6:8,i,j,k) = b
+          end do
+        end do
+      end do
+      call mhd3d_diagnostics(sim, dg)
+      div0 = dg%max_div_b_rel
+      call wave_error(sim, 0.0_dp, wrong, gain, phase)
+      call expect(div0 < 1.e-14_dp .and. wrong < 1.e-13_dp, 'integrated faces match independent initial wave')
+      call advance_to(sim, stop_time, 0.35_dp, .true.)
+      call mhd3d_diagnostics(sim, dg)
+      call wave_error(sim, stop_time, error(l), gain, phase)
+      write(output_unit,'(a,i0,a,f9.6,a,f9.6,a,f9.6,a,f10.6,a,es10.3)') &
+           '[oblique] n=',n,' t=',sim%sim_time,' relL2=',error(l),' gain=',gain,' phase=',phase,' div=',dg%max_div_b_rel
+      call expect(abs(sim%sim_time-stop_time) < 1.e-13_dp .and. sim%floor_repairs == 0, 'wave reaches target without repairs')
+      call expect(dg%max_div_b_rel < 1.e-14_dp .and. dg%min_p > 0.0_dp, 'oblique CT and pressure')
+      if (l > 1) then
+        if (nx == 2*n) then
+          order = log(prev/max(error(l),tiny(1.0_dp)))/log(2.0_dp)
+          write(output_unit,'(a,f7.4)') '[oblique] observed order ',order
+        end if
+        call expect(error(l) < prev, 'oblique error decreases on refinement')
+      end if
+      prev = error(l)
+      if (l == size(sizes)) then
+        call expect(error(l) < 0.25_dp .and. abs(phase) < 0.05_dp, 'fine wave transports amplitude and phase')
+        ! A half-cycle rotation preserves divergence and amplitude. The
+        ! component-wise propagation oracle must still reject the field.
+        sim%bxf = 2*axis(1)-sim%bxf
+        sim%byf = 2*axis(2)-sim%byf
+        sim%bzf = 2*axis(3)-sim%bzf
+        call mhd3d_diagnostics(sim, dg)
+        call wave_error(sim, stop_time, wrong, gain, phase)
+        write(output_unit,'(a,f9.6,a,es10.3)') '[oblique] wrong sign relL2=',wrong,' div=',dg%max_div_b_rel
+        call expect(dg%max_div_b_rel < 1.e-14_dp .and. wrong > 1.0_dp, 'divergence alone misses reversed perturbation')
+      end if
+      call mhd3d_destroy(sim)
+    end do
+  end subroutine test_oblique_wave
+
+  ! Reference in fractional box coordinates, independent of the initializer.
+  ! Form the in-phase and quadrature templates at positive faces and project
+  ! the numerical perturbation onto both to recover gain and phase lag.
+  subroutine wave_error(sim, t, rel, gain, phase)
+    type(mhd3d_t), intent(in) :: sim
+    real(dp), intent(in) :: t
+    real(dp), intent(out) :: rel, gain, phase
+    real(dp), parameter :: pi = acos(-1.0_dp)
+    real(dp) :: a, b, x, y, z, theta(3), scale(3), ref(3), quad(3), num(3)
+    real(dp) :: err2, norm2, proj, cross
+    integer :: i, j, k
+
+    a = sin(pi/sim%nx)*sim%nx/pi
+    b = sin(pi/sim%ny)*sim%ny/pi
+    scale = 0.1_dp*[b*b,a*b,a*b]/sqrt(5.0_dp)
+    err2 = 0.0_dp; norm2 = 0.0_dp; proj = 0.0_dp; cross = 0.0_dp
+    do k = 1,sim%nz
+      z = (k-0.5_dp)/sim%nz
+      do j = 1,sim%ny
+        y = (j-0.5_dp)/sim%ny
+        do i = 1,sim%nx
+          x = (i-0.5_dp)/sim%nx
+          theta = 2*pi*([real(i,dp)/sim%nx+y+z, x+real(j,dp)/sim%ny+z, x+y+real(k,dp)/sim%nz]-t)
+          ref = scale * ([-2,1,0]*cos(theta) + [-2,-4,5]*sin(theta)/3)
+          quad = scale * ([-2,1,0]*sin(theta) - [-2,-4,5]*cos(theta)/3)
+          num = [sim%bxf(i,j,k),sim%byf(i,j,k),sim%bzf(i,j,k)] - [1,2,2]/3.0_dp
+          err2 = err2 + dot_product(num-ref,num-ref)
+          norm2 = norm2 + dot_product(ref,ref)
+          proj = proj + dot_product(num,ref)
+          cross = cross + dot_product(num,quad)
+        end do
+      end do
+    end do
+    rel = sqrt(err2/norm2)
+    gain = sqrt(proj**2+cross**2)/norm2
+    phase = atan2(cross,proj)
+  end subroutine wave_error
 
   subroutine test_brio()
     type(mhd3d_t) :: sim
