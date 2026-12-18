@@ -6,7 +6,7 @@ module swirltran_geo_cli
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_read, scene_write, is_safe_scene_dir
+       scene_read, scene_write, is_safe_scene_dir, is_safe_creation_path
   use swirltran_geolab, only: geolab_regrid_bilinear, geolab_regrid_conservative, &
        geolab_zonal_mean, geolab_meridional_mean, geolab_temporal_anomaly, &
        geolab_ols_trend, geolab_verify_scores, geolab_ensemble, &
@@ -370,6 +370,10 @@ contains
 
     inquire(file=trim(dir) // '/.', exist=exists)
     if (exists) return
+    if (.not. is_safe_creation_path(dir)) then
+      write(error_unit, '(a)') 'Create this directory first or use letters, digits, spaces, slash, dot, dash and underscore'
+      stop 2, quiet=.true.
+    end if
     os_val = ''
     call get_environment_variable('OS', os_val, length=os_len)
     is_win = (os_len > 0 .and. index(os_val, 'Windows') > 0)

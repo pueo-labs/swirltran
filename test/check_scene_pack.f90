@@ -9,7 +9,7 @@ program check_scene_pack
   use swirltran_kinds, only: sp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_write, scene_read, is_safe_scene_dir
+       scene_write, scene_read, is_safe_scene_dir, is_safe_creation_path
   use swirltran_scene_gen, only: generate_scene_pack
   implicit none
 
@@ -50,6 +50,10 @@ program check_scene_pack
   end do
   call scene_write(sc_w, DIR_TMP, st)
   call expect(status_is_ok(st), 'scene_write 4x4 oracle')
+  sc_w%field_units(1) = 'bad' // achar(27)
+  call scene_write(sc_w, DIR_TMP, st)
+  call expect(.not. status_is_ok(st), 'refuse control characters before replacing manifest')
+  sc_w%field_units(1) = '1'
 
   call scene_read(sc_r, DIR_TMP, st)
   call expect(status_is_ok(st), 'scene_read 4x4 oracle')
@@ -59,6 +63,14 @@ program check_scene_pack
   call expect(all(sc_r%data == sc_w%data), '4x4 oracle payload round-trip exact')
   call scene_destroy(sc_w)
   call scene_destroy(sc_r)
+
+  open(newunit=u, file=DIR_TMP//'/scene.nml', status='replace', action='write')
+  write(u, '(a)') '&scene_meta format_version=1 /', '&grid_spec nx=4, ny=4, nt=2, nfields=1 /', &
+       "&fields_spec field_names(1)='bad" // achar(27) // "label' /", '&provenance /'
+  close(u)
+  call scene_read(sc_r, DIR_TMP, st)
+  call expect(.not. status_is_ok(st) .and. index(st%message, 'control character') > 0, &
+       'reject terminal controls in field names before reading binary data')
 
   ! 2. Pure-Fortran generator round-trip (taylor_green and ridge_split).
   call generate_scene_pack('taylor_green', DIR_TMP, 16, 16, 3, ck, st)
@@ -121,6 +133,14 @@ program check_scene_pack
   call expect(is_safe_scene_dir('C:/data/pack'), 'accept Windows drive scene dir')
   call expect(.not. is_safe_scene_dir('C:pack'), 'reject drive-relative scene dir')
   call expect(.not. is_safe_scene_dir('pack:stream'), 'reject colon in scene dir')
+  call expect(is_safe_creation_path('C:/data set/run-1.2_a'), 'portable directory creation with spaces')
+  call expect(is_safe_creation_path('./-data'), 'explicit relative path to a dash-prefixed directory')
+  call expect(.not. is_safe_creation_path('-data'), 'no option-like directory creation')
+  call expect(.not. is_safe_creation_path('data$dir'), 'no shell expansions in directory creation')
+  call expect(.not. is_safe_creation_path('data%dir%'), 'no environment substitutions in directory creation')
+  call expect(.not. is_safe_creation_path('data"dir'), 'no embedded quote in directory creation')
+  call expect(.not. is_safe_creation_path('data&dir'), 'no command separators in directory creation')
+  call expect(.not. is_safe_creation_path('data`dir'), 'no command substitutions in directory creation')
 
   ! OOM DoS cap rejection (1024*1024*1000*8 > 256 MB cap).
   call scene_init(sc_w, 1024, 1024, 1000, 8, st)

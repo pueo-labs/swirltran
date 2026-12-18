@@ -365,7 +365,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -385,7 +385,7 @@ contains
         if (.not. is_headless) then
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -1268,7 +1268,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -1276,11 +1276,11 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -1289,7 +1289,7 @@ contains
       call particles_destroy(pc)
       deallocate(disp, disp_raw)
       write(error_unit, '(a)') trim(act_err%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     if (is_headless) then
       wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)

@@ -105,7 +105,7 @@ contains
              triad_med, cur_rows, bst)
         if (.not. status_is_ok(bst)) then
           write(error_unit, '(a)') trim(bst%message)
-          error stop 1
+          stop 1, quiet=.true.
         end if
         do k = 1, 6
           total_rows = total_rows + 1
@@ -126,7 +126,7 @@ contains
              triad_med, cur_rows, bst)
         if (.not. status_is_ok(bst)) then
           write(error_unit, '(a)') trim(bst%message)
-          error stop 1
+          stop 1, quiet=.true.
         end if
         do k = 1, 6
           total_rows = total_rows + 1
@@ -146,7 +146,7 @@ contains
       call write_bench_jsonl(jpath, all_rows, total_rows, bst)
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
@@ -154,7 +154,7 @@ contains
     deallocate(all_rows)
     if (.not. all_ok) then
       write(error_unit, '(a)') 'benchmark correctness receipt FAILED'
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_benchmark_cli
 
@@ -406,14 +406,14 @@ contains
       jrow(1)%valid = ok_e
       call write_bench_jsonl(jpath, jrow, 1, bst)
       if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message); error stop 1
+        write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
     deallocate(u, u1, w, sx, sy, u_ref, times)
     if (.not. ok_e) then
       write(error_unit, '(a)') 'euler benchmark correctness receipt FAILED'
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_bench_euler_cli
 
@@ -540,14 +540,14 @@ contains
       jrow(1)%valid = ok_e
       call write_bench_jsonl(jpath, jrow, 1, bst)
       if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message); error stop 1
+        write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
     deallocate(u, u1, w, sx, sy, sz, u_ref, times)
     if (.not. ok_e) then
       write(error_unit, '(a)') 'euler3d benchmark correctness receipt FAILED'
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_bench_euler3d_cli
 
@@ -689,14 +689,14 @@ contains
       jrow(1)%valid = ok_m
       call write_bench_jsonl(jpath, jrow, 1, bst)
       if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message); error stop 1
+        write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
     deallocate(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, u_ref, bxf_ref, byf_ref, times)
     if (.not. ok_m) then
       write(error_unit, '(a)') 'mhd benchmark correctness receipt FAILED'
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_bench_mhd_cli
 
@@ -732,7 +732,7 @@ contains
     if (.not. fft_is_5smooth(nx_b) .or. .not. fft_is_5smooth(ny_b)) then
       write(error_unit, '(a,i0,a,i0,a)') 'bench fft requires 5-smooth dimensions (got ', &
            nx_b, 'x', ny_b, '; try 512x512, 720x720, 1024x1024, 1920x1080, or 2048x2048)'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     stp = max(2, nsteps)
     nr = max(3, nreps)
@@ -746,11 +746,11 @@ contains
 
     call fft_bench_plan_sp(nx_b, nsx, rx, sx, ox, twx_r, twx_i, bst)
     if (.not. status_is_ok(bst)) then
-      write(error_unit, '(a)') trim(bst%message); error stop 1
+      write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
     end if
     call fft_bench_plan_sp(ny_b, nsy, ry, sy, oy, twy_r, twy_i, bst)
     if (.not. status_is_ok(bst)) then
-      write(error_unit, '(a)') trim(bst%message); error stop 1
+      write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
     end if
 
     allocate(re(nx_b, ny_b), im(nx_b, ny_b), wre(nx_b, ny_b), wim(nx_b, ny_b))
@@ -851,14 +851,14 @@ contains
       jrow(1)%valid = ok_f
       call write_bench_jsonl(jpath, jrow, 1, bst)
       if (.not. status_is_ok(bst)) then
-        write(error_unit, '(a)') trim(bst%message); error stop 1
+        write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
     deallocate(twx_r, twx_i, twy_r, twy_i, re, im, wre, wim, tre, tim, twre, twim, re_ref, im_ref, times)
     if (.not. ok_f) then
       write(error_unit, '(a)') 'fft benchmark correctness receipt FAILED'
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine run_bench_fft_cli
 
@@ -887,7 +887,7 @@ contains
     nrep = min(3, max(1, nreps))
     call mhd3d_init(sim, n, n, n, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, st)
     if (.not. status_is_ok(st)) then
-      write(error_unit, '(a)') trim(st%message); error stop 1
+      write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
     end if
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
@@ -898,7 +898,7 @@ contains
       if (.not. ieee_is_finite(dt) .or. dt <= 0.0_dp) then
         call mhd3d_destroy(sim)
         write(error_unit, '(a)') 'mhd3d benchmark timestep is not positive'
-        error stop 1
+        stop 1, quiet=.true.
       end if
       call mhd3d_step(sim, dt, .true.)
       call system_clock(c0)
@@ -919,18 +919,18 @@ contains
     if (dg%max_div_b_rel >= 1.0e-14_dp) then
       call mhd3d_destroy(sim)
       write(error_unit, '(a)') 'mhd3d benchmark div_rel is not under 1e-14'
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call mhd3d_destroy(sim)
     if (len_trim(jpath) == 0) return
     if (index(jpath, '..') > 0 .or. index(jpath, '\') > 0 .or. index(jpath, ':') > 0) then
       write(error_unit, '(a)') 'jsonl path is not a safe relative file'
-      error stop 1
+      stop 1, quiet=.true.
     end if
     open(newunit=u, file=trim(jpath), status='replace', action='write', iostat=ios)
     if (ios /= 0) then
       write(error_unit, '(a)') 'could not write mhd3d benchmark jsonl'
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(s_mc, '(g0.6)') mcups
     write(s_div, '(g0.6)') dg%max_div_b_rel
@@ -970,13 +970,13 @@ contains
     write(output_unit, '(a,f8.2,a,f8.2,a)') 'scorecard triad ', triad_med, ' GB/s   fma ', fma_med, ' GFLOP/s'
     call run_bench_case(n2, n2, stp, 20, max(5, nreps), triad_med, rows, st)
     if (.not. status_is_ok(st)) then
-      write(error_unit, '(a)') trim(st%message); error stop 1
+      write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
     end if
     call print_bench_row(output_unit, rows(VAR_CONCURRENT))
     gmac = 0.68_dp * 528.0_dp * rows(VAR_CONCURRENT)%median_mcups / 1000.0_dp
     call run_lbm_bench_case(n2, n2, stp, max(5, nreps), triad_med, rows, st)
     if (.not. status_is_ok(st)) then
-      write(error_unit, '(a)') trim(st%message); error stop 1
+      write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
     end if
     call print_bench_row(output_unit, rows(VAR_CONCURRENT))
     glbm = 1.34_dp * 112.0_dp * rows(VAR_CONCURRENT)%median_mcups / 1000.0_dp
@@ -1004,19 +1004,19 @@ contains
     if (len_trim(card_path) > 0) then
       call write_roofline_card_png(trim(card_path), triad_med, names, ais, gfs, npts, overlay_path, st)
       if (.not. status_is_ok(st)) then
-        write(error_unit, '(a)') trim(st%message); error stop 1
+        write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote roofline card ', trim(card_path)
     end if
     if (len_trim(jpath) > 0) then
       if (index(jpath, '..') > 0 .or. index(jpath, '\') > 0 .or. index(jpath, ':') > 0) then
         write(error_unit, '(a)') 'jsonl path is not a safe relative file'
-        error stop 1
+        stop 1, quiet=.true.
       end if
       open(newunit=u, file=trim(jpath), status='replace', action='write', iostat=ios)
       if (ios /= 0) then
         write(error_unit, '(a)') 'could not write scorecard jsonl'
-        error stop 1
+        stop 1, quiet=.true.
       end if
       do i = 1, npts
         write(s_ai, '(g0.6)') ais(i)
@@ -1085,7 +1085,7 @@ contains
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       jrows(2 * k - 1) = tiers(k)%mac_row
       jrows(2 * k)     = tiers(k)%lbm_row
@@ -1117,7 +1117,7 @@ contains
         if (.not. status_is_ok(bst)) then
           write(error_unit, '(a)') trim(bst%message)
           deallocate(jrows)
-          error stop 1
+          stop 1, quiet=.true.
         end if
         jrows(2 * nt + 2 * k - 1) = cpu_tiers(k)%mac_row
         jrows(2 * nt + 2 * k)     = cpu_tiers(k)%lbm_row
@@ -1147,7 +1147,7 @@ contains
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
@@ -1168,7 +1168,7 @@ contains
       if (.not. status_is_ok(bst)) then
         write(error_unit, '(a)') trim(bst%message)
         deallocate(jrows)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved benchmark scorecard PNG: ', trim(card_path)
     end if

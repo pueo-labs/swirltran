@@ -654,7 +654,23 @@ jobs:
             "$exe" "$@" >last.log 2>error.log || rc=$?
             test "$rc" -eq 2 || { echo "unexpected exit $rc for $*"; exit 1; }
             grep -F -- "$message" error.log
+            if grep -Ei 'error stop|backtrace|floating-point exceptions' error.log; then exit 1; fi
           }
+          reject 'Unknown command' bogus
+          reject 'requires explore' kh --figure rejected.png
+          reject 'conflicts' explore field.csv --figure ./field.csv
+          reject 'conflicts' explore scene --figure scene/./fields.bin
+          reject 'distinct output paths' explore field.csv --figure same.png --screenshot ./same.png
+          reject 'conflicts' regrid scene --shape 8x4 --out ./scene/
+          reject 'conflicts' ensemble csv scene --out scene/.
+          reject 'Create this directory first' regrid scene --shape 8x4 --out 'invalid%name'
+          test ! -e rejected.png
+          test ! -e same.png
+          env -u COLUMNS -u LINES "$exe" doctor --json </dev/null >doctor.json 2>error.log
+          test ! -s error.log
+          "$exe" 3d --frames 7 --size 80x44 --headless --seed 280 >last.log 2>error.log
+          grep -F 'PASS' last.log
+          test ! -s error.log
           reject 'Invalid --frame' open field.csv --query 1,1 --frame 2
           reject 'Invalid --frame' --analyze-pack scene --frame 9
           reject 'Invalid --field' --analyze-pack csv --field 2

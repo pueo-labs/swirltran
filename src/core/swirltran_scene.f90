@@ -20,7 +20,8 @@ module swirltran_scene
   public :: SCENE_FORMAT_VERSION, SCENE_MAX_FIELDS, SCENE_MAX_DIM
   public :: scene_pack_t
   public :: scene_init, scene_destroy, scene_write, scene_read
-  public :: scene_compute_checksum, is_safe_scene_dir
+  public :: scene_compute_checksum, is_safe_scene_dir, is_safe_creation_path
+  public :: scene_has_control
 
   character(len=*), parameter, public :: SWIRLTRAN_VERSION = '2.2.0'
   integer(i32), parameter :: SCENE_FORMAT_VERSION = 1_i32
@@ -78,6 +79,30 @@ contains
       end if
     end do
   end function is_safe_scene_dir
+
+  !> Only this narrower subset may cross the shell boundary for directory creation.
+  !> Existing packs use Fortran file I/O and keep the wider path rules above.
+  pure logical function is_safe_creation_path(path) result(ok)
+    character(len=*), intent(in) :: path
+    character(len=*), parameter :: allowed = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /._-:'
+
+    ok = is_safe_scene_dir(path)
+    if (.not. ok) return
+    ok = verify(trim(path), allowed) == 0 .and. path(1:1) /= '-' .and. path(1:1) /= ' '
+  end function is_safe_creation_path
+
+  !> Never let embedded ASCII controls reach a terminal or split a manifest record.
+  elemental logical function scene_has_control(text) result(found)
+    character(len=*), intent(in) :: text
+    integer :: i, code
+
+    found = .true.
+    do i = 1, len_trim(text)
+      code = iachar(text(i:i))
+      if (code < 32 .or. code == 127) return
+    end do
+    found = .false.
+  end function scene_has_control
 
   !> A colon is allowed only as a Windows drive prefix "X:/".
   pure function colon_is_drive_or_absent(path) result(ok)
@@ -189,6 +214,12 @@ contains
     end if
     if (.not. allocated(sc%data)) then
       st = status_fail(STAT_INVALID_ARG, 'scene_write: scene data not allocated')
+      return
+    end if
+    if (scene_has_control(sc%scene_kind // sc%scene_id // sc%title // sc%generator_rev // sc%crs_desc // &
+          sc%wind_convention // sc%source_desc) .or. any(scene_has_control(sc%field_names)) .or. &
+          any(scene_has_control(sc%field_units))) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_write: control character in metadata')
       return
     end if
 
@@ -344,6 +375,12 @@ contains
       return
     end if
 
+    if (scene_has_control(scene_kind // scene_id // title // generator_rev // crs_desc // wind_convention // &
+          source_desc // payload_checksum) .or. any(scene_has_control(field_names)) .or. &
+          any(scene_has_control(field_units))) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read: control character in metadata')
+      return
+    end if
     if (format_version /= int(SCENE_FORMAT_VERSION)) then
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read: unsupported format_version in scene.nml')
       return

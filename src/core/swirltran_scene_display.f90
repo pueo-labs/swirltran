@@ -10,7 +10,7 @@ module swirltran_scene_display
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_ok, status_fail, &
        STAT_INVALID_ARG, STAT_IO_ERROR, STAT_FORMAT_ERROR
-  use swirltran_scene, only: scene_pack_t, SCENE_MAX_FIELDS, SCENE_MAX_FRAMES, is_safe_scene_dir
+  use swirltran_scene, only: scene_pack_t, SCENE_MAX_FIELDS, SCENE_MAX_FRAMES, is_safe_scene_dir, scene_has_control
   implicit none
   private
 
@@ -247,6 +247,12 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: unsafe directory path')
       return
     end if
+    if (scene_has_control(prov%product_id // prov%archive_object // prov%archive_sha256 // prov%source_url // &
+          prov%redistribution // prov%source_geometry // prov%crop_reprojection // prov%missingness_policy // &
+          prov%terrain_source // prov%terrain_sha256 // prov%scale_units) .or. any(scene_has_control(prov%valid_utc))) then
+      st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: control character in metadata')
+      return
+    end if
     if (prov%has_explicit_scale) then
       if (.not. ieee_is_finite(prov%scale_min) .or. .not. ieee_is_finite(prov%scale_max)) then
         st = status_fail(STAT_INVALID_ARG, 'scene_write_provenance: non-finite scale_min/scale_max')
@@ -389,6 +395,12 @@ contains
       return
     end if
 
+    if (scene_has_control(product_id // archive_object // archive_sha256 // source_url // redistribution // &
+          source_geometry // crop_reprojection // missingness_policy // terrain_source // terrain_sha256 // scale_units) &
+          .or. any(scene_has_control(valid_utc))) then
+      st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: control character in metadata')
+      return
+    end if
     if (provenance_version /= PROV_FORMAT_VERSION) then
       st = status_fail(STAT_FORMAT_ERROR, 'scene_read_provenance: unsupported provenance_version')
       return
