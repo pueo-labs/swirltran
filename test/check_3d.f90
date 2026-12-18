@@ -8,7 +8,7 @@
 !>      buoyant 3D plume, peeled benchmark kernel parity, and bit-exact determinism.
 program check_3d
   use, intrinsic :: iso_fortran_env, only: output_unit
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_ICE, DISPLAY_OLED, DISPLAY_CRT, &
@@ -22,7 +22,7 @@ program check_3d
        fluid3d_pulse, fluid3d_orbit, fluid3d_zoom, fluid3d_set_cutaway, &
        fluid3d_set_les, fluid3d_set_view, &
        fluid3d_diagnostics, fluid3d_checksum, &
-       fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, &
+       fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb, FLUID3D_MAX_LIFT, &
        lbm3d_eq_single, lbm3d_bench_step_sp, lbm3d_opt_ldx, lbm3d_opt_ldy, &
        lbm3d_bench_step_opt_sp, lbm3d_bench_step_aa_sp
   implicit none
@@ -37,6 +37,8 @@ program check_3d
   call test_3d_shear_wave_viscosity(1.05_dp)
   call test_3d_poiseuille_channel()
   call test_raymarch_plume_and_bench_parity()
+  call test_eye_lift()
+  call test_rotation_excess()
 
   if (failures > 0) then
     write(output_unit, '(a,i0,a)') 'check_3d: ', failures, ' failed'
@@ -387,7 +389,7 @@ contains
                   maxval(rgb_cut) > 60 .and. minval(sc_cut) >= 0.0_sp .and. maxval(sc_cut) <= 1.0_sp, &
            '3D cutaway slice plane renders distinct, bounded RGB and scalar cross-section')
 
-      ! 8. Wave 47: Q-criterion shaded isosurface view + 3D VTK volume export.
+      ! 8. Wave 47: positive Q volume + 3D VTK volume export.
       block
         integer :: rgb_q(3, 64, 40), u_vtk, ios_v
         character(len=*), parameter :: VTK3_PATH = 'build_test_vol3d.vtk'
@@ -397,7 +399,7 @@ contains
         call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
         call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb_q, 64, 40)
         call expect(any(rgb_q /= rgb_full) .and. maxval(rgb_q) > 40 .and. minval(rgb_q) >= 0, &
-             'Wave 47 Q-criterion isosurface view renders distinct bounded 3D vortex cores')
+             'Wave 47 positive Q volume renders distinct bounded 3D vortex cores')
         call fluid3d_set_view(sim, FLUID3D_VIEW_EMISSION)
 
         call vtk_write_volume_3d(VTK3_PATH, sim%vis, sim%ux, sim%uy, sim%uz, 28, 28, 28, st)
@@ -443,6 +445,119 @@ contains
       call fluid3d_destroy(sim)
     end block
   end subroutine test_raymarch_plume_and_bench_parity
+
+  ! Centered differences are exact on these linear fields. Ignore the seam
+  ! where periodic wrapping joins opposite edges of a nonperiodic field.
+  subroutine test_rotation_excess()
+    type(fluid3d_sim_t) :: sim
+    type(status_t) :: st
+    integer, parameter :: n = 8
+    real(dp), parameter :: a = 1.0_dp / 64, b = a / 2
+    integer :: i
+
+    call fluid3d_init(sim, n, n, n, 0.62_dp, FLUID3D_BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'linear velocity field initialized')
+    if (.not. status_is_ok(st)) return
+    sim%uz = 0.0_dp
+    do i = 1, n
+      sim%ux(:,i,:) = -a * (i-4)
+      sim%uy(i,:,:) =  a * (i-4)
+    end do
+    call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
+    call expect(all(sim%vis(2:n-1,2:n-1,2:n-1) == real(38*a,sp)), 'solid rotation has Q = a squared')
+    do i = 1, n
+      sim%ux(i,:,:) = sim%ux(i,:,:) + b * (i-4)
+      sim%uy(:,i,:) = sim%uy(:,i,:) + b * (i-4)
+      sim%uz(:,:,i) = b * (i-4)
+    end do
+    call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
+    call expect(maxval(abs(sim%vis(2:n-1,2:n-1,2:n-1) - real(38*sqrt(a*a-1.5_dp*b*b),sp))) < 1.e-6_sp, &
+         'uniform dilation reduces rotation excess despite unchanged curl')
+    sim%uy = 0.0_dp
+    sim%uz = 0.0_dp
+    do i = 1, n
+      sim%ux(:,i,:) = -2*a * (i-4)
+    end do
+    call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
+    call expect(all(sim%vis(2:n-1,2:n-1,2:n-1) == 0.0_sp), 'simple shear has the same curl but Q = 0')
+    call fluid3d_destroy(sim)
+  end subroutine test_rotation_excess
+
+  subroutine test_eye_lift()
+    type(fluid3d_sim_t) :: sim, control
+    type(palette_lut_t) :: lut
+    type(status_t) :: st
+    integer, parameter :: w = 80, h = 64, n = 33
+    integer, allocatable :: rgb(:,:,:), ref(:,:,:)
+    real(sp) :: sc(w,h), center(w,h), lift
+    real(dp) :: rows(h), mass(h), centroid(2), expected, depth, travel(3)
+    integer :: side, mark, ix, iz, j
+    integer(i64) :: digest
+
+    allocate(rgb(3,w,h), ref(3,w,h))
+    call palette_init(lut, THEME_ICE, st)
+    call fluid3d_init(sim, 24, 24, 24, 0.62_dp, FLUID3D_BC_PERIODIC, st)
+    call fluid3d_init_vortex_rings(sim, 280_i64)
+    do j = 1, 14
+      call fluid3d_step(sim)
+    end do
+    control = sim
+    digest = fluid3d_checksum(sim)
+    call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, ref, w, h)
+    call fluid3d_render_scalar(sim, center, w, h)
+    call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb, w, h, FLUID3D_MAX_LIFT)
+    call fluid3d_render_scalar(sim, sc, w, h, FLUID3D_MAX_LIFT)
+    call expect(any(rgb /= ref) .and. maxval(abs(sc-center)) > 0.1_sp, 'lift changes both ring views')
+    call expect(all(ieee_is_finite(sc)) .and. minval(rgb)>=0 .and. maxval(rgb)<=255, 'finite lifted frame')
+    call fluid3d_render_scalar(sim, center, w, h, huge(1.0_sp))
+    call expect(all(sc == center), 'oversized lift clamps to the upper bound')
+    call fluid3d_render_scalar(sim, center, w, h)
+    call fluid3d_render_scalar(sim, sc, w, h, 0.0_sp)
+    call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb, w, h, 0.0_sp)
+    call expect(all(rgb == ref) .and. all(sc == center), 'zero lift exactly restores scalar and RGB')
+    call fluid3d_render_rgb(sim, lut, DISPLAY_OLED, rgb, w, h, ieee_value(0.0_sp, ieee_quiet_nan))
+    call expect(all(rgb == ref), 'nonfinite lift ignored')
+    call expect(fluid3d_checksum(sim) == digest .and. sim%step_count == 14, 'view preserves frozen grid')
+    call fluid3d_step(sim)
+    call fluid3d_step(control)
+    call expect(all(sim%f == control%f) .and. all(sim%dye == control%dye) .and. &
+         all(sim%dye2 == control%dye2), 'view preserves next populations and dyes')
+    call fluid3d_destroy(sim)
+    call fluid3d_destroy(control)
+
+    ! Independent pinhole oracle. Camera looks down -X with Z up. Render
+    ! identical markers separately at x=-0.75, 0, +0.75 to avoid occlusion.
+    ! Put the middle marker above the optical axis. A pitch orbit would
+    ! leave the origin fixed too, but would move this reference point.
+    sim%nx=n; sim%ny=n; sim%nz=n
+    sim%cam_yaw=0.0_sp; sim%cam_pitch=0.0_sp; sim%cam_dist=3.0_sp
+    sim%show_box=.false.
+    allocate(sim%vis(n,n,n),sim%dye(n,n,n),sim%dye2(n,n,n))
+    sim%dye2=0.0_sp
+    rows = [(real(j,dp),j=1,h)]
+    do mark=1,3
+      ix = 5 + 12*(mark-1)
+      sim%vis=0.0_sp
+      iz = merge(28, 17, mark == 2)
+      sim%vis(ix-1:ix+1,15:19,iz-1:iz+1)=0.8_sp
+      sim%dye=sim%vis
+      do side=1,2
+        lift=real(2*side-3,sp)*FLUID3D_MAX_LIFT
+        call fluid3d_render_rgb(sim,lut,DISPLAY_OLED,rgb,w,h,lift)
+        mass=sum(real(rgb(1,:,:),dp),dim=1)
+        call expect(sum(mass)>0.0_dp, 'projected marker is visible')
+        centroid(side)=dot_product(rows,mass)/max(1.0_dp,sum(mass))
+      end do
+      depth=3.0_dp-0.75_dp*real(mark-2,dp)
+      expected=real(h,dp)*0.60_dp/0.62_dp*(1.0_dp/depth-1.0_dp/3.0_dp)
+      travel(mark)=centroid(2)-centroid(1)
+      call expect(abs(travel(mark)-expected)<0.55_dp, 'signed marker travel within 0.55 sample of pinhole projection')
+    end do
+    write(output_unit,'(a,3f8.3)') 'Eye lift RGB row shifts (far, center, near) ', travel
+    call expect(travel(1)<0.0_dp .and. abs(travel(2))<0.25_dp .and. travel(3)>abs(travel(1)), &
+         'opposite motion around a fixed plane with larger near displacement')
+    call fluid3d_destroy(sim)
+  end subroutine test_eye_lift
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

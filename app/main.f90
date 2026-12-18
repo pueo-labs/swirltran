@@ -446,7 +446,7 @@ program swirltran_main
 
   examples = bundled_examples()
   call parse_cli(ok)
-  if (.not. ok) error stop 2
+  if (.not. ok) stop 2, quiet=.true.
   if (eco_mode .and. (.not. fps_set)) fps = 10
 
   mode = detect_color_mode()
@@ -464,31 +464,31 @@ program swirltran_main
   else
     call gfx_protocol_from_name(trim(gfx_arg), gfx_proto, st)
     if (.not. status_is_ok(st)) then
-      write(error_unit, '(a)') trim(st%message); error stop 2
+      write(error_unit, '(a)') trim(st%message); stop 2, quiet=.true.
     end if
   end if
   if (mode == MODE_PLAIN) gfx_proto = GFX_HALF
 
   if (show_help) then
     call print_help(mode)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (show_version) then
     call print_version()
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (show_list) then
     call print_catalog(mode)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(scenario_path) > 0) then
     call scenario_read_nml(trim(scenario_path), scfg, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (.not. theme_set) theme_arg = scfg%theme
     if (.not. display_set) display_arg = scfg%display
@@ -541,7 +541,7 @@ program swirltran_main
          env_cols, env_rows, env_found, nx, ny, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 2
+      stop 2, quiet=.true.
     end if
     size_set = .true.
   end if
@@ -549,13 +549,13 @@ program swirltran_main
   call palette_theme_from_name(theme_arg, theme_id, st)
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
-    error stop 2
+    stop 2, quiet=.true.
   end if
 
   call display_profile_from_name(display_arg, display_prof, st)
   if (.not. status_is_ok(st)) then
     write(error_unit, '(a)') trim(st%message)
-    error stop 2
+    stop 2, quiet=.true.
   end if
 
   if (.not. afterglow_explicit) then
@@ -590,15 +590,15 @@ program swirltran_main
     call sha256_file(trim(sha256_path), sha_digest, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a)') sha_digest, '  ', trim(sha256_path)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(verify_png_path) > 0) then
     call run_verify_png_cli(trim(verify_png_path))
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(import_asc_path) > 0) then
@@ -606,11 +606,11 @@ program swirltran_main
          'grid_value', '1', gen_ck, st, examples)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,a,a)') 'imported ESRI .asc ', trim(import_asc_path), &
          ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(import_npy_path) > 0) then
@@ -618,11 +618,11 @@ program swirltran_main
          'tensor_field', '1', gen_ck, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,a,a)') 'imported NumPy .npy ', trim(import_npy_path), &
          ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(import_csv_path) > 0) then
@@ -630,26 +630,26 @@ program swirltran_main
          'grid_value', '1', gen_ck, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,a,a,a,a)') 'imported CSV/TSV ', trim(import_csv_path), &
          ' -> ', trim(out_dir), '  checksum=0x' // trim(gen_ck)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(import_nc_path) > 0) then
     call run_import_generic_cli(trim(import_nc_path), trim(out_dir), 'NetCDF-3', make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(import_vtk_path) > 0) then
     call run_import_generic_cli(trim(import_vtk_path), trim(out_dir), 'VTK', make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (run_doctor) then
     call run_doctor_cli(json_out)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(regrid_path) > 0) then
@@ -659,18 +659,18 @@ program swirltran_main
     end if
     call run_regrid_cli(trim(regrid_path), trim(out_dir), raw_nx, raw_ny, &
          trim(regrid_method_arg), replay_field)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(clim_path) > 0) then
     call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(verify_path_a) > 0) then
     call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
          len_trim(diff_regrid_method) > 0, trim(diff_regrid_method))
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (n_ens > 0) then
@@ -679,49 +679,49 @@ program swirltran_main
       stop 2, quiet=.true.
     end if
     call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(info_path) > 0) then
     call run_info_cli(trim(info_path), make_data_cli_cfg(), query_frame, replay_field)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(stats_path) > 0) then
     call run_stats_cli(trim(stats_path), query_frame, replay_field, make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(diff_path_a) > 0) then
     call run_diff_cli(trim(diff_path_a), trim(diff_path_b), query_frame, replay_field, &
          trim(screenshot_path), make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(slice_path) > 0) then
     call run_slice_cli(trim(slice_path), query_frame, replay_field, make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(spectrum_path) > 0) then
     call run_spectrum_cli(trim(spectrum_path), query_frame, replay_field, &
          trim(screenshot_path), make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(helmholtz_path) > 0) then
     call run_helmholtz_cli(trim(helmholtz_path), query_frame, make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(pod_path) > 0) then
     call run_pod_cli(trim(pod_path), replay_field, trim(screenshot_path), make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(find_path) > 0) then
     call run_find_cli(trim(find_path), query_frame, replay_field, make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(explore_path) > 0) then
@@ -731,28 +731,28 @@ program swirltran_main
          hysteresis, quant_step, dither_on, dither_set, log_scale_on, scope_on, &
          has_vmin, vmin_val, has_vmax, vmax_val, trim(screenshot_path), make_data_cli_cfg(), &
          explore_3d_on, trim(figure_path), contours_on, gfx_proto)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(export_path) > 0) then
     call run_export_cli(trim(export_path), trim(export_fmt_arg), trim(out_dir), &
          query_frame, replay_field, make_data_cli_cfg())
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(analyze_dir) > 0) then
     call run_analyze_pack_cli(trim(analyze_dir), query_frame, replay_field)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(buoy_path) > 0) then
     call run_buoy_cli(trim(buoy_path), examples)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(solar_path) > 0 .and. len_trim(preset_name) == 0) then
     call run_solar_cli(trim(solar_path), examples)
-    stop
+    stop 0, quiet=.true.
   end if
 
   ! Interactive live color terminals run continuously until 'q'/Ctrl-C unless
@@ -808,7 +808,7 @@ program swirltran_main
     call run_hurdat2_cli(trim(hurdat_path), trim(storm_arg), out_dir_set, &
          trim(out_dir), nx, ny, theme_id, display_prof, cinema_mode, cinema_w, cinema_h, &
          trim(screenshot_path), trim(apng_path), trim(gif_path), examples)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (run_swirlmark) then
@@ -819,18 +819,18 @@ program swirltran_main
       call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
            trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
     end if
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (run_bench .or. bench_sweep) then
     call run_benchmark_cli(bench_sweep, size_set, nx, ny, bench_steps, &
          bench_reps, trim(solver_arg), trim(jsonl_path))
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (capture_readme) then
     call run_capture_readme()
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(gen_case) > 0) then
@@ -838,7 +838,7 @@ program swirltran_main
          max(1, merge(max_frames, 5, max_frames > 0)), gen_ck, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     if (trim(gen_case) == 'puget_sound_pscz') then
       write(output_unit, '(a,a,a,a,a)') 'generated Synthetic schematic; no archived data (', &
@@ -847,7 +847,7 @@ program swirltran_main
       write(output_unit, '(a,a,a,a,a,a)') 'generated scene_pack ', trim(gen_case), &
            ' -> ', trim(out_dir), '  checksum=0x', trim(gen_ck)
     end if
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (show_palette) then
@@ -856,11 +856,11 @@ program swirltran_main
       call write_palette_sheet_png(trim(screenshot_path), st)
       if (.not. status_is_ok(st)) then
         write(error_unit, '(a)') trim(st%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(screenshot_path)
     end if
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(replay_dir) > 0) then
@@ -868,7 +868,7 @@ program swirltran_main
          show_hud, no_alt, headless, interactive_on, hysteresis, decay_lambda, &
          trim(screenshot_path), replay_field, has_query_ij, query_ix, query_iy, &
          has_query_ll, query_lat, query_lon, query_frame, max_frames)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (run_earth) then
@@ -877,14 +877,14 @@ program swirltran_main
          trim(earth_proj_arg), trim(earth_layer_arg), trim(earth_disaster_arg), &
          trim(earth_data_path), trim(screenshot_path), trim(storm_arg), trim(hurdat_path), &
          trim(earth_events_path))
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (run_quad) then
     call run_quad_cli(trim(quad_mode_arg), mode, nx, ny, fps, seconds, max_frames, use_sync, no_alt, &
          headless, interactive_on, trim(screenshot_path), size_set, seconds_set, hud_set, show_hud, &
          hysteresis, quant_step, dither_on, dither_set, display_prof, gfx_proto)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (art_mode) then
@@ -898,7 +898,7 @@ program swirltran_main
          afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
          pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
          save_scene_png, apply_live_theme_decay, apply_live_display_optics)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (len_trim(preset_name) > 0) then
@@ -906,67 +906,67 @@ program swirltran_main
       call run_thermal_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            ra_val, pr_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'karman') then
       call run_karman_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            re_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'cyclone') then
       call run_cyclone_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            beta_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'kh') then
       call run_kh_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            ri_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'rt' .or. trim(preset_name) == 'rayleigh-taylor') then
       call run_rt_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            atwood_val, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(apng_path), particles_on)
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'fujiwhara') then
       call run_fujiwhara_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'gyre') then
       call run_gyre_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            beta_val, beta_set, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(apng_path), particles_on)
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'jupiter') then
       call run_jupiter_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            beta_val, beta_set, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(apng_path), particles_on)
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'shallow-water' .or. trim(preset_name) == 'swe') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            .false., trim(terrain_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'tsunami') then
       call run_swe_preset(mode, theme_id, nx, ny, fps, seconds, max_frames, &
            use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            .true., trim(terrain_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'runup' .or. trim(preset_name) == 'shoreline') then
       call run_runup_preset(mode, merge(theme_id, THEME_ICE, theme_set), nx, ny, fps, seconds, &
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(terrain_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'lava' .or. trim(preset_name) == 'lava-lamp') then
       call run_lava_preset(mode, merge(theme_id, THEME_THERMAL, theme_set), nx, ny, fps, seconds, &
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
              trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d' .or. &
              trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d') then
@@ -976,7 +976,7 @@ program swirltran_main
            merge(FLUID3D_PRESET_PLUME, merge(FLUID3D_PRESET_TAYLOR_GREEN, FLUID3D_PRESET_VORTEX_RINGS, &
                  trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d'), &
                  trim(preset_name) == 'plume3d'))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'euler3d' .or. trim(preset_name) == 'blast3d' .or. &
              trim(preset_name) == 'sedov3d' .or. trim(preset_name) == 'shock3d' .or. &
              trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d') then
@@ -984,7 +984,7 @@ program swirltran_main
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), trim(apng_path), &
            trim(preset_name))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'euler' .or. trim(preset_name) == 'shock' .or. &
              trim(preset_name) == 'mach' .or. trim(preset_name) == 'schlieren' .or. &
              trim(preset_name) == 'bubble' .or. trim(preset_name) == 'blast' .or. &
@@ -995,7 +995,7 @@ program swirltran_main
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(preset_name))
-      stop
+      stop 0, quiet=.true.
     else if (trim(preset_name) == 'mhd' .or. trim(preset_name) == 'plasma' .or. &
              trim(preset_name) == 'orszag' .or. trim(preset_name) == 'reconnection' .or. &
              trim(preset_name) == 'harris' .or. trim(preset_name) == 'briowu' .or. &
@@ -1005,16 +1005,16 @@ program swirltran_main
            max_frames, use_sync, show_hud, no_alt, headless, want_stats, &
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(preset_name), trim(solar_path))
-      stop
+      stop 0, quiet=.true.
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
-      error stop 2
+      stop 2, quiet=.true.
     end if
   end if
 
   if (len_trim(demo_name) == 0) then
     call run_default_pattern(mode)
-    stop
+    stop 0, quiet=.true.
   end if
 
   if (trim(demo_name) == 'smoke') then
@@ -1025,7 +1025,7 @@ program swirltran_main
       adv_scheme = ADV_MACCORMACK
     case default
       write(error_unit, '(a,a)') 'Unknown --advection: ', scene_sanitize_ascii(adv_arg)
-      error stop 2
+      stop 2, quiet=.true.
     end select
     select case (trim(pres_arg))
     case ('dct')
@@ -1040,27 +1040,27 @@ program swirltran_main
       pres_method = PRES_MG_V22
     case default
       write(error_unit, '(a,a)') 'Unknown --pressure: ', scene_sanitize_ascii(pres_arg)
-      error stop 2
+      stop 2, quiet=.true.
     end select
     call run_smoke_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          adv_scheme, pres_method, use_sync, show_hud, no_alt, headless, &
          want_stats, interactive_on, hysteresis, decay_lambda, &
          trim(screenshot_path), trim(apng_path), trim(record_input_path), &
          trim(replay_input_path), trim(terrain_path), particles_on)
-    stop
+    stop 0, quiet=.true.
   else if (trim(demo_name) == 'clouds') then
     call run_clouds_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          use_sync, show_hud, no_alt, headless, want_stats, interactive_on, &
          hysteresis, decay_lambda, trim(screenshot_path))
-    stop
+    stop 0, quiet=.true.
   else if (trim(demo_name) == 'lbm') then
     call run_lbm_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
          ra_val, pr_val, use_sync, show_hud, no_alt, headless, want_stats, &
          interactive_on, hysteresis, decay_lambda, trim(screenshot_path))
-    stop
+    stop 0, quiet=.true.
   else if (trim(demo_name) /= 'noise') then
     write(error_unit, '(a,a)') 'Unknown --demo target: ', scene_sanitize_ascii(demo_name)
-    error stop 2
+    stop 2, quiet=.true.
   end if
 
   ! Use environment size only when explicitly requested via --size auto (future);
@@ -1074,6 +1074,7 @@ program swirltran_main
   call run_noise_demo(mode, theme_id, nx, ny, fps, seconds, max_frames, &
        trim(demo_mode), use_sync, show_hud, no_alt, want_stats, &
        hysteresis, decay_lambda, trim(screenshot_path))
+  stop 0, quiet=.true.
 
 contains
 
@@ -1118,10 +1119,16 @@ contains
   pure function path_key(path) result(key)
     character(len=*), intent(in) :: path
     character(len=len(path)) :: key
-    integer :: p
+    integer :: p, n
 
     key = to_lower_str(path)
-    do while (index(key, './') == 1)
+    ! Compare lexical aliases without changing the spelling used for I/O.
+    do
+      p = index(key, '//')
+      if (p == 0) exit
+      key = key(:p) // key(p + 2:)
+    end do
+    do while (index(key, './') == 1 .and. len_trim(key) > 2)
       key = key(3:)
     end do
     do
@@ -1129,37 +1136,54 @@ contains
       if (p == 0) exit
       key = key(:p) // key(p + 3:)
     end do
+    n = len_trim(key)
+    if (n > 1) then
+      if (key(n-1:n) == '/.') n = n - 1
+      if (n > 1 .and. key(n:n) == '/') n = n - 1
+      key = key(:n)
+    end if
   end function path_key
+
+  pure logical function conflicts_with_input(output, input) result(conflict)
+    character(len=*), intent(in) :: output, input
+    character(len=len(input)) :: base
+    conflict = .false.
+    if (len_trim(input) == 0) return
+    base = path_key(input)
+    conflict = output == base .or. output == path_key(trim(base)//'/scene.nml') .or. &
+               output == path_key(trim(base)//'/fields.bin') .or. output == path_key(trim(base)//'/provenance.nml')
+  end function conflicts_with_input
 
   !> Resolve the command first so positional open and --replay obey the same rules.
   subroutine validate_outputs()
-    character(len=280) :: outputs(7), inputs(24)
+    character(len=280) :: outputs(8), out_key
+    character(len=280), allocatable :: inputs(:)
     integer :: i, j
     logical :: text_only, has_scene, is_3d_scene
 
     if (has_query_ij .and. has_query_ll) then
       write(error_unit, '(a)') 'Choose one of --query and --query-latlon'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if ((has_query_ij .or. has_query_ll) .and. len_trim(replay_dir) == 0) then
       write(error_unit, '(a)') '--query and --query-latlon require open or --replay'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (has_vmin .and. has_vmax .and. vmax_val <= vmin_val) then
       write(error_unit, '(a)') '--vmax must be strictly greater than --vmin'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if ((raw_mode .or. fseq_mode) .and. (.not. has_raw_shape)) then
       write(error_unit, '(a)') '--raw and --fortran-seq require --shape WxH'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (len_trim(slice_path) > 0 .and. (.not. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) then
       write(error_unit, '(a)') 'slice requires --slice-x I, --slice-y J, --probe I,J, or --probe-latlon LAT,LON'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (len_trim(export_path) > 0 .and. (len_trim(export_fmt_arg) == 0 .or. (.not. out_dir_set))) then
       write(error_unit, '(a)') 'export requires --format npy|csv|asc|vtk|nc and --out PATH'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     is_3d_scene = (trim(preset_name) == '3d' .or. trim(preset_name) == 'vortex3d' .or. &
          trim(preset_name) == 'cube' .or. trim(preset_name) == 'plume3d' .or. &
@@ -1169,37 +1193,40 @@ contains
          trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d')
     if (len_trim(export_vtk_path) > 0 .and. (.not. is_3d_scene)) then
       write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, or blast3d)'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, &
-         jsonl_path, merge(out_dir, repeat(' ', len(out_dir)), out_dir_set), export_vtk_path]
+         jsonl_path, merge(out_dir, repeat(' ', len(out_dir)), out_dir_set), export_vtk_path, figure_path]
     if (all(outputs == '')) return
     inputs = [character(len=280) :: scenario_path, terrain_path, hurdat_path, replay_dir, replay_input_path, &
-         earth_data_path, trim(replay_dir)//'/scene.nml', trim(replay_dir)//'/fields.bin', &
-         trim(replay_dir)//'/provenance.nml', trim(earth_data_path)//'/scene.nml', &
-         trim(earth_data_path)//'/fields.bin', trim(earth_data_path)//'/provenance.nml', &
+         earth_data_path, earth_events_path, solar_path, buoy_path, overlay_path, &
+         regrid_path, clim_path, verify_path_a, verify_path_b, ens_path, analyze_dir, &
+         import_asc_path, import_npy_path, import_csv_path, import_nc_path, import_vtk_path, &
          export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, &
          open_path, helmholtz_path, pod_path, find_path, explore_path]
     do i = 1, size(outputs)
       if (outputs(i) == '') cycle
       if (index(outputs(i), '--') == 1) then
         write(error_unit, '(a)') 'Expected an output path, got an option. Prefix a literal filename with ./'
-        error stop 2
+        stop 2, quiet=.true.
       end if
-      if (i <= 3 .and. .not. is_safe_png_path(outputs(i))) then
+      if ((i <= 3 .or. i == 8) .and. .not. is_safe_png_path(outputs(i))) then
         write(error_unit, '(a)') 'Invalid PNG path. Use forward slashes, no .. and at most 240 bytes.'
-        error stop 2
+        stop 2, quiet=.true.
       end if
+      out_key = path_key(outputs(i))
       do j = 1, i - 1
-        if (path_key(outputs(i)) == path_key(outputs(j))) then
+        if (out_key == path_key(outputs(j))) then
           write(error_unit, '(a)') 'Captures and logs require distinct output paths'
-          error stop 2
+          stop 2, quiet=.true.
         end if
       end do
       do j = 1, size(inputs)
-        if (path_key(outputs(i)) == path_key(inputs(j))) then
+        ! --out can itself be a pack directory containing a named input.
+        if (conflicts_with_input(out_key, inputs(j)) .or. &
+            (i == 6 .and. conflicts_with_input(path_key(inputs(j)), out_key))) then
           write(error_unit, '(a)') 'Output path conflicts with an input file'
-          error stop 2
+          stop 2, quiet=.true.
         end if
       end do
     end do
@@ -1215,12 +1242,12 @@ contains
     if (apng_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-apng supports individual fluid scenes, play, noise and hurdat2'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (gif_path /= '' .and. (text_only .or. .not. has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= '')) then
       write(error_unit, '(a)') '--record-gif supports individual fluid scenes, play, noise and hurdat2'
-      error stop 2
+      stop 2, quiet=.true.
     end if
     if (screenshot_path /= '' .and. &
         (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
@@ -1257,7 +1284,7 @@ contains
         if (movie%active) call apng_finish(movie, cleanup)
         if (scene_gif%active) call gif_finish(scene_gif, cleanup)
         write(error_unit, '(a)') trim(result%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
     end if
     if (len_trim(gif_path) > 0) then
@@ -1282,7 +1309,7 @@ contains
       call tty_restore(tty, output_unit)
       if (scene_gif%active) call gif_finish(scene_gif, cleanup)
       write(error_unit, '(a)') trim(result%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
   end subroutine record_gif_frame
 
@@ -1291,12 +1318,12 @@ contains
     if (len_trim(gif_path) == 0) return
     if (.not. scene_gif%active) then
       write(error_unit, '(a)') 'GIF recording stopped before the first frame'
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call gif_finish(scene_gif, result)
     if (.not. status_is_ok(result)) then
       write(error_unit, '(a)') trim(result%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a,i0,a,a)') 'saved animated GIF (', scene_gif%frame_count, ' frames): ', trim(gif_path)
   end subroutine finish_scene_gif
@@ -1308,12 +1335,12 @@ contains
     if (len_trim(apng_path) > 0) then
       if (.not. movie%active) then
         write(error_unit, '(a)') 'Recording stopped before the first frame'
-        error stop 1
+        stop 1, quiet=.true.
       end if
       call apng_finish(movie, result)
       if (.not. status_is_ok(result)) then
         write(error_unit, '(a)') trim(result%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', movie%frame_count, ' frames): ', trim(apng_path)
     end if
@@ -3057,7 +3084,7 @@ contains
          ADV_MACCORMACK, PRES_EXACT_DCT, cst, seed=CAP_SEED)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call smoke_init_plume(sim, CAP_SEED)
     allocate(disp(160, 96))
@@ -3070,7 +3097,7 @@ contains
          THEME_AMBER, 3, cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     do step = 131, 175
@@ -3081,97 +3108,97 @@ contains
          THEME_GREEN, 3, cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     call write_palette_sheet_png('docs/media/swirltran-palettes.png', cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Also capture Wave 4 Boussinesq thermal convection plumes (--preset thermal).
     call capture_thermal_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 5 moist cumulus cloud towers (--demo clouds, ice theme).
     call capture_clouds_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 7 von Karman vortex street (--preset karman, amber theme).
     call capture_karman_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 7 barotropic beta-plane cyclone (--preset cyclone, anomaly theme).
     call capture_cyclone_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 13 Kelvin-Helmholtz breaking billows (--preset kh, thermal theme).
     call capture_kh_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 13 Fujiwhara twin-cyclone merger (--preset fujiwhara, p31 theme).
     call capture_fujiwhara_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 14 rotating shallow-water wave interference (--preset shallow-water, ice theme).
     call capture_swe_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 18 pure-Fortran Animated PNG (APNG) Kelvin-Helmholtz billow roll-up showcase.
     call capture_kh_apng_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 19 wind-driven ocean double-gyre / Gulf Stream + drifters (PNG & APNG).
     call capture_gyre_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 21 Rayleigh-Taylor mushroom plumes (PNG & APNG) + Hurricane Patricia track APNG.
     call capture_rt_and_patricia_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     ! Capture Wave 22 Jupiter banded zonal jets & Great Red Spot (PNG & APNG).
     call capture_jupiter_readme(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     call gallery_earth(.false., cst)
     if (status_is_ok(cst)) call gallery_earth(.true., cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     write(output_unit, '(a)') 'captured 8 full-size GIFs and matching previews in docs/media'
     deallocate(disp)
@@ -3664,7 +3691,7 @@ contains
     call moist_init(sim, w, h, 4000.0_sp, 2.5_sp, ADV_MACCORMACK, rst, seed=42_i64)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call moist_init_clouds(sim, 42_i64, warm_rain=.true., diurnal=.true.)
     allocate(disp(w, h))
@@ -3677,7 +3704,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call moist_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -3728,7 +3755,7 @@ contains
             call renderer_destroy(r)
             call moist_destroy(sim)
             write(error_unit, '(a)') trim(rst%message)
-            error stop 1
+            stop 1, quiet=.true.
           end if
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -3747,7 +3774,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call moist_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -3835,7 +3862,7 @@ contains
     call convect_init(sim, w, h, ra, pr, 0.025_sp, ADV_MACCORMACK, rst, seed=42_i64)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call convect_init_thermal_preset(sim, 42_i64)
     allocate(disp(w, h))
@@ -3848,7 +3875,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call convect_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -3898,7 +3925,7 @@ contains
             call renderer_destroy(r)
             call convect_destroy(sim)
             write(error_unit, '(a)') trim(rst%message)
-            error stop 1
+            stop 1, quiet=.true.
           end if
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -3917,7 +3944,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call convect_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4002,7 +4029,7 @@ contains
       call input_log_read(trim(rep_path), rep_log, rst)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
     end if
 
@@ -4015,13 +4042,13 @@ contains
     end if
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call smoke_init_plume(sim, int(seed_val, i64))
     if (len_trim(terr_path) > 0) then
       call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
-        call smoke_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call smoke_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       allocate(terr_mask(w, h))
       call asc_to_obstacle_mask(ag, w, h, 0.52_dp, terr_mask)
@@ -4040,7 +4067,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call smoke_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4058,7 +4085,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call smoke_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -4168,7 +4195,7 @@ contains
             call smoke_destroy(sim)
             deallocate(disp)
             write(error_unit, '(a)') trim(rst%message)
-            error stop 1
+            stop 1, quiet=.true.
           end if
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -4189,7 +4216,7 @@ contains
         call smoke_destroy(sim)
         deallocate(disp)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4198,12 +4225,12 @@ contains
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc); call smoke_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(ast%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc); call smoke_destroy(sim); deallocate(disp)
         write(error_unit, '(a)') trim(fst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -4271,7 +4298,7 @@ contains
     diam = max(4.0_dp, 0.15_dp * real(h, dp))
     call karman_init(sim, w, h, re_in, diam, rst, asym_cells=0.35_dp)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     allocate(disp(w, h))
     disp = 0.0_sp
@@ -4281,7 +4308,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4349,7 +4376,7 @@ contains
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
-        call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call karman_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4405,7 +4432,7 @@ contains
     call activity_reset(tr)
     call vort_init(sim, w, h, 6.283185307179586_dp, beta_in, 1.5e-3_dp, 0.0_dp, 0.02_dp, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call vort_init_cyclone_preset(sim)
     allocate(disp(w, h))
@@ -4416,7 +4443,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4487,7 +4514,7 @@ contains
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
-        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4547,7 +4574,7 @@ contains
     max_div = 0.0_dp
     call kh_init(sim, w, h, ri_in, 0.008_sp, rst, nu=1.2e-4_sp, delta=0.045_dp, seed=cyc_seed)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call kh_init_shear(sim, eps_amp=0.025_dp, seed=cyc_seed)
     allocate(disp(w, h))
@@ -4558,7 +4585,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4643,7 +4670,7 @@ contains
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
-        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call kh_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4708,7 +4735,7 @@ contains
     dt_rt = min(0.004_dp, 0.35_dp / real(max(32, h), dp))
     call rt_init(sim, w, h, at_in, 9.81_dp, 1.4e-4_dp, dt_rt, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (seed_set) then
       cyc_seed = int(seed_val, i64)
@@ -4726,7 +4753,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4743,7 +4770,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -4822,7 +4849,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -4830,11 +4857,11 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc); call rt_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(fst%message); error stop 1
+        write(error_unit, '(a)') trim(fst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -4896,7 +4923,7 @@ contains
 
     call lava_init(sim, w, h, lseed, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     allocate(disp(w, h))
     disp = 0.0_sp
@@ -4907,7 +4934,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call lava_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -4926,7 +4953,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call lava_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       allocate(rgb_apng(3, apng_w, apng_h))
     end if
@@ -5012,7 +5039,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call lava_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5020,7 +5047,7 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
         call lava_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') 'lava: APNG finalize error'; error stop 1
+        write(error_unit, '(a)') 'lava: APNG finalize error'; stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -5097,7 +5124,7 @@ contains
     if (les_on .and. preset_kind == FLUID3D_PRESET_TAYLOR_GREEN) tau_3d = 0.502_dp
     call fluid3d_init(sim, n3d, n3d, n3d, tau_3d, FLUID3D_BC_PERIODIC, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (les_on) call fluid3d_set_les(sim, .true.)
     if (qcrit_on) call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
@@ -5121,7 +5148,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call fluid3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -5140,7 +5167,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call fluid3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       allocate(rgb_apng(3, apng_w, apng_h))
     end if
@@ -5192,7 +5219,7 @@ contains
           solo_toast = 'view: volumetric emission'
         else
           call fluid3d_set_view(sim, FLUID3D_VIEW_QCRIT)
-          solo_toast = 'view: Q-criterion isosurface'
+          solo_toast = 'view: positive Q volume'
         end if
         solo_toast_frames = 55
       else if (xkey == iachar('=')) then
@@ -5256,8 +5283,8 @@ contains
             write(hud, '(a,i0,a,es8.1,a,a,a,a,a,i0,a)') &
                  ' 3D D3Q19 ', n3d, '^3  KE=', dg%ke, &
                  merge(' LES', '    ', sim%use_les), &
-                 merge(' Q-iso', ' emiss', sim%view_mode == FLUID3D_VIEW_QCRIT), &
-                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:Q-iso x:slice b:box'
+                 merge('   Q>0', ' emiss', sim%view_mode == FLUID3D_VIEW_QCRIT), &
+                 ' cut=', trim(cut_lbl), ' step=', steps_done, '  m:Q>0 x:slice b:box'
           end if
           if (gfx_proto == GFX_BRAILLE .or. contours_on .or. shade_on .or. lic_on) then
             call write_modern_frame(r, disp, output_unit, trim(p_title), &
@@ -5292,7 +5319,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call fluid3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5300,7 +5327,7 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
         call fluid3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') '3d: APNG finalize error'; error stop 1
+        write(error_unit, '(a)') '3d: APNG finalize error'; stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -5310,7 +5337,7 @@ contains
            sim%nx, sim%ny, sim%nz, rst)
       if (.not. status_is_ok(rst)) then
         call fluid3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
     end if
@@ -5394,7 +5421,7 @@ contains
     call euler3d_init(sim, n3d, n3d, n3d, 1.0_dp, 1.0_dp, 1.0_dp, 1.4_dp, &
          EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, EULER3D_BC_OUTFLOW, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call euler3d_init_preset(sim, pid)
     p_title = euler3d_preset_name(pid)
@@ -5411,7 +5438,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call euler3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -5429,7 +5456,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call euler3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       allocate(rgb_apng(3, apng_w, apng_h))
     end if
@@ -5579,7 +5606,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call euler3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5587,7 +5614,7 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast) .or. .not. status_is_ok(fst)) then
         call euler3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') 'euler3d: APNG finalize error'; error stop 1
+        write(error_unit, '(a)') 'euler3d: APNG finalize error'; stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -5602,7 +5629,7 @@ contains
       deallocate(ux_v, uy_v, uz_v)
       if (.not. status_is_ok(rst)) then
         call euler3d_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
     end if
@@ -5660,7 +5687,7 @@ contains
     call activity_reset(tr)
     call vort_init(sim, w, h, 6.283185307179586_dp, 0.0_dp, 1.5e-3_dp, 0.0_dp, 0.015_dp, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call vort_init_fujiwhara_preset(sim, sep_ratio=2.5_dp, amp_in=10.0_dp)
     allocate(disp(w, h))
@@ -5671,7 +5698,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -5745,7 +5772,7 @@ contains
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
-        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call vort_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5817,7 +5844,7 @@ contains
     call gyre_init(sim, w, h, 3.14159265358979323846_dp, beta_use, 0.18_dp, &
          nu_gyre, 11.0_dp, dt_gyre, rst, forcing_kind=GYRE_FORCING_DOUBLE, nonlinear=.true.)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call gyre_init_double_gyre(sim)
     call particles_init(pc, 220, w, h, 99_i64, max_age=180)
@@ -5830,7 +5857,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -5847,7 +5874,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -5951,7 +5978,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, ast)
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -5959,11 +5986,11 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc); call gyre_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(fst%message); error stop 1
+        write(error_unit, '(a)') trim(fst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -6031,7 +6058,7 @@ contains
     nu4_j = 0.9375_dp * h_j**4
     call jupiter_init(sim, w, h, 6.283185307179586_dp, beta_use, 0.0_dp, nu4_j, dt_j, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call jupiter_init_great_red_spot(sim, 42_i64)
     call particles_init(pc, 180, w, h, 99_i64, max_age=200)
@@ -6044,7 +6071,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -6061,7 +6088,7 @@ contains
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -6163,7 +6190,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -6171,11 +6198,11 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(ast%message); error stop 1
+        write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc); call jupiter_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(fst%message); error stop 1
+        write(error_unit, '(a)') trim(fst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -6244,12 +6271,12 @@ contains
       call swe_init(sim, w, h, 6.283185307179586_dp, 1.0_dp, 9.81_dp, 2.0_dp, 4.0e-4_dp, dt_swe, rst)
     end if
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (len_trim(terr_path) > 0) then
       call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
-        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       allocate(b_terr(w, h))
       call asc_to_bathymetry(ag, w, h, sim%h0, b_terr)
@@ -6269,7 +6296,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -6342,7 +6369,7 @@ contains
     if (len_trim(cap_path) > 0) then
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, 'swirltran fluid physics', rst)
       if (.not. status_is_ok(rst)) then
-        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call swe_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -6408,12 +6435,12 @@ contains
 
     call shore_init(sim, w, h, 10.0_dp, 9.81_dp, 0.015_dp, SHORE_BC_WALL, SHORE_BC_WALL, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (len_trim(terr_path) > 0) then
       call asc_read_grid(trim(terr_path), ag, rst, examples)
       if (.not. status_is_ok(rst)) then
-        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       allocate(b_terr(w, h), elev_sp(w, h))
       block
@@ -6437,7 +6464,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call shore_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -6528,7 +6555,7 @@ contains
       deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         call shore_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -6596,7 +6623,7 @@ contains
 
     call euler_init(sim, w, h, lx_dom, ly_dom, 1.4_dp, EULER_BC_SUPERSONIC_IN, EULER_BC_WALL, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (euler_order_set) then
       call euler_set_order(sim, euler_order)
@@ -6616,7 +6643,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call euler_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -6723,7 +6750,7 @@ contains
       deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         call euler_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -6797,14 +6824,14 @@ contains
 
     call mhd_init(sim, w, h, lx_dom, ly_dom, 5.0_dp / 3.0_dp, MHD_BC_PERIODIC, MHD_BC_PERIODIC, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     call mhd_init_preset(sim, pid)
     if (len_trim(dgd_path) > 0) then
       call space_analyze_file(trim(dgd_path), sp_st, rst, examples=examples)
       if (.not. status_is_ok(rst)) then
         call mhd_destroy(sim)
-        write(error_unit, '(a)') trim(rst%message); error stop 2
+        write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
       end if
       call mhd_apply_solar_kp(sim, sp_st%peak_kp)
       plabel = 'SWPC Solar MHD'
@@ -6821,7 +6848,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         call mhd_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -6929,7 +6956,7 @@ contains
       deallocate(rgb_shot)
       if (.not. status_is_ok(rst)) then
         call mhd_destroy(sim); deallocate(disp)
-        write(error_unit, '(a)') trim(rst%message); error stop 1
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -7074,7 +7101,7 @@ contains
 
     call load_any_grid_to_pack(trim(dir_path), make_data_cli_cfg(), sc, prov, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
 
     call check_scene_selection(sc, q_frame, field_idx)
@@ -7085,7 +7112,7 @@ contains
         call scene_latlon_to_ij(sc, prov, q_lat, q_lon, qx, qy, rst)
         if (.not. status_is_ok(rst)) then
           call scene_destroy(sc)
-          write(error_unit, '(a)') trim(rst%message); error stop 2
+          write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
         end if
       else
         qx = q_ix; qy = q_iy
@@ -7093,7 +7120,7 @@ contains
       call scene_query_cell(sc, prov, q_frame, qx, qy, cq, rst)
       if (.not. status_is_ok(rst)) then
         call scene_destroy(sc)
-        write(error_unit, '(a)') trim(rst%message); error stop 2
+        write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
       end if
       write(output_unit, '(a,a,a,a,a,i0,a,i0,a,a)') &
            'query [', scene_kind_badge(sc%scene_kind), '] ', scene_sanitize_ascii(sc%scene_id), &
@@ -7148,7 +7175,7 @@ contains
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
         deallocate(disp, nd_mask)
-        call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -7281,7 +7308,7 @@ contains
       call save_scene_png(trim(cap_path), disp, w, h, cur_tid, trim(sc%title), rst)
       if (.not. status_is_ok(rst)) then
         deallocate(disp, nd_mask)
-        call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call scene_destroy(sc); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -7451,12 +7478,12 @@ contains
 
     call earth_init(sim, 288, 144, 2026_i64, rst)
     if (.not. status_is_ok(rst)) then
-      write(error_unit, '(a)') trim(rst%message); error stop 1
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
     if (len_trim(earth_utc_arg) > 0) then
       call earth_set_utc(sim, trim(earth_utc_arg), rst)
       if (.not. status_is_ok(rst)) then
-        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 2
+        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 2, quiet=.true.
       end if
     end if
     if (earth_lon_set) then
@@ -7584,7 +7611,7 @@ contains
       end if
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        call earth_destroy(sim); error stop 1
+        call earth_destroy(sim); stop 1, quiet=.true.
       end if
     end if
 
@@ -7598,7 +7625,7 @@ contains
       call earth_read_events_nml(trim(events_path), ev_list, ev_count, ev_src, ev_utc, rst, examples)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        call earth_destroy(sim); error stop 1
+        call earth_destroy(sim); stop 1, quiet=.true.
       end if
       call earth_attach_events(sim, ev_list, ev_count, ev_src, ev_utc)
     end if
@@ -7613,12 +7640,12 @@ contains
       call hurdat_read_file(trim(hd_file), harc, rst, examples)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        call earth_destroy(sim); error stop 1
+        call earth_destroy(sim); stop 1, quiet=.true.
       end if
       h_idx = hurdat_find_storm(harc, trim(storm_name_arg))
       if (h_idx <= 0) then
         write(error_unit, '(a,a,a)') 'earth: storm not found in HURDAT2 archive: ', trim(storm_name_arg), ''
-        call hurdat_destroy(harc); call earth_destroy(sim); error stop 2
+        call hurdat_destroy(harc); call earth_destroy(sim); stop 2, quiet=.true.
       end if
       if (nframes_opt > 0 .and. nframes_opt <= 4) then
         call earth_attach_hurdat(sim, harc%storms(h_idx), rst, step_rate=0.0_dp)
@@ -7628,7 +7655,7 @@ contains
       call hurdat_destroy(harc)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        call earth_destroy(sim); error stop 1
+        call earth_destroy(sim); stop 1, quiet=.true.
       end if
     end if
 
@@ -7655,7 +7682,7 @@ contains
         call earth_enable_prognostic(sim, trim(earth_prog_arg), rst, pre_days=prog_spin_d)
         if (.not. status_is_ok(rst)) then
           write(error_unit, '(a)') trim(rst%message)
-          call earth_destroy(sim); error stop 1
+          call earth_destroy(sim); stop 1, quiet=.true.
         end if
         if (len_trim(layer_arg) == 0 .or. trim(l_low) == 'wind') then
           if (is_galew_arg) then
@@ -7671,7 +7698,7 @@ contains
     cur_disp = display_prof
     call palette_init(lut, cur_tid, rst)
     if (.not. status_is_ok(rst)) then
-      call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+      call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
     end if
 
     allocate(rgb(3, vw, vh))
@@ -7680,7 +7707,7 @@ contains
            use_sync=sync_on, hysteresis=hysteresis, quant_step=quant_step, &
            dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); error stop 1
+        call earth_destroy(sim); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -7958,7 +7985,7 @@ contains
       call save_earth_view(trim(cap_path), sim, lut, png_rgb, data_title, data_details, rst)
       deallocate(png_rgb)
       if (.not. status_is_ok(rst)) then
-        write(error_unit, '(a)') trim(rst%message); call earth_destroy(sim); error stop 1
+        write(error_unit, '(a)') trim(rst%message); call earth_destroy(sim); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a,a,i0,a,i0,a)') 'saved earth PNG: ', trim(cap_path), &
            ' (', png_w, 'x', png_h, ')'
@@ -8099,7 +8126,7 @@ contains
          thermal_on=.true., tau_t=tau_t, seed=42_i64)
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     call lbm_init_thermal_plumes(sim, ra_use, pr_in, seed=42_i64)
     allocate(disp(w, h))
@@ -8112,7 +8139,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call lbm_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -8159,7 +8186,7 @@ contains
             call renderer_destroy(r)
             call lbm_destroy(sim)
             write(error_unit, '(a)') trim(rst%message)
-            error stop 1
+            stop 1, quiet=.true.
           end if
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -8178,7 +8205,7 @@ contains
       if (.not. status_is_ok(rst)) then
         call lbm_destroy(sim)
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -8242,7 +8269,7 @@ contains
          display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
     if (.not. status_is_ok(rst)) then
       write(error_unit, '(a)') trim(rst%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
 
     call system_clock(count_rate=c_rate)
@@ -8295,7 +8322,7 @@ contains
           call tty_restore(tty, output_unit)
           call renderer_destroy(r)
           write(error_unit, '(a)') trim(rst%message)
-          error stop 1
+          stop 1, quiet=.true.
         end if
         if (print_stats .and. f <= stats_cap) fbytes(f) = real(renderer_frame_bytes(r), dp)
       end if
@@ -8325,7 +8352,7 @@ contains
       call save_scene_png(trim(cap_path), field, w, h, tid, 'swirltran field', rst)
       if (.not. status_is_ok(rst)) then
         write(error_unit, '(a)') trim(rst%message)
-        error stop 1
+        stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if

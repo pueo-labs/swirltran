@@ -37,6 +37,7 @@ module swirltran_3d
   public :: fluid3d_set_les, fluid3d_set_view
   public :: fluid3d_diagnostics, fluid3d_checksum
   public :: fluid3d_ray_box, fluid3d_render_scalar, fluid3d_render_rgb
+  public :: FLUID3D_MAX_LIFT
   public :: lbm3d_eq_single, lbm3d_bench_step_sp
   public :: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_opt_sp
   public :: lbm3d_bench_step_aa_sp
@@ -52,6 +53,7 @@ module swirltran_3d
 
   integer, parameter :: FLUID3D_VIEW_EMISSION = 1
   integer, parameter :: FLUID3D_VIEW_QCRIT    = 2
+  real(sp), parameter :: FLUID3D_MAX_LIFT = 0.60_sp
 
   integer, parameter :: FLUID3D_MAX_DIM   = 256
   integer, parameter :: FLUID3D_MAX_CELLS = 4194304  ! 160^3 / 128^3 x 2
@@ -777,7 +779,7 @@ contains
         wz = uy_x - ux_y
         wmag = sqrt(wx * wx + wy * wy + wz * wz)
         if (sim%view_mode == FLUID3D_VIEW_QCRIT) then
-          ! Hunt-Wray-Moin Q-criterion: Q = 0.5*(||Omega||^2 - ||S||^2) isolates coherent vortex tubes.
+          ! Positive rotation excess Q = 0.5*(||Omega||^2 - ||S||^2) in the current frame.
           sxy = 0.5_sp * (ux_y + uy_x)
           sxz = 0.5_sp * (ux_z + uz_x)
           syz = 0.5_sp * (uy_z + uz_y)
@@ -1104,11 +1106,13 @@ contains
     end if
   end function cube_edge_glow
 
-  !> Build orthonormal camera basis from (cam_yaw, cam_pitch, cam_dist).
-  pure subroutine camera_basis(yaw, pitch, dist, cam_pos, fwd, right, up)
+  !> Build the camera frame. An optional vertical eye translation pins every
+  !> point on the plane through the cube center normal to the original view.
+  pure subroutine camera_basis(yaw, pitch, dist, cam_pos, fwd, right, up, eye_lift)
     real(sp), intent(in) :: yaw, pitch, dist
     real(sp), intent(out) :: cam_pos(3), fwd(3), right(3), up(3)
-    real(sp) :: cy, sy, cp, sp_v, rlen
+    real(sp), intent(in), optional :: eye_lift
+    real(sp) :: cy, sy, cp, sp_v, rlen, lift
 
     cy = cos(yaw); sy = sin(yaw)
     cp = cos(pitch); sp_v = sin(pitch)
@@ -1127,12 +1131,21 @@ contains
     up = [right(2) * fwd(3) - right(3) * fwd(2), &
           right(3) * fwd(1) - right(1) * fwd(3), &
           right(1) * fwd(2) - right(2) * fwd(1)]
+
+    if (.not. present(eye_lift)) return
+    if (.not. ieee_is_finite(eye_lift)) return
+    if (abs(eye_lift) <= 0.0_sp .or. dist <= 1.0e-6_sp) return
+    lift = max(-FLUID3D_MAX_LIFT, min(FLUID3D_MAX_LIFT, eye_lift))
+    cam_pos = cam_pos + lift * up
+    ! Keep right and up fixed. Normalize only after adding each pixel's offsets.
+    fwd = fwd - (lift / dist) * up
   end subroutine camera_basis
 
   !> Raymarch the 3D fluid volume into a normalized scalar image [0, 1] (y=1 at top).
   !> Used by Studio Act XIV, APNG/GIF export, and any OKLab theme/optics pipeline.
-  pure subroutine fluid3d_render_scalar(sim, out_f, out_w, out_h)
+  pure subroutine fluid3d_render_scalar(sim, out_f, out_w, out_h, eye_lift)
     type(fluid3d_sim_t), intent(in) :: sim
+    real(sp), intent(in), optional :: eye_lift
     integer, intent(in) :: out_w, out_h
     real(sp), intent(out) :: out_f(out_w, out_h)
     integer, parameter :: N_STEPS = 44
@@ -1150,7 +1163,7 @@ contains
       return
     end if
 
-    call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up)
+    call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up, eye_lift)
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
 
@@ -1224,8 +1237,9 @@ contains
 
   !> Raymarch v2: parallel do concurrent + fused 3-volume trilinear + 4-tap tetrahedral
   !> Blinn-Phong normals + adaptive empty-space stepping + interactive cutaway slice plane.
-  pure subroutine fluid3d_render_rgb(sim, lut, disp_prof, rgb, out_w, out_h)
+  pure subroutine fluid3d_render_rgb(sim, lut, disp_prof, rgb, out_w, out_h, eye_lift)
     type(fluid3d_sim_t), intent(in) :: sim
+    real(sp), intent(in), optional :: eye_lift
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: disp_prof, out_w, out_h
     integer, intent(out) :: rgb(3, out_w, out_h)
@@ -1245,7 +1259,7 @@ contains
       return
     end if
 
-    call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up)
+    call camera_basis(sim%cam_yaw, sim%cam_pitch, sim%cam_dist, cam_pos, fwd, right, up, eye_lift)
     aspect = real(out_w, sp) / real(max(1, out_h), sp)
     fov_s = 0.62_sp
     eps_g = 1.65_sp / real(max(8, min(nx, min(ny, nz))), sp)
@@ -1379,7 +1393,7 @@ contains
             end if
 
             if (sim%view_mode == FLUID3D_VIEW_QCRIT) then
-              ! Crisp glossy Blinn-Phong Q-criterion vortex-core isosurface shading.
+              ! Glossy Blinn-Phong shading of a thresholded volume.
               er_c = 70.0_sp + 175.0_sp * dens
               eg_c = 175.0_sp + 70.0_sp * dens
               eb_c = 255.0_sp - 45.0_sp * dens

@@ -28,7 +28,7 @@ contains
 
     call buoy_analyze_file(trim(path), bs, bst, examples)
     if (.not. status_is_ok(bst)) then
-      write(error_unit, '(a)') trim(bst%message); error stop 1
+      write(error_unit, '(a)') trim(bst%message); stop 1, quiet=.true.
     end if
     call buoy_write_report(output_unit, trim(path), bs)
   end subroutine run_buoy_cli
@@ -40,7 +40,7 @@ contains
 
     call space_analyze_file(trim(path), ss, sst, examples)
     if (.not. status_is_ok(sst)) then
-      write(error_unit, '(a)') trim(sst%message); error stop 1
+      write(error_unit, '(a)') trim(sst%message); stop 1, quiet=.true.
     end if
     call space_write_report(output_unit, trim(path), ss)
   end subroutine run_solar_cli
@@ -62,7 +62,7 @@ contains
 
     call hurdat_read_file(trim(path), arch, hst, examples)
     if (.not. status_is_ok(hst)) then
-      write(error_unit, '(a)') trim(hst%message); error stop 1
+      write(error_unit, '(a)') trim(hst%message); stop 1, quiet=.true.
     end if
 
     if (len_trim(storm_q) == 0) then
@@ -75,7 +75,7 @@ contains
     if (idx <= 0) then
       call hurdat_destroy(arch)
       write(error_unit, '(a,a)') 'HURDAT2 storm not found: ', scene_sanitize_ascii(storm_q)
-      error stop 2
+      stop 2, quiet=.true.
     end if
 
     call hurdat_write_report(output_unit, arch%storms(idx))
@@ -85,7 +85,7 @@ contains
       call hurdat_export_scene_pack(arch%storms(idx), trim(odir), w, h, trim(path), hst, examples)
       if (.not. status_is_ok(hst)) then
         call hurdat_destroy(arch)
-        write(error_unit, '(a)') trim(hst%message); error stop 1
+        write(error_unit, '(a)') trim(hst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a,a,a)') 'exported HURDAT2 SWRLPK01 scene pack (', &
            trim(scene_sanitize_ascii(arch%storms(idx)%storm_id)), ') -> ', trim(odir)
@@ -107,7 +107,7 @@ contains
       deallocate(wkt, mslp, disp)
       if (.not. status_is_ok(hst)) then
         call hurdat_destroy(arch)
-        write(error_unit, '(a)') trim(hst%message); error stop 1
+        write(error_unit, '(a)') trim(hst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved HURDAT2 Holland eyewall screenshot: ', trim(cap_path)
     end if
@@ -127,7 +127,7 @@ contains
         call apng_begin(aw, trim(apng_out), w, h, 2, 6, hst)
         if (.not. status_is_ok(hst)) then
           deallocate(wkt, mslp, disp); call hurdat_destroy(arch)
-          write(error_unit, '(a)') trim(hst%message); error stop 1
+          write(error_unit, '(a)') trim(hst%message); stop 1, quiet=.true.
         end if
       end if
       if (do_gif_hd) then
@@ -135,7 +135,7 @@ contains
         if (.not. status_is_ok(gst)) then
           if (do_apng_hd) call apng_finish(aw, fst)
           deallocate(wkt, mslp, disp); call hurdat_destroy(arch)
-          write(error_unit, '(a)') trim(gst%message); error stop 1
+          write(error_unit, '(a)') trim(gst%message); stop 1, quiet=.true.
         end if
       end if
       do f = 1, nt
@@ -160,14 +160,14 @@ contains
       deallocate(wkt, mslp, disp)
       if (do_apng_hd) then
         if (.not. status_is_ok(hst)) then
-          call hurdat_destroy(arch); write(error_unit, '(a)') trim(hst%message); error stop 1
+          call hurdat_destroy(arch); write(error_unit, '(a)') trim(hst%message); stop 1, quiet=.true.
         end if
         write(output_unit, '(a,i0,a,a)') 'saved HURDAT2 animated track PNG (', &
              aw%frame_count, ' frames): ', trim(apng_out)
       end if
       if (do_gif_hd) then
         if (.not. status_is_ok(gst)) then
-          call hurdat_destroy(arch); write(error_unit, '(a)') trim(gst%message); error stop 1
+          call hurdat_destroy(arch); write(error_unit, '(a)') trim(gst%message); stop 1, quiet=.true.
         end if
         write(output_unit, '(a,i0,a,a)') 'saved animated GIF (', gw%frame_count, ' frames): ', trim(gif_out)
       end if

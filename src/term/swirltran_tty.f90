@@ -207,7 +207,7 @@ contains
     write(rand_tag, '(z8.8,a,z8.8)') r1, '_', r2
     size_path = trim(tmpdir) // '/swirltran_sz_' // trim(rand_tag) // '.tmp'
 
-    cmd = "umask 077 && set -C && s=$(stty size < /dev/tty 2>/dev/null) && printf '%s\n' ""$s"" > '" // &
+    cmd = "umask 077 && set -C && s=$(stty size 2>/dev/null < /dev/tty) && printf '%s\n' ""$s"" > '" // &
          trim(size_path) // "' 2>/dev/null"
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) return
@@ -290,7 +290,7 @@ contains
 
     ! Capture stty -g in memory first so noclobber (set -C) never creates or deletes
     ! a pre-existing file if stty fails or if save_path already exists.
-    cmd = "umask 077 && set -C && s=$(stty -g < /dev/tty 2>/dev/null) && printf '%s\n' ""$s"" > '" // &
+    cmd = "umask 077 && set -C && s=$(stty -g 2>/dev/null < /dev/tty) && printf '%s\n' ""$s"" > '" // &
          trim(save_path) // "' 2>/dev/null"
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) then
@@ -313,7 +313,7 @@ contains
     end if
     tty%has_saved_stty = .true.
 
-    call execute_command_line('stty raw -echo min 0 time 0 < /dev/tty 2>/dev/null', &
+    call execute_command_line('stty raw -echo min 0 time 0 2>/dev/null < /dev/tty', &
          wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st /= 0 .or. ex_st /= 0) then
       call restore_saved_stty(tty)
@@ -346,7 +346,7 @@ contains
     if (.not. tty%raw_active) return
     clamped = max(0, min(5, tenths))
     if (clamped == tty%vtime_tenths) return
-    write(cmd, '(a,i0,a)') 'stty raw -echo min 0 time ', clamped, ' < /dev/tty 2>/dev/null'
+    write(cmd, '(a,i0,a)') 'stty raw -echo min 0 time ', clamped, ' 2>/dev/null < /dev/tty'
     call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     if (cmd_st == 0 .and. ex_st == 0) tty%vtime_tenths = clamped
   end subroutine tty_set_vtime
@@ -578,7 +578,7 @@ contains
     integer :: ex_st, cmd_st
 
     if (tty%has_saved_stty .and. is_valid_stty_g(tty%saved_stty)) then
-      cmd = "stty '" // trim(tty%saved_stty) // "' < /dev/tty 2>/dev/null"
+      cmd = "stty '" // trim(tty%saved_stty) // "' 2>/dev/null < /dev/tty"
       call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
     end if
     tty%raw_active = .false.

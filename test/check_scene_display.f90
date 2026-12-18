@@ -269,6 +269,9 @@ contains
     pw%valid_utc(1) = '2025-04-21T05:25:29Z'
     call scene_write_provenance(pw, D, st)
     call expect(status_is_ok(st), 'write provenance.nml sidecar')
+    pw%valid_utc(1) = 'time' // achar(13)
+    call scene_write_provenance(pw, D, st)
+    call expect(.not. status_is_ok(st), 'reject control characters before replacing sidecar')
 
     call scene_read_provenance(sc_r, D, pr, st)
     call expect(status_is_ok(st) .and. pr%loaded .and. &
@@ -292,6 +295,17 @@ contains
     call scene_query_cell(sc_r, pr, 1, 10, 12, q_nd, st)
     call expect(status_is_ok(st) .and. q_nd%primary_status == CELL_NO_COVERAGE .and. q_nd%is_nodata(1), &
          'no-coverage cell classifies as NO_COVERAGE')
+
+    block
+      integer :: unit
+      open(newunit=unit, file=D//'/provenance.nml', status='replace', action='write')
+      write(unit, '(a)') '&archive_provenance provenance_version=1 /', &
+           "&frame_times n_times=1, valid_utc(1)='bad" // achar(27) // "time' /"
+      close(unit)
+      call scene_read_provenance(sc_r, D, pr, st)
+      call expect(.not. status_is_ok(st) .and. index(st%message, 'control character') > 0, &
+           'reject terminal controls in frame times')
+    end block
 
     call scene_destroy(sc_w); call scene_destroy(sc_r)
     call remove_tmp_dir(D)

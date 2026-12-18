@@ -1,5 +1,7 @@
 # Roadmap
 
+**On main after v2.2.0** Wave 59 adds a fixed view of the [3D rings](docs/studio.md#hold-the-vortex-rings), an [illustrated night watch](docs/night-watch.md) and [numerical checks](docs/math/ring-view.md). The application remains offline standard Fortran 2018. See [unreleased changes](CHANGELOG.md#unreleased) for file and terminal fixes.
+
 **v2.1.0** completes Waves 51 through 53 across 46 pure-Fortran test suites: 2-Layer Coupled Baroclinic Spherical Shallow-Water Dynamical Core (`sphere_swe2_t` in `src/core/swirltran_sphere_swe.f90`, exact thermal-wind balance `dM/M = 1.67E-16`, `dE/E = 2.17E-16`, Phillips 1954 baroclinic cyclogenesis & warm/cold fronts via `earth --prognostic baroclinic`); True 3D Compressible Euler Finite-Volume Solver (`src/core/swirltran_euler3d.f90`, Kernel K24, Suite #46 `check_euler3d`, 3D Toro HLLC + MUSCL + SSP-RK2, 3D Sedov-Taylor `t^(2/5)` blast & Mach-2.4 shock-sphere volumetric Schlieren cutaway raymarching via `blast3d`/`bubble3d`, `--export-vtk`, and 7th GPU-offloadable PDE archetype `bench euler3d` reaching **`283.2 MCUPS` / `320.1 FPS` / `67.8x` vs 1T / `70.9% BW`** on AMD `gfx1151` GPU); pure-Fortran 3D VTK multi-slice & `VECTORS` reader enabling end-to-end 3D volume exploration (`blast3d --export-vtk vol.vtk && explore vol.vtk`); and persistent multi-core/GPU fast binary installation via `tools/swirlmark.sh --install-fast PATH`. Wave 55 adds `explore --3d` volumetric raymarching, pure-Fortran publication figures (`swirltran_plot`, Suite #47), Studio Acts XVII-XVIII, and `quad --quad-mode 3d` across 47 test suites. The default build remains offline standard Fortran 2018 with zero external dependencies. [Release history](CHANGELOG.md) and [verification limits](docs/math/verification.md) give the scope of the results.
 
 **v2.2.0** completes Waves 56 through 58 across 49 pure-Fortran test suites: a 250 hPa and 850 hPa sibling wind pack with `sphere_swe2_init_from_two_levels`, geophysical `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid`, `swirltran doctor`, the host scorecard `bench archetypes` and `swirlmark --all` (`bench all` remains the MAC and LBM sweep), a one-image coarray Euler smoke outside the default build, and 3D Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, Suite #48 `check_mhd3d`, `div_rel < 1e-14`).
@@ -69,6 +71,7 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 56 | Real 250+850 hPa sibling pack, `sphere_swe2_init_from_two_levels`, `regrid`, `clim`, `verify`, `ensemble`, and `diff --regrid` (done) | - | Linux / macOS / Windows |
 | 57 | Host scorecard (`bench archetypes`, `swirlmark --all`), `swirltran doctor`, one-image coarray Euler smoke, and `v2.2.0` release (done) | #41 (prep) | Linux / macOS / Windows |
 | 58 | 3D Flux-CT MHD (`swirltran_mhd3d`, Kernel K25, Suite #48, `div_rel < 1e-14`, `bench mhd3d`) (done) | - | Linux / macOS / Windows |
+| 59 | Frozen ring views, rotation and strain tests, CLI and file safeguards | #109, #110, #111, #115 | POSIX live keys, portable Fortran example |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
@@ -425,7 +428,17 @@ Wired `fluid3d_render_rgb` into `swirltran explore --3d` (live `v` toggles 2D sl
 
 Added `src/core/swirltran_mhd3d.f90` (Kernel K25, Suite #48 `test/check_mhd3d.f90`). Eight conserved cell variables, staggered face magnetic fields, and edge-centered EMFs. Constrained transport keeps `div_rel` under 1e-14 on a uniform field, a circularly polarized Alfven wave, periodic Brio-Wu states, a magnetized blast, and a resistive flux rope. The Alfven check on a 32x4x4 grid at t = 0.18 measured relative L2 of By 7.543e-2 and correlation 0.9996, with `div_rel = 0`. The blast `div_rel` was 6.325e-16. `swirltran bench mhd3d` times a small blast and prints cell updates per second and `div_rel`.
 
+### Wave 59. Looking through the rings
+
+[Issue #115](https://github.com/pueo-labs/swirltran/issues/115) asked whether a virtual viewpoint would help in one scene. Act XIV keeps its default orbit. Vertical lift holds the center plane fixed, with six steps each way. The [comparison](docs/math/ring-view.md) records projection errors, frame construction time and encoded bytes. Leave sideways motion and rollout to other scenes for a separate decision after real-terminal viewing tests. Device capture is outside the offline Fortran design.
+
+Acceptance checks cover preserved solver state, signed motion, recentering, positive-Q mapping and numbered snapshots. The command-line review also covers input and output collisions, manifest controls, directory creation, quiet handled exits and the absence of a controlling terminal.
+
 ## Remaining
+
+### Scientific and performance follow-up
+
+[Oblique Alfven verification](https://github.com/pueo-labs/swirltran/issues/112) and the [first](https://github.com/pueo-labs/swirltran/issues/113) and [second](https://github.com/pueo-labs/swirltran/issues/114) Euler performance proposals remain independent of the viewport. [Data Lab qualification](https://github.com/pueo-labs/swirltran/issues/91) tracks the host checks.
 
 ### Distribution
 

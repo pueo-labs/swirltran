@@ -54,7 +54,7 @@ module swirltran_studio_cli
        lava_display_field, lava_render_rgb, lava_checksum
   use swirltran_3d, only: FLUID3D_BC_PERIODIC, FLUID3D_PRESET_VORTEX_RINGS, &
        FLUID3D_PRESET_PLUME, FLUID3D_PRESET_TAYLOR_GREEN, &
-       FLUID3D_VIEW_EMISSION, FLUID3D_VIEW_QCRIT, &
+       FLUID3D_VIEW_EMISSION, FLUID3D_VIEW_QCRIT, FLUID3D_MAX_LIFT, &
        fluid3d_sim_t, fluid3d_diag_t, fluid3d_init, &
        fluid3d_destroy, fluid3d_init_vortex_rings, fluid3d_init_plume, &
        fluid3d_init_taylor_green, fluid3d_set_les, fluid3d_set_view, &
@@ -174,7 +174,7 @@ module swirltran_studio_cli
   use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
-  use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, &
+  use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, next_snapshot_path, &
        parse_cli_int, parse_cli_dp, parse_cli_sp, normalize_key_lower, &
        step_studio_fps, percentiles, save_scene_png_with_opts
   use swirltran_analysis, only: DERIVE_NONE, derive_kind_from_name
@@ -301,6 +301,9 @@ contains
     logical :: hud_auto_hide, act_is_rgb, use_rgb_path, prev_rgb_path, can_studio_pal, need_scalar
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
     integer :: tui_act, tui_val, active_scene_num, cur_fps
+    integer, parameter :: lift_limit = 6
+    integer :: lift_step
+    real(sp) :: eye_lift
     integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
@@ -365,7 +368,7 @@ contains
            use_sync=sync_on, hysteresis=hyst, decay_lambda=decay, quant_step=quant_step, &
            display_profile=display_prof, dither=merge(dither_on, color_mode == MODE_256, dither_set))
       if (.not. status_is_ok(rst)) then
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       if (color_mode /= MODE_PLAIN) then
         call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
@@ -385,7 +388,7 @@ contains
         if (.not. is_headless) then
           call tty_restore(tty, output_unit); call renderer_destroy(r)
         end if
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
     end if
 
@@ -432,6 +435,9 @@ contains
       call particles_init(pc, 180, w, h, seed_act, max_age=150)
 
       w_steps = act%warmup_steps
+      lift_step = 0
+      eye_lift = 0.0_sp
+      has_prev_mouse = .false.
       if (is_headless) w_steps = min(w_steps, max(2, act_frames / 2))
 
       select case (act%solver_kind)
@@ -685,7 +691,14 @@ contains
                     call lava_stir(s_lava, gx, 1.0_sp - gy, &
                          merge(1.2_sp, -1.2_sp, iand(ev%mouse_btn, 3) == 2))
                   case (ART_ACT_VORTEX3D)
-                    call fluid3d_orbit(s_3d, 0.16_sp * vx, 0.12_sp * vy)
+                    ! A button press alone has no drag delta. Do not apply the
+                    ! default stirring impulse as a sudden change in pitch.
+                    if (has_prev_mouse) then
+                      if (lift_step /= 0) call renderer_invalidate(r)
+                      lift_step = 0
+                      eye_lift = 0.0_sp
+                      call fluid3d_orbit(s_3d, 0.16_sp * vx, 0.12_sp * vy)
+                    end if
                   case (ART_ACT_EULER)
                     call euler_stir(s_euler, gx, gy, merge(1.5_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                   case (ART_ACT_MHD)
@@ -736,6 +749,24 @@ contains
             else if (key_code == iachar('a')) then
               auto_cycle = .not. auto_cycle
               toast_msg = merge('auto-cycle: on ', 'scene locked   ', auto_cycle)
+              toast_frames = 45
+            else if (act%solver_kind == ART_ACT_VORTEX3D .and. &
+                     any(key_code == [iachar('f'), iachar('i'), iachar('k'), iachar('z')])) then
+              select case (key_code)
+              case (iachar('f'))
+                s_3d%auto_orbit = .not. s_3d%auto_orbit
+                lift_step = 0
+                toast_msg = merge('orbit on   ', 'view fixed ', s_3d%auto_orbit)
+              case (iachar('z'))
+                lift_step = 0
+                toast_msg = 'view centered'
+              case default
+                s_3d%auto_orbit = .false.
+                lift_step = max(-lift_limit, min(lift_limit, lift_step + merge(1, -1, key_code == iachar('i'))))
+                write(toast_msg, '(a,i0,a)') 'lift ', lift_step, '  z center  f orbit'
+              end select
+              eye_lift = FLUID3D_MAX_LIFT * real(lift_step, sp) / real(lift_limit, sp)
+              if (lift_step == 0) call renderer_invalidate(r)
               toast_frames = 45
             else if (key_code == iachar('r')) then
               jump_act = active_scene_num
@@ -792,7 +823,7 @@ contains
                   toast_msg = '3d view: volumetric emission'
                 else
                   call fluid3d_set_view(s_3d, FLUID3D_VIEW_QCRIT)
-                  toast_msg = '3d view: Q-criterion isosurface'
+                  toast_msg = '3d view: positive Q volume'
                 end if
                 toast_frames = 45
               else if (act%solver_kind == ART_ACT_SMOKE) then
@@ -1012,7 +1043,7 @@ contains
             call fluid3d_step(s_3d)
             call fluid3d_step(s_3d)
           end if
-          if (need_scalar) call fluid3d_render_scalar(s_3d, disp, w, h)
+          if (need_scalar) call fluid3d_render_scalar(s_3d, disp, w, h, eye_lift)
         case (ART_ACT_EULER)
           if ((.not. paused) .or. single_step) call euler_step(s_euler, 0.020_dp)
           if (need_scalar) call euler_display_field(s_euler, disp)
@@ -1061,9 +1092,10 @@ contains
 
         if (need_scalar) disp_raw = disp
         if (snap_req) then
-          snap_count = min(9999, snap_count + 1)
-          write(snap_name, '(a,i4.4,a)') 'swirltran_snap_', snap_count, '.png'
-          if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+          call next_snapshot_path('swirltran_snap_', snap_count, snap_name, snap_st)
+          if (.not. status_is_ok(snap_st)) then
+            toast_msg = trim(snap_st%message)
+          else if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
             shot_w = min(1600, max(640, 4 * w))
             shot_h = min(1000, max(360, 4 * h))
             allocate(rgb_shot(3, shot_w, shot_h))
@@ -1071,7 +1103,7 @@ contains
             case (ART_ACT_LAVA)
               call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_VORTEX3D)
-              call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
+              call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h, eye_lift)
             case (ART_ACT_MHD)
               call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_BAROCLINIC)
@@ -1082,16 +1114,15 @@ contains
               call euler_render_rgb(s_euler, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             end select
             call write_rgb_png(trim(snap_name), rgb_shot, shot_w, shot_h, snap_st, &
-                 description='swirltran studio snapshot: ' // trim(act%label))
+                 description='swirltran studio snapshot: ' // trim(act%label), new_file=.true.)
             deallocate(rgb_shot)
           else
             call write_field_png(trim(snap_name), disp_raw, w, h, cur_tid, 3, snap_st, &
-                 display_profile=display_prof)
+                 display_profile=display_prof, new_file=.true.)
           end if
           if (status_is_ok(snap_st)) then
             toast_msg = 'saved ' // trim(snap_name)
-          else
-            snap_count = max(0, snap_count - 1)
+          else if (len_trim(snap_name) > 0) then
             toast_msg = 'snap failed'
           end if
           toast_frames = 55
@@ -1171,7 +1202,7 @@ contains
                 case (ART_ACT_LAVA)
                   call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
                 case (ART_ACT_VORTEX3D)
-                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h)
+                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h, eye_lift)
                 case (ART_ACT_MHD)
                   call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
                 case (ART_ACT_BAROCLINIC)
@@ -1268,7 +1299,7 @@ contains
       if (.not. status_is_ok(rst)) then
         if (do_apng) call apng_finish(aw, fst)
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if
@@ -1276,11 +1307,11 @@ contains
       call apng_finish(aw, fst)
       if (.not. status_is_ok(ast)) then
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(ast%message); stop 1, quiet=.true.
       end if
       if (.not. status_is_ok(fst)) then
         call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); error stop 1
+        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(fst%message); stop 1, quiet=.true.
       end if
       write(output_unit, '(a,i0,a,a)') 'saved animated PNG (', aw%frame_count, ' frames): ', trim(apng_out)
     end if
@@ -1289,7 +1320,7 @@ contains
       call particles_destroy(pc)
       deallocate(disp, disp_raw)
       write(error_unit, '(a)') trim(act_err%message)
-      error stop 1
+      stop 1, quiet=.true.
     end if
     if (is_headless) then
       wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)

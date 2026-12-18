@@ -5,6 +5,14 @@ plain-text and binary scientific archives directly from disk in 100% standard Fo
 2018, letting you inspect, scientifically compare, and visualize local grids, hurricane
 tracks, ocean buoy swells, topography, weather radar volumes, and SciML PDE datasets.
 
+## Protect local files
+
+Use distinct paths for inputs, figures, captures, logs and output packs. The CLI checks names before writing, including `scene.nml`, `fields.bin` and `provenance.nml` inside named packs. It compares names case-insensitively and folds redundant separators, `./` components and trailing slashes. These are lexical checks. Relative versus absolute names, links, filesystem aliases and concurrent directory changes can still refer to the same file. Work in a trusted directory and choose a fresh output name.
+
+Explorer snapshots and figures created with live keys skip occupied numbers. The PNG writer checks the path again before opening with `status='new'`. In [the Flang 22.1.8 regression run](https://github.com/pueo-labs/swirltran/actions/runs/50213253569/job/154862679350), a refused open left the original file missing. The extra check avoids that cleanup path for known collisions. Give concurrent sessions separate output directories. Explicit paths such as `--figure` can still replace unrelated files. The separate `--contract v1` overwrite rules below apply to the supported data commands.
+
+For `regrid` and `ensemble`, automatic creation of a missing output directory accepts ASCII letters, digits, spaces, slash, dot, hyphen and underscore, with an optional drive prefix such as `C:/`. Avoid a leading space or hyphen. Create other valid scene directories yourself before running the command. Existing directories use direct file I/O.
+
 ## 0. Data Lab: Inspect -> Compare -> Show (`--contract v1`)
 
 For reproducible workflows (human terminals, CI gates, or automated agents using the
