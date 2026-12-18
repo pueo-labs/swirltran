@@ -361,6 +361,30 @@ contains
     pos = pos + 4
   end subroutine append_chunk_mem
 
+  ! Flang 22 can delete the original file when cleaning up a failed
+  ! OPEN(STATUS='NEW'). Reject known collisions before reaching OPEN.
+  ! Keep STATUS='NEW' as the final check if the directory changes.
+  subroutine png_disposition(path, new_file, disposition, st)
+    character(len=*), intent(in) :: path
+    logical, intent(in), optional :: new_file
+    character(len=7), intent(out) :: disposition
+    type(status_t), intent(out) :: st
+    integer :: ios
+    logical :: exists
+
+    st = status_ok()
+    disposition = 'replace'
+    if (.not. present(new_file)) return
+    if (.not. new_file) return
+    disposition = 'new'
+    inquire(file=trim(path), exist=exists, iostat=ios)
+    if (ios /= 0) then
+      st = status_fail(STAT_IO_ERROR, 'Cannot check PNG output ' // trim(path))
+    else if (exists) then
+      st = status_fail(STAT_IO_ERROR, 'PNG output already exists ' // trim(path))
+    end if
+  end subroutine png_disposition
+
   !> Write an 8-bit RGB truecolor PNG from rgb(3, width, height) in 0..255.
   !> Row y=1 is the top row of the image.
   subroutine write_rgb_png(path, rgb, width, height, st, description, new_file)
@@ -390,11 +414,8 @@ contains
 
     call encode_rgb_zlib(rgb, width, height, zbuf, z_len)
 
-    ! Automatic snapshots must still refuse a collision at open time.
-    disposition = 'replace'
-    if (present(new_file)) then
-      if (new_file) disposition = 'new'
-    end if
+    call png_disposition(path, new_file, disposition, st)
+    if (.not. status_is_ok(st)) return
     open(newunit=u, file=trim(path), access='stream', form='unformatted', &
          action='write', status=trim(disposition), iostat=ios)
     if (ios /= 0) then
@@ -959,12 +980,10 @@ contains
       return
     end if
 
-    disposition = 'replace'
-    if (present(new_file)) then
-      if (new_file) disposition = 'new'
-    end if
+    call png_disposition(path, new_file, disposition, st)
+    if (.not. status_is_ok(st)) return
     open(newunit=aw%unit_no, file=trim(path), access='stream', form='unformatted', &
-         action='readwrite', status=disposition, iostat=ios)
+         action='readwrite', status=trim(disposition), iostat=ios)
     if (ios /= 0) then
       aw%unit_no = -1
       st = status_fail(STAT_IO_ERROR, 'apng_begin: cannot open ' // trim(path))
