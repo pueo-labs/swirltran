@@ -67,7 +67,15 @@ fi
 [ "${actual%% *}" = "$expected" ] || die 'SHA-256 mismatch'
 if [ -z "$offline" ]; then
   if command -v gh >/dev/null 2>&1; then
-    GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}" gh attestation verify "$tmp/$archive" --repo pueo-labs/swirltran --signer-workflow "pueo-labs/swirltran/.github/workflows/release.yml" >/dev/null || die 'GitHub build provenance attestation failed'
+    if [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || gh auth status >/dev/null 2>&1; then
+      if [ -z "${GH_TOKEN:-}" ] && [ -n "${GITHUB_TOKEN:-}" ]; then
+        GH_TOKEN="$GITHUB_TOKEN" gh attestation verify "$tmp/$archive" --repo pueo-labs/swirltran --signer-workflow "pueo-labs/swirltran/.github/workflows/release.yml" >/dev/null || die 'GitHub build provenance attestation failed'
+      else
+        gh attestation verify "$tmp/$archive" --repo pueo-labs/swirltran --signer-workflow "pueo-labs/swirltran/.github/workflows/release.yml" >/dev/null || die 'GitHub build provenance attestation failed'
+      fi
+    else
+      printf '%s\n' 'Note: gh CLI is not authenticated (set GH_TOKEN or run gh auth login); verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
+    fi
   else
     printf '%s\n' 'Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
   fi

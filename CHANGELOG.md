@@ -5,6 +5,11 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [2.3.1] - 2026-12-23
+
+- Generate GitHub build provenance attestations (`actions/attest-build-provenance`) in `.github/workflows/release.yml` and publish tagged releases draft-first.
+- Verify release archive build provenance via `gh attestation verify` pinned to `pueo-labs/swirltran/.github/workflows/release.yml` in `install.sh` and `install.ps1` when `gh` is authenticated (with an explicit SHA-256-only fallback note when `gh` is absent or unauthenticated).
+
 ## [2.3.0] - 2026-12-17
 
 - Check [oblique magnetic-wave transport](docs/math/oblique-wave.md) on four meshes and reject a deliberately reversed perturbation even when divergence stays small.
