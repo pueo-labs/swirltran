@@ -38,6 +38,20 @@ try {
     Save-SwirltranAsset $name "download/$tag"
     $zip = Join-Path $stage $name
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
+    if (-not $FromDirectory) {
+        if (Get-Command gh -ErrorAction SilentlyContinue) {
+            $prevToken = $env:GH_TOKEN
+            if (-not $env:GH_TOKEN -and $env:GITHUB_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
+            try {
+                gh attestation verify $zip --repo pueo-labs/swirltran --signer-workflow 'pueo-labs/swirltran/.github/workflows/release.yml' *> $null
+                if ($LASTEXITCODE -ne 0) { throw "GitHub build provenance attestation failed (exit $LASTEXITCODE)." }
+            } finally {
+                $env:GH_TOKEN = $prevToken
+            }
+        } else {
+            Write-Output 'Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
+        }
+    }
     Expand-Archive -LiteralPath $zip -DestinationPath $stage
     $bundle = Join-Path $stage ([IO.Path]::GetFileNameWithoutExtension($name))
     $exe = Join-Path $bundle 'bin\swirltran.exe'
