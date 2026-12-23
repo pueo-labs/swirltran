@@ -39,14 +39,24 @@ try {
     $zip = Join-Path $stage $name
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA-256 mismatch' }
     if (-not $FromDirectory) {
-        if (Get-Command gh -ErrorAction SilentlyContinue) {
-            $prevToken = $env:GH_TOKEN
-            if (-not $env:GH_TOKEN -and $env:GITHUB_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
-            try {
-                gh attestation verify $zip --repo pueo-labs/swirltran --signer-workflow 'pueo-labs/swirltran/.github/workflows/release.yml' *> $null
-                if ($LASTEXITCODE -ne 0) { throw "GitHub build provenance attestation failed (exit $LASTEXITCODE)." }
-            } finally {
-                $env:GH_TOKEN = $prevToken
+        $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+        if ($ghCmd) {
+            $hasGhAuth = [bool]($env:GH_TOKEN -or $env:GITHUB_TOKEN)
+            if (-not $hasGhAuth) {
+                & $ghCmd.Source auth status *> $null
+                if ($LASTEXITCODE -eq 0) { $hasGhAuth = $true }
+            }
+            if ($hasGhAuth) {
+                $prevToken = $env:GH_TOKEN
+                if (-not $env:GH_TOKEN -and $env:GITHUB_TOKEN) { $env:GH_TOKEN = $env:GITHUB_TOKEN }
+                try {
+                    & $ghCmd.Source attestation verify $zip --repo pueo-labs/swirltran --signer-workflow 'pueo-labs/swirltran/.github/workflows/release.yml' *> $null
+                    if ($LASTEXITCODE -ne 0) { throw "GitHub build provenance attestation failed (exit $LASTEXITCODE)." }
+                } finally {
+                    $env:GH_TOKEN = $prevToken
+                }
+            } else {
+                Write-Output 'Note: gh CLI is not authenticated (set GH_TOKEN or run gh auth login); verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
             }
         } else {
             Write-Output 'Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
