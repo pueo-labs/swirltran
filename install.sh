@@ -65,6 +65,13 @@ else
   actual=$(shasum -a 256 < "$tmp/$archive")
 fi
 [ "${actual%% *}" = "$expected" ] || die 'SHA-256 mismatch'
+if [ -z "$offline" ]; then
+  if command -v gh >/dev/null 2>&1; then
+    GH_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}" gh attestation verify "$tmp/$archive" --repo pueo-labs/swirltran --signer-workflow "pueo-labs/swirltran/.github/workflows/release.yml" >/dev/null || die 'GitHub build provenance attestation failed'
+  else
+    printf '%s\n' 'Note: gh CLI not found; verified SHA-256 checksum only (GitHub build provenance attestation was not checked).'
+  fi
+fi
 tar -xzf "$tmp/$archive" -C "$tmp"
 bundle=$tmp/$name
 [ -x "$bundle/bin/swirltran" ] && [ -f "$bundle/scenarios/jupiter.nml" ] || die 'Incomplete archive'
