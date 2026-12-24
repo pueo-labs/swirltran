@@ -7,6 +7,8 @@ and zero telemetry.
 
 ## [Unreleased]
 
+## [2.3.2] - 2026-12-24
+
 - Build, check and publish a static Linux arm64 archive, and select it in `install.sh`.
 
 ## [2.3.1] - 2026-12-23
