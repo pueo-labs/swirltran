@@ -5,6 +5,10 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [Unreleased]
+
+- Build, check and publish a static Linux arm64 archive, and select it in `install.sh`.
+
 ## [2.3.1] - 2026-12-23
 
 - Generate GitHub build provenance attestations (`actions/attest-build-provenance`) in `.github/workflows/release.yml` and publish tagged releases draft-first.

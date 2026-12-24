@@ -17,7 +17,7 @@ Use the [quickstart](../README.md#quickstart) or review [install.sh](../install.
 
 | Platform | Installation and updates |
 |---|---|
-| Linux x86_64 and macOS arm64 | Requires sh, curl, tar, diff and sha256sum or shasum. Bundles live in `~/.local/share/swirltran-versions/`. The `~/.local/share/swirltran` symlink selects a version for `~/.local/bin/swirltran`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile for future terminals. |
+| Linux x86_64 and arm64, macOS arm64 | Requires sh, curl, tar, diff and sha256sum or shasum. Bundles live in `~/.local/share/swirltran-versions/`. The `~/.local/share/swirltran` symlink selects a version for `~/.local/bin/swirltran`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile for future terminals. |
 | Windows x86_64 | Windows PowerShell 5.1 or PowerShell 7 installs to `%LOCALAPPDATA%\Programs\Swirltran\vX.Y.Z`. The version's `bin` directory goes on the current and user PATH. Open a new terminal for existing sessions. Use `-NoPath` to limit the update to the current process. |
 
 To install offline, download the matching archive and its `SHA256SUMS.txt` to one folder. Run `sh install.sh --from-dir downloads` or `.\install.ps1 -FromDirectory downloads`. Run the installer again to update. Versions stay in separate folders. Neither installer needs an administrator shell. The installed executable runs offline. It looks for a named example in the current directory before falling back to the bundled scenarios.
@@ -32,6 +32,7 @@ zero Fortran toolchain installed), verify combined `SHA256SUMS.txt` plus 1-byte 
 rejection, and publish self-contained archives (bundling `LICENSE`, `README.md`,
 `CHANGELOG.md`, and `scenarios/`) for:
 - **Linux x86_64** (`swirltran-vX.Y.Z-linux-x86_64.tar.gz`, statically linked with `-static`, verified on clean `ubuntu-latest`)
+- **Linux arm64** (`swirltran-vX.Y.Z-linux-arm64.tar.gz`, statically linked with `-static`, verified on clean `ubuntu-24.04-arm`)
 - **macOS arm64** (`swirltran-vX.Y.Z-macos-arm64.tar.gz`, bundled `@executable_path/../lib` runtime dylibs, verified on clean `macos-15` without Homebrew GCC)
 - **Windows x86_64** (`swirltran-vX.Y.Z-windows-x86_64.zip`, statically linked with `-static`, verified on clean `windows-latest` with MSYS2 removed from `PATH`)
 

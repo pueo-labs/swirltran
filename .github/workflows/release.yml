@@ -11,8 +11,16 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux x86_64 release binary
-    runs-on: ubuntu-latest
+    name: Build Linux ${{ matrix.arch }} release binary
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     container: gcc:latest
     timeout-minutes: 15
     steps:
@@ -25,26 +33,26 @@ jobs:
           fpm-version: latest
           github-token: ${{ github.token }}
 
-      - name: Build, test, and package static Linux x86_64
+      - name: Build, test, and package static Linux ${{ matrix.arch }}
         run: |
           TAG="$(printf '%s' "${GITHUB_REF_NAME:-dev}" | tr '/' '-')"
           fpm build --profile release --link-flag "-static"
           fpm test --profile release --link-flag "-static"
-          mkdir -p "dist/swirltran-${TAG}-linux-x86_64"
-          fpm install --profile release --link-flag "-static" --prefix "dist/swirltran-${TAG}-linux-x86_64"
-          file "dist/swirltran-${TAG}-linux-x86_64/bin/swirltran" || true
-          cp LICENSE README.md CHANGELOG.md "dist/swirltran-${TAG}-linux-x86_64/"
-          cp -r scenarios "dist/swirltran-${TAG}-linux-x86_64/"
-          tar -C dist -czf "swirltran-${TAG}-linux-x86_64.tar.gz" "swirltran-${TAG}-linux-x86_64"
-          sha256sum "swirltran-${TAG}-linux-x86_64.tar.gz" > "swirltran-${TAG}-linux-x86_64.sha256"
-          sha256sum -c "swirltran-${TAG}-linux-x86_64.sha256"
+          mkdir -p "dist/swirltran-${TAG}-linux-${{ matrix.arch }}"
+          fpm install --profile release --link-flag "-static" --prefix "dist/swirltran-${TAG}-linux-${{ matrix.arch }}"
+          file "dist/swirltran-${TAG}-linux-${{ matrix.arch }}/bin/swirltran" || true
+          cp LICENSE README.md CHANGELOG.md "dist/swirltran-${TAG}-linux-${{ matrix.arch }}/"
+          cp -r scenarios "dist/swirltran-${TAG}-linux-${{ matrix.arch }}/"
+          tar -C dist -czf "swirltran-${TAG}-linux-${{ matrix.arch }}.tar.gz" "swirltran-${TAG}-linux-${{ matrix.arch }}"
+          sha256sum "swirltran-${TAG}-linux-${{ matrix.arch }}.tar.gz" > "swirltran-${TAG}-linux-${{ matrix.arch }}.sha256"
+          sha256sum -c "swirltran-${TAG}-linux-${{ matrix.arch }}.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-linux-x86_64
+          name: release-linux-${{ matrix.arch }}
           path: |
-            swirltran-*-linux-x86_64.tar.gz
-            swirltran-*-linux-x86_64.sha256
+            swirltran-*-linux-${{ matrix.arch }}.tar.gz
+            swirltran-*-linux-${{ matrix.arch }}.sha256
 
   build-macos:
     name: Build macOS arm64 release binary
@@ -186,18 +194,20 @@ jobs:
         with:
           path: artifacts
 
-      - name: Stage 3 archives, verify SHA256SUMS.txt, and reject tampered archive
+      - name: Stage 4 archives, verify SHA256SUMS.txt, and reject tampered archive
         run: |
           mkdir -p release_assets
           cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
+          cp artifacts/release-linux-arm64/*.tar.gz release_assets/
           cp artifacts/release-macos-arm64/*.tar.gz release_assets/
           cp artifacts/release-windows-x86_64/*.zip release_assets/
           cat artifacts/release-linux-x86_64/*.sha256 \
+              artifacts/release-linux-arm64/*.sha256 \
               artifacts/release-macos-arm64/*.sha256 \
               artifacts/release-windows-x86_64/*.sha256 \
             | tr -d '\r' > release_assets/SHA256SUMS.txt
           cat release_assets/SHA256SUMS.txt
-          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 3
+          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 4
           (cd release_assets && sha256sum -c SHA256SUMS.txt)
           # Negative check: prove 1-byte corruption is rejected.
           cp -r release_assets tamper_check
@@ -209,23 +219,31 @@ jobs:
           echo "Tampered archive properly rejected."
 
   verify-clean-linux:
-    name: Clean-host portability check (Linux x86_64, no compiler)
+    name: Clean-host portability check (Linux ${{ matrix.arch }}, no compiler)
     needs: [build-linux]
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-latest
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-linux-x86_64
+          name: release-linux-${{ matrix.arch }}
           path: staged
 
       - name: Unpack and run offline with zero repo checkout and zero Fortran toolchain
         run: |
           cd staged
-          sha256sum -c swirltran-*-linux-x86_64.sha256
+          sha256sum -c swirltran-*-linux-${{ matrix.arch }}.sha256
           mkdir -p unpack
-          tar -xzf swirltran-*-linux-x86_64.tar.gz -C unpack
-          BUNDLE="$(echo unpack/swirltran-*-linux-x86_64)"
+          tar -xzf swirltran-*-linux-${{ matrix.arch }}.tar.gz -C unpack
+          BUNDLE="$(echo unpack/swirltran-*-linux-${{ matrix.arch }})"
           uname -a
           ldd "${BUNDLE}/bin/swirltran" || true
           "${BUNDLE}/bin/swirltran" --version
@@ -309,13 +327,15 @@ jobs:
         run: |
           mkdir -p release_assets
           cp artifacts/release-linux-x86_64/*.tar.gz release_assets/
+          cp artifacts/release-linux-arm64/*.tar.gz release_assets/
           cp artifacts/release-macos-arm64/*.tar.gz release_assets/
           cp artifacts/release-windows-x86_64/*.zip release_assets/
           cat artifacts/release-linux-x86_64/*.sha256 \
+              artifacts/release-linux-arm64/*.sha256 \
               artifacts/release-macos-arm64/*.sha256 \
               artifacts/release-windows-x86_64/*.sha256 \
             | tr -d '\r' > release_assets/SHA256SUMS.txt
-          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 3
+          test "$(wc -l < release_assets/SHA256SUMS.txt)" -eq 4
           (cd release_assets && sha256sum -c SHA256SUMS.txt)
           {
             echo 'subjects<<EOF'

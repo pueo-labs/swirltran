@@ -5,8 +5,9 @@ die() { printf 'swirltran: %s\n' "$*" >&2; exit 1; }
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) platform=linux-x86_64 ;;
+  Linux-aarch64) platform=linux-arm64 ;;
   Darwin-arm64) platform=macos-arm64 ;;
-  *) die 'Prebuilt bundles support Linux x86_64 and macOS arm64. See the source build in README.md.' ;;
+  *) die 'Prebuilt bundles support Linux x86_64 and arm64, and macOS arm64. See the source build in README.md.' ;;
 esac
 
 base=https://github.com/pueo-labs/swirltran/releases
