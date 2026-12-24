@@ -19,7 +19,7 @@
 
 ## Quickstart
 
-**Linux x86_64 or macOS on Apple silicon**
+**Linux (x86_64 or ARM64) or macOS on Apple silicon**
 
 ```sh
 setup=$(curl -fsSL https://raw.githubusercontent.com/pueo-labs/swirltran/main/install.sh) && sh -c "$setup" && export PATH="$HOME/.local/bin:$PATH"
