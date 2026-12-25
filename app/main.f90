@@ -2508,7 +2508,7 @@ contains
         if (i > argc) then
           write(error_unit, '(a)') &
                '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|' // &
-               'shallow-water|tsunami|runup|lava|3d|tg3d|euler|euler3d|blast3d|mhd'
+               'shallow-water|tsunami|runup|lava|3d|tg3d|euler|euler3d|blast3d|mhd|mhd3d|mhdblast3d|fluxrope3d'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)

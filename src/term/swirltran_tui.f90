@@ -807,6 +807,7 @@ contains
     end do
     write(unit_no, '(a)') '    earth           Planetary    3D Blue Marble Earth, NOAA tracks & --prognostic baroclinic'
     write(unit_no, '(a)') '    euler3d/blast3d Compressible 3D Euler HLLC (Sedov blast, shock-sphere, implosion3d)'
+    write(unit_no, '(a)') '    mhd3d/mhdblast3d 3D MHD      2nd-order MUSCL-CT 3D MHD (fluxrope3d, mhdblast3d, divB=0)'
     write(unit_no, '(a)') '    quad            Showcase     4 live PDEs at once (Flagship RGB / Classic wall)'
     write(unit_no, '(a)') '    tsunami         Waves        Variable-bathymetry tsunami shoaling (--terrain .asc)'
     write(unit_no, '(a)') '    runup           Shoreline    Audusse 2004 wetting/drying coastal run-up (--terrain .asc)'
@@ -869,6 +870,7 @@ contains
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & --prognostic SWE'
       write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
       write(unit_no, '(a)') '  euler3d / blast3d       3D compressible Euler HLLC (Sedov blast, shock-sphere, --export-vtk)'
+      write(unit_no, '(a)') '  mhd3d / mhdblast3d      3D MUSCL-CT MHD div(B)=0 (fluxrope3d, mhdblast3d, --export-vtk)'
       write(unit_no, '(a)') '  euler / shock / shuosher 2D compressible Euler (--order 2 MUSCL | --order 5 WENO5-Z)'
       write(unit_no, '(a)') '  mhd / reconnection      2D compressible MHD + CT div(B)=0 (Orszag-Tang, Harris, Brio-Wu, Alfven)'
       write(unit_no, '(a)') '  lava                    Thermal two-phase Cahn-Hilliard Lava Lamp convection'
@@ -954,7 +956,7 @@ contains
       write(unit_no, '(a)') '  swirltran bench archetypes [--screenshot F]   Model scorecard and roofline card'
       write(unit_no, '(a)') '  swirltran bench mhd3d             3D Flux-CT MHD, median/range MCUPS and div B'
       write(unit_no, '(a)') '  swirltran swirlmark --all         Same scorecard; the 6-tier ladder stays default'
-      write(unit_no, '(a)') '  swirltran verify order [FAM|all] [--json]     Observed convergence order across 12 solvers'
+      write(unit_no, '(a)') '  swirltran verify order [FAM|all] [--json]     Observed convergence order across 18 solvers'
       write(unit_no, '(a)') '  swirltran doctor [--json]         Version, kind sizes, arithmetic, compiler'
       write(unit_no, '(a)') '  Options: --solver mac|lbm|both|3d|euler|euler3d|euler-faces|euler3d-faces|'
       write(unit_no, '(a)') '                    euler-pencil|euler3d-pencil|mhd|mhd-pencil|fft|archetypes|mhd3d'
@@ -972,8 +974,8 @@ contains
       write(unit_no, '(a)') '                                              Resample B onto A, then numeric diff'
       write(unit_no, '(a)') '  swirltran regrid <pack> --out DIR --shape WxH [--method bilinear|conservative]'
       write(unit_no, '(a)') '  swirltran clim <pack> zonal|meridional|anomaly|trend'
-      write(unit_no, '(a)') '  swirltran verify order [FAM|all] [--json]     Observed convergence order (12 solver families)'
-      write(unit_no, '(a)') '  swirltran verify <A> <B> [--regrid] [--method bilinear|conservative]'
+      write(unit_no, '(a)') '  swirltran verify order [FAM|all] [--json]     Observed convergence order (18 solver families)'
+      write(unit_no, '(a)') '  swirltran verify <A> <B> [--all-frames] [--figure PNG] [--regrid] [--json]'
       write(unit_no, '(a)') '  swirltran ensemble <m1> <m2> ... --out DIR   Mean and spread (2 to 8 packs)'
       write(unit_no, '(a)') '  swirltran doctor [--json]                    Host and arithmetic check'
       write(unit_no, '(a)') '  swirltran --verify-png "out.png"            Verify PNG CRC-32 integrity separately'
@@ -1105,12 +1107,13 @@ contains
   pure function tui_suggest_command(raw_tok) result(best_cmd)
     character(len=*), intent(in) :: raw_tok
     character(len=20) :: best_cmd
-    integer, parameter :: N_CMDS = 76
+    integer, parameter :: N_CMDS = 79
     character(len=16), parameter :: CMDS(N_CMDS) = [ &
          'play            ', 'earth           ', 'weather         ', 'globe           ', &
          'baroclinic      ', '3d              ', 'vortex3d        ', 'plume3d         ', &
          'tg3d            ', 'euler3d         ', 'blast3d         ', 'sedov3d         ', &
          'bubble3d        ', 'implosion3d     ', 'shock3d         ', 'sod3d           ', &
+         'mhd3d           ', 'fluxrope3d      ', 'mhdblast3d      ', &
          'lava            ', 'euler           ', 'shock           ', 'schlieren       ', &
          'bubble          ', 'blast           ', 'riemann         ', 'sod             ', &
          'shuosher        ', 'mhd             ', 'plasma          ', 'orszag          ', &
