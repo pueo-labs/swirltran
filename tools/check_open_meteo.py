@@ -704,6 +704,22 @@ class Snapshot(unittest.TestCase):
         with patch.object(hub, "http_fetch_bytes", lambda url, headers=None, max_bytes=0: (b"<html>404</html>", "0" * 64)):
             with self.assertRaises(ValueError):
                 hub.fetch_grib2_byte_ranges("https://data.ecmwf.int/forecasts/test.grib2", [(0, 31, "2t")])
+
+        # 4. Scheme and SSRF guard on http_fetch_bytes and HTTPS-only redirect handler
+        for bad_url in (
+            "file:///etc/passwd",
+            "ftp://example.com/a.grib2",
+            "https://127.0.0.1/secret",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://localhost/internal",
+        ):
+            with self.assertRaises(ValueError):
+                hub.http_fetch_bytes(bad_url)
+        rh = hub._HttpsOnlyRedirectHandler()
+        dummy_req = hub.urllib.request.Request("https://data.ecmwf.int/forecasts/test.grib2")
+        for bad_redir in ("http://example.com/downgrade", "http://169.254.169.254/meta", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                rh.redirect_request(dummy_req, None, 302, "Found", {}, bad_redir)
         self.network.assert_not_called()
 
 

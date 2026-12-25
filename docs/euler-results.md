@@ -125,3 +125,18 @@ Verification receipts:
 | Flang 22.1.8 `-O3` | 34.90 MCUPS | 38.30 MCUPS (1.097x) | 28.98 MCUPS (0.830x) | 4.03e-3 vs 2.10e-2 (5.2x worse) | 2.21e-4 vs 8.84e-4 (4.0x worse) |
 
 Both compilers vectorized every loop of both solvers (`16 byte vectors, unroll 4` on GCC 16.2.0; `width: 4` on Flang 22.1.8). Because `euler3d-pencil` already reaches `15.7-17.2 MCUPS` (`60-66 FPS` at `64^3` on one core) and vectorized IGR with 5-10 Jacobi sweeps delivers `0.79x-1.10x` of vectorized HLLC (below the Issue #122 2x Go gate) with 4x-5x larger Sod L1 density error, Issue #122 was closed as a measured No-Go and the probe remains in `experiments/euler/igr_1d_probe.f90`.
+
+## Single-side compact HLLC and vectorized interactive Euler / MHD (Waves 73-74)
+
+In Wave 73, the branch-free HLLC flux formulation was refactored from computing both left and right star states (`fsl` and `fsr`, 9 divisions and ~50 live vector registers) to single-side compact Toro HLLC (`F = F_K + S_K_eff * (U*_K - U_K)`), selecting side `K in {L, R}` once via `wL_s` and cutting divisions to 4-5 and live vector registers to ~18. This accelerated both `real32` `pencil_simd` benchmarks and interactive `real64` solvers on both compilers with zero bit mismatches under `--profile determinism` (`-ffp-contract=off`). In Wave 74, the same SoA + branch-free pencil approach was applied to interactive `real64` 2.5D and 3D Flux-CT MHD (`swirltran_mhd.f90`, `swirltran_mhd3d.f90`).
+
+Single-core Linux arm64 measurements (default `-O3`, five reps, median):
+
+| Kernel / Workload | Grid | Precision | Prior baseline | Wave 73-74 GCC 16.2.0 | Wave 73-74 Flang 22.1.8 | Speedup (GCC) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| `bench euler-pencil` | 256 squared | `real32` | 5.19 cell / 32.52 W66 MCUPS | **48.31 MCUPS** (737 FPS) | **38.20 MCUPS** (583 FPS) | 9.31x vs cell (1.49x vs W66) |
+| `bench euler3d-pencil` | 64 cubed | `real32` | 2.86 cell / 15.67 W66 MCUPS | **21.79 MCUPS** (83.1 FPS) | **18.07 MCUPS** (68.9 FPS) | 7.62x vs cell (1.39x vs W66) |
+| Interactive `euler3d` (`trajectory` blast) | 36 cubed | `real64` | 15.73 ms/step (GCC 1T) | **6.43 ms/step** (1T) | 11.00 ms/step (1T) / **3.92 ms/step** (4T, `cmp` exact) | 2.45x |
+| Interactive `euler --order 5` (WENO5-Z) | 160x96, 10f | `real64` | 1949 ms | **1628 ms** | - | 1.20x |
+| `bench mhd3d` (3D Flux-CT MHD) | 16 cubed | `real64` | 2.88 MCUPS | **10.45 MCUPS** (`div_rel = 6.70e-16`) | **10.43 MCUPS** (`div_rel = 6.55e-16`) | 3.63x |
+| Interactive `mhd` (2.5D Flux-CT MHD) | 160x96, 20f | `real64` | 1317 ms | **858 ms** (`div_rel < 5e-15`) | **701 ms** (`div_rel < 5e-15`) | 1.53x (1.88x Flang) |

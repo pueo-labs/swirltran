@@ -117,24 +117,23 @@ Reproduce the 6-tier stress ladder and pure-Fortran scorecard PNG locally:
 fpm run --profile release -- swirlmark --jsonl bench_swirlmark.jsonl --screenshot bench_card.png
 swirltran bench 3d --steps 20 --reps 3                # 3D D3Q19 AA-LBM
 swirltran bench euler --steps 20 --reps 3             # 2D Compressible Euler MUSCL-HLLC
-swirltran bench euler-pencil --steps 20 --reps 5      # Vectorized pencil-batched 2D Euler HLLC
+swirltran bench euler-pencil --steps 20 --reps 5      # Vectorized single-side HLLC 2D Euler
 swirltran bench euler3d --steps 20 --reps 3           # 3D Compressible Euler MUSCL-HLLC
-swirltran bench euler3d-pencil --steps 4 --reps 5     # Vectorized pencil-batched 3D Euler HLLC
+swirltran bench euler3d-pencil --steps 4 --reps 5     # Vectorized single-side HLLC 3D Euler
+swirltran bench mhd --steps 20 --reps 3               # 2.5D Flux-CT MHD
 swirltran bench mhd-pencil --steps 30 --reps 5        # Vectorized pencil-batched 2.5D Flux-CT MHD
 swirltran bench mhd3d --steps 20 --reps 7             # 3D Flux-CT MHD (median + [min..max] + div_rel)
-swirltran bench archetypes --screenshot roofline.png  # Host scorecard + empirical f32/f64 roofline PNG
-```
-
-### Wave 64-66 Benchmark Harness & Roofline Updates (Issues #123, #124, #119)
-
-- **`bench mhd3d` (#123):** Honors `--steps` with or without `--size`, removes the 3-rep cap on `--reps`, and reports median plus `[min..max]` in both terminal output and JSONL (`median_s`, `min_s`, `max_s`, `median_mcups`, `min_mcups`, `max_mcups`, `div_rel`).
-- **`bench archetypes` & roofline card (#124):** Separates memory-bound streaming `axpy_stream` (`y = a*x + b` over 2M `real64` elements) from true in-register compute-bound `fma_peak_f32` (6x8 independent lanes) and `fma_peak_f64` (6x4 independent lanes) microkernels (`64.5` / `44.7 GFLOP/s` on ARM64 GCC 16.2.0; `89.3` / `44.5 GFLOP/s` on ARM64 Flang 22.1.8). `write_roofline_card_png` draws the empirical DRAM bandwidth slope to the ridge point and horizontal `f32`/`f64` compute roofs, and `bench archetypes` discloses that default `32x32` / `16^3` grids are cache-resident relative to the 48 MB DRAM triad.
-- **Pencil-batched SIMD HLLC/HLLE (#119):** See [docs/euler-results.md](euler-results.md) for paired GCC 16 and Flang 22 measurements of `euler3d-pencil`, `euler-pencil`, and `mhd-pencil`.
-swirltran bench mhd --steps 20 --reps 3      # 2.5D Flux-CT MHD
-swirltran bench fft --steps 20 --reps 3      # 2D 5-Smooth Stockham FFT
+swirltran bench fft --steps 20 --reps 3               # 2D 5-Smooth Stockham FFT
+swirltran bench archetypes --screenshot roofline.png  # 11-point host scorecard + empirical f32/f64 roofline PNG
 # Build and install a multi-core or GPU-offloaded local binary in one command:
 bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran --install-target auto
 ```
+
+### Wave 64-74 Benchmark Harness, SIMD Solvers & Roofline Updates (Issues #123, #124, #119)
+
+- **`bench mhd3d` (#123, Wave 74):** Honors `--steps` with or without `--size`, removes the 3-rep cap on `--reps`, and reports median plus `[min..max]` in both terminal output and JSONL (`median_s`, `min_s`, `max_s`, `median_mcups`, `min_mcups`, `max_mcups`, `div_rel`). Wave 74 transposed internal `prim`/`fx`/`fy`/`fz` workspaces to SoA with branch-free pencil HLLE, lifting `16^3` `real64` throughput from `2.88` to **`10.45 MCUPS`** (`3.63x` on GCC 16; `10.43 MCUPS` on Flang 22) with `div_rel ~ 6.6e-16`.
+- **`bench archetypes` & 11-point roofline card (#124, Waves 72 & 74):** Separates memory-bound streaming `axpy_stream` (`y = a*x + b` over 2M `real64` elements) from true in-register compute-bound `fma_peak_f32` and `fma_peak_f64` microkernels (`64.5` / `44.7 GFLOP/s` on ARM64 GCC 16.2.0; `89.3` / `44.5 GFLOP/s` on ARM64 Flang 22.1.8). Plots `euler-simd`, `euler3d-simd`, and `mhd-simd` directly above their scalar cell baselines (`11` total points) with clean decade ticks, dot-aware greedy label anti-overlap placement, leader lines, and right-aligned `f32`/`f64` compute roofs.
+- **Single-side compact SIMD HLLC/HLLE (#119, Waves 73-74):** See [docs/euler-results.md](euler-results.md) for paired GCC 16 and Flang 22 measurements of `euler3d-pencil` (`21.79` / `18.07 MCUPS`), `euler-pencil` (`48.31` / `38.20 MCUPS`), `mhd-pencil`, interactive `euler3d`, and `mhd`/`mhd3d`.
 
 Measured on **AMD Ryzen 9 5950X (Zen 3, 16C/32T)** using single-thread standard Fortran 2018 with our branch-free SIMD boundary-peeled LBM + bit-exact L2-cache temporal wavefront RB-SOR (`GCC 16.2.0 -std=f2018 -O3`, triad `25.19 GB/s`, and `-O3 -march=native`, triad `24.98 GB/s`) alongside the exact-equation **NVIDIA GeForce RTX 4090 (SM 8.9, 128 SMs, 24 GB VRAM)** GPU roofline reference (`CUDA 13.1 nvcc -O3 -arch=sm_89`, triad `903.17 GB/s`):
 

@@ -29,6 +29,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import math
 import os
@@ -375,14 +376,44 @@ def read_csv_grid_stdlib(path: Path) -> Tuple[int, int, List[float]]:
     return nx, ny, slab
 
 
+def _validate_public_url(url: str, *, require_https: bool = False) -> urllib.parse.SplitResult:
+    """Enforce http(s):// scheme and reject localhost/private/link-local SSRF targets."""
+    origin = urllib.parse.urlsplit(url)
+    allowed = ("https",) if require_https else ("https", "http")
+    if origin.scheme not in allowed or not origin.hostname:
+        raise ValueError(f"Unsupported or disallowed URL scheme: {origin.scheme!r}")
+    host = origin.hostname.lower().rstrip(".")
+    if host in ("localhost", "ip6-localhost") or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError(f"Refusing local host URL: {host!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+    ):
+        raise ValueError(f"Refusing non-public IP URL: {host!r}")
+    return origin
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_url(resolved, require_https=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirectHandler()))
+
+
 def http_fetch_bytes(url: str, headers: Optional[Dict[str, str]] = None, *,
                      max_bytes: int = MAX_DOWNLOAD_BYTES) -> Tuple[bytes, str]:
+    origin = _validate_public_url(url, require_https=False)
     req_headers = {"User-Agent": "swirltran-fetch/1.1"}
     if headers:
         req_headers.update(headers)
     token = os.environ.get("HF_TOKEN")
     req = urllib.request.Request(url, headers=req_headers)
-    origin = urllib.parse.urlsplit(url)
     if token and origin.scheme == "https" and origin.netloc.lower() in ("huggingface.co", "huggingface.co:443"):
         req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
