@@ -39,7 +39,7 @@ rejection, and publish self-contained archives (bundling `LICENSE`, `README.md`,
 ## Fortran Ecosystem Registries (Tracked in Issue #41)
 
 `fpm.toml` already carries full package metadata (`version`, `license = "Apache-2.0"`,
-`author`, `homepage`, `categories`, `keywords`). The 1.0 milestone shipped. The current source version is `2.3.2`. Track independent publication status in [#41](https://github.com/pueo-labs/swirltran/issues/41).
+`author`, `homepage`, `categories`, `keywords`). The 1.0 milestone shipped. The current source version is `2.4.0`. Track independent publication status in [#41](https://github.com/pueo-labs/swirltran/issues/41).
 
 ### 1. `fortran-lang.org/packages` (`fortran-lang/webpage`)
 
@@ -80,12 +80,12 @@ Keep the dump out of source control.
 
 After the annotated tag is published, download the exact source tarball
 named by both recipes. Compute its SHA-256 independently of the binary
-checksums. Compare it with the digest in the [release notes](https://github.com/pueo-labs/swirltran/releases/tag/v2.3.2)
+checksums. Compare it with the digest in the [release notes](https://github.com/pueo-labs/swirltran/releases/tag/v2.4.0)
 before replacing the placeholders. These templates are for submissions.
 They do not imply an existing listing.
 
 ```sh
-curl -fL https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.3.2.tar.gz -o swirltran-source.tar.gz
+curl -fL https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.4.0.tar.gz -o swirltran-source.tar.gz
 swirltran --sha256 swirltran-source.tar.gz
 ```
 
@@ -100,7 +100,7 @@ keeping this repository 100% Fortran:
 class Swirltran < Formula
   desc "Terminal fluid and weather simulation and numerical benchmark in 100% Fortran 2018"
   homepage "https://github.com/pueo-labs/swirltran"
-  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.3.2.tar.gz"
+  url "https://github.com/pueo-labs/swirltran/archive/refs/tags/v2.4.0.tar.gz"
   sha256 "REPLACE_WITH_TAG_TARBALL_SHA256"
   license "Apache-2.0"
 
@@ -129,7 +129,7 @@ The optional [conda-forge submission](https://conda-forge.org/docs/maintainer/ad
 schema_version: 1
 
 context:
-  version: "2.3.0"
+  version: "2.4.0"
 
 package:
   name: swirltran

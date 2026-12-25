@@ -494,7 +494,8 @@ contains
     else
       t1 = tan(0.25_dp * PI + 0.5_dp * l1)
       t2 = tan(0.25_dp * PI + 0.5_dp * l2)
-      if (t1 <= 0.0_dp .or. t2 <= 0.0_dp .or. abs(log(t2 / t1)) < 1.0e-9_dp) return
+      if (t1 <= 0.0_dp .or. t2 <= 0.0_dp) return
+      if (abs(log(t2 / t1)) < 1.0e-9_dp) return
       n_c = log(cos(l1) / cos(l2)) / log(t2 / t1)
     end if
     if (abs(n_c) < 1.0e-6_dp) return

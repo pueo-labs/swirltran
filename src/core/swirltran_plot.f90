@@ -1262,6 +1262,7 @@ contains
     integer, parameter :: C_BIAS(3) = [148, 168, 255]
     integer, allocatable :: img(:, :, :)
     integer :: i, k, n_skill, n_ticks
+    logical :: has_prev
     real(dp) :: acc_lo, acc_hi, err_lo, err_hi, span_e, m_acc, m_rmse, m_bias, mx_rmse, v_t
     real(sp) :: xp, yp, x_prev, y_prev, x_cur, y_cur, tw, y_thr, y_zero, frac
     character(len=128) :: hdr_s, sub_s, stat_s, t_s, u_s
@@ -1341,19 +1342,23 @@ contains
            '0.60 SKILL', C_THR, tw)
     end if
     ! ACC curve + nodes.
+    has_prev = .false.
+    x_prev = 0.0_sp; y_prev = 0.0_sp
     do i = 1, n
-      if (.not. ieee_is_finite(acc(i))) cycle
+      if (.not. ieee_is_finite(acc(i))) then
+        has_prev = .false.; cycle
+      end if
       if (n == 1) then
         x_cur = real(LX0, sp) + 0.5_sp * real(LW, sp)
       else
         x_cur = real(LX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(LW - 20, sp)
       end if
       y_cur = real(LY0 + LH, sp) - real((max(acc_lo, min(acc_hi, acc(i))) - acc_lo) / (acc_hi - acc_lo), sp) * real(LH, sp)
-      if (i > 1 .and. ieee_is_finite(acc(i - 1))) then
+      if (has_prev) then
         call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.8_sp, C_ACC, 0.96_sp)
       end if
       call draw_sdf_rrect(img, W, H, x_cur - 3.5_sp, y_cur - 3.5_sp, 7.0_sp, 7.0_sp, 3.5_sp, C_ACC, 1.0_sp, TXT_HI, 0.9_sp)
-      x_prev = x_cur; y_prev = y_cur
+      x_prev = x_cur; y_prev = y_cur; has_prev = .true.
     end do
 
     ! Right Panel: RMSE(t) & Bias(t)
@@ -1379,34 +1384,42 @@ contains
       call draw_sdf_line(img, W, H, real(RX0, sp), y_zero, real(RX0 + RW, sp), y_zero, 0.8_sp, AXIS_C, 0.85_sp)
     end if
     ! RMSE curve + nodes.
+    has_prev = .false.
+    x_prev = 0.0_sp; y_prev = 0.0_sp
     do i = 1, n
-      if (.not. ieee_is_finite(rmse(i))) cycle
+      if (.not. ieee_is_finite(rmse(i))) then
+        has_prev = .false.; cycle
+      end if
       if (n == 1) then
         x_cur = real(RX0, sp) + 0.5_sp * real(RW, sp)
       else
         x_cur = real(RX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(RW - 20, sp)
       end if
       y_cur = real(RY0 + RH, sp) - real((rmse(i) - err_lo) / (err_hi - err_lo), sp) * real(RH, sp)
-      if (i > 1 .and. ieee_is_finite(rmse(i - 1))) then
+      if (has_prev) then
         call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.8_sp, C_RMSE, 0.96_sp)
       end if
       call draw_sdf_rrect(img, W, H, x_cur - 3.5_sp, y_cur - 3.5_sp, 7.0_sp, 7.0_sp, 3.5_sp, C_RMSE, 1.0_sp, TXT_HI, 0.9_sp)
-      x_prev = x_cur; y_prev = y_cur
+      x_prev = x_cur; y_prev = y_cur; has_prev = .true.
     end do
     ! Bias curve + nodes.
+    has_prev = .false.
+    x_prev = 0.0_sp; y_prev = 0.0_sp
     do i = 1, n
-      if (.not. ieee_is_finite(bias(i))) cycle
+      if (.not. ieee_is_finite(bias(i))) then
+        has_prev = .false.; cycle
+      end if
       if (n == 1) then
         x_cur = real(RX0, sp) + 0.5_sp * real(RW, sp)
       else
         x_cur = real(RX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(RW - 20, sp)
       end if
       y_cur = real(RY0 + RH, sp) - real((bias(i) - err_lo) / (err_hi - err_lo), sp) * real(RH, sp)
-      if (i > 1 .and. ieee_is_finite(bias(i - 1))) then
+      if (has_prev) then
         call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.5_sp, C_BIAS, 0.92_sp)
       end if
       call draw_sdf_rrect(img, W, H, x_cur - 2.8_sp, y_cur - 2.8_sp, 5.6_sp, 5.6_sp, 2.8_sp, C_BIAS, 1.0_sp, TXT_HI, 0.8_sp)
-      x_prev = x_cur; y_prev = y_cur
+      x_prev = x_cur; y_prev = y_cur; has_prev = .true.
     end do
 
     ! X-axis lead ticks for both panels.
