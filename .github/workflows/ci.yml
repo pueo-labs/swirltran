@@ -757,7 +757,7 @@ jobs:
           grep -F '"variant":"pencil_simd"' pencilm.jsonl
           run bench mhd3d --size 16x16 --steps 4 --reps 5 --jsonl mhd3d.jsonl
           grep -F '"median_mcups":' mhd3d.jsonl
-          run bench archetypes --size 16x16 --steps 2 --reps 3 --screenshot roofline.png
+          run bench archetypes --size 16x16 --steps 2 --reps 5 --screenshot roofline.png
           run --verify-png roofline.png
           run verify order --json
           run verify order euler3d
