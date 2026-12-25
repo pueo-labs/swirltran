@@ -1365,13 +1365,16 @@ contains
   end subroutine sphere_swe2_destroy
 
   !> Initialize exact discrete thermal-wind balanced 2-layer baroclinic zonal jets
-  !> in both hemispheres (45N and 45S), with optional baroclinic interface perturbation.
+  !> in both hemispheres (45N and 45S), with optional baroclinic interface perturbation
+  !> and optional real global orography elev_in (meters).
   !> Default u_jet=55 m/s exceeds the Phillips (1954) critical shear (U_c ~ 21 m/s)
   !> and spontaneously converts APE -> EKE into extratropical cyclones and warm/cold fronts.
-  pure subroutine sphere_swe2_init_baroclinic(sim, u_jet_in, amp_pert_in, hyperdiff_in, both_hemi_in)
+  pure subroutine sphere_swe2_init_baroclinic(sim, u_jet_in, amp_pert_in, hyperdiff_in, &
+       both_hemi_in, elev_in, north_to_south)
     type(sphere_swe2_t), intent(inout) :: sim
     real(dp), intent(in), optional :: u_jet_in, amp_pert_in, hyperdiff_in
-    logical, intent(in), optional :: both_hemi_in
+    logical, intent(in), optional :: both_hemi_in, north_to_south
+    real(sp), intent(in), optional :: elev_in(:, :)
     integer :: nx, ny, i, j, it
     real(dp) :: u_jet, amp_p, phi_0, sig_phi, g_prime, inv_a, inv_dlat
     real(dp) :: u1_lat(sim%nlat), h1_lat(sim%nlat), h2_lat(sim%nlat), phi1_pot(sim%nlat)
@@ -1446,6 +1449,9 @@ contains
       end do
     end do
     sim%v = 0.0_dp
+    if (present(elev_in)) then
+      call apply_orography_2layer(sim, elev_in, north_to_south)
+    end if
   end subroutine sphere_swe2_init_baroclinic
 
   !> Initialize 2-layer prognostic core from real North-to-South lat-lon wind fields
@@ -1532,11 +1538,14 @@ contains
   !> Two observed levels: upper from 250 hPa, lower from 850 hPa.
   !> Zonal shear is the actual layer difference. Missing values (non-finite
   !> or the scene-pack NODATA sentinel near -9999) become calm wind.
-  pure subroutine sphere_swe2_init_from_two_levels(sim, u250, v250, u850, v850, nlon_o, nlat_o)
+  pure subroutine sphere_swe2_init_from_two_levels(sim, u250, v250, u850, v850, nlon_o, nlat_o, &
+       elev_in, north_to_south)
     type(sphere_swe2_t), intent(inout) :: sim
     integer, intent(in) :: nlon_o, nlat_o
     real(sp), intent(in) :: u250(nlon_o, nlat_o), v250(nlon_o, nlat_o)
     real(sp), intent(in) :: u850(nlon_o, nlat_o), v850(nlon_o, nlat_o)
+    real(sp), intent(in), optional :: elev_in(:, :)
+    logical, intent(in), optional :: north_to_south
     integer :: i, j, io, jo, jo_s, nx, ny, it
     real(dp) :: fx, fy, u_up, u_lo, v_up, v_lo
     real(dp) :: u1_z(sim%nlat), h1_z(sim%nlat), h2_z(sim%nlat), p1(sim%nlat)
@@ -1607,7 +1616,74 @@ contains
       sim%h(:, j, 1) = h1_z(j)
       sim%h(:, j, 2) = h2_z(j)
     end do
+    if (present(elev_in)) then
+      call apply_orography_2layer(sim, elev_in, north_to_south)
+    end if
   end subroutine sphere_swe2_init_from_two_levels
+
+  !> Resample and Shapiro-smooth real Earth topography onto the 2-layer lower boundary hs,
+  !> preserving positive lower-layer depth and hydrostatically consistent top surface.
+  pure subroutine apply_orography_2layer(sim, elev_in, north_to_south)
+    type(sphere_swe2_t), intent(inout) :: sim
+    real(sp), intent(in) :: elev_in(:, :)
+    logical, intent(in), optional :: north_to_south
+    integer :: nx, ny, enlon, enlat, i, j, im, ip, jm, jp, ie, je, pass
+    real(dp) :: fx, fy, h_cap
+    real(dp), allocatable :: tmp(:, :)
+    logical :: n2s
+
+    nx = sim%nlon; ny = sim%nlat
+    enlon = size(elev_in, 1); enlat = size(elev_in, 2)
+    if (enlon < 4 .or. enlat < 2) return
+    n2s = .true.
+    if (present(north_to_south)) n2s = north_to_south
+
+    do j = 1, ny
+      if (n2s) then
+        fy = 1.0_dp + real(ny - j, dp) / real(max(1, ny - 1), dp) * real(enlat - 1, dp)
+      else
+        fy = 1.0_dp + real(j - 1, dp) / real(max(1, ny - 1), dp) * real(enlat - 1, dp)
+      end if
+      je = max(1, min(enlat, nint(fy)))
+      do i = 1, nx
+        fx = 1.0_dp + real(i - 1, dp) / real(max(1, nx - 1), dp) * real(enlon - 1, dp)
+        ie = max(1, min(enlon, nint(fx)))
+        if (ieee_is_finite(elev_in(ie, je))) then
+          sim%hs(i, j) = max(0.0_dp, real(elev_in(ie, je), dp)) * 0.55_dp
+        else
+          sim%hs(i, j) = 0.0_dp
+        end if
+      end do
+    end do
+
+    ! 3-pass spherical 1-2-1 Shapiro smoothing removes unresolvable grid-scale cliffs.
+    allocate(tmp(nx, ny))
+    do pass = 1, 3
+      do j = 1, ny
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          ip = merge(1, i + 1, i == nx)
+          tmp(i, j) = 0.25_dp * sim%hs(im, j) + 0.50_dp * sim%hs(i, j) + 0.25_dp * sim%hs(ip, j)
+        end do
+      end do
+      do j = 1, ny
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+        do i = 1, nx
+          sim%hs(i, j) = 0.25_dp * tmp(i, jm) + 0.50_dp * tmp(i, j) + 0.25_dp * tmp(i, jp)
+        end do
+      end do
+    end do
+    deallocate(tmp)
+
+    ! Cap mountain height below 42% of local lower-layer depth so h2 remains deep & stable.
+    do j = 1, ny
+      do i = 1, nx
+        h_cap = min(2800.0_dp, 0.42_dp * max(0.0_dp, sim%h(i, j, 2) - 1000.0_dp))
+        sim%hs(i, j) = min(h_cap, max(0.0_dp, sim%hs(i, j)))
+        sim%h(i, j, 2) = max(1000.0_dp, sim%h(i, j, 2) - sim%hs(i, j))
+      end do
+    end do
+  end subroutine apply_orography_2layer
 
   !> Cell-center PV proxy (not the C-grid q used by the stepper) and the
   !> EKE/(EKE+APE) partition. A zero energy sum yields index 0.
@@ -2121,11 +2197,12 @@ contains
   !> Export 2-layer baroclinic prognostic fields to swirltran_earth (North-to-South):
   !> winds (jet+cyclone blend), vorticity, baroclinic frontal temperature anomaly [C],
   !> and warm-conveyor-belt cyclone cloud fraction [0..1].
-  pure subroutine sphere_swe2_export_earth(sim, u_out, v_out, vort_out, temp_anom_out, cloud_out)
+  pure subroutine sphere_swe2_export_earth(sim, u_out, v_out, vort_out, temp_anom_out, cloud_out, h_out)
     type(sphere_swe2_t), intent(in) :: sim
     real(sp), intent(out) :: u_out(sim%nlon, sim%nlat), v_out(sim%nlon, sim%nlat)
     real(sp), intent(out) :: vort_out(sim%nlon, sim%nlat), temp_anom_out(sim%nlon, sim%nlat)
     real(sp), intent(out) :: cloud_out(sim%nlon, sim%nlat)
+    real(sp), intent(out), optional :: h_out(sim%nlon, sim%nlat)
     integer :: i, j, im, ip, je, nx, ny
     real(dp) :: u1_c, v1_c, u2_c, v2_c, z_s, z_n, z_c, z1_s, z1_n, z1_c, inv_a
     real(dp) :: h2_bar, h2_eddy, dh2_dx, dh2_dy, cyc_v, cld
@@ -2200,6 +2277,7 @@ contains
         vort_out(i, je) = real(0.50_dp * z1_c + 0.50_dp * z_c, sp)
         temp_anom_out(i, je) = real(max(-24.0_dp, min(24.0_dp, -0.028_dp * h2_eddy)), sp)
         cloud_out(i, je) = real(cld, sp)
+        if (present(h_out)) h_out(i, je) = real(sim%h(i, j, 1) + sim%h(i, j, 2) + sim%hs(i, j), sp)
       end do
     end do
   end subroutine sphere_swe2_export_earth

@@ -108,7 +108,7 @@ program swirltran_main
        jupiter_display_field, jupiter_checksum
   use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, &
        gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
-  use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
+  use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, MAX_GEO_EVENTS, &
@@ -2170,15 +2170,15 @@ contains
       case ('--proj', '--projection')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--proj requires globe|map'
+          write(error_unit, '(a)') '--proj requires globe|map|equal-earth'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_proj_arg)
         run_earth = .true.
         select case (to_lower_str(trim(earth_proj_arg)))
-        case ('globe', '3d', 'map', 'flat', '2d')
+        case ('globe', '3d', 'map', 'flat', '2d', 'equal-earth', 'equal', 'eqearth')
         case default
-          write(error_unit, '(a)') '--proj requires globe or map'
+          write(error_unit, '(a)') '--proj requires globe, map, or equal-earth'
           parsed_ok = .false.; return
         end select
       case ('--layer')
@@ -7708,9 +7708,12 @@ contains
     end if
     if (earth_zoom_set) call earth_set_camera(sim, zoom_factor=earth_zoom_val)
     if (lic_on) sim%show_lic = .true.
+    if (contours_on) sim%show_contours = .true.
 
     p_low = to_lower_str(trim(proj_arg))
-    if (trim(p_low) == 'map' .or. trim(p_low) == 'flat' .or. trim(p_low) == '2d') then
+    if (trim(p_low) == 'equal-earth' .or. trim(p_low) == 'equal' .or. trim(p_low) == 'eqearth') then
+      sim%proj = EARTH_PROJ_EQUAL_EARTH
+    else if (trim(p_low) == 'map' .or. trim(p_low) == 'flat' .or. trim(p_low) == '2d') then
       sim%proj = EARTH_PROJ_MAP
     else
       sim%proj = EARTH_PROJ_GLOBE
@@ -8032,7 +8035,7 @@ contains
             else if (kc == iachar('.')) then
               do_step = .true.
             else if (kc == iachar('p')) then
-              sim%proj = merge(EARTH_PROJ_MAP, EARTH_PROJ_GLOBE, sim%proj == EARTH_PROJ_GLOBE)
+              sim%proj = mod(sim%proj, 3) + 1
             else if (kc == iachar('l')) then
               if (sim%has_ext_data) then
                 sim%layer = mod(sim%layer, EARTH_NUM_LAYERS + 1) + 1

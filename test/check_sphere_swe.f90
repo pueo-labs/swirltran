@@ -318,6 +318,38 @@ contains
     c2 = sphere_swe2_checksum(s_dup)
     call expect(c1 == c2 .and. c1 /= 0_i64, '2-layer real lat-lon init is bit-exact deterministic')
 
+    ! 4. Wave 87: 2-layer baroclinic with real topographic orography conserves M1, M2 and exports h_out.
+    block
+      real(sp) :: topo(64, 32), h_e(64, 32)
+      integer :: ti, tj
+      real(dp) :: tlon, tlat
+      do tj = 1, 32
+        tlat = 90.0_dp - (real(tj, dp) - 0.5_dp) * 180.0_dp / 32.0_dp
+        do ti = 1, 64
+          tlon = -180.0_dp + (real(ti, dp) - 0.5_dp) * 360.0_dp / 64.0_dp
+          ! Idealized Himalayas + Rockies topographic barrier [m].
+          topo(ti, tj) = real(4800.0_dp * exp(-(((tlon - 88.0_dp) / 14.0_dp)**2 + ((tlat - 33.0_dp) / 7.0_dp)**2)) + &
+                              3400.0_dp * exp(-(((tlon + 110.0_dp) / 8.0_dp)**2 + ((tlat - 42.0_dp) / 9.0_dp)**2)), sp)
+        end do
+      end do
+      call sphere_swe2_init_baroclinic(s_dup, u_jet_in=45.0_dp, amp_pert_in=60.0_dp, &
+           hyperdiff_in=4.0e-5_dp, elev_in=topo, north_to_south=.true.)
+      call sphere_swe2_diagnostics(s_dup, d0)
+      do day = 1, 3
+        call sphere_swe2_step(s_dup, 86400.0_dp)
+      end do
+      call sphere_swe2_diagnostics(s_dup, d1)
+      call sphere_swe2_export_earth(s_dup, u_e, v_e, vo_e, ta_e, cl_e, h_out=h_e)
+      dm1 = abs(d1%mass1 - d0%mass1) / max(1.0e-30_dp, abs(d0%mass1))
+      dm2 = abs(d1%mass2 - d0%mass2) / max(1.0e-30_dp, abs(d0%mass2))
+      write(output_unit, '(a,f6.1,a,es9.2,a,es9.2,a,f6.2,a,i0)') &
+           '[2-Layer Orography 3d 64x32] max_hs=', maxval(s_dup%hs), ' dM1/M1=', dm1, &
+           ' dM2/M2=', dm2, ' max|v2|=', d1%max_abs_v2, ' repairs=', d1%floor_repairs
+      call expect(maxval(s_dup%hs) > 1000.0_dp .and. dm1 < 1.0e-12_dp .and. dm2 < 1.0e-12_dp .and. &
+                  d1%floor_repairs == 0 .and. d1%max_abs_v2 > 0.3_dp .and. all(ieee_is_finite(h_e)), &
+           '2-layer baroclinic with global orography conserves M1/M2, excites lee waves, exports geopotential')
+    end block
+
     call sphere_swe2_destroy(s_sup)
     call sphere_swe2_destroy(s_dup)
   end subroutine test_baroclinic_2layer_phillips
