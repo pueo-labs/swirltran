@@ -670,6 +670,7 @@ contains
         call earth_init(s_baro, 192, 96, seed_act, rst)
         if (status_is_ok(rst)) then
           call earth_set_camera(s_baro, lon_deg=-30.0_dp, lat_deg=36.0_dp, zoom_factor=1.08_dp)
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           call earth_enable_prognostic(s_baro, 'baroclinic', rst, pre_days=merge(2.0_dp, 10.0_dp, is_headless))
           if (status_is_ok(rst)) then
             s_baro%layer = merge(EARTH_LAYER_PV, EARTH_LAYER_TEMP, mod(acts_shown, 2) == 0)
@@ -706,6 +707,7 @@ contains
                lat_deg=18.0_dp, zoom_factor=1.06_dp)
           s_baro%sun_lon_deg = modulo(s_baro%cam_lon_deg - 48.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
           s_baro%auto_spin = .true.
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           s_baro%layer = EARTH_LAYER_WIND
           do ws = 1, max(1, min(w_steps, 6))
             call earth_step(s_baro)
@@ -747,6 +749,7 @@ contains
           s_baro%sun_lon_deg = 165.0_dp
           s_baro%sun_lat_deg = -14.0_dp
           s_baro%auto_spin = .true.
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           s_baro%layer = EARTH_LAYER_WIND
           call earth_trigger_disaster(s_baro, EARTH_DIS_SOLAR, -15.0_dp, 68.0_dp)
           do ws = 1, max(1, min(w_steps, 6))

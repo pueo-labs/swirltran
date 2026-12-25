@@ -513,6 +513,17 @@ program check_earth
     r_night = sum(limb_rgb(:,   5, 80))
     call expect(r_day > r_night + 40, 'dayside exterior Rayleigh limb is much brighter than nightside limb')
 
+    ! Prograde West-to-East Earth globe auto-spin through a space-fixed solar terminator.
+    sim%proj = EARTH_PROJ_GLOBE
+    sim%cam_lon_deg = -75.0_dp
+    sim%sun_lon_deg = -30.0_dp
+    sim%auto_spin = .true.
+    sim%use_utc_sun = .false.
+    call earth_step(sim)
+    call expect(sim%cam_lon_deg < -75.0_dp .and. sim%cam_lon_deg > -76.0_dp .and. &
+         abs((sim%sun_lon_deg - sim%cam_lon_deg) - 45.0_dp) < 1.0e-9_dp, &
+         'earth auto_spin rotates prograde West-to-East through a stationary solar terminator')
+
     ! Zoomed 2D Map round-trip and probe reticle rendering.
     sim%proj = EARTH_PROJ_MAP
     sim%cam_zoom = 2.0_dp

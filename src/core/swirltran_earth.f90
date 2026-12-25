@@ -186,6 +186,7 @@ module swirltran_earth
     real(dp) :: probe_lon_deg = 0.0_dp
     real(dp) :: probe_lat_deg = 0.0_dp
     logical :: auto_spin = .true.
+    real(dp) :: spin_dps = 0.25_dp
     logical :: show_drifters = .true.
     logical :: show_grid = .true.
     integer :: proj = EARTH_PROJ_GLOBE
@@ -1686,11 +1687,16 @@ contains
       sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 0.14_dp * wrap_lon(sim%hd_cur_lon - sim%cam_lon_deg))
       sim%cam_lat_deg = sim%cam_lat_deg + 0.14_dp * (sim%hd_cur_lat - sim%cam_lat_deg)
     else
-      if (.not. sim%use_utc_sun) then
-        sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.6_dp)
-      end if
       if (sim%auto_spin .and. sim%proj == EARTH_PROJ_GLOBE) then
-        sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg + 1.15_dp)
+        ! Prograde West-to-East Earth rotation: decreasing camera longitude moves
+        ! continents left-to-right (counterclockwise viewed from above North Pole).
+        sim%cam_lon_deg = wrap_lon(sim%cam_lon_deg - sim%spin_dps)
+        if (.not. sim%use_utc_sun) then
+          ! Keep the solar terminator physically fixed in space as Earth turns through it.
+          sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - sim%spin_dps)
+        end if
+      else if (.not. sim%use_utc_sun) then
+        sim%sun_lon_deg = wrap_lon(sim%sun_lon_deg - 0.15_dp)
       end if
     end if
 
@@ -1768,9 +1774,9 @@ contains
     ! Advance spherical wind-stream drifters with RK2 on the sphere.
     block
       real(dp) :: v_boost
-      v_boost = 3.2_dp
+      v_boost = 1.45_dp
       if (sim%has_real_atmo) then
-        v_boost = max(3.2_dp, min(9.5_dp, 160.0_dp / max(18.0_dp, real(sim%atmo_vmax_ms, dp))))
+        v_boost = max(1.45_dp, min(3.4_dp, 68.0_dp / max(18.0_dp, real(sim%atmo_vmax_ms, dp))))
       end if
       do k = 1, N_DRIFTERS
         sim%d_plon(k) = sim%d_lon(k)
