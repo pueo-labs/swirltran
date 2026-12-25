@@ -845,7 +845,8 @@ contains
     type(status_t), intent(out) :: st
     real(dp), intent(in), optional :: peak_gflops_opt, peak_f64_opt
     integer, parameter :: W = 960, H = 560
-    integer, parameter :: X0 = 88, Y0 = 64, PW = 816, PH = 414
+    integer, parameter :: X0 = 88, Y0 = 76, PW = 816, PH = 402
+    integer, parameter :: MAX_LBL = 64
     real(dp), parameter :: LOG_AI0 = -2.0_dp, LOG_AI1 = 2.0_dp
     real(dp), parameter :: LOG_G0 = -2.0_dp
     real(dp) :: log_g1, peak_f32, peak_f64, log_pk32, log_pk64, log_ridge32, log_ridge64
@@ -854,13 +855,16 @@ contains
     integer, allocatable :: img(:, :, :)
     character(len=24) :: oname(24)
     real(dp) :: oai(24), ogf(24)
-    integer :: n_over, i, dec
-    integer :: ridge_c(3), roof64_c(3), pt_c(3)
-    real(sp) :: x1, y1, x2, y2, gx, gy, tw
+    integer :: n_over, i, dec, n_lbl
+    integer :: ridge_c(3), roof64_c(3), pt_c(3), lead_c(3)
+    real(sp) :: x1, y1, x2, y2, gx, gy, tw, lx, ly, lw
+    real(sp) :: lbl_x0(MAX_LBL), lbl_x1(MAX_LBL), lbl_y0(MAX_LBL), lbl_y1(MAX_LBL)
     character(len=96) :: title, sub_s, t_s
+    character(len=16) :: short_nm
 
     st = status_ok()
     n_over = 0
+    n_lbl = 0
     if (len_trim(overlay_path) > 0) then
       call read_roofline_overlay(overlay_path, oname, oai, ogf, n_over, st)
       if (.not. status_is_ok(st)) return
@@ -900,7 +904,7 @@ contains
          real(PW + 8, sp), real(PH + 8, sp), 6.0_sp, BG_PLOT, 0.96_sp, BD_CARD, 0.85_sp)
 
     title = 'EMPIRICAL ROOFLINE SCORECARD'
-    call draw_sdf_text(img, W, H, 28.0_sp, 14.0_sp, 16.0_sp, 0.072_sp, trim(title), TXT_HI, tw)
+    call draw_sdf_text(img, W, H, 28.0_sp, 12.0_sp, 16.0_sp, 0.072_sp, trim(title), TXT_HI, tw)
     if (has_pk32 .and. has_pk64) then
       write(sub_s, '(a,f7.2,a,f7.2,a,f7.2,a)') &
            'Triad BW=', triad_gbs, ' GB/s   |   FMA Peak f32=', peak_f32, &
@@ -911,14 +915,14 @@ contains
     else
       write(sub_s, '(a,f7.2,a)') 'Triad BW=', triad_gbs, ' GB/s (bandwidth ceiling only)'
     end if
-    call draw_sdf_text(img, W, H, 28.0_sp, 38.0_sp, 11.0_sp, 0.068_sp, trim(sub_s), TXT_MID, tw)
+    call draw_sdf_text(img, W, H, 28.0_sp, 35.0_sp, 11.0_sp, 0.068_sp, trim(sub_s), TXT_MID, tw)
 
-    ! Decade gridlines and axis tick labels.
+    ! Decade gridlines and clean axis tick labels (no '^' caret glyph).
     do dec = int(floor(LOG_AI0)), int(ceiling(LOG_AI1))
       dec_v = real(dec, dp)
       gx = roof_x(dec_v, LOG_AI0, LOG_AI1, X0, PW)
       call draw_sdf_line(img, W, H, gx, real(Y0, sp), gx, real(Y0 + PH, sp), 0.5_sp, GRID_C, 0.80_sp)
-      write(t_s, '(a,i0)') '10^', dec
+      call format_decade_label(dec, t_s)
       call draw_sdf_text(img, W, H, gx - 0.5_sp * measure_sdf_text(trim(t_s), 10.0_sp), &
            real(Y0 + PH + 10, sp), 10.0_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
     end do
@@ -926,7 +930,7 @@ contains
       dec_v = real(dec, dp)
       gy = roof_y(dec_v, LOG_G0, log_g1, Y0, PH)
       call draw_sdf_line(img, W, H, real(X0, sp), gy, real(X0 + PW, sp), gy, 0.5_sp, GRID_C, 0.80_sp)
-      write(t_s, '(a,i0)') '10^', dec
+      call format_decade_label(dec, t_s)
       call draw_sdf_text(img, W, H, max(8.0_sp, real(X0 - 10, sp) - measure_sdf_text(trim(t_s), 9.5_sp)), &
            gy - 5.0_sp, 9.5_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
     end do
@@ -934,6 +938,7 @@ contains
     ridge_c = [255, 176, 64]
     roof64_c = [110, 196, 255]
     pt_c = [80, 255, 140]
+    lead_c = [130, 150, 175]
 
     if (has_pk32) then
       log_pk32 = log10(max(1.0e-6_dp, peak_f32))
@@ -961,8 +966,14 @@ contains
         x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
         call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.5_sp, ridge_c, 0.96_sp)
         write(t_s, '(a,f6.1,a)') 'f32 peak ', peak_f32, ' GF/s'
-        call draw_sdf_text(img, W, H, min(real(X0 + PW - 160, sp), x1 + 8.0_sp), &
-             max(real(Y0 + 6, sp), y1 - 14.0_sp), 9.5_sp, 0.068_sp, trim(t_s), ridge_c, tw)
+        lx = min(real(X0 + PW - 160, sp), x1 + 8.0_sp)
+        ly = max(real(Y0 + 6, sp), y1 - 14.0_sp)
+        call draw_sdf_text(img, W, H, lx, ly, 9.5_sp, 0.068_sp, trim(t_s), ridge_c, tw)
+        if (n_lbl < MAX_LBL) then
+          n_lbl = n_lbl + 1
+          lbl_x0(n_lbl) = lx; lbl_x1(n_lbl) = lx + tw
+          lbl_y0(n_lbl) = ly; lbl_y1(n_lbl) = ly + 12.0_sp
+        end if
       end if
     else
       x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
@@ -981,33 +992,133 @@ contains
       if (x2 > x1 + 4.0_sp) then
         call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.2_sp, roof64_c, 0.90_sp, dash_px=6.0_sp)
         write(t_s, '(a,f6.1,a)') 'f64 peak ', peak_f64, ' GF/s'
-        call draw_sdf_text(img, W, H, min(real(X0 + PW - 160, sp), x1 + 8.0_sp), &
-             min(real(Y0 + PH - 16, sp), y1 + 4.0_sp), 9.5_sp, 0.068_sp, trim(t_s), roof64_c, tw)
+        lx = min(real(X0 + PW - 160, sp), x1 + 8.0_sp)
+        ly = min(real(Y0 + PH - 16, sp), y1 + 4.0_sp)
+        call draw_sdf_text(img, W, H, lx, ly, 9.5_sp, 0.068_sp, trim(t_s), roof64_c, tw)
+        if (n_lbl < MAX_LBL) then
+          n_lbl = n_lbl + 1
+          lbl_x0(n_lbl) = lx; lbl_x1(n_lbl) = lx + tw
+          lbl_y0(n_lbl) = ly; lbl_y1(n_lbl) = ly + 12.0_sp
+        end if
       end if
     end if
 
+    ! Reserve plotted dot footprints first so labels never sit on neighboring markers.
     do i = 1, npts
       if (.not. ieee_is_finite(ai(i)) .or. .not. ieee_is_finite(gflops(i))) cycle
       if (ai(i) <= 0.0_dp .or. gflops(i) <= 0.0_dp) cycle
       x1 = roof_x(log10(ai(i)), LOG_AI0, LOG_AI1, X0, PW)
       y1 = roof_y(log10(gflops(i)), LOG_G0, log_g1, Y0, PH)
       call draw_glow_dot(img, W, H, x1, y1, 3.0_sp, 8.0_sp, pt_c, pt_c)
-      call draw_sdf_text(img, W, H, x1 + 6.0_sp, y1 - 8.0_sp, 9.0_sp, 0.06_sp, &
-           trim(names(i)(1:min(14, len_trim(names(i))))), TXT_MID, tw)
+      if (n_lbl < MAX_LBL) then
+        n_lbl = n_lbl + 1
+        lbl_x0(n_lbl) = x1 - 5.0_sp; lbl_x1(n_lbl) = x1 + 5.0_sp
+        lbl_y0(n_lbl) = y1 - 5.0_sp; lbl_y1(n_lbl) = y1 + 5.0_sp
+      end if
+    end do
+    do i = 1, npts
+      if (.not. ieee_is_finite(ai(i)) .or. .not. ieee_is_finite(gflops(i))) cycle
+      if (ai(i) <= 0.0_dp .or. gflops(i) <= 0.0_dp) cycle
+      x1 = roof_x(log10(ai(i)), LOG_AI0, LOG_AI1, X0, PW)
+      y1 = roof_y(log10(gflops(i)), LOG_G0, log_g1, Y0, PH)
+      short_nm = trim(names(i)(1:min(14, len_trim(names(i)))))
+      lw = measure_sdf_text(trim(short_nm), 9.0_sp)
+      call place_roof_label(x1, y1, lw, 11.0_sp, real(X0 + 4, sp), real(X0 + PW - 4, sp), &
+           real(Y0 + 4, sp), real(Y0 + PH - 4, sp), lbl_x0, lbl_x1, lbl_y0, lbl_y1, n_lbl, lx, ly)
+      if (abs((lx + 0.5_sp * lw) - x1) > lw * 0.5_sp + 10.0_sp .or. &
+          abs((ly + 5.5_sp) - y1) > 13.0_sp) then
+        x2 = max(lx, min(lx + lw, x1))
+        y2 = max(ly, min(ly + 10.0_sp, y1))
+        call draw_sdf_line(img, W, H, x1, y1, x2, y2, 0.6_sp, lead_c, 0.70_sp)
+      end if
+      call draw_sdf_text(img, W, H, lx, ly, 9.0_sp, 0.06_sp, trim(short_nm), TXT_HI, tw)
     end do
     do i = 1, n_over
       x1 = roof_x(log10(max(oai(i), 1.0e-6_dp)), LOG_AI0, LOG_AI1, X0, PW)
       y1 = roof_y(log10(max(ogf(i), 1.0e-6_dp)), LOG_G0, log_g1, Y0, PH)
       call draw_glow_dot(img, W, H, x1, y1, 2.5_sp, 7.0_sp, ridge_c, ridge_c)
+      short_nm = trim(oname(i)(1:min(14, len_trim(oname(i)))))
+      if (len_trim(short_nm) > 0) then
+        lw = measure_sdf_text(trim(short_nm), 8.5_sp)
+        call place_roof_label(x1, y1, lw, 10.5_sp, real(X0 + 4, sp), real(X0 + PW - 4, sp), &
+             real(Y0 + 4, sp), real(Y0 + PH - 4, sp), lbl_x0, lbl_x1, lbl_y0, lbl_y1, n_lbl, lx, ly)
+        call draw_sdf_text(img, W, H, lx, ly, 8.5_sp, 0.06_sp, trim(short_nm), ridge_c, tw)
+      end if
     end do
 
     call draw_sdf_text(img, W, H, real(X0 + PW / 2, sp) - 110.0_sp, real(H - 36, sp), &
          11.5_sp, 0.072_sp, 'ARITHMETIC INTENSITY (FLOP/B)', TXT_HI, tw)
-    call draw_sdf_text(img, W, H, 14.0_sp, real(Y0 - 16, sp), 10.5_sp, 0.070_sp, 'GFLOP/s', TXT_MID, tw)
+    call draw_sdf_text(img, W, H, 14.0_sp, real(Y0 - 18, sp), 10.5_sp, 0.070_sp, 'GFLOP/s', TXT_HI, tw)
 
     call write_rgb_png(trim(path), img, W, H, st, description='swirltran empirical roofline')
     deallocate(img)
   end subroutine write_roofline_card_png
+
+  pure subroutine format_decade_label(dec, s)
+    integer, intent(in) :: dec
+    character(len=*), intent(out) :: s
+    select case (dec)
+    case (-3); s = '0.001'
+    case (-2); s = '0.01'
+    case (-1); s = '0.1'
+    case (0);  s = '1'
+    case (1);  s = '10'
+    case (2);  s = '100'
+    case (3);  s = '1k'
+    case (4);  s = '10k'
+    case (5);  s = '100k'
+    case (6);  s = '1M'
+    case default
+      write(s, '(a,i0)') '1e', dec
+    end select
+  end subroutine format_decade_label
+
+  subroutine place_roof_label(px, py, lw, lh, xmin, xmax, ymin, ymax, &
+       bx0, bx1, by0, by1, n_lbl, out_x, out_y)
+    real(sp), intent(in) :: px, py, lw, lh, xmin, xmax, ymin, ymax
+    real(sp), intent(inout) :: bx0(:), bx1(:), by0(:), by1(:)
+    integer, intent(inout) :: n_lbl
+    real(sp), intent(out) :: out_x, out_y
+    integer, parameter :: NCAND = 12
+    real(sp) :: cx(NCAND), cy(NCAND), x0, y0, x1, y1, ov, best_ov, ox, oy
+    integer :: c, k
+
+    cx = [px + 7.0_sp, px + 7.0_sp, px - lw - 7.0_sp, px - lw - 7.0_sp, &
+          px - 0.5_sp * lw, px - 0.5_sp * lw, &
+          px + 12.0_sp, px + 12.0_sp, px - lw - 12.0_sp, px - lw - 12.0_sp, &
+          px + 14.0_sp, px - lw - 14.0_sp]
+    cy = [py - 9.0_sp, py + 3.0_sp, py - 9.0_sp, py + 3.0_sp, &
+          py - lh - 7.0_sp, py + 9.0_sp, &
+          py - 23.0_sp, py + 17.0_sp, py - 23.0_sp, py + 17.0_sp, &
+          py - 37.0_sp, py + 31.0_sp]
+
+    best_ov = 1.0e30_sp
+    out_x = max(xmin, min(xmax - lw, cx(1)))
+    out_y = max(ymin, min(ymax - lh, cy(1)))
+    do c = 1, NCAND
+      x0 = max(xmin, min(xmax - lw, cx(c)))
+      y0 = max(ymin, min(ymax - lh, cy(c)))
+      x1 = x0 + lw
+      y1 = y0 + lh
+      ov = 0.0_sp
+      do k = 1, n_lbl
+        ox = min(x1 + 3.0_sp, bx1(k)) - max(x0 - 3.0_sp, bx0(k))
+        oy = min(y1 + 2.0_sp, by1(k)) - max(y0 - 2.0_sp, by0(k))
+        if (ox > 0.0_sp .and. oy > 0.0_sp) ov = ov + ox * oy
+      end do
+      if (ov < best_ov) then
+        best_ov = ov
+        out_x = x0
+        out_y = y0
+        if (ov <= 0.0_sp) exit
+      end if
+    end do
+    if (n_lbl < size(bx0)) then
+      n_lbl = n_lbl + 1
+      bx0(n_lbl) = out_x; bx1(n_lbl) = out_x + lw
+      by0(n_lbl) = out_y; by1(n_lbl) = out_y + lh
+    end if
+  end subroutine place_roof_label
 
   pure function roof_x(logv, log0, log1, x0, pw) result(x)
     real(dp), intent(in) :: logv, log0, log1

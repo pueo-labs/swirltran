@@ -1150,9 +1150,10 @@ contains
       end if
     end if
 
-    ! Provenance kind: never inferred from filenames; asserted only by SWRLPK01 manifests.
+    ! Provenance kind: never inferred from filenames; asserted only by SWRLPK01 manifests
+    ! or explicit WMO GRIB2 Section 1 Code Table 1.4 (Type of Processed Data, octet 21).
     skind_l = lower_ascii_str(adjustl(sc%scene_kind))
-    if (trim(fkind_l) == 'swrlpk01') then
+    if (trim(fkind_l) == 'swrlpk01' .or. trim(fkind_l) == 'grib2') then
       select case (trim(skind_l))
       case ('observed', 'archive')
         meta%prov_kind = 'observed'

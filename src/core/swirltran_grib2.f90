@@ -50,6 +50,7 @@ module swirltran_grib2
     integer :: discipline = 0
     integer :: center_id = 0
     integer :: subcenter_id = 0
+    integer :: data_type = 255
     integer :: year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0
     integer :: gdt = -1
     integer :: ni = 0, nj = 0
@@ -610,6 +611,7 @@ contains
           cur%hour   = min(99, max(0, b_u8(sbuf, 17)))
           cur%minute = min(99, max(0, b_u8(sbuf, 18)))
           cur%second = min(99, max(0, b_u8(sbuf, 19)))
+          cur%data_type = b_u8(sbuf, 21)
           call lookup_center_name(cur%center_id, cur%center_name)
           write(cur%ref_utc, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
                cur%year, '-', cur%month, '-', cur%day, 'T', &
@@ -1717,7 +1719,15 @@ contains
     call scene_init(spk, nx, ny, nt_sel, nf_sel, st)
     if (.not. status_is_ok(st)) return
 
-    spk%scene_kind = 'model'
+    ! WMO Code Table 1.4 (Section 1 octet 21: Type of Processed Data)
+    select case (msgs(sel_idx(1))%data_type)
+    case (0, 1, 2, 3, 4, 5, 8)
+      spk%scene_kind = 'modeled'
+    case (6, 7)
+      spk%scene_kind = 'observed'
+    case default
+      spk%scene_kind = 'unknown'
+    end select
     spk%scene_id = trim(msgs(sel_idx(1))%short_name)
     spk%title = 'GRIB2 ' // trim(msgs(sel_idx(1))%center_name) // ' ' // trim(msgs(sel_idx(1))%short_name)
     spk%nodata_value = GRIB2_NODATA
