@@ -289,22 +289,6 @@ contains
     sim%nx = 0; sim%ny = 0
   end subroutine mhd_destroy
 
-  pure real(dp) function minmod3(a, b, c) result(m)
-    real(dp), intent(in) :: a, b, c
-    if (a > 0.0_dp .and. b > 0.0_dp .and. c > 0.0_dp) then
-      m = min(a, min(b, c))
-    else if (a < 0.0_dp .and. b < 0.0_dp .and. c < 0.0_dp) then
-      m = max(a, max(b, c))
-    else
-      m = 0.0_dp
-    end if
-  end function minmod3
-
-  pure real(dp) function lim_slope(qm, qc, qp, theta) result(s)
-    real(dp), intent(in) :: qm, qc, qp, theta
-    s = minmod3(theta * (qc - qm), 0.5_dp * (qp - qm), theta * (qp - qc))
-  end function lim_slope
-
   pure real(dp) function mhd_fast_speed(rho, p, bn, bt1, bt2, gam) result(cf)
     real(dp), intent(in) :: rho, p, bn, bt1, bt2, gam
     real(dp) :: inv_r, a2, va2, van2, sum2, disc
@@ -317,8 +301,53 @@ contains
     cf = sqrt(0.5_dp * (sum2 + sqrt(disc)))
   end function mhd_fast_speed
 
-  !> 1D HLLE approximate Riemann solver for 2.5D Ideal MHD (normal direction n, tangents t1, t2).
-  !> Returns fluxes for [rho, rho*un, rho*ut1, rho*ut2, E, Bt1, Bt2] using common face Bn.
+  !> Branch-free generalized minmod slope along one contiguous X row.
+  pure subroutine mhd_slope_x_row_dp(q, sx, nx, th, bc_x)
+    integer, intent(in) :: nx, bc_x
+    real(dp), intent(in) :: q(nx), th
+    real(dp), intent(out) :: sx(nx)
+    integer :: i, im, ip
+    real(dp) :: a, b, c, sa, sb, sc
+
+    im = merge(nx, 1, bc_x == MHD_BC_PERIODIC)
+    ip = min(nx, 2)
+    a = th * (q(1) - q(im)); b = 0.5_dp * (q(ip) - q(im)); c = th * (q(ip) - q(1))
+    sa = sign(0.5_dp, a); sb = sign(0.5_dp, b); sc = sign(0.5_dp, c)
+    sx(1) = (sa + sb) * abs(sa + sc) * min(abs(a), min(abs(b), abs(c)))
+
+    do i = 2, nx - 1
+      a = th * (q(i) - q(i - 1))
+      b = 0.5_dp * (q(i + 1) - q(i - 1))
+      c = th * (q(i + 1) - q(i))
+      sa = sign(0.5_dp, a); sb = sign(0.5_dp, b); sc = sign(0.5_dp, c)
+      sx(i) = (sa + sb) * abs(sa + sc) * min(abs(a), min(abs(b), abs(c)))
+    end do
+
+    im = max(1, nx - 1)
+    ip = merge(1, nx, bc_x == MHD_BC_PERIODIC)
+    a = th * (q(nx) - q(im)); b = 0.5_dp * (q(ip) - q(im)); c = th * (q(ip) - q(nx))
+    sa = sign(0.5_dp, a); sb = sign(0.5_dp, b); sc = sign(0.5_dp, c)
+    sx(nx) = (sa + sb) * abs(sa + sc) * min(abs(a), min(abs(b), abs(c)))
+  end subroutine mhd_slope_x_row_dp
+
+  !> Branch-free generalized minmod Y-slope along one contiguous row.
+  pure subroutine mhd_slope_y_row_dp(qm, qc, qp, sy, nx, th)
+    integer, intent(in) :: nx
+    real(dp), intent(in) :: qm(nx), qc(nx), qp(nx), th
+    real(dp), intent(out) :: sy(nx)
+    integer :: i
+    real(dp) :: a, b, c, sa, sb, sc
+
+    do i = 1, nx
+      a = th * (qc(i) - qm(i))
+      b = 0.5_dp * (qp(i) - qm(i))
+      c = th * (qp(i) - qc(i))
+      sa = sign(0.5_dp, a); sb = sign(0.5_dp, b); sc = sign(0.5_dp, c)
+      sy(i) = (sa + sb) * abs(sa + sc) * min(abs(a), min(abs(b), abs(c)))
+    end do
+  end subroutine mhd_slope_y_row_dp
+
+  !> 1D HLLE approximate Riemann solver for a single boundary face.
   pure subroutine hlle_mhd_1d(rL, unL, ut1L, ut2L, pL, bt1L, bt2L, &
                               rR, unR, ut1R, ut2R, pR, bt1R, bt2R, &
                               bn, gam, fr, fun, fut1, fut2, fen, fbt1, fbt2)
@@ -331,7 +360,8 @@ contains
     real(dp) :: b2L, b2R, ptL, ptR, enL, enR, ubL, ubR
     real(dp) :: fl_r, fl_un, fl_ut1, fl_ut2, fl_e, fl_bt1, fl_bt2
     real(dp) :: fr_r, fr_un, fr_ut1, fr_ut2, fr_e, fr_bt1, fr_bt2
-    real(dp) :: uL_un, uL_ut1, uL_ut2, uR_un, uR_ut1, uR_ut2
+    real(dp) :: hs_r, hs_un, hs_ut1, hs_ut2, hs_e, hs_bt1, hs_bt2
+    real(dp) :: wtL, wtR, wtS
 
     inv_gm1 = 1.0_dp / (gam - 1.0_dp)
     cfL = mhd_fast_speed(rL, pL, bn, bt1L, bt2L, gam)
@@ -349,46 +379,362 @@ contains
     ubR = unR * bn + ut1R * bt1R + ut2R * bt2R
 
     fl_r   = rL * unL
-    fl_un  = rL * unL * unL + ptL - bn * bn
-    fl_ut1 = rL * unL * ut1L - bn * bt1L
-    fl_ut2 = rL * unL * ut2L - bn * bt2L
+    fl_un  = fl_r * unL + ptL - bn * bn
+    fl_ut1 = fl_r * ut1L - bn * bt1L
+    fl_ut2 = fl_r * ut2L - bn * bt2L
     fl_e   = (enL + ptL) * unL - bn * ubL
     fl_bt1 = unL * bt1L - ut1L * bn
     fl_bt2 = unL * bt2L - ut2L * bn
 
-    if (sL >= 0.0_dp) then
-      fr = fl_r; fun = fl_un; fut1 = fl_ut1; fut2 = fl_ut2
-      fen = fl_e; fbt1 = fl_bt1; fbt2 = fl_bt2
-      return
-    end if
-
     fr_r   = rR * unR
-    fr_un  = rR * unR * unR + ptR - bn * bn
-    fr_ut1 = rR * unR * ut1R - bn * bt1R
-    fr_ut2 = rR * unR * ut2R - bn * bt2R
+    fr_un  = fr_r * unR + ptR - bn * bn
+    fr_ut1 = fr_r * ut1R - bn * bt1R
+    fr_ut2 = fr_r * ut2R - bn * bt2R
     fr_e   = (enR + ptR) * unR - bn * ubR
     fr_bt1 = unR * bt1R - ut1R * bn
     fr_bt2 = unR * bt2R - ut2R * bn
 
-    if (sR <= 0.0_dp) then
-      fr = fr_r; fun = fr_un; fut1 = fr_ut1; fut2 = fr_ut2
-      fen = fr_e; fbt1 = fr_bt1; fbt2 = fr_bt2
-      return
-    end if
-
     inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
-    uL_un  = rL * unL;  uR_un  = rR * unR
-    uL_ut1 = rL * ut1L; uR_ut1 = rR * ut1R
-    uL_ut2 = rL * ut2L; uR_ut2 = rR * ut2R
+    hs_r   = (sR * fl_r   - sL * fr_r   + sL * sR * (rR - rL))               * inv_ds
+    hs_un  = (sR * fl_un  - sL * fr_un  + sL * sR * (fr_r - fl_r))           * inv_ds
+    hs_ut1 = (sR * fl_ut1 - sL * fr_ut1 + sL * sR * (rR * ut1R - rL * ut1L)) * inv_ds
+    hs_ut2 = (sR * fl_ut2 - sL * fr_ut2 + sL * sR * (rR * ut2R - rL * ut2L)) * inv_ds
+    hs_e   = (sR * fl_e   - sL * fr_e   + sL * sR * (enR - enL))             * inv_ds
+    hs_bt1 = (sR * fl_bt1 - sL * fr_bt1 + sL * sR * (bt1R - bt1L))           * inv_ds
+    hs_bt2 = (sR * fl_bt2 - sL * fr_bt2 + sL * sR * (bt2R - bt2L))           * inv_ds
 
-    fr   = (sR * fl_r   - sL * fr_r   + sL * sR * (rR     - rL))     * inv_ds
-    fun  = (sR * fl_un  - sL * fr_un  + sL * sR * (uR_un  - uL_un))  * inv_ds
-    fut1 = (sR * fl_ut1 - sL * fr_ut1 + sL * sR * (uR_ut1 - uL_ut1)) * inv_ds
-    fut2 = (sR * fl_ut2 - sL * fr_ut2 + sL * sR * (uR_ut2 - uL_ut2)) * inv_ds
-    fen  = (sR * fl_e   - sL * fr_e   + sL * sR * (enR    - enL))    * inv_ds
-    fbt1 = (sR * fl_bt1 - sL * fr_bt1 + sL * sR * (bt1R   - bt1L))   * inv_ds
-    fbt2 = (sR * fl_bt2 - sL * fr_bt2 + sL * sR * (bt2R   - bt2L))   * inv_ds
+    wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+    wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+    wtS = 1.0_dp - wtL - wtR
+    fr   = wtL * fl_r   + wtR * fr_r   + wtS * hs_r
+    fun  = wtL * fl_un  + wtR * fr_un  + wtS * hs_un
+    fut1 = wtL * fl_ut1 + wtR * fr_ut1 + wtS * hs_ut1
+    fut2 = wtL * fl_ut2 + wtR * fr_ut2 + wtS * hs_ut2
+    fen  = wtL * fl_e   + wtR * fr_e   + wtS * hs_e
+    fbt1 = wtL * fl_bt1 + wtR * fr_bt1 + wtS * hs_bt1
+    fbt2 = wtL * fl_bt2 + wtR * fr_bt2 + wtS * hs_bt2
   end subroutine hlle_mhd_1d
+
+  !> Vectorized X-direction HLLE flux row (L1 tiled, branch-free, unit-stride).
+  pure subroutine mhd_hlle_x_row_dp(nx, bc_x, gam, inv_gm1, inv_dx, &
+       wr, wu, wv, ww, wp, wby, wbz, sxr, sxu, sxv, sxw, sxp, sxby, sxbz, &
+       bxf, ezx, fr, fmx, fmy, fmz, fen, fbz)
+    integer, intent(in) :: nx, bc_x
+    real(dp), intent(in) :: gam, inv_gm1, inv_dx
+    real(dp), intent(in) :: wr(nx), wu(nx), wv(nx), ww(nx), wp(nx), wby(nx), wbz(nx)
+    real(dp), intent(in) :: sxr(nx), sxu(nx), sxv(nx), sxw(nx), sxp(nx), sxby(nx), sxbz(nx)
+    real(dp), intent(in) :: bxf(nx + 1)
+    real(dp), intent(out) :: ezx(nx + 1)
+    real(dp), intent(out) :: fr(nx), fmx(nx), fmy(nx), fmz(nx), fen(nx), fbz(nx)
+
+    integer, parameter :: TILE = 64
+    real(dp) :: fx1(TILE), fx2(TILE), fx3(TILE), fx4(TILE), fx5(TILE), fx6(TILE)
+    integer :: i, k, f_lo, f_hi, nf, il, ir
+    real(dp) :: bn, rL_t, pL_t, rR_t, pR_t, okL, okR
+    real(dp) :: rL, uL, vL, vzL, pL, byL, bzL, rR, uR, vR, vzR, pR, byR, bzR
+    real(dp) :: inv_r, a2, b2, bn2, sum2, cfL, cfR, sL, sR, inv_ds
+    real(dp) :: b2L, b2R, ptL, ptR, enL, enR, ubL, ubR
+    real(dp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8
+    real(dp) :: fr1, fr2, fr3, fr4, fr5, fr7, fr8
+    real(dp) :: hs1, hs2, hs3, hs4, hs5, hs7, hs8
+    real(dp) :: wtL, wtR, wtS, fb1, fb2, fb3, fb4, fb5, fb7, fb8
+
+    fr = 0.0_dp; fmx = 0.0_dp; fmy = 0.0_dp; fmz = 0.0_dp; fen = 0.0_dp; fbz = 0.0_dp
+
+    ! Left boundary face i = 1.
+    il = merge(nx, 1, bc_x == MHD_BC_PERIODIC); ir = 1
+    if (il == ir) then
+      rL = wr(1); uL = wu(1); vL = wv(1); vzL = ww(1); pL = wp(1); byL = wby(1); bzL = wbz(1)
+      rR = rL; uR = uL; vR = vL; vzR = vzL; pR = pL; byR = byL; bzR = bzL
+    else
+      rL_t = wr(il) + 0.5_dp * sxr(il); pL_t = wp(il) + 0.5_dp * sxp(il)
+      okL = merge(1.0_dp, 0.0_dp, rL_t > MHD_RHO_MIN .and. pL_t > MHD_P_MIN)
+      rL  = wr(il) + okL * 0.5_dp * sxr(il); uL = wu(il) + okL * 0.5_dp * sxu(il)
+      vL  = wv(il) + okL * 0.5_dp * sxv(il); vzL = ww(il) + okL * 0.5_dp * sxw(il)
+      pL  = wp(il) + okL * 0.5_dp * sxp(il); byL = wby(il) + okL * 0.5_dp * sxby(il)
+      bzL = wbz(il) + okL * 0.5_dp * sxbz(il)
+      rR_t = wr(ir) - 0.5_dp * sxr(ir); pR_t = wp(ir) - 0.5_dp * sxp(ir)
+      okR = merge(1.0_dp, 0.0_dp, rR_t > MHD_RHO_MIN .and. pR_t > MHD_P_MIN)
+      rR  = wr(ir) - okR * 0.5_dp * sxr(ir); uR = wu(ir) - okR * 0.5_dp * sxu(ir)
+      vR  = wv(ir) - okR * 0.5_dp * sxv(ir); vzR = ww(ir) - okR * 0.5_dp * sxw(ir)
+      pR  = wp(ir) - okR * 0.5_dp * sxp(ir); byR = wby(ir) - okR * 0.5_dp * sxby(ir)
+      bzR = wbz(ir) - okR * 0.5_dp * sxbz(ir)
+    end if
+    call hlle_mhd_1d(rL, uL, vL, vzL, pL, byL, bzL, rR, uR, vR, vzR, pR, byR, bzR, &
+                     bxf(1), gam, fb1, fb2, fb3, fb4, fb5, fb7, fb8)
+    ezx(1) = -fb7
+    fr(1) = fb1 * inv_dx; fmx(1) = fb2 * inv_dx; fmy(1) = fb3 * inv_dx
+    fmz(1) = fb4 * inv_dx; fen(1) = fb5 * inv_dx; fbz(1) = fb8 * inv_dx
+
+    ! Interior faces i = 2..nx in L1-resident tiles (100% branch-free unit-stride SIMD).
+    do f_lo = 2, nx, TILE
+      f_hi = min(nx, f_lo + TILE - 1)
+      nf = f_hi - f_lo + 1
+      do k = 1, nf
+        i = f_lo + k - 1
+        bn = bxf(i)
+        rL_t = wr(i - 1) + 0.5_dp * sxr(i - 1)
+        pL_t = wp(i - 1) + 0.5_dp * sxp(i - 1)
+        okL = merge(1.0_dp, 0.0_dp, rL_t > MHD_RHO_MIN .and. pL_t > MHD_P_MIN)
+        rL  = wr(i - 1)  + okL * 0.5_dp * sxr(i - 1)
+        uL  = wu(i - 1)  + okL * 0.5_dp * sxu(i - 1)
+        vL  = wv(i - 1)  + okL * 0.5_dp * sxv(i - 1)
+        vzL = ww(i - 1)  + okL * 0.5_dp * sxw(i - 1)
+        pL  = wp(i - 1)  + okL * 0.5_dp * sxp(i - 1)
+        byL = wby(i - 1) + okL * 0.5_dp * sxby(i - 1)
+        bzL = wbz(i - 1) + okL * 0.5_dp * sxbz(i - 1)
+
+        rR_t = wr(i) - 0.5_dp * sxr(i)
+        pR_t = wp(i) - 0.5_dp * sxp(i)
+        okR = merge(1.0_dp, 0.0_dp, rR_t > MHD_RHO_MIN .and. pR_t > MHD_P_MIN)
+        rR  = wr(i)  - okR * 0.5_dp * sxr(i)
+        uR  = wu(i)  - okR * 0.5_dp * sxu(i)
+        vR  = wv(i)  - okR * 0.5_dp * sxv(i)
+        vzR = ww(i)  - okR * 0.5_dp * sxw(i)
+        pR  = wp(i)  - okR * 0.5_dp * sxp(i)
+        byR = wby(i) - okR * 0.5_dp * sxby(i)
+        bzR = wbz(i) - okR * 0.5_dp * sxbz(i)
+
+        inv_r = 1.0_dp / max(MHD_RHO_MIN, rL)
+        b2L = bn * bn + byL * byL + bzL * bzL
+        a2 = gam * max(MHD_P_MIN, pL) * inv_r
+        b2 = b2L * inv_r; bn2 = (bn * bn) * inv_r; sum2 = a2 + b2
+        cfL = sqrt(0.5_dp * (sum2 + sqrt(max(0.0_dp, sum2 * sum2 - 4.0_dp * a2 * bn2))))
+
+        inv_r = 1.0_dp / max(MHD_RHO_MIN, rR)
+        b2R = bn * bn + byR * byR + bzR * bzR
+        a2 = gam * max(MHD_P_MIN, pR) * inv_r
+        b2 = b2R * inv_r; bn2 = (bn * bn) * inv_r; sum2 = a2 + b2
+        cfR = sqrt(0.5_dp * (sum2 + sqrt(max(0.0_dp, sum2 * sum2 - 4.0_dp * a2 * bn2))))
+
+        sL = min(uL - cfL, uR - cfR)
+        sR = max(uL + cfL, uR + cfR)
+
+        ptL = pL + 0.5_dp * b2L
+        enL = pL * inv_gm1 + 0.5_dp * rL * (uL * uL + vL * vL + vzL * vzL) + 0.5_dp * b2L
+        ubL = uL * bn + vL * byL + vzL * bzL
+        fl1 = rL * uL; fl2 = fl1 * uL + ptL - bn * bn
+        fl3 = fl1 * vL - bn * byL; fl4 = fl1 * vzL - bn * bzL
+        fl5 = (enL + ptL) * uL - bn * ubL
+        fl7 = uL * byL - vL * bn; fl8 = uL * bzL - vzL * bn
+
+        ptR = pR + 0.5_dp * b2R
+        enR = pR * inv_gm1 + 0.5_dp * rR * (uR * uR + vR * vR + vzR * vzR) + 0.5_dp * b2R
+        ubR = uR * bn + vR * byR + vzR * bzR
+        fr1 = rR * uR; fr2 = fr1 * uR + ptR - bn * bn
+        fr3 = fr1 * vR - bn * byR; fr4 = fr1 * vzR - bn * bzR
+        fr5 = (enR + ptR) * uR - bn * ubR
+        fr7 = uR * byR - vR * bn; fr8 = uR * bzR - vzR * bn
+
+        inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
+        hs1 = (sR * fl1 - sL * fr1 + sL * sR * (rR - rL))             * inv_ds
+        hs2 = (sR * fl2 - sL * fr2 + sL * sR * (fr1 - fl1))           * inv_ds
+        hs3 = (sR * fl3 - sL * fr3 + sL * sR * (rR * vR - rL * vL))   * inv_ds
+        hs4 = (sR * fl4 - sL * fr4 + sL * sR * (rR * vzR - rL * vzL)) * inv_ds
+        hs5 = (sR * fl5 - sL * fr5 + sL * sR * (enR - enL))           * inv_ds
+        hs7 = (sR * fl7 - sL * fr7 + sL * sR * (byR - byL))           * inv_ds
+        hs8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR - bzL))           * inv_ds
+
+        wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+        wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+        wtS = 1.0_dp - wtL - wtR
+        fx1(k) = (wtL * fl1 + wtR * fr1 + wtS * hs1) * inv_dx
+        fx2(k) = (wtL * fl2 + wtR * fr2 + wtS * hs2) * inv_dx
+        fx3(k) = (wtL * fl3 + wtR * fr3 + wtS * hs3) * inv_dx
+        fx4(k) = (wtL * fl4 + wtR * fr4 + wtS * hs4) * inv_dx
+        fx5(k) = (wtL * fl5 + wtR * fr5 + wtS * hs5) * inv_dx
+        ezx(i) = -(wtL * fl7 + wtR * fr7 + wtS * hs7)
+        fx6(k) = (wtL * fl8 + wtR * fr8 + wtS * hs8) * inv_dx
+      end do
+      do k = 1, nf
+        i = f_lo + k - 1
+        fr(i - 1)  = fr(i - 1)  - fx1(k)
+        fmx(i - 1) = fmx(i - 1) - fx2(k)
+        fmy(i - 1) = fmy(i - 1) - fx3(k)
+        fmz(i - 1) = fmz(i - 1) - fx4(k)
+        fen(i - 1) = fen(i - 1) - fx5(k)
+        fbz(i - 1) = fbz(i - 1) - fx6(k)
+      end do
+      do k = 1, nf
+        i = f_lo + k - 1
+        fr(i)  = fr(i)  + fx1(k)
+        fmx(i) = fmx(i) + fx2(k)
+        fmy(i) = fmy(i) + fx3(k)
+        fmz(i) = fmz(i) + fx4(k)
+        fen(i) = fen(i) + fx5(k)
+        fbz(i) = fbz(i) + fx6(k)
+      end do
+    end do
+
+    ! Right boundary face i = nx + 1.
+    il = nx; ir = merge(1, nx, bc_x == MHD_BC_PERIODIC)
+    if (il == ir) then
+      rL = wr(nx); uL = wu(nx); vL = wv(nx); vzL = ww(nx); pL = wp(nx); byL = wby(nx); bzL = wbz(nx)
+      rR = rL; uR = uL; vR = vL; vzR = vzL; pR = pL; byR = byL; bzR = bzL
+    else
+      rL_t = wr(il) + 0.5_dp * sxr(il); pL_t = wp(il) + 0.5_dp * sxp(il)
+      okL = merge(1.0_dp, 0.0_dp, rL_t > MHD_RHO_MIN .and. pL_t > MHD_P_MIN)
+      rL  = wr(il) + okL * 0.5_dp * sxr(il); uL = wu(il) + okL * 0.5_dp * sxu(il)
+      vL  = wv(il) + okL * 0.5_dp * sxv(il); vzL = ww(il) + okL * 0.5_dp * sxw(il)
+      pL  = wp(il) + okL * 0.5_dp * sxp(il); byL = wby(il) + okL * 0.5_dp * sxby(il)
+      bzL = wbz(il) + okL * 0.5_dp * sxbz(il)
+      rR_t = wr(ir) - 0.5_dp * sxr(ir); pR_t = wp(ir) - 0.5_dp * sxp(ir)
+      okR = merge(1.0_dp, 0.0_dp, rR_t > MHD_RHO_MIN .and. pR_t > MHD_P_MIN)
+      rR  = wr(ir) - okR * 0.5_dp * sxr(ir); uR = wu(ir) - okR * 0.5_dp * sxu(ir)
+      vR  = wv(ir) - okR * 0.5_dp * sxv(ir); vzR = ww(ir) - okR * 0.5_dp * sxw(ir)
+      pR  = wp(ir) - okR * 0.5_dp * sxp(ir); byR = wby(ir) - okR * 0.5_dp * sxby(ir)
+      bzR = wbz(ir) - okR * 0.5_dp * sxbz(ir)
+    end if
+    call hlle_mhd_1d(rL, uL, vL, vzL, pL, byL, bzL, rR, uR, vR, vzR, pR, byR, bzR, &
+                     bxf(nx + 1), gam, fb1, fb2, fb3, fb4, fb5, fb7, fb8)
+    ezx(nx + 1) = -fb7
+    fr(nx)  = fr(nx)  - fb1 * inv_dx
+    fmx(nx) = fmx(nx) - fb2 * inv_dx
+    fmy(nx) = fmy(nx) - fb3 * inv_dx
+    fmz(nx) = fmz(nx) - fb4 * inv_dx
+    fen(nx) = fen(nx) - fb5 * inv_dx
+    fbz(nx) = fbz(nx) - fb8 * inv_dx
+  end subroutine mhd_hlle_x_row_dp
+
+  !> Vectorized Y-direction HLLE fluxes over a 32-column strip (branch-free unit-stride SIMD).
+  pure subroutine mhd_hlle_y_strip_dp(nx, ny, i_lo, i_hi, bc_y, gam, inv_gm1, inv_dy, &
+       wr, wu, wv, ww, wp, wbx, wbz, syr, syu, syv, syw, syp, sybx, sybz, &
+       by_f, ez_y, fr, fmx, fmy, fmz, fen, fbz)
+    integer, intent(in) :: nx, ny, i_lo, i_hi, bc_y
+    real(dp), intent(in) :: gam, inv_gm1, inv_dy
+    real(dp), intent(in) :: wr(nx, ny), wu(nx, ny), wv(nx, ny), ww(nx, ny)
+    real(dp), intent(in) :: wp(nx, ny), wbx(nx, ny), wbz(nx, ny)
+    real(dp), intent(in) :: syr(nx, ny), syu(nx, ny), syv(nx, ny), syw(nx, ny)
+    real(dp), intent(in) :: syp(nx, ny), sybx(nx, ny), sybz(nx, ny)
+    real(dp), intent(in) :: by_f(nx, ny + 1)
+    real(dp), intent(inout) :: ez_y(nx, ny + 1)
+    real(dp), intent(inout) :: fr(nx, ny), fmx(nx, ny), fmy(nx, ny)
+    real(dp), intent(inout) :: fmz(nx, ny), fen(nx, ny), fbz(nx, ny)
+
+    real(dp) :: fy1(32), fy2(32), fy3(32), fy4(32), fy5(32), fy6(32)
+    integer :: j, jb, jt, i, k, n
+    real(dp) :: s_rec, bn, rL_t, pL_t, rR_t, pR_t, okL, okR
+    real(dp) :: rL, uL, vL, vzL, pL, bxL, bzL, rR, uR, vR, vzR, pR, bxR, bzR
+    real(dp) :: inv_r, a2, b2, bn2, sum2, cfL, cfR, sL, sR, inv_ds
+    real(dp) :: b2L, b2R, ptL, ptR, enL, enR, ubL, ubR
+    real(dp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8
+    real(dp) :: fr1, fr2, fr3, fr4, fr5, fr7, fr8
+    real(dp) :: hs1, hs2, hs3, hs4, hs5, hs7, hs8
+    real(dp) :: wtL, wtR, wtS
+
+    n = i_hi - i_lo + 1
+    do j = 1, ny + 1
+      if (j == 1) then
+        jb = merge(ny, 1, bc_y == MHD_BC_PERIODIC); jt = 1
+      else if (j == ny + 1) then
+        jb = ny; jt = merge(1, ny, bc_y == MHD_BC_PERIODIC)
+      else
+        jb = j - 1; jt = j
+      end if
+      s_rec = merge(0.0_dp, 0.5_dp, jb == jt)
+
+      do k = 1, n
+        i = i_lo + k - 1
+        bn = by_f(i, j)
+        rL_t = wr(i, jb) + s_rec * syr(i, jb)
+        pL_t = wp(i, jb) + s_rec * syp(i, jb)
+        okL = merge(s_rec, 0.0_dp, rL_t > MHD_RHO_MIN .and. pL_t > MHD_P_MIN)
+        rL  = wr(i, jb)  + okL * syr(i, jb)
+        uL  = wu(i, jb)  + okL * syu(i, jb)
+        vL  = wv(i, jb)  + okL * syv(i, jb)
+        vzL = ww(i, jb)  + okL * syw(i, jb)
+        pL  = wp(i, jb)  + okL * syp(i, jb)
+        bxL = wbx(i, jb) + okL * sybx(i, jb)
+        bzL = wbz(i, jb) + okL * sybz(i, jb)
+
+        rR_t = wr(i, jt) - s_rec * syr(i, jt)
+        pR_t = wp(i, jt) - s_rec * syp(i, jt)
+        okR = merge(s_rec, 0.0_dp, rR_t > MHD_RHO_MIN .and. pR_t > MHD_P_MIN)
+        rR  = wr(i, jt)  - okR * syr(i, jt)
+        uR  = wu(i, jt)  - okR * syu(i, jt)
+        vR  = wv(i, jt)  - okR * syv(i, jt)
+        vzR = ww(i, jt)  - okR * syw(i, jt)
+        pR  = wp(i, jt)  - okR * syp(i, jt)
+        bxR = wbx(i, jt) - okR * sybx(i, jt)
+        bzR = wbz(i, jt) - okR * sybz(i, jt)
+
+        inv_r = 1.0_dp / max(MHD_RHO_MIN, rL)
+        b2L = bn * bn + bxL * bxL + bzL * bzL
+        a2 = gam * max(MHD_P_MIN, pL) * inv_r
+        b2 = b2L * inv_r; bn2 = (bn * bn) * inv_r; sum2 = a2 + b2
+        cfL = sqrt(0.5_dp * (sum2 + sqrt(max(0.0_dp, sum2 * sum2 - 4.0_dp * a2 * bn2))))
+
+        inv_r = 1.0_dp / max(MHD_RHO_MIN, rR)
+        b2R = bn * bn + bxR * bxR + bzR * bzR
+        a2 = gam * max(MHD_P_MIN, pR) * inv_r
+        b2 = b2R * inv_r; bn2 = (bn * bn) * inv_r; sum2 = a2 + b2
+        cfR = sqrt(0.5_dp * (sum2 + sqrt(max(0.0_dp, sum2 * sum2 - 4.0_dp * a2 * bn2))))
+
+        sL = min(vL - cfL, vR - cfR)
+        sR = max(vL + cfL, vR + cfR)
+
+        ! Permute (n=y, t1=x, t2=z): G^(Bx) = v*Bx - u*By = +Ez.
+        ptL = pL + 0.5_dp * b2L
+        enL = pL * inv_gm1 + 0.5_dp * rL * (vL * vL + uL * uL + vzL * vzL) + 0.5_dp * b2L
+        ubL = vL * bn + uL * bxL + vzL * bzL
+        fl1 = rL * vL; fl2 = fl1 * vL + ptL - bn * bn
+        fl3 = fl1 * uL - bn * bxL; fl4 = fl1 * vzL - bn * bzL
+        fl5 = (enL + ptL) * vL - bn * ubL
+        fl7 = vL * bxL - uL * bn; fl8 = vL * bzL - vzL * bn
+
+        ptR = pR + 0.5_dp * b2R
+        enR = pR * inv_gm1 + 0.5_dp * rR * (vR * vR + uR * uR + vzR * vzR) + 0.5_dp * b2R
+        ubR = vR * bn + uR * bxR + vzR * bzR
+        fr1 = rR * vR; fr2 = fr1 * vR + ptR - bn * bn
+        fr3 = fr1 * uR - bn * bxR; fr4 = fr1 * vzR - bn * bzR
+        fr5 = (enR + ptR) * vR - bn * ubR
+        fr7 = vR * bxR - uR * bn; fr8 = vR * bzR - vzR * bn
+
+        inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
+        hs1 = (sR * fl1 - sL * fr1 + sL * sR * (rR - rL))             * inv_ds
+        hs2 = (sR * fl2 - sL * fr2 + sL * sR * (fr1 - fl1))           * inv_ds
+        hs3 = (sR * fl3 - sL * fr3 + sL * sR * (rR * uR - rL * uL))   * inv_ds
+        hs4 = (sR * fl4 - sL * fr4 + sL * sR * (rR * vzR - rL * vzL)) * inv_ds
+        hs5 = (sR * fl5 - sL * fr5 + sL * sR * (enR - enL))           * inv_ds
+        hs7 = (sR * fl7 - sL * fr7 + sL * sR * (bxR - bxL))           * inv_ds
+        hs8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR - bzL))           * inv_ds
+
+        wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+        wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+        wtS = 1.0_dp - wtL - wtR
+        fy1(k) = (wtL * fl1 + wtR * fr1 + wtS * hs1) * inv_dy
+        fy2(k) = (wtL * fl3 + wtR * fr3 + wtS * hs3) * inv_dy
+        fy3(k) = (wtL * fl2 + wtR * fr2 + wtS * hs2) * inv_dy
+        fy4(k) = (wtL * fl4 + wtR * fr4 + wtS * hs4) * inv_dy
+        fy5(k) = (wtL * fl5 + wtR * fr5 + wtS * hs5) * inv_dy
+        ez_y(i, j) = wtL * fl7 + wtR * fr7 + wtS * hs7
+        fy6(k) = (wtL * fl8 + wtR * fr8 + wtS * hs8) * inv_dy
+      end do
+
+      if (j > 1) then
+        do k = 1, n
+          i = i_lo + k - 1
+          fr(i, j - 1)  = fr(i, j - 1)  - fy1(k)
+          fmx(i, j - 1) = fmx(i, j - 1) - fy2(k)
+          fmy(i, j - 1) = fmy(i, j - 1) - fy3(k)
+          fmz(i, j - 1) = fmz(i, j - 1) - fy4(k)
+          fen(i, j - 1) = fen(i, j - 1) - fy5(k)
+          fbz(i, j - 1) = fbz(i, j - 1) - fy6(k)
+        end do
+      end if
+      if (j <= ny) then
+        do k = 1, n
+          i = i_lo + k - 1
+          fr(i, j)  = fr(i, j)  + fy1(k)
+          fmx(i, j) = fmx(i, j) + fy2(k)
+          fmy(i, j) = fmy(i, j) + fy3(k)
+          fmz(i, j) = fmz(i, j) + fy4(k)
+          fen(i, j) = fen(i, j) + fy5(k)
+          fbz(i, j) = fbz(i, j) + fy6(k)
+        end do
+      end if
+    end do
+  end subroutine mhd_hlle_y_strip_dp
 
   !> Synchronize cell-centered (bx, by) as exact averages of staggered faces (bx_f, by_f).
   pure subroutine sync_cell_b(sim)
@@ -431,51 +777,43 @@ contains
     type(mhd_sim_t), intent(inout) :: sim
     integer :: nx, ny, i, j, im, ip, jm, jp, ib, nb, i_lo, i_hi
     integer :: ic, jc, il, ir, jb, jt
-    real(dp) :: inv_dx, inv_dy, gam, th, eta
-    real(dp) :: r_c, u_c, v_c, w_c, p_c, bn_f
-    real(dp) :: rL, uL, vL, wL, pL, byL, bxL, bzL
-    real(dp) :: rR, uR, vR, wR, pR, byR, bxR, bzR
-    real(dp) :: fl_r, fl_mx, fl_my, fl_mz, fl_e, fl_bt1, fl_bt2
-    real(dp) :: jz_c, jz_f, by_f_avg, bx_f_avg, ez_id
-    logical :: rep
+    real(dp) :: inv_dx, inv_dy, gam, gm1, inv_gm1, th, eta
+    real(dp) :: r_c, u_c, v_c, w_c, ke, me, p_c
+    real(dp) :: fl_e, fl_bt2, jz_c, jz_f, by_f_avg, bx_f_avg, ez_id
 
     nx = sim%nx; ny = sim%ny
     inv_dx = 1.0_dp / sim%dx
     inv_dy = 1.0_dp / sim%dy
     gam = sim%gamma
+    gm1 = gam - 1.0_dp
+    inv_gm1 = 1.0_dp / gm1
     th = sim%lim_theta
     eta = sim%eta
 
-    ! 1. Recover cell primitives.
-    do concurrent (j = 1:ny, i = 1:nx) local(r_c, u_c, v_c, w_c, p_c, rep)
-      call cons_to_prim_cell(sim%rho(i, j), sim%mx(i, j), sim%my(i, j), sim%mz(i, j), &
-           sim%en(i, j), sim%bx(i, j), sim%by(i, j), sim%bz(i, j), gam, &
-           r_c, u_c, v_c, w_c, p_c, rep)
-      sim%wr(i, j)  = r_c
-      sim%wu(i, j)  = u_c
-      sim%wv(i, j)  = v_c
-      sim%ww(i, j)  = w_c
-      sim%wp(i, j)  = p_c
-      sim%wbx(i, j) = sim%bx(i, j)
-      sim%wby(i, j) = sim%by(i, j)
-      sim%wbz(i, j) = sim%bz(i, j)
-      sim%fr(i, j)  = 0.0_dp
-      sim%fmx(i, j) = 0.0_dp
-      sim%fmy(i, j) = 0.0_dp
-      sim%fmz(i, j) = 0.0_dp
-      sim%fen(i, j) = 0.0_dp
-      sim%fbz(i, j) = 0.0_dp
+    ! 1. Recover cell primitives (unit-stride SIMD).
+    do concurrent (j = 1:ny) local(i, r_c, u_c, v_c, w_c, ke, me, p_c)
+      do i = 1, nx
+        r_c = max(MHD_RHO_MIN, sim%rho(i, j))
+        u_c = sim%mx(i, j) / r_c
+        v_c = sim%my(i, j) / r_c
+        w_c = sim%mz(i, j) / r_c
+        ke = 0.5_dp * r_c * (u_c * u_c + v_c * v_c + w_c * w_c)
+        me = 0.5_dp * (sim%bx(i, j) * sim%bx(i, j) + sim%by(i, j) * sim%by(i, j) + &
+                       sim%bz(i, j) * sim%bz(i, j))
+        p_c = max(MHD_P_MIN, gm1 * (sim%en(i, j) - ke - me))
+        sim%wr(i, j)  = r_c
+        sim%wu(i, j)  = u_c
+        sim%wv(i, j)  = v_c
+        sim%ww(i, j)  = w_c
+        sim%wp(i, j)  = p_c
+        sim%wbx(i, j) = sim%bx(i, j)
+        sim%wby(i, j) = sim%by(i, j)
+        sim%wbz(i, j) = sim%bz(i, j)
+      end do
     end do
 
-    ! 2. MUSCL limited slopes in x and y.
-    do concurrent (j = 1:ny, i = 1:nx) local(im, ip, jm, jp)
-      if (sim%bc_x == MHD_BC_PERIODIC) then
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-      else
-        im = max(1, i - 1)
-        ip = min(nx, i + 1)
-      end if
+    ! 2. MUSCL limited slopes in x and y (branch-free unit-stride SIMD per row).
+    do concurrent (j = 1:ny) local(jm, jp)
       if (sim%bc_y == MHD_BC_PERIODIC) then
         jm = merge(ny, j - 1, j == 1)
         jp = merge(1, j + 1, j == ny)
@@ -483,180 +821,43 @@ contains
         jm = max(1, j - 1)
         jp = min(ny, j + 1)
       end if
+      call mhd_slope_x_row_dp(sim%wr(:, j),  sim%sxr(:, j),  nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%wu(:, j),  sim%sxu(:, j),  nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%wv(:, j),  sim%sxv(:, j),  nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%ww(:, j),  sim%sxw(:, j),  nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%wp(:, j),  sim%sxp(:, j),  nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%wby(:, j), sim%sxby(:, j), nx, th, sim%bc_x)
+      call mhd_slope_x_row_dp(sim%wbz(:, j), sim%sxbz(:, j), nx, th, sim%bc_x)
 
-      sim%sxr(i, j)  = lim_slope(sim%wr(im, j),  sim%wr(i, j),  sim%wr(ip, j),  th)
-      sim%sxu(i, j)  = lim_slope(sim%wu(im, j),  sim%wu(i, j),  sim%wu(ip, j),  th)
-      sim%sxv(i, j)  = lim_slope(sim%wv(im, j),  sim%wv(i, j),  sim%wv(ip, j),  th)
-      sim%sxw(i, j)  = lim_slope(sim%ww(im, j),  sim%ww(i, j),  sim%ww(ip, j),  th)
-      sim%sxp(i, j)  = lim_slope(sim%wp(im, j),  sim%wp(i, j),  sim%wp(ip, j),  th)
-      sim%sxby(i, j) = lim_slope(sim%wby(im, j), sim%wby(i, j), sim%wby(ip, j), th)
-      sim%sxbz(i, j) = lim_slope(sim%wbz(im, j), sim%wbz(i, j), sim%wbz(ip, j), th)
-
-      sim%syr(i, j)  = lim_slope(sim%wr(i, jm),  sim%wr(i, j),  sim%wr(i, jp),  th)
-      sim%syu(i, j)  = lim_slope(sim%wu(i, jm),  sim%wu(i, j),  sim%wu(i, jp),  th)
-      sim%syv(i, j)  = lim_slope(sim%wv(i, jm),  sim%wv(i, j),  sim%wv(i, jp),  th)
-      sim%syw(i, j)  = lim_slope(sim%ww(i, jm),  sim%ww(i, j),  sim%ww(i, jp),  th)
-      sim%syp(i, j)  = lim_slope(sim%wp(i, jm),  sim%wp(i, j),  sim%wp(i, jp),  th)
-      sim%sybx(i, j) = lim_slope(sim%wbx(i, jm), sim%wbx(i, j), sim%wbx(i, jp), th)
-      sim%sybz(i, j) = lim_slope(sim%wbz(i, jm), sim%wbz(i, j), sim%wbz(i, jp), th)
+      call mhd_slope_y_row_dp(sim%wr(:, jm),  sim%wr(:, j),  sim%wr(:, jp),  sim%syr(:, j),  nx, th)
+      call mhd_slope_y_row_dp(sim%wu(:, jm),  sim%wu(:, j),  sim%wu(:, jp),  sim%syu(:, j),  nx, th)
+      call mhd_slope_y_row_dp(sim%wv(:, jm),  sim%wv(:, j),  sim%wv(:, jp),  sim%syv(:, j),  nx, th)
+      call mhd_slope_y_row_dp(sim%ww(:, jm),  sim%ww(:, j),  sim%ww(:, jp),  sim%syw(:, j),  nx, th)
+      call mhd_slope_y_row_dp(sim%wp(:, jm),  sim%wp(:, j),  sim%wp(:, jp),  sim%syp(:, j),  nx, th)
+      call mhd_slope_y_row_dp(sim%wbx(:, jm), sim%wbx(:, j), sim%wbx(:, jp), sim%sybx(:, j), nx, th)
+      call mhd_slope_y_row_dp(sim%wbz(:, jm), sim%wbz(:, j), sim%wbz(:, jp), sim%sybz(:, j), nx, th)
     end do
 
-    ! 3. X-direction HLLE fluxes and face EMF ez_x = -F^(By) (row-parallel do concurrent).
-    do concurrent (j = 1:ny) local( &
-         i, il, ir, bn_f, rL, uL, vL, wL, pL, byL, bzL, rR, uR, vR, wR, pR, byR, bzR, &
-         fl_r, fl_mx, fl_my, fl_mz, fl_e, fl_bt1, fl_bt2)
-      do i = 1, nx + 1
-        if (i == 1) then
-          if (sim%bc_x == MHD_BC_PERIODIC) then
-            il = nx; ir = 1
-          else
-            il = 1; ir = 1
-          end if
-        else if (i == nx + 1) then
-          if (sim%bc_x == MHD_BC_PERIODIC) then
-            il = nx; ir = 1
-          else
-            il = nx; ir = nx
-          end if
-        else
-          il = i - 1; ir = i
-        end if
-
-        bn_f = sim%bx_f(i, j)
-        if (il == ir) then
-          rL = sim%wr(il, j);  uL = sim%wu(il, j);  vL = sim%wv(il, j);  wL = sim%ww(il, j)
-          pL = sim%wp(il, j);  byL = sim%wby(il, j); bzL = sim%wbz(il, j)
-          rR = rL; uR = uL; vR = vL; wR = wL; pR = pL; byR = byL; bzR = bzL
-        else
-          rL  = sim%wr(il, j)  + 0.5_dp * sim%sxr(il, j)
-          uL  = sim%wu(il, j)  + 0.5_dp * sim%sxu(il, j)
-          vL  = sim%wv(il, j)  + 0.5_dp * sim%sxv(il, j)
-          wL  = sim%ww(il, j)  + 0.5_dp * sim%sxw(il, j)
-          pL  = sim%wp(il, j)  + 0.5_dp * sim%sxp(il, j)
-          byL = sim%wby(il, j) + 0.5_dp * sim%sxby(il, j)
-          bzL = sim%wbz(il, j) + 0.5_dp * sim%sxbz(il, j)
-          if (rL <= MHD_RHO_MIN .or. pL <= MHD_P_MIN) then
-            rL = sim%wr(il, j); uL = sim%wu(il, j); vL = sim%wv(il, j); wL = sim%ww(il, j)
-            pL = sim%wp(il, j); byL = sim%wby(il, j); bzL = sim%wbz(il, j)
-          end if
-
-          rR  = sim%wr(ir, j)  - 0.5_dp * sim%sxr(ir, j)
-          uR  = sim%wu(ir, j)  - 0.5_dp * sim%sxu(ir, j)
-          vR  = sim%wv(ir, j)  - 0.5_dp * sim%sxv(ir, j)
-          wR  = sim%ww(ir, j)  - 0.5_dp * sim%sxw(ir, j)
-          pR  = sim%wp(ir, j)  - 0.5_dp * sim%sxp(ir, j)
-          byR = sim%wby(ir, j) - 0.5_dp * sim%sxby(ir, j)
-          bzR = sim%wbz(ir, j) - 0.5_dp * sim%sxbz(ir, j)
-          if (rR <= MHD_RHO_MIN .or. pR <= MHD_P_MIN) then
-            rR = sim%wr(ir, j); uR = sim%wu(ir, j); vR = sim%wv(ir, j); wR = sim%ww(ir, j)
-            pR = sim%wp(ir, j); byR = sim%wby(ir, j); bzR = sim%wbz(ir, j)
-          end if
-        end if
-
-        call hlle_mhd_1d(rL, uL, vL, wL, pL, byL, bzL, &
-                         rR, uR, vR, wR, pR, byR, bzR, &
-                         bn_f, gam, fl_r, fl_mx, fl_my, fl_mz, fl_e, fl_bt1, fl_bt2)
-        sim%ez_x(i, j) = -fl_bt1
-
-        if (i > 1) then
-          sim%fr(i - 1, j)  = sim%fr(i - 1, j)  - fl_r   * inv_dx
-          sim%fmx(i - 1, j) = sim%fmx(i - 1, j) - fl_mx  * inv_dx
-          sim%fmy(i - 1, j) = sim%fmy(i - 1, j) - fl_my  * inv_dx
-          sim%fmz(i - 1, j) = sim%fmz(i - 1, j) - fl_mz  * inv_dx
-          sim%fen(i - 1, j) = sim%fen(i - 1, j) - fl_e   * inv_dx
-          sim%fbz(i - 1, j) = sim%fbz(i - 1, j) - fl_bt2 * inv_dx
-        end if
-        if (i <= nx) then
-          sim%fr(i, j)  = sim%fr(i, j)  + fl_r   * inv_dx
-          sim%fmx(i, j) = sim%fmx(i, j) + fl_mx  * inv_dx
-          sim%fmy(i, j) = sim%fmy(i, j) + fl_my  * inv_dx
-          sim%fmz(i, j) = sim%fmz(i, j) + fl_mz  * inv_dx
-          sim%fen(i, j) = sim%fen(i, j) + fl_e   * inv_dx
-          sim%fbz(i, j) = sim%fbz(i, j) + fl_bt2 * inv_dx
-        end if
-      end do
+    ! 3. X-direction HLLE fluxes and face EMF ez_x = -F^(By) (row-parallel SIMD).
+    do concurrent (j = 1:ny)
+      call mhd_hlle_x_row_dp(nx, sim%bc_x, gam, inv_gm1, inv_dx, &
+           sim%wr(:, j), sim%wu(:, j), sim%wv(:, j), sim%ww(:, j), &
+           sim%wp(:, j), sim%wby(:, j), sim%wbz(:, j), &
+           sim%sxr(:, j), sim%sxu(:, j), sim%sxv(:, j), sim%sxw(:, j), &
+           sim%sxp(:, j), sim%sxby(:, j), sim%sxbz(:, j), &
+           sim%bx_f(:, j), sim%ez_x(:, j), sim%fr(:, j), sim%fmx(:, j), &
+           sim%fmy(:, j), sim%fmz(:, j), sim%fen(:, j), sim%fbz(:, j))
     end do
 
-    ! 4. Y-direction HLLE fluxes and face EMF ez_y = +G^(Bx) (32-col cache-tiled do concurrent).
+    ! 4. Y-direction HLLE fluxes and face EMF ez_y = +G^(Bx) (32-col cache-tiled SIMD).
     nb = (nx + 31) / 32
-    do concurrent (ib = 1:nb) local( &
-         i_lo, i_hi, i, j, jb, jt, bn_f, rL, uL, vL, wL, pL, bxL, bzL, &
-         rR, uR, vR, wR, pR, bxR, bzR, fl_r, fl_my, fl_mx, fl_mz, fl_e, fl_bt1, fl_bt2)
+    do concurrent (ib = 1:nb) local(i_lo, i_hi)
       i_lo = (ib - 1) * 32 + 1
       i_hi = min(nx, i_lo + 31)
-      do j = 1, ny + 1
-        if (j == 1) then
-          if (sim%bc_y == MHD_BC_PERIODIC) then
-            jb = ny; jt = 1
-          else
-            jb = 1; jt = 1
-          end if
-        else if (j == ny + 1) then
-          if (sim%bc_y == MHD_BC_PERIODIC) then
-            jb = ny; jt = 1
-          else
-            jb = ny; jt = ny
-          end if
-        else
-          jb = j - 1; jt = j
-        end if
-
-        do i = i_lo, i_hi
-          bn_f = sim%by_f(i, j)
-          if (jb == jt) then
-            rL = sim%wr(i, jb);  uL = sim%wu(i, jb);  vL = sim%wv(i, jb);  wL = sim%ww(i, jb)
-            pL = sim%wp(i, jb);  bxL = sim%wbx(i, jb); bzL = sim%wbz(i, jb)
-            rR = rL; uR = uL; vR = vL; wR = wL; pR = pL; bxR = bxL; bzR = bzL
-          else
-            rL  = sim%wr(i, jb)  + 0.5_dp * sim%syr(i, jb)
-            uL  = sim%wu(i, jb)  + 0.5_dp * sim%syu(i, jb)
-            vL  = sim%wv(i, jb)  + 0.5_dp * sim%syv(i, jb)
-            wL  = sim%ww(i, jb)  + 0.5_dp * sim%syw(i, jb)
-            pL  = sim%wp(i, jb)  + 0.5_dp * sim%syp(i, jb)
-            bxL = sim%wbx(i, jb) + 0.5_dp * sim%sybx(i, jb)
-            bzL = sim%wbz(i, jb) + 0.5_dp * sim%sybz(i, jb)
-            if (rL <= MHD_RHO_MIN .or. pL <= MHD_P_MIN) then
-              rL = sim%wr(i, jb); uL = sim%wu(i, jb); vL = sim%wv(i, jb); wL = sim%ww(i, jb)
-              pL = sim%wp(i, jb); bxL = sim%wbx(i, jb); bzL = sim%wbz(i, jb)
-            end if
-
-            rR  = sim%wr(i, jt)  - 0.5_dp * sim%syr(i, jt)
-            uR  = sim%wu(i, jt)  - 0.5_dp * sim%syu(i, jt)
-            vR  = sim%wv(i, jt)  - 0.5_dp * sim%syv(i, jt)
-            wR  = sim%ww(i, jt)  - 0.5_dp * sim%syw(i, jt)
-            pR  = sim%wp(i, jt)  - 0.5_dp * sim%syp(i, jt)
-            bxR = sim%wbx(i, jt) - 0.5_dp * sim%sybx(i, jt)
-            bzR = sim%wbz(i, jt) - 0.5_dp * sim%sybz(i, jt)
-            if (rR <= MHD_RHO_MIN .or. pR <= MHD_P_MIN) then
-              rR = sim%wr(i, jt); uR = sim%wu(i, jt); vR = sim%wv(i, jt); wR = sim%ww(i, jt)
-              pR = sim%wp(i, jt); bxR = sim%wbx(i, jt); bzR = sim%wbz(i, jt)
-            end if
-          end if
-
-          ! Permute (n=y, t1=x, t2=z): G^(Bx) = v*Bx - u*By = +Ez.
-          call hlle_mhd_1d(rL, vL, uL, wL, pL, bxL, bzL, &
-                           rR, vR, uR, wR, pR, bxR, bzR, &
-                           bn_f, gam, fl_r, fl_my, fl_mx, fl_mz, fl_e, fl_bt1, fl_bt2)
-          sim%ez_y(i, j) = fl_bt1
-
-          if (j > 1) then
-            sim%fr(i, j - 1)  = sim%fr(i, j - 1)  - fl_r   * inv_dy
-            sim%fmx(i, j - 1) = sim%fmx(i, j - 1) - fl_mx  * inv_dy
-            sim%fmy(i, j - 1) = sim%fmy(i, j - 1) - fl_my  * inv_dy
-            sim%fmz(i, j - 1) = sim%fmz(i, j - 1) - fl_mz  * inv_dy
-            sim%fen(i, j - 1) = sim%fen(i, j - 1) - fl_e   * inv_dy
-            sim%fbz(i, j - 1) = sim%fbz(i, j - 1) - fl_bt2 * inv_dy
-          end if
-          if (j <= ny) then
-            sim%fr(i, j)  = sim%fr(i, j)  + fl_r   * inv_dy
-            sim%fmx(i, j) = sim%fmx(i, j) + fl_mx  * inv_dy
-            sim%fmy(i, j) = sim%fmy(i, j) + fl_my  * inv_dy
-            sim%fmz(i, j) = sim%fmz(i, j) + fl_mz  * inv_dy
-            sim%fen(i, j) = sim%fen(i, j) + fl_e   * inv_dy
-            sim%fbz(i, j) = sim%fbz(i, j) + fl_bt2 * inv_dy
-          end if
-        end do
-      end do
+      call mhd_hlle_y_strip_dp(nx, ny, i_lo, i_hi, sim%bc_y, gam, inv_gm1, inv_dy, &
+           sim%wr, sim%wu, sim%wv, sim%ww, sim%wp, sim%wbx, sim%wbz, &
+           sim%syr, sim%syu, sim%syv, sim%syw, sim%syp, sim%sybx, sim%sybz, &
+           sim%by_f, sim%ez_y, sim%fr, sim%fmx, sim%fmy, sim%fmz, sim%fen, sim%fbz)
     end do
 
     ! 5. Flux-CT corner EMF ez_c(nx+1, ny+1) + optional Ohmic resistivity eta * Jz.

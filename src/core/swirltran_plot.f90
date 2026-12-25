@@ -966,7 +966,8 @@ contains
         x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
         call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.5_sp, ridge_c, 0.96_sp)
         write(t_s, '(a,f6.1,a)') 'f32 peak ', peak_f32, ' GF/s'
-        lx = min(real(X0 + PW - 160, sp), x1 + 8.0_sp)
+        lw = measure_sdf_text(trim(t_s), 9.5_sp)
+        lx = max(x1 + 8.0_sp, real(X0 + PW - 10, sp) - lw)
         ly = max(real(Y0 + 6, sp), y1 - 14.0_sp)
         call draw_sdf_text(img, W, H, lx, ly, 9.5_sp, 0.068_sp, trim(t_s), ridge_c, tw)
         if (n_lbl < MAX_LBL) then
@@ -992,7 +993,8 @@ contains
       if (x2 > x1 + 4.0_sp) then
         call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.2_sp, roof64_c, 0.90_sp, dash_px=6.0_sp)
         write(t_s, '(a,f6.1,a)') 'f64 peak ', peak_f64, ' GF/s'
-        lx = min(real(X0 + PW - 160, sp), x1 + 8.0_sp)
+        lw = measure_sdf_text(trim(t_s), 9.5_sp)
+        lx = max(x1 + 8.0_sp, real(X0 + PW - 10, sp) - lw)
         ly = min(real(Y0 + PH - 16, sp), y1 + 4.0_sp)
         call draw_sdf_text(img, W, H, lx, ly, 9.5_sp, 0.068_sp, trim(t_s), roof64_c, tw)
         if (n_lbl < MAX_LBL) then
@@ -1009,11 +1011,15 @@ contains
       if (ai(i) <= 0.0_dp .or. gflops(i) <= 0.0_dp) cycle
       x1 = roof_x(log10(ai(i)), LOG_AI0, LOG_AI1, X0, PW)
       y1 = roof_y(log10(gflops(i)), LOG_G0, log_g1, Y0, PH)
-      call draw_glow_dot(img, W, H, x1, y1, 3.0_sp, 8.0_sp, pt_c, pt_c)
+      if (index(names(i), '-simd') > 0) then
+        call draw_glow_dot(img, W, H, x1, y1, 3.2_sp, 8.5_sp, roof64_c, roof64_c)
+      else
+        call draw_glow_dot(img, W, H, x1, y1, 3.0_sp, 8.0_sp, pt_c, pt_c)
+      end if
       if (n_lbl < MAX_LBL) then
         n_lbl = n_lbl + 1
-        lbl_x0(n_lbl) = x1 - 5.0_sp; lbl_x1(n_lbl) = x1 + 5.0_sp
-        lbl_y0(n_lbl) = y1 - 5.0_sp; lbl_y1(n_lbl) = y1 + 5.0_sp
+        lbl_x0(n_lbl) = x1 - 6.0_sp; lbl_x1(n_lbl) = x1 + 6.0_sp
+        lbl_y0(n_lbl) = y1 - 6.0_sp; lbl_y1(n_lbl) = y1 + 6.0_sp
       end if
     end do
     do i = 1, npts

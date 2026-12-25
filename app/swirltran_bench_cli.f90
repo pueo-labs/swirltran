@@ -1196,10 +1196,11 @@ contains
     real(dp) :: triad_med, triad_min, triad_max, axpy_med, axpy_min, axpy_max
     real(dp) :: pk32_med, pk32_min, pk32_max, pk64_med, pk64_min, pk64_max
     real(dp) :: gmac, glbm, g3, ge, ge3, gm, gf, ai_fft, mhd3_mcups
+    real(dp) :: gep, ge3p, gmp
     type(bench_row_t) :: rows(6)
     type(status_t) :: st
-    character(len=16) :: names(8)
-    real(dp) :: ais(8), gfs(8)
+    character(len=16) :: names(11)
+    real(dp) :: ais(11), gfs(11)
     character(len=24) :: s_ai, s_gf, s_pk32, s_pk64
     logical :: use_steps
 
@@ -1246,19 +1247,25 @@ contains
     glbm = 1.34_dp * 112.0_dp * rows(VAR_CONCURRENT)%median_mcups / 1000.0_dp
     call run_bench_3d_cli(.true., n3, stp, max(5, nreps), '', g3)
     call run_bench_euler_cli(.true., n2, n2, stp, max(5, nreps), '', ge)
+    call run_bench_euler_cli(.true., n2, n2, stp, max(5, nreps), '', gep, pencil=.true.)
     call run_bench_euler3d_cli(.true., n3, stp, max(5, nreps), '', ge3)
+    call run_bench_euler3d_cli(.true., n3, stp, max(5, nreps), '', ge3p, pencil=.true.)
     call run_bench_mhd_cli(.true., n2, n2, stp, max(5, nreps), '', gm)
+    call run_bench_mhd_cli(.true., n2, n2, stp, max(5, nreps), '', gmp, pencil=.true.)
     call run_bench_fft_cli(.true., nfft, nfft, stp, max(5, nreps), '', gf, ai_fft)
     call run_bench_mhd3d_cli(.true., n3, stp, max(5, nreps), '', mhd3_mcups, steps_set=.true.)
-    npts = 8
-    names(1) = 'mac';         ais(1) = 0.68_dp;  gfs(1) = gmac
-    names(2) = 'lbm';         ais(2) = 1.34_dp;  gfs(2) = glbm
-    names(3) = 'lbm3d';       ais(3) = 1.38_dp;  gfs(3) = g3
-    names(4) = 'euler';       ais(4) = 1.85_dp;  gfs(4) = ge
-    names(5) = 'euler3d';     ais(5) = 2.56_dp;  gfs(5) = ge3
-    names(6) = 'mhd';         ais(6) = 1.47_dp;  gfs(6) = gm
-    names(7) = 'fft';         ais(7) = ai_fft;   gfs(7) = gf
-    names(8) = 'axpy_stream'; ais(8) = 0.125_dp; gfs(8) = axpy_med
+    npts = 11
+    names(1)  = 'mac';         ais(1)  = 0.68_dp;  gfs(1)  = gmac
+    names(2)  = 'lbm';         ais(2)  = 1.34_dp;  gfs(2)  = glbm
+    names(3)  = 'lbm3d';       ais(3)  = 1.38_dp;  gfs(3)  = g3
+    names(4)  = 'euler';       ais(4)  = 1.85_dp;  gfs(4)  = ge
+    names(5)  = 'euler-simd';  ais(5)  = 1.85_dp;  gfs(5)  = gep
+    names(6)  = 'euler3d';     ais(6)  = 2.56_dp;  gfs(6)  = ge3
+    names(7)  = 'euler3d-simd';ais(7)  = 2.56_dp;  gfs(7)  = ge3p
+    names(8)  = 'mhd';         ais(8)  = 1.47_dp;  gfs(8)  = gm
+    names(9)  = 'mhd-simd';    ais(9)  = 1.47_dp;  gfs(9)  = gmp
+    names(10) = 'fft';         ais(10) = ai_fft;   gfs(10) = gf
+    names(11) = 'axpy_stream'; ais(11) = 0.125_dp; gfs(11) = axpy_med
     write(output_unit, '(a)') 'scorecard model GFLOP/s (not a published machine result):'
     do i = 1, npts
       write(output_unit, '(a,a,a,f8.3,a,es12.4)') '  ', names(i), ' ai=', ais(i), ' gflops=', gfs(i)
