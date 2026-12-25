@@ -27,7 +27,7 @@ module swirltran_bench_impl
   public :: PREC_F32, PREC_F64, SWIRLMARK_NUM_TIERS
   public :: bench_row_t, swirlmark_tier_t
   public :: variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target
-  public :: fma_apply, measure_fma_gflops
+  public :: fma_apply, measure_fma_gflops, measure_fma_peak_f32_gflops, measure_fma_peak_f64_gflops
   public :: run_bench_case, run_lbm_bench_case, print_bench_header, print_bench_row, write_bench_jsonl
   public :: swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score
   public :: rbsor_wavefront_f32, rbsor_wavefront_f64, sor_gpu_scalar_w2_f32, &
@@ -157,7 +157,10 @@ contains
     end do
   end subroutine fma_apply
 
-  !> Timed FMA microkernel. Reports local GFLOP/s; the count is 2 flops per element.
+  !> Timed streaming AXPY microkernel (y = a*x + b over n_elems real64 values).
+  !> At large n_elems this is memory-bandwidth bound (AI = 0.125 FLOP/B).
+  !> Retained for historical comparison; use measure_fma_peak_f32_gflops /
+  !> measure_fma_peak_f64_gflops for the in-register compute roof.
   subroutine measure_fma_gflops(n_elems, reps, gflops_med, gflops_min, gflops_max)
     integer, intent(in) :: n_elems, reps
     real(dp), intent(out) :: gflops_med, gflops_min, gflops_max
@@ -198,6 +201,155 @@ contains
     gflops_max = (2.0_dp * real(n_elems, dp) * 1.0e-9_dp) / times(1)
     deallocate(x, y, times)
   end subroutine measure_fma_gflops
+
+  !> Pure in-register real32 FMA kernel: 6 independent 8-element SIMD vectors
+  !> (48 lanes = 96 FLOPs/iter, 14 live SIMD regs on SSE2/NEON and 8 on AVX2).
+  !> Factored into a single-loop subroutine so compiler loop-interchange cannot
+  !> collapse it into a serial chain.
+  pure subroutine fma_peak_kernel_f32(v, m_val, c_val, niters)
+    integer, intent(in) :: niters
+    real(sp), intent(inout) :: v(8, 6)
+    real(sp), intent(in) :: m_val, c_val
+    real(sp) :: r0(8), r1(8), r2(8), r3(8), r4(8), r5(8)
+    integer :: it
+
+    r0 = v(:, 1); r1 = v(:, 2); r2 = v(:, 3)
+    r3 = v(:, 4); r4 = v(:, 5); r5 = v(:, 6)
+    do it = 1, niters
+      r0 = r0 * m_val + c_val; r1 = r1 * m_val + c_val; r2 = r2 * m_val + c_val
+      r3 = r3 * m_val + c_val; r4 = r4 * m_val + c_val; r5 = r5 * m_val + c_val
+    end do
+    v(:, 1) = r0; v(:, 2) = r1; v(:, 3) = r2
+    v(:, 4) = r3; v(:, 5) = r4; v(:, 6) = r5
+  end subroutine fma_peak_kernel_f32
+
+  !> Pure in-register real64 FMA kernel: 6 independent 4-element SIMD vectors
+  !> (24 lanes = 48 FLOPs/iter, 14 live SIMD regs on SSE2/NEON and 8 on AVX2).
+  pure subroutine fma_peak_kernel_f64(v, m_val, c_val, niters)
+    integer, intent(in) :: niters
+    real(dp), intent(inout) :: v(4, 6)
+    real(dp), intent(in) :: m_val, c_val
+    real(dp) :: r0(4), r1(4), r2(4), r3(4), r4(4), r5(4)
+    integer :: it
+
+    r0 = v(:, 1); r1 = v(:, 2); r2 = v(:, 3)
+    r3 = v(:, 4); r4 = v(:, 5); r5 = v(:, 6)
+    do it = 1, niters
+      r0 = r0 * m_val + c_val; r1 = r1 * m_val + c_val; r2 = r2 * m_val + c_val
+      r3 = r3 * m_val + c_val; r4 = r4 * m_val + c_val; r5 = r5 * m_val + c_val
+    end do
+    v(:, 1) = r0; v(:, 2) = r1; v(:, 3) = r2
+    v(:, 4) = r3; v(:, 5) = r4; v(:, 6) = r5
+  end subroutine fma_peak_kernel_f64
+
+  !> In-register real32 multiply-add compute roof microkernel (issue #124).
+  !> Bounded contraction m = -0.99999 keeps values near 0.5 with zero overflow
+  !> or underflow under strict FPE traps.
+  subroutine measure_fma_peak_f32_gflops(reps, gflops_med, gflops_min, gflops_max)
+    integer, intent(in) :: reps
+    real(dp), intent(out) :: gflops_med, gflops_min, gflops_max
+    integer, parameter :: N_ITERS = 400000
+    real(sp) :: v(8, 6), m_val, c_val, chk
+    real(sp), volatile :: sink
+    real(dp), allocatable :: times(:)
+    integer(i64) :: t0, t1, crate
+    integer :: r, j, k, nrep
+    real(dp) :: flops_rep
+
+    nrep = max(5, reps)
+    allocate(times(nrep))
+    do j = 1, 6
+      do k = 1, 8
+        v(k, j) = 0.40_sp + 0.01_sp * real(k, sp) + 0.02_sp * real(j, sp)
+      end do
+    end do
+    m_val = -0.99999_sp
+    c_val = 1.0_sp
+
+    ! Warm-up pass (excluded from timing).
+    call fma_peak_kernel_f32(v, m_val, c_val, 2000)
+    sink = sum(v)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    chk = 0.0_sp
+    do r = 1, nrep
+      m_val = -0.99999_sp + 1.0e-7_sp * real(r, sp)
+      c_val = 1.0_sp + 1.0e-4_sp * real(r, sp)
+      do j = 1, 6
+        do k = 1, 8
+          v(k, j) = 0.40_sp + 0.01_sp * real(k, sp) + 0.02_sp * real(j, sp) + 1.0e-3_sp * real(r, sp)
+        end do
+      end do
+      call system_clock(t0)
+      call fma_peak_kernel_f32(v, m_val, c_val, N_ITERS)
+      call system_clock(t1)
+      times(r) = max(1.0e-9_dp, real(t1 - t0, dp) / real(crate, dp))
+      chk = chk + sum(v)
+    end do
+    sink = chk
+    if (sink < -1.0e30_sp) v(1, 1) = sink
+
+    call sort_dp(times, nrep)
+    flops_rep = 2.0_dp * 48.0_dp * real(N_ITERS, dp)
+    gflops_med = (flops_rep * 1.0e-9_dp) / times((nrep + 1) / 2)
+    gflops_min = (flops_rep * 1.0e-9_dp) / times(nrep)
+    gflops_max = (flops_rep * 1.0e-9_dp) / times(1)
+    deallocate(times)
+  end subroutine measure_fma_peak_f32_gflops
+
+  !> In-register real64 multiply-add compute roof microkernel (issue #124).
+  subroutine measure_fma_peak_f64_gflops(reps, gflops_med, gflops_min, gflops_max)
+    integer, intent(in) :: reps
+    real(dp), intent(out) :: gflops_med, gflops_min, gflops_max
+    integer, parameter :: N_ITERS = 400000
+    real(dp) :: v(4, 6), m_val, c_val, chk
+    real(dp), volatile :: sink
+    real(dp), allocatable :: times(:)
+    integer(i64) :: t0, t1, crate
+    integer :: r, j, k, nrep
+    real(dp) :: flops_rep
+
+    nrep = max(5, reps)
+    allocate(times(nrep))
+    do j = 1, 6
+      do k = 1, 4
+        v(k, j) = 0.40_dp + 0.01_dp * real(k, dp) + 0.02_dp * real(j, dp)
+      end do
+    end do
+    m_val = -0.99999_dp
+    c_val = 1.0_dp
+
+    call fma_peak_kernel_f64(v, m_val, c_val, 2000)
+    sink = sum(v)
+
+    call system_clock(count_rate=crate)
+    if (crate <= 0_i64) crate = 1000_i64
+    chk = 0.0_dp
+    do r = 1, nrep
+      m_val = -0.99999_dp + 1.0e-7_dp * real(r, dp)
+      c_val = 1.0_dp + 1.0e-4_dp * real(r, dp)
+      do j = 1, 6
+        do k = 1, 4
+          v(k, j) = 0.40_dp + 0.01_dp * real(k, dp) + 0.02_dp * real(j, dp) + 1.0e-3_dp * real(r, dp)
+        end do
+      end do
+      call system_clock(t0)
+      call fma_peak_kernel_f64(v, m_val, c_val, N_ITERS)
+      call system_clock(t1)
+      times(r) = max(1.0e-9_dp, real(t1 - t0, dp) / real(crate, dp))
+      chk = chk + sum(v)
+    end do
+    sink = chk
+    if (sink < -1.0e30_dp) v(1, 1) = sink
+
+    call sort_dp(times, nrep)
+    flops_rep = 2.0_dp * 24.0_dp * real(N_ITERS, dp)
+    gflops_med = (flops_rep * 1.0e-9_dp) / times((nrep + 1) / 2)
+    gflops_min = (flops_rep * 1.0e-9_dp) / times(nrep)
+    gflops_max = (flops_rep * 1.0e-9_dp) / times(1)
+    deallocate(times)
+  end subroutine measure_fma_peak_f64_gflops
 
   !> Parallel / offloadable STREAM-like triad kernel using Fortran 2018 do concurrent.
   !> Runs multi-pass resident ping-pong sweeps inside the timed window with zero host
@@ -2848,7 +3000,7 @@ end module swirltran_bench_impl
 module swirltran_bench
   use swirltran_bench_impl, only: VAR_LOOP, VAR_ARRAY, VAR_CONCURRENT, NUM_VARIANTS, PREC_F32, PREC_F64, &
        bench_row_t, variant_name, measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
-       fma_apply, measure_fma_gflops, &
+       fma_apply, measure_fma_gflops, measure_fma_peak_f32_gflops, measure_fma_peak_f64_gflops, &
        run_bench_case, run_lbm_bench_case, print_bench_header, &
        print_bench_row, write_bench_jsonl, SWIRLMARK_NUM_TIERS, swirlmark_tier_t, swirlmark_tier_spec, &
        run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &

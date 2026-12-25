@@ -131,8 +131,8 @@ program check_geolab
        '../evil.jsonl', st)
   call expect(.not. status_is_ok(st), 'roofline card rejects an overlay path with ..')
   call write_roofline_card_png('build_test_roofline.png', 12.5_dp, names, ai, gflops, 2, &
-       'build_test_roofline_overlay.jsonl', st)
-  call expect(status_is_ok(st), 'roofline card writes a local overlay')
+       'build_test_roofline_overlay.jsonl', st, peak_gflops_opt=64.0_dp, peak_f64_opt=32.0_dp)
+  call expect(status_is_ok(st), 'roofline card writes with compute roof and local overlay')
   call verify_png_file('build_test_roofline.png', vw, vh, vfr, st)
   call expect(status_is_ok(st) .and. vw == 960 .and. vh == 560, &
        'roofline card is a 960x560 CRC-valid PNG')

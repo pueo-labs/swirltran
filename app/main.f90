@@ -813,8 +813,9 @@ program swirltran_main
 
   if (run_swirlmark) then
     if (swirlmark_all) then
-      call run_bench_archetypes_cli(size_set, nx, ny, merge(bench_steps, 4, size_set), &
-           bench_reps, trim(jsonl_path), trim(screenshot_path), trim(overlay_path))
+      call run_bench_archetypes_cli(size_set, nx, ny, merge(bench_steps, 4, bench_steps_set), &
+           bench_reps, trim(jsonl_path), trim(screenshot_path), trim(overlay_path), &
+           steps_set=bench_steps_set)
     else
       call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
            trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
@@ -824,7 +825,9 @@ program swirltran_main
 
   if (run_bench .or. bench_sweep) then
     call run_benchmark_cli(bench_sweep, size_set, nx, ny, bench_steps, &
-         bench_reps, trim(solver_arg), trim(jsonl_path))
+         bench_reps, trim(solver_arg), trim(jsonl_path), &
+         steps_set=bench_steps_set, card_path=trim(screenshot_path), &
+         overlay_path=trim(overlay_path))
     stop 0, quiet=.true.
   end if
 
@@ -1253,10 +1256,11 @@ contains
         (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
         (.not. (spectrum_path /= '')) .and. &
         (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
+        (.not. (run_bench .and. trim(solver_arg) == 'archetypes')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
       write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, pod, spectrum, ' // &
-           'slice, palette, earth, quad or swirlmark'
+           'slice, palette, earth, quad, swirlmark or bench archetypes'
       stop 2, quiet=.true.
     end if
     if (figure_path /= '' .and. explore_path == '') then

@@ -831,26 +831,33 @@ contains
     deallocate(img)
   end subroutine plot_pod_png
 
-  !> Log-log arithmetic intensity versus GFLOP/s. The ridge is gflops = ai * triad_gbs.
-  !> Points are the caller's measured rates. An optional JSONL overlay adds more points.
-  !> Each overlay line is one object with "name", "ai", and "gflops".
-  subroutine write_roofline_card_png(path, triad_gbs, names, ai, gflops, npts, overlay_path, st)
+  !> Log-log arithmetic intensity versus GFLOP/s empirical roofline card.
+  !> Draws the memory-bandwidth slope gflops = ai * triad_gbs capped by an
+  !> optional in-register compute roof (peak_gflops_opt for real32 and
+  !> peak_f64_opt for real64). Points are the caller's measured rates. An
+  !> optional JSONL overlay adds more points.
+  subroutine write_roofline_card_png(path, triad_gbs, names, ai, gflops, npts, overlay_path, st, &
+       peak_gflops_opt, peak_f64_opt)
     character(len=*), intent(in) :: path, overlay_path
     character(len=*), intent(in) :: names(:)
     real(dp), intent(in) :: triad_gbs, ai(:), gflops(:)
     integer, intent(in) :: npts
     type(status_t), intent(out) :: st
+    real(dp), intent(in), optional :: peak_gflops_opt, peak_f64_opt
     integer, parameter :: W = 960, H = 560
-    integer, parameter :: X0 = 78, Y0 = 48, PW = 820, PH = 430
+    integer, parameter :: X0 = 88, Y0 = 64, PW = 816, PH = 414
     real(dp), parameter :: LOG_AI0 = -2.0_dp, LOG_AI1 = 2.0_dp
-    real(dp), parameter :: LOG_G0 = -2.0_dp, LOG_G1 = 4.0_dp
+    real(dp), parameter :: LOG_G0 = -2.0_dp
+    real(dp) :: log_g1, peak_f32, peak_f64, log_pk32, log_pk64, log_ridge32, log_ridge64
+    real(dp) :: log_bw0, log_bw1, max_gf, dec_v
+    logical :: has_pk32, has_pk64
     integer, allocatable :: img(:, :, :)
     character(len=24) :: oname(24)
     real(dp) :: oai(24), ogf(24)
-    integer :: n_over, i
-    integer :: ridge_c(3), pt_c(3)
-    real(sp) :: x1, y1, x2, y2, tw
-    character(len=48) :: title
+    integer :: n_over, i, dec
+    integer :: ridge_c(3), roof64_c(3), pt_c(3)
+    real(sp) :: x1, y1, x2, y2, gx, gy, tw
+    character(len=96) :: title, sub_s, t_s
 
     st = status_ok()
     n_over = 0
@@ -862,36 +869,142 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'write_roofline_card_png: point count is out of range')
       return
     end if
+
+    has_pk32 = .false.; peak_f32 = 0.0_dp
+    if (present(peak_gflops_opt)) then
+      if (ieee_is_finite(peak_gflops_opt) .and. peak_gflops_opt > 0.0_dp) then
+        has_pk32 = .true.; peak_f32 = peak_gflops_opt
+      end if
+    end if
+    has_pk64 = .false.; peak_f64 = 0.0_dp
+    if (present(peak_f64_opt)) then
+      if (ieee_is_finite(peak_f64_opt) .and. peak_f64_opt > 0.0_dp) then
+        has_pk64 = .true.; peak_f64 = peak_f64_opt
+      end if
+    end if
+
+    max_gf = max(100.0_dp, triad_gbs * 10.0_dp)
+    if (has_pk32) max_gf = max(max_gf, peak_f32 * 2.0_dp)
+    if (has_pk64) max_gf = max(max_gf, peak_f64 * 2.0_dp)
+    do i = 1, npts
+      if (ieee_is_finite(gflops(i)) .and. gflops(i) > 0.0_dp) max_gf = max(max_gf, gflops(i) * 2.0_dp)
+    end do
+    log_g1 = max(4.0_dp, real(ceiling(log10(max_gf)), dp))
+
     allocate(img(3, W, H))
     img = 0
     img(1, :, :) = BG_CANVAS(1)
     img(2, :, :) = BG_CANVAS(2)
     img(3, :, :) = BG_CANVAS(3)
-    call draw_sdf_rrect(img, W, H, real(X0 - 8, sp), real(Y0 - 8, sp), &
-         real(PW + 16, sp), real(PH + 16, sp), 8.0_sp, BG_CARD, 0.96_sp, BD_CARD, 0.85_sp)
-    title = 'Empirical roofline'
-    call draw_sdf_text(img, W, H, 28.0_sp, 16.0_sp, 16.0_sp, 0.07_sp, trim(title), TXT_HI, tw)
+    call draw_sdf_rrect(img, W, H, real(X0 - 4, sp), real(Y0 - 4, sp), &
+         real(PW + 8, sp), real(PH + 8, sp), 6.0_sp, BG_PLOT, 0.96_sp, BD_CARD, 0.85_sp)
+
+    title = 'EMPIRICAL ROOFLINE SCORECARD'
+    call draw_sdf_text(img, W, H, 28.0_sp, 14.0_sp, 16.0_sp, 0.072_sp, trim(title), TXT_HI, tw)
+    if (has_pk32 .and. has_pk64) then
+      write(sub_s, '(a,f7.2,a,f7.2,a,f7.2,a)') &
+           'Triad BW=', triad_gbs, ' GB/s   |   FMA Peak f32=', peak_f32, &
+           ' / f64=', peak_f64, ' GFLOP/s'
+    else if (has_pk32) then
+      write(sub_s, '(a,f7.2,a,f7.2,a)') &
+           'Triad BW=', triad_gbs, ' GB/s   |   FMA Compute Roof=', peak_f32, ' GFLOP/s'
+    else
+      write(sub_s, '(a,f7.2,a)') 'Triad BW=', triad_gbs, ' GB/s (bandwidth ceiling only)'
+    end if
+    call draw_sdf_text(img, W, H, 28.0_sp, 38.0_sp, 11.0_sp, 0.068_sp, trim(sub_s), TXT_MID, tw)
+
+    ! Decade gridlines and axis tick labels.
+    do dec = int(floor(LOG_AI0)), int(ceiling(LOG_AI1))
+      dec_v = real(dec, dp)
+      gx = roof_x(dec_v, LOG_AI0, LOG_AI1, X0, PW)
+      call draw_sdf_line(img, W, H, gx, real(Y0, sp), gx, real(Y0 + PH, sp), 0.5_sp, GRID_C, 0.80_sp)
+      write(t_s, '(a,i0)') '10^', dec
+      call draw_sdf_text(img, W, H, gx - 0.5_sp * measure_sdf_text(trim(t_s), 10.0_sp), &
+           real(Y0 + PH + 10, sp), 10.0_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
+    end do
+    do dec = int(floor(LOG_G0)), int(ceiling(log_g1))
+      dec_v = real(dec, dp)
+      gy = roof_y(dec_v, LOG_G0, log_g1, Y0, PH)
+      call draw_sdf_line(img, W, H, real(X0, sp), gy, real(X0 + PW, sp), gy, 0.5_sp, GRID_C, 0.80_sp)
+      write(t_s, '(a,i0)') '10^', dec
+      call draw_sdf_text(img, W, H, max(8.0_sp, real(X0 - 10, sp) - measure_sdf_text(trim(t_s), 9.5_sp)), &
+           gy - 5.0_sp, 9.5_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
+    end do
+
     ridge_c = [255, 176, 64]
+    roof64_c = [110, 196, 255]
     pt_c = [80, 255, 140]
-    x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
-    y1 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI0)), LOG_G0, LOG_G1, Y0, PH)
-    x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
-    y2 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI1)), LOG_G0, LOG_G1, Y0, PH)
-    call draw_sdf_line(img, W, H, x1, y1, x2, y2, 1.2_sp, ridge_c, 0.95_sp)
+
+    if (has_pk32) then
+      log_pk32 = log10(max(1.0e-6_dp, peak_f32))
+      log_ridge32 = log10(max(1.0e-6_dp, peak_f32 / max(1.0e-6_dp, triad_gbs)))
+      log_bw0 = log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI0))
+      if (log_ridge32 <= LOG_AI0) then
+        x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
+        x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+        y1 = roof_y(log_pk32, LOG_G0, log_g1, Y0, PH)
+        call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.5_sp, ridge_c, 0.96_sp)
+      else if (log_ridge32 >= LOG_AI1) then
+        log_bw1 = log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI1))
+        x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
+        y1 = roof_y(log_bw0, LOG_G0, log_g1, Y0, PH)
+        x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+        y2 = roof_y(log_bw1, LOG_G0, log_g1, Y0, PH)
+        call draw_sdf_line(img, W, H, x1, y1, x2, y2, 1.5_sp, ridge_c, 0.96_sp)
+      else
+        x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
+        y1 = roof_y(log_bw0, LOG_G0, log_g1, Y0, PH)
+        x2 = roof_x(log_ridge32, LOG_AI0, LOG_AI1, X0, PW)
+        y2 = roof_y(log_pk32, LOG_G0, log_g1, Y0, PH)
+        call draw_sdf_line(img, W, H, x1, y1, x2, y2, 1.5_sp, ridge_c, 0.96_sp)
+        x1 = x2; y1 = y2
+        x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+        call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.5_sp, ridge_c, 0.96_sp)
+        write(t_s, '(a,f6.1,a)') 'f32 peak ', peak_f32, ' GF/s'
+        call draw_sdf_text(img, W, H, min(real(X0 + PW - 160, sp), x1 + 8.0_sp), &
+             max(real(Y0 + 6, sp), y1 - 14.0_sp), 9.5_sp, 0.068_sp, trim(t_s), ridge_c, tw)
+      end if
+    else
+      x1 = roof_x(LOG_AI0, LOG_AI0, LOG_AI1, X0, PW)
+      y1 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI0)), LOG_G0, log_g1, Y0, PH)
+      x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+      y2 = roof_y(log10(max(1.0e-6_dp, triad_gbs * 10.0_dp**LOG_AI1)), LOG_G0, log_g1, Y0, PH)
+      call draw_sdf_line(img, W, H, x1, y1, x2, y2, 1.3_sp, ridge_c, 0.95_sp)
+    end if
+
+    if (has_pk64) then
+      log_pk64 = log10(max(1.0e-6_dp, peak_f64))
+      log_ridge64 = log10(max(1.0e-6_dp, peak_f64 / max(1.0e-6_dp, triad_gbs)))
+      x1 = roof_x(max(LOG_AI0, min(LOG_AI1, log_ridge64)), LOG_AI0, LOG_AI1, X0, PW)
+      x2 = roof_x(LOG_AI1, LOG_AI0, LOG_AI1, X0, PW)
+      y1 = roof_y(log_pk64, LOG_G0, log_g1, Y0, PH)
+      if (x2 > x1 + 4.0_sp) then
+        call draw_sdf_line(img, W, H, x1, y1, x2, y1, 1.2_sp, roof64_c, 0.90_sp, dash_px=6.0_sp)
+        write(t_s, '(a,f6.1,a)') 'f64 peak ', peak_f64, ' GF/s'
+        call draw_sdf_text(img, W, H, min(real(X0 + PW - 160, sp), x1 + 8.0_sp), &
+             min(real(Y0 + PH - 16, sp), y1 + 4.0_sp), 9.5_sp, 0.068_sp, trim(t_s), roof64_c, tw)
+      end if
+    end if
+
     do i = 1, npts
       if (.not. ieee_is_finite(ai(i)) .or. .not. ieee_is_finite(gflops(i))) cycle
       if (ai(i) <= 0.0_dp .or. gflops(i) <= 0.0_dp) cycle
       x1 = roof_x(log10(ai(i)), LOG_AI0, LOG_AI1, X0, PW)
-      y1 = roof_y(log10(gflops(i)), LOG_G0, LOG_G1, Y0, PH)
+      y1 = roof_y(log10(gflops(i)), LOG_G0, log_g1, Y0, PH)
       call draw_glow_dot(img, W, H, x1, y1, 3.0_sp, 8.0_sp, pt_c, pt_c)
       call draw_sdf_text(img, W, H, x1 + 6.0_sp, y1 - 8.0_sp, 9.0_sp, 0.06_sp, &
-           trim(names(i)(1:min(12, len_trim(names(i))))), TXT_MID, tw)
+           trim(names(i)(1:min(14, len_trim(names(i))))), TXT_MID, tw)
     end do
     do i = 1, n_over
       x1 = roof_x(log10(max(oai(i), 1.0e-6_dp)), LOG_AI0, LOG_AI1, X0, PW)
-      y1 = roof_y(log10(max(ogf(i), 1.0e-6_dp)), LOG_G0, LOG_G1, Y0, PH)
+      y1 = roof_y(log10(max(ogf(i), 1.0e-6_dp)), LOG_G0, log_g1, Y0, PH)
       call draw_glow_dot(img, W, H, x1, y1, 2.5_sp, 7.0_sp, ridge_c, ridge_c)
     end do
+
+    call draw_sdf_text(img, W, H, real(X0 + PW / 2, sp) - 110.0_sp, real(H - 36, sp), &
+         11.5_sp, 0.072_sp, 'ARITHMETIC INTENSITY (FLOP/B)', TXT_HI, tw)
+    call draw_sdf_text(img, W, H, 14.0_sp, real(Y0 - 16, sp), 10.5_sp, 0.070_sp, 'GFLOP/s', TXT_MID, tw)
+
     call write_rgb_png(trim(path), img, W, H, st, description='swirltran empirical roofline')
     deallocate(img)
   end subroutine write_roofline_card_png

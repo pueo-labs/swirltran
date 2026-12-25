@@ -11,7 +11,8 @@ module swirltran_bench_cli
   use swirltran_png, only: write_bench_card_png
   use swirltran_bench, only: VAR_LOOP, VAR_CONCURRENT, SWIRLMARK_NUM_TIERS, &
        bench_row_t, swirlmark_tier_t, measure_triad_gbs, measure_triad_dc_gbs, &
-       measure_fma_gflops, swirlmark_detect_target, run_bench_case, run_lbm_bench_case, &
+       measure_fma_gflops, measure_fma_peak_f32_gflops, measure_fma_peak_f64_gflops, &
+       swirlmark_detect_target, run_bench_case, run_lbm_bench_case, &
        run_swirlmark_tier, run_swirlmark_tier_variant, swirlmark_compute_score, &
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_plot, only: write_roofline_card_png
@@ -31,22 +32,33 @@ module swirltran_bench_cli
 contains
 
   !> Run headless benchmark suite (MAC, LBM, both, 3d, or euler; single grid or sweep).
-  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, schoice, jpath)
+  subroutine run_benchmark_cli(do_sweep, custom_size, req_nx, req_ny, nsteps, nreps, schoice, jpath, &
+       steps_set, card_path, overlay_path)
     logical, intent(in) :: do_sweep, custom_size
     integer, intent(in) :: req_nx, req_ny, nsteps, nreps
     character(len=*), intent(in) :: schoice, jpath
+    logical, intent(in), optional :: steps_set
+    character(len=*), intent(in), optional :: card_path, overlay_path
     integer :: g_nx(3), g_ny(3), g_steps(3), ng, ig, k, total_rows, nsolvers
     real(dp) :: triad_med, triad_min, triad_max
     type(bench_row_t), allocatable :: all_rows(:)
     type(bench_row_t) :: cur_rows(6)
     type(status_t) :: bst
-    logical :: all_ok, do_mac, do_lbm
+    logical :: all_ok, do_mac, do_lbm, has_steps
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
+    character(len=256) :: cpath, opath
+
+    has_steps = .false.
+    if (present(steps_set)) has_steps = steps_set
+    cpath = ''
+    if (present(card_path)) cpath = trim(card_path)
+    opath = ''
+    if (present(overlay_path)) opath = trim(overlay_path)
 
     if (trim(schoice) == 'archetypes') then
       call run_bench_archetypes_cli(custom_size, req_nx, req_ny, &
-           merge(nsteps, 4, custom_size), nreps, jpath, '', '')
+           merge(nsteps, 4, has_steps), nreps, jpath, trim(cpath), trim(opath), steps_set=has_steps)
       return
     else if (trim(schoice) == '3d' .or. trim(schoice) == 'lbm3d') then
       call run_bench_3d_cli(custom_size, req_nx, nsteps, nreps, jpath)
@@ -67,7 +79,7 @@ contains
       call run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
       return
     else if (trim(schoice) == 'mhd3d') then
-      call run_bench_mhd3d_cli(custom_size, min(req_nx, req_ny), nsteps, nreps, jpath)
+      call run_bench_mhd3d_cli(custom_size, min(req_nx, req_ny), nsteps, nreps, jpath, steps_set=has_steps)
       return
     else if (trim(schoice) == 'fft') then
       call run_bench_fft_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
@@ -940,40 +952,50 @@ contains
     end if
   end subroutine run_bench_fft_cli
 
-  !> Small-grid 3D Flux-CT timing. Reports cell updates and div_rel.
+  !> Small-grid 3D Flux-CT timing. Reports median cell updates, exact [min..max]
+  !> order statistics, and div_rel across all requested reps (issue #123).
   !> No arithmetic-intensity model is applied: the rate is MCUPS on this host.
-  subroutine run_bench_mhd3d_cli(custom_size, req_n, nsteps, nreps, jpath, headline)
+  subroutine run_bench_mhd3d_cli(custom_size, req_n, nsteps, nreps, jpath, headline, steps_set)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_n, nsteps, nreps
     character(len=*), intent(in) :: jpath
     real(dp), intent(out), optional :: headline
+    logical, intent(in), optional :: steps_set
     type(mhd3d_t) :: sim
     type(mhd3d_diag_t) :: dg
     type(status_t) :: st
-    integer :: n, steps, nrep, r, s, u, ios
-    real(dp) :: dt, elapsed, mcups, best
+    integer :: n, steps, nrep, r, s, i, j, u, ios
+    real(dp), allocatable :: times(:)
+    real(dp) :: dt, med_s, min_s, max_s, cells_tot, mcups, min_mc, max_mc, key
     integer(i64) :: c0, c1, crate
-    character(len=32) :: s_mc, s_div
+    logical :: use_steps
+    character(len=32) :: s_mc, s_min_mc, s_max_mc, s_med, s_min, s_max, s_div
 
     n = 16
-    steps = 4
     if (custom_size) then
       n = max(4, min(48, req_n))
-      steps = max(1, nsteps)
       if (req_n > 48) write(output_unit, '(a)') 'note: mhd3d grid clamped to 48'
     end if
-    nrep = min(3, max(1, nreps))
+    use_steps = custom_size
+    if (present(steps_set)) use_steps = steps_set
+    if (use_steps) then
+      steps = max(1, nsteps)
+    else
+      steps = 4
+    end if
+    nrep = max(1, nreps)
     call mhd3d_init(sim, n, n, n, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
     end if
+    allocate(times(nrep))
     call system_clock(count_rate=crate)
     if (crate <= 0_i64) crate = 1000_i64
-    best = huge(best)
     do r = 1, nrep
       call mhd3d_init_blast(sim)
       dt = mhd3d_suggest_dt(sim, 0.3_dp)
       if (.not. ieee_is_finite(dt) .or. dt <= 0.0_dp) then
+        deallocate(times)
         call mhd3d_destroy(sim)
         write(error_unit, '(a)') 'mhd3d benchmark timestep is not positive'
         stop 1, quiet=.true.
@@ -984,16 +1006,33 @@ contains
         call mhd3d_step(sim, dt, .true.)
       end do
       call system_clock(c1)
-      elapsed = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
-      if (elapsed < best) best = elapsed
+      times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
     end do
+    do i = 2, nrep
+      key = times(i)
+      j = i - 1
+      do while (j >= 1)
+        if (times(j) <= key) exit
+        times(j + 1) = times(j)
+        j = j - 1
+      end do
+      times(j + 1) = key
+    end do
+    min_s = times(1)
+    med_s = times((nrep + 1) / 2)
+    max_s = times(nrep)
+    deallocate(times)
+
     call mhd3d_diagnostics(sim, dg)
-    mcups = real(n, dp)**3 * real(steps, dp) / best / 1.0e6_dp
+    cells_tot = real(n, dp)**3 * real(steps, dp)
+    mcups = (cells_tot * 1.0e-6_dp) / med_s
+    min_mc = (cells_tot * 1.0e-6_dp) / max_s
+    max_mc = (cells_tot * 1.0e-6_dp) / min_s
     if (present(headline)) headline = mcups
     write(output_unit, '(a)') 'SWIRLTRAN 3D FLUX-CT MHD (HLLE + edge EMF, real64)'
-    write(output_unit, '(a,i0,a,i0,a,i0,a,es12.4,a,es12.4)') &
+    write(output_unit, '(a,i0,a,i0,a,i0,a,es12.4,a,es10.3,a,es10.3,a,es12.4)') &
          'grid: ', n, '^3   steps=', steps, '   reps=', nrep, &
-         '   mcups=', mcups, '   div_rel=', dg%max_div_b_rel
+         '   mcups=', mcups, ' [', min_mc, '..', max_mc, ']   div_rel=', dg%max_div_b_rel
     if (dg%max_div_b_rel >= 1.0e-14_dp) then
       call mhd3d_destroy(sim)
       write(error_unit, '(a)') 'mhd3d benchmark div_rel is not under 1e-14'
@@ -1011,29 +1050,51 @@ contains
       stop 1, quiet=.true.
     end if
     write(s_mc, '(g0.6)') mcups
+    write(s_min_mc, '(g0.6)') min_mc
+    write(s_max_mc, '(g0.6)') max_mc
+    write(s_med, '(g0.6)') med_s
+    write(s_min, '(g0.6)') min_s
+    write(s_max, '(g0.6)') max_s
     write(s_div, '(g0.6)') dg%max_div_b_rel
-    write(u, '(a)') '{"name":"mhd3d","mcups":' // trim(s_mc) // ',"div_rel":' // trim(s_div) // '}'
+    write(u, '(a,i0,a,i0,a,i0,a)') &
+         '{"name":"mhd3d","solver":"mhd3d_flux_ct","variant":"do_concurrent","nx":', n, &
+         ',"steps":', steps, ',"reps":', nrep, &
+         ',"median_s":' // trim(s_med) // ',"min_s":' // trim(s_min) // &
+         ',"max_s":' // trim(s_max) // ',"median_mcups":' // trim(s_mc) // &
+         ',"min_mcups":' // trim(s_min_mc) // ',"max_mcups":' // trim(s_max_mc) // &
+         ',"mcups":' // trim(s_mc) // ',"div_rel":' // trim(s_div) // ',"valid":true}'
     close(u)
   end subroutine run_bench_mhd3d_cli
 
-  !> Small-grid scorecard. bench all remains the MAC+LBM sweep.
-  subroutine run_bench_archetypes_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, card_path, overlay_path)
+  !> Small-grid scorecard with both streaming bandwidth (triad + axpy_stream)
+  !> and in-register compute roofs (fma_peak_f32 and fma_peak_f64, issue #124).
+  !> bench all remains the MAC+LBM sweep.
+  subroutine run_bench_archetypes_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, card_path, &
+       overlay_path, steps_set)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_nx, req_ny, nsteps, nreps
     character(len=*), intent(in) :: jpath, card_path, overlay_path
+    logical, intent(in), optional :: steps_set
     integer :: n2, n3, nfft, stp, i, u, ios, npts
-    real(dp) :: triad_med, triad_min, triad_max, fma_med, fma_min, fma_max
+    real(dp) :: triad_med, triad_min, triad_max, axpy_med, axpy_min, axpy_max
+    real(dp) :: pk32_med, pk32_min, pk32_max, pk64_med, pk64_min, pk64_max
     real(dp) :: gmac, glbm, g3, ge, ge3, gm, gf, ai_fft, mhd3_mcups
     type(bench_row_t) :: rows(6)
     type(status_t) :: st
     character(len=16) :: names(8)
     real(dp) :: ais(8), gfs(8)
-    character(len=24) :: s_ai, s_gf
+    character(len=24) :: s_ai, s_gf, s_pk32, s_pk64
+    logical :: use_steps
 
     n2 = 32
     n3 = 16
-    stp = max(2, nsteps)
-    if (.not. custom_size) stp = 4
+    use_steps = custom_size
+    if (present(steps_set)) use_steps = steps_set
+    if (use_steps) then
+      stp = max(2, nsteps)
+    else
+      stp = 4
+    end if
     if (custom_size) then
       n2 = max(32, min(512, req_nx))
       n3 = max(16, min(64, min(req_nx, req_ny)))
@@ -1044,8 +1105,16 @@ contains
       nfft = 32
     end if
     call measure_triad_gbs(2000000, max(5, nreps), triad_med, triad_min, triad_max)
-    call measure_fma_gflops(2000000, max(5, nreps), fma_med, fma_min, fma_max)
-    write(output_unit, '(a,f8.2,a,f8.2,a)') 'scorecard triad ', triad_med, ' GB/s   fma ', fma_med, ' GFLOP/s'
+    call measure_fma_gflops(2000000, max(5, nreps), axpy_med, axpy_min, axpy_max)
+    call measure_fma_peak_f32_gflops(max(5, nreps), pk32_med, pk32_min, pk32_max)
+    call measure_fma_peak_f64_gflops(max(5, nreps), pk64_med, pk64_min, pk64_max)
+    write(output_unit, '(a,f8.2,a,f8.2,a,f8.2,a,f8.2,a)') &
+         'scorecard triad ', triad_med, ' GB/s   axpy_stream ', axpy_med, &
+         ' GFLOP/s   fma_peak_f32 ', pk32_med, ' GFLOP/s   fma_peak_f64 ', pk64_med, ' GFLOP/s'
+    if (.not. custom_size) then
+      write(output_unit, '(a)') &
+           'note: default scorecard grids (32x32, 16^3) fit in CPU cache; %BW is still referenced to the 48 MB DRAM triad'
+    end if
     call run_bench_case(n2, n2, stp, 20, max(5, nreps), triad_med, rows, st)
     if (.not. status_is_ok(st)) then
       write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
@@ -1063,24 +1132,28 @@ contains
     call run_bench_euler3d_cli(.true., n3, stp, max(5, nreps), '', ge3)
     call run_bench_mhd_cli(.true., n2, n2, stp, max(5, nreps), '', gm)
     call run_bench_fft_cli(.true., nfft, nfft, stp, max(5, nreps), '', gf, ai_fft)
-    call run_bench_mhd3d_cli(.true., n3, stp, max(5, nreps), '', mhd3_mcups)
+    call run_bench_mhd3d_cli(.true., n3, stp, max(5, nreps), '', mhd3_mcups, steps_set=.true.)
     npts = 8
-    names(1) = 'mac';     ais(1) = 0.68_dp;  gfs(1) = gmac
-    names(2) = 'lbm';     ais(2) = 1.34_dp;  gfs(2) = glbm
-    names(3) = 'lbm3d';   ais(3) = 1.38_dp;  gfs(3) = g3
-    names(4) = 'euler';   ais(4) = 1.85_dp;  gfs(4) = ge
-    names(5) = 'euler3d'; ais(5) = 2.56_dp;  gfs(5) = ge3
-    names(6) = 'mhd';     ais(6) = 1.47_dp;  gfs(6) = gm
-    names(7) = 'fft';     ais(7) = ai_fft;   gfs(7) = gf
-    names(8) = 'fma';     ais(8) = 0.125_dp; gfs(8) = fma_med
+    names(1) = 'mac';         ais(1) = 0.68_dp;  gfs(1) = gmac
+    names(2) = 'lbm';         ais(2) = 1.34_dp;  gfs(2) = glbm
+    names(3) = 'lbm3d';       ais(3) = 1.38_dp;  gfs(3) = g3
+    names(4) = 'euler';       ais(4) = 1.85_dp;  gfs(4) = ge
+    names(5) = 'euler3d';     ais(5) = 2.56_dp;  gfs(5) = ge3
+    names(6) = 'mhd';         ais(6) = 1.47_dp;  gfs(6) = gm
+    names(7) = 'fft';         ais(7) = ai_fft;   gfs(7) = gf
+    names(8) = 'axpy_stream'; ais(8) = 0.125_dp; gfs(8) = axpy_med
     write(output_unit, '(a)') 'scorecard model GFLOP/s (not a published machine result):'
     do i = 1, npts
       write(output_unit, '(a,a,a,f8.3,a,es12.4)') '  ', names(i), ' ai=', ais(i), ' gflops=', gfs(i)
     end do
+    write(output_unit, '(a,es12.4,a,es12.4,a)') &
+         '  compute_roof  fma_peak_f32=', pk32_med, '  fma_peak_f64=', pk64_med, &
+         ' GFLOP/s (in-register ceiling)'
     write(output_unit, '(a,es12.4,a)') '  mhd3d mcups=', mhd3_mcups, &
          ' (cell updates on this host, not a GFLOP model)'
     if (len_trim(card_path) > 0) then
-      call write_roofline_card_png(trim(card_path), triad_med, names, ais, gfs, npts, overlay_path, st)
+      call write_roofline_card_png(trim(card_path), triad_med, names, ais, gfs, npts, overlay_path, st, &
+           peak_gflops_opt=pk32_med, peak_f64_opt=pk64_med)
       if (.not. status_is_ok(st)) then
         write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
       end if
@@ -1102,6 +1175,10 @@ contains
         write(u, '(a)') '{"name":"' // trim(names(i)) // '","ai":' // trim(s_ai) // &
              ',"gflops":' // trim(s_gf) // '}'
       end do
+      write(s_pk32, '(g0.6)') pk32_med
+      write(s_pk64, '(g0.6)') pk64_med
+      write(u, '(a)') '{"name":"fma_peak_f32","kind":"compute_roof","gflops":' // trim(s_pk32) // '}'
+      write(u, '(a)') '{"name":"fma_peak_f64","kind":"compute_roof","gflops":' // trim(s_pk64) // '}'
       close(u)
       write(output_unit, '(a,a)') 'wrote scorecard jsonl ', trim(jpath)
     end if
