@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     # The official GCC image supplies the latest stable gfortran.
     container: gcc:latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -372,6 +372,17 @@ jobs:
           gfortran -std=f2018 -O3 -fopt-info-vec-optimized -fopt-info-loop-optimized \
             -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_bench.f90 \
             -o /tmp/opt_audit/bench.o 2>&1 | head -n 40 || true
+          gfortran -std=f2018 -O3 -J /tmp/opt_audit -I /tmp/opt_audit -c src/core/swirltran_palette.f90 -o /tmp/opt_audit/palette.o
+          for mod in euler3d euler mhd; do
+            gfortran -std=f2018 -O3 -fopt-info-vec-optimized \
+              -J /tmp/opt_audit -I /tmp/opt_audit -c "src/core/swirltran_${mod}.f90" \
+              -o "/tmp/opt_audit/${mod}.o" 2>"/tmp/opt_audit/${mod}.vec"
+            grep -q 'optimized: loop vectorized using' "/tmp/opt_audit/${mod}.vec" || {
+              echo "::error::swirltran_${mod}.f90 failed to vectorize under gfortran -O3"
+              exit 1
+            }
+            echo "GCC vectorizer OK: swirltran_${mod}.f90 ($(grep -c 'optimized: loop vectorized using' "/tmp/opt_audit/${mod}.vec") loops)"
+          done
           echo "=== Issue #10: Early coarray toolchain check ==="
           gfortran -std=f2018 -O3 -fcoarray=single experiments/coarray/halo_check.f90 -o /tmp/halo_single
           /tmp/halo_single
@@ -734,10 +745,22 @@ jobs:
           run bench 3d --size 16x16 --steps 4 --reps 5 --jsonl bench3d.jsonl
           run bench euler --size 48x48 --steps 4 --reps 5 --jsonl bencheuler.jsonl
           run bench euler-faces --size 48x48 --steps 4 --reps 5 --jsonl faces2.jsonl
+          run bench euler-pencil --size 48x48 --steps 4 --reps 5 --jsonl pencil2.jsonl
           run bench --solver euler3d-faces --size 16x16 --steps 4 --reps 5 --jsonl faces3.jsonl
+          run bench --solver euler3d-pencil --size 16x16 --steps 4 --reps 5 --jsonl pencil3.jsonl
           grep -F '"variant":"face_flux"' faces2.jsonl | grep -F '"modeled_b_cell":464'
           grep -F '"variant":"face_flux"' faces3.jsonl | grep -F '"modeled_b_cell":740'
+          grep -F '"variant":"pencil_simd"' pencil2.jsonl
+          grep -F '"variant":"pencil_simd"' pencil3.jsonl
           run bench mhd --size 48x48 --steps 4 --reps 5 --jsonl benchmhd.jsonl
+          run bench mhd-pencil --size 48x48 --steps 4 --reps 5 --jsonl pencilm.jsonl
+          grep -F '"variant":"pencil_simd"' pencilm.jsonl
+          run bench mhd3d --size 16x16 --steps 4 --reps 5 --jsonl mhd3d.jsonl
+          grep -F '"median_mcups":' mhd3d.jsonl
+          run bench archetypes --size 16x16 --steps 2 --reps 5 --screenshot roofline.png
+          run --verify-png roofline.png
+          run verify order --json
+          run verify order euler3d
           run bench fft --size 48x30 --steps 4 --reps 5 --jsonl benchfft.jsonl
           run runup --size 48x32 --frames 4 --headless --stats --screenshot runup.png --record-apng runup_anim.png
           run --verify-png runup.png
@@ -871,6 +894,18 @@ jobs:
           run import scene.nc --out nc_imp
           run open nc_imp --headless --frames 1
           run import scene.vtk --out vtk_imp
+          mkdir -p grib_imp
+          run info scenarios/grib2_sample.grib2
+          run info scenarios/grib2_sample.grib2 --json
+          run info scenarios/grib2_sample.grib2 --contract v1
+          run stats scenarios/grib2_sample.grib2 --var PRMSL --json
+          run stats scenarios/grib2_sample.grib2 --var TMP --contract v1
+          run stats scenarios/grib2_sample.grib2 --level 6
+          run explore scenarios/grib2_sample.grib2 --var TMP --headless --frames 1
+          run earth scenarios/grib2_sample.grib2 --var PRMSL --headless --frames 1
+          run open scenarios/grib2_sample.grib2 --headless --frames 1
+          run import scenarios/grib2_sample.grib2 --out grib_imp
+          run open grib_imp --headless --frames 1
           run --capture-readme
           for image in docs/media/*.png; do run --verify-png "$image"; done
           if "$exe" kh --record-apng same.png --screenshot same.png --frames 1 2>error.log; then exit 1; fi
@@ -913,8 +948,8 @@ jobs:
               printf "Fortran src + app: %d/%d lines (%.2f%%)\n", hits, total, 100 * hits / total
               if (hits < 0.8 * total) exit 1
             }' /tmp/lines.txt
-      - name: Compare every Euler field bit for bit with contraction disabled
-        run: fpm test --profile determinism check_euler check_euler3d
+      - name: Compare every Euler and MHD field bit for bit with contraction disabled
+        run: fpm test --profile determinism check_euler check_euler3d check_mhd
 
   flang-verify:
     name: LLVM Flang (2nd Fortran 2018 compiler) build, test, 300 KB write check, and do concurrent parallel bench
@@ -1005,6 +1040,25 @@ jobs:
             sha256sum trajectory.bin
           done
           cmp "$work/serial/trajectory.bin" "$work/host/trajectory.bin"
+
+      - name: Verify Flang -O3 loop vectorization on pencil SIMD kernels
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p /tmp/flang_vec
+          for mod in kinds status rng reduce palette; do
+            "$FC" -O3 -J /tmp/flang_vec -I /tmp/flang_vec -c "src/core/swirltran_${mod}.f90" -o "/tmp/flang_vec/${mod}.o"
+          done
+          for mod in euler3d euler mhd; do
+            "$FC" -O3 -Rpass=loop-vectorize -J /tmp/flang_vec -I /tmp/flang_vec \
+              -c "src/core/swirltran_${mod}.f90" -o "/tmp/flang_vec/${mod}.o" 2>"/tmp/flang_vec/${mod}.vec"
+            grep -q 'remark: vectorized loop (vectorization width: [48]' "/tmp/flang_vec/${mod}.vec" || {
+              echo "::error::swirltran_${mod}.f90 failed to vectorize under Flang -O3"
+              exit 1
+            }
+            echo "Flang vectorizer OK: swirltran_${mod}.f90 ($(grep -c 'remark: vectorized loop (vectorization width: [48]' "/tmp/flang_vec/${mod}.vec") width>=4 loops)"
+          done
+          rm -rf /tmp/flang_vec
 
       - name: Benchmark LLVM Flang serial vs -fdo-concurrent-to-openmp=host (zero !$omp in source)
         run: |

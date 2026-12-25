@@ -18,13 +18,15 @@ program check_euler3d
        euler3d_step_cfl, euler3d_step, euler3d_pulse, euler3d_orbit, euler3d_zoom, &
        euler3d_set_cutaway, euler3d_set_view, euler3d_diagnostics, euler3d_checksum, &
        euler3d_render_scalar, euler3d_render_rgb, &
-       euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp
+       euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp, &
+       euler3d_bench_step_pencil_sp
   implicit none
 
   integer :: failures
   failures = 0
 
   call test_sod_3d_symmetry_and_oracle()
+  call test_linear_wave_3d_order()
   call test_sedov_3d_blast_and_octant_symmetry()
   call test_vortex_3d_conservation_and_determinism()
   call test_shock_sphere_raymarch_and_guards()
@@ -70,11 +72,204 @@ contains
     end do
     write(output_unit, '(a,es9.2,a,es9.2,a,es9.2)') &
          '[3D Sod 48] L1_rho=', l1_err, ' |X-Y|=', xy_diff, ' |X-Z|=', xz_diff
-    call expect(l1_err < 0.03_dp .and. xy_diff < 1.0e-13_dp .and. xz_diff < 1.0e-13_dp .and. &
+    call expect(l1_err < 0.017_dp .and. xy_diff < 1.0e-13_dp .and. xz_diff < 1.0e-13_dp .and. &
                 sx%floor_repairs == 0, &
-         '3D Sod shock tube matches exact oracle and has exact X/Y/Z symmetry (<1e-13)')
+         '3D Sod shock tube matches exact oracle (<0.017) and has exact X/Y/Z symmetry (<1e-13)')
     call euler3d_destroy(sx); call euler3d_destroy(sy); call euler3d_destroy(sz)
+
+    ! Negative control (issue #120): first-order (lim_theta=0) must fail the tightened Sod gate.
+    call euler3d_init(sx, 48, 4, 4, 1.0_dp, 0.25_dp, 0.25_dp, 1.4_dp, &
+         EULER3D_BC_OUTFLOW, EULER3D_BC_PERIODIC, EULER3D_BC_PERIODIC, st)
+    sx%lim_theta = 0.0_dp
+    call euler3d_init_sod(sx, 1)
+    call euler3d_step(sx, 0.16_dp)
+    l1_err = 0.0_dp
+    do i = 1, 48
+      x_c = (real(i, dp) - 0.5_dp) / 48.0_dp
+      call euler_sod_exact(x_c, 0.16_dp, 0.5_dp, 1.4_dp, r_ex, u_ex, p_ex)
+      l1_err = l1_err + abs(sx%rho(i, 2, 2) - r_ex) / 48.0_dp
+    end do
+    call expect(l1_err > 0.020_dp, &
+         'first-order 3D Sod negative control (lim_theta=0) exceeds tightened 0.017 gate')
+    call euler3d_destroy(sx)
   end subroutine test_sod_3d_symmetry_and_oracle
+
+  !> Issue #120: Oblique small-amplitude entropy and right/left sound waves on
+  !> periodic [0,1]^3 with wave vector k = 2*pi*(1,1,1), testing convergence
+  !> ratio <= 0.50 from 8^3 -> 16^3 -> 32^3, opposite-going wave symmetry,
+  !> first-order negative control, and real32 benchmark kernel convergence.
+  subroutine test_linear_wave_3d_order()
+    integer, parameter :: NS(3) = [8, 16, 32]
+    real(dp) :: ent_err(3), snd_r_err(3), snd_l_err(3)
+    real(dp) :: ent1_16, ent1_32, sp_err(3)
+    real(dp) :: r_ent1, r_ent2, r_snd1, r_snd2, r_1st, r_sp, sym_rel
+    integer :: ir
+
+    do ir = 1, 3
+      call run_oblique_wave_dp(NS(ir), 0, 1.3_dp, ent_err(ir))
+      call run_oblique_wave_dp(NS(ir), 1, 1.3_dp, snd_r_err(ir))
+      call run_oblique_wave_sp(NS(ir), sp_err(ir))
+    end do
+    call run_oblique_wave_dp(16, -1, 1.3_dp, snd_l_err(2))
+    call run_oblique_wave_dp(16, 0, 0.0_dp, ent1_16)
+    call run_oblique_wave_dp(32, 0, 0.0_dp, ent1_32)
+
+    r_ent1 = ent_err(2) / max(1.0e-30_dp, ent_err(1))
+    r_ent2 = ent_err(3) / max(1.0e-30_dp, ent_err(2))
+    r_snd1 = snd_r_err(2) / max(1.0e-30_dp, snd_r_err(1))
+    r_snd2 = snd_r_err(3) / max(1.0e-30_dp, snd_r_err(2))
+    r_1st  = ent1_32 / max(1.0e-30_dp, ent1_16)
+    r_sp   = sp_err(3) / max(1.0e-30_dp, sp_err(2))
+    sym_rel = abs(snd_r_err(2) - snd_l_err(2)) / max(1.0e-30_dp, snd_r_err(2))
+
+    write(output_unit, '(a,es9.2,a,es9.2,a,f5.3,a,f5.3)') &
+         '[3D Oblique Entropy] L1(16)=', ent_err(2), ' L1(32)=', ent_err(3), &
+         ' r(16/8)=', r_ent1, ' r(32/16)=', r_ent2
+    write(output_unit, '(a,es9.2,a,es9.2,a,f5.3,a,es9.2)') &
+         '[3D Oblique Sound]   L1(16)=', snd_r_err(2), ' L1(32)=', snd_r_err(3), &
+         ' r(32/16)=', r_snd2, ' |R-L|/R=', sym_rel
+    write(output_unit, '(a,f5.3,a,es9.2,a,f5.3)') &
+         '[3D Wave Controls]   1st-ord r(32/16)=', r_1st, &
+         ' real32 L1(32)=', sp_err(3), ' real32 r(32/16)=', r_sp
+
+    call expect(r_ent1 <= 0.50_dp .and. r_ent2 <= 0.50_dp, &
+         '3D oblique entropy wave satisfies ratio <= 0.50 on 8->16->32')
+    call expect(r_snd1 <= 0.50_dp .and. r_snd2 <= 0.50_dp, &
+         '3D oblique sound wave satisfies ratio <= 0.50 on 8->16->32')
+    call expect(sym_rel < 1.0e-6_dp, &
+         'opposite-going 3D oblique sound waves have equal L1 error (<1e-6 rel)')
+    call expect(r_1st > 0.55_dp .and. ent1_32 > 4.0_dp * ent_err(3), &
+         'first-order negative control (lim_theta=0) fails convergence ratio gate')
+    call expect(r_sp <= 0.50_dp .and. sp_err(3) < sp_err(2), &
+         'real32 euler3d_bench_step_sp satisfies oblique entropy ratio <= 0.50')
+  end subroutine test_linear_wave_3d_order
+
+  subroutine run_oblique_wave_dp(n, mode, theta, l1_err)
+    ! mode = 0: entropy wave (u=v=w=1, T=1/3)
+    ! mode = +1 / -1: right/left-going sound wave (u0=0, T=1/sqrt(3))
+    integer, intent(in) :: n, mode
+    real(dp), intent(in) :: theta
+    real(dp), intent(out) :: l1_err
+    type(euler3d_sim_t) :: sim
+    type(status_t) :: st
+    real(dp), parameter :: PI = 3.14159265358979323846_dp
+    real(dp), parameter :: GAM = 1.4_dp, AMP = 1.0e-4_dp
+    real(dp) :: p0, inv_gm1, s3, inv_s3, t_end, x, y, z, ph, dr, r_ex, u, v, w, p
+    integer :: i, j, k
+
+    p0 = 1.0_dp / GAM
+    inv_gm1 = 1.0_dp / (GAM - 1.0_dp)
+    s3 = sqrt(3.0_dp)
+    inv_s3 = 1.0_dp / s3
+    call euler3d_init(sim, n, n, n, 1.0_dp, 1.0_dp, 1.0_dp, GAM, &
+         EULER3D_BC_PERIODIC, EULER3D_BC_PERIODIC, EULER3D_BC_PERIODIC, st)
+    call expect(status_is_ok(st), 'euler3d_init oblique linear wave')
+    sim%lim_theta = theta
+    do k = 1, n
+      z = (real(k, dp) - 0.5_dp) / real(n, dp)
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) / real(n, dp)
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) / real(n, dp)
+          ph = 2.0_dp * PI * (x + y + z)
+          dr = AMP * sin(ph)
+          r_ex = 1.0_dp + dr
+          if (mode == 0) then
+            u = 1.0_dp; v = 1.0_dp; w = 1.0_dp; p = p0
+          else
+            u = real(mode, dp) * dr * inv_s3
+            v = u; w = u
+            p = p0 + dr
+          end if
+          sim%rho(i, j, k) = r_ex
+          sim%mx(i, j, k)  = r_ex * u
+          sim%my(i, j, k)  = r_ex * v
+          sim%mz(i, j, k)  = r_ex * w
+          sim%en(i, j, k)  = p * inv_gm1 + 0.5_dp * r_ex * (u * u + v * v + w * w)
+        end do
+      end do
+    end do
+    if (mode == 0) then
+      t_end = 1.0_dp / 3.0_dp
+    else
+      t_end = inv_s3
+    end if
+    call euler3d_step(sim, t_end)
+    l1_err = 0.0_dp
+    do k = 1, n
+      z = (real(k, dp) - 0.5_dp) / real(n, dp)
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) / real(n, dp)
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) / real(n, dp)
+          if (mode == 0) then
+            ph = 2.0_dp * PI * (x + y + z - 3.0_dp * sim%sim_time)
+          else
+            ph = 2.0_dp * PI * (x + y + z - real(mode, dp) * s3 * sim%sim_time)
+          end if
+          r_ex = 1.0_dp + AMP * sin(ph)
+          l1_err = l1_err + abs(sim%rho(i, j, k) - r_ex)
+        end do
+      end do
+    end do
+    l1_err = l1_err / real(n * n * n, dp)
+    call euler3d_destroy(sim)
+  end subroutine run_oblique_wave_dp
+
+  subroutine run_oblique_wave_sp(n, l1_err)
+    integer, intent(in) :: n
+    real(dp), intent(out) :: l1_err
+    real(sp), parameter :: PI_S = 3.14159265_sp, GAM_S = 1.4_sp, AMP_S = 1.0e-3_sp
+    real(sp), allocatable :: u(:, :, :, :), u1(:, :, :, :), w(:, :, :, :)
+    real(sp), allocatable :: sx(:, :, :, :), sy(:, :, :, :), sz(:, :, :, :)
+    integer :: ldx, i, j, k, s, nsteps
+    real(sp) :: p0, inv_gm1, x, y, z, ph, r_ex, dt_dx, t_tot
+
+    ldx = euler3d_bench_ldx(n)
+    allocate(u(ldx, 5, n, n), u1(ldx, 5, n, n), w(ldx, 5, n, n))
+    allocate(sx(ldx, 5, n, n), sy(ldx, 5, n, n), sz(ldx, 5, n, n))
+    u = 0.0_sp; u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp; sz = 0.0_sp
+    p0 = 1.0_sp / GAM_S
+    inv_gm1 = 1.0_sp / (GAM_S - 1.0_sp)
+    do k = 1, n
+      z = (real(k, sp) - 0.5_sp) / real(n, sp)
+      do j = 1, n
+        y = (real(j, sp) - 0.5_sp) / real(n, sp)
+        do i = 1, n
+          x = (real(i, sp) - 0.5_sp) / real(n, sp)
+          ph = 2.0_sp * PI_S * (x + y + z)
+          r_ex = 1.0_sp + AMP_S * sin(ph)
+          u(i, 1, j, k) = r_ex
+          u(i, 2, j, k) = r_ex
+          u(i, 3, j, k) = r_ex
+          u(i, 4, j, k) = r_ex
+          u(i, 5, j, k) = p0 * inv_gm1 + 1.5_sp * r_ex
+        end do
+      end do
+    end do
+    ! Fixed CFL ratio dt_dx = 0.05 across resolutions; evolve 1 period T = 1/3.
+    nsteps = max(4, nint((real(n, dp) / 3.0_dp) / 0.05_dp))
+    t_tot = 1.0_sp / 3.0_sp
+    dt_dx = (t_tot / real(nsteps, sp)) * real(n, sp)
+    do s = 1, nsteps
+      call euler3d_bench_step_sp(u, u1, w, sx, sy, sz, n, n, n, ldx, GAM_S, dt_dx, .true.)
+    end do
+    l1_err = 0.0_dp
+    do k = 1, n
+      z = (real(k, sp) - 0.5_sp) / real(n, sp)
+      do j = 1, n
+        y = (real(j, sp) - 0.5_sp) / real(n, sp)
+        do i = 1, n
+          x = (real(i, sp) - 0.5_sp) / real(n, sp)
+          ph = 2.0_sp * PI_S * (x + y + z)
+          r_ex = 1.0_sp + AMP_S * sin(ph)
+          l1_err = l1_err + abs(real(u(i, 1, j, k), dp) - real(r_ex, dp))
+        end do
+      end do
+    end do
+    l1_err = l1_err / real(n * n * n, dp)
+    deallocate(u, u1, w, sx, sy, sz)
+  end subroutine run_oblique_wave_sp
 
   subroutine test_sedov_3d_blast_and_octant_symmetry()
     type(euler3d_sim_t) :: sim
@@ -214,7 +409,8 @@ contains
 
   subroutine test_bench_3d_euler_gpu_parity()
     real(sp), allocatable :: face(:, :, :, :), flux(:, :, :, :, :)
-    real(dp) :: relative
+    real(sp), allocatable :: pen(:, :, :, :), pen_lp(:, :, :, :), du(:, :, :, :)
+    real(dp) :: relative, rel_pen, rel_pdc
     integer, parameter :: N = 16
     integer :: ldx, s, i, j, k, m
     real(sp), allocatable :: u_dc(:, :, :, :), u_lp(:, :, :, :), u1(:, :, :, :)
@@ -232,19 +428,59 @@ contains
     u_lp = u_dc
 
     allocate(face(ldx, 5, N, N), flux(ldx, 5, N, N, 3))
-    face = u_lp
+    allocate(pen(ldx, 5, N, N), pen_lp(ldx, 5, N, N), du(ldx, 5, N, N))
+    face = u_lp; pen = u_lp; pen_lp = u_lp; du = 0.0_sp
     do s = 1, 4
       call euler3d_bench_step_sp(u_dc, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
       call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
       call euler3d_bench_step_sp(face, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true., flux)
+      call euler3d_bench_step_pencil_sp(pen, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
+      call euler3d_bench_step_pencil_sp(pen_lp, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
       relative = sqrt(sum((real(face(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
            sum(real(u_lp(1:N, :, :, :), dp)**2))
+      rel_pen = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
+           sum(real(u_lp(1:N, :, :, :), dp)**2))
+      rel_pdc = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(pen_lp(1:N, :, :, :), dp))**2) / &
+           sum(real(pen_lp(1:N, :, :, :), dp)**2))
       call expect(relative <= 1.e-5_dp, 'euler3d shared face fluxes agree with all conserved fields')
+      call expect(rel_pen <= 1.e-5_dp .and. rel_pdc == 0.0_dp, &
+           'euler3d pencil SIMD agrees with scalar reference and has exact dc_vs_loop=0')
       if (index(compiler_options(), '-ffp-contract=off') > 0) then
         call expect(all(transfer(face(1:N, :, :, :), [0_i32]) == transfer(u_lp(1:N, :, :, :), [0_i32])), &
              'euler3d shared face fluxes match every bit with contraction disabled')
+        call expect(all(transfer(pen(1:N, :, :, :), [0_i32]) == transfer(u_lp(1:N, :, :, :), [0_i32])), &
+             'euler3d pencil SIMD matches every bit (including sign bits) with contraction disabled')
       end if
     end do
+
+    ! Extreme state safety check (issue #119): near-vacuum + Mach-50 supersonic shock -> zero NaN/Inf.
+    pen = 0.0_sp
+    do k = 1, N
+      do j = 1, N
+        do i = 1, N
+          if (i <= N / 2) then
+            pen(i, 1, j, k) = 1.0_sp
+            pen(i, 2, j, k) = 50.0_sp
+            pen(i, 3, j, k) = 0.0_sp
+            pen(i, 4, j, k) = 0.0_sp
+            pen(i, 5, j, k) = 1.0_sp / 0.4_sp + 0.5_sp * 2500.0_sp
+          else
+            pen(i, 1, j, k) = 1.0e-5_sp
+            pen(i, 2, j, k) = 0.0_sp
+            pen(i, 3, j, k) = 0.0_sp
+            pen(i, 4, j, k) = 0.0_sp
+            pen(i, 5, j, k) = 1.0e-5_sp / 0.4_sp
+          end if
+        end do
+      end do
+    end do
+    u_lp = pen
+    call euler3d_bench_step_pencil_sp(pen, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.002_sp, .true.)
+    call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.002_sp, .false.)
+    rel_pen = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
+         max(1.0e-30_dp, sum(real(u_lp(1:N, :, :, :), dp)**2)))
+    call expect(all(ieee_is_finite(pen(1:N, :, :, :))) .and. rel_pen <= 1.0e-5_dp, &
+         'euler3d pencil SIMD stays finite and matches scalar on Mach-50 vacuum shock')
 
     err2 = 0.0_dp; ref2 = 0.0_dp
     do k = 1, N
@@ -257,13 +493,20 @@ contains
         end do
       end do
     end do
+    ! Recompute dc_vs_loop on the smooth blast state (before extreme shock overwrote u_lp).
+    call euler3d_bench_init_sp(u_dc, N, N, N, ldx, 1.4_sp)
+    u_lp = u_dc
+    call euler3d_bench_step_sp(u_dc, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
+    call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
+    err2 = sum((real(u_dc(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2)
+    ref2 = sum(real(u_lp(1:N, :, :, :), dp)**2)
     rel_l2 = sqrt(err2 / max(1.0e-30_dp, ref2))
     write(output_unit, '(a,es9.2,a,f6.3)') &
          '[3D Euler GPU Bench 16^3] dc_vs_loop=', rel_l2, ' max_rho=', maxval(u_dc(1:N, 1, 1:N, 1:N))
     call expect(rel_l2 == 0.0_dp .and. all(ieee_is_finite(u_dc(1:N, :, :, :))) .and. &
                 minval(u_dc(1:N, 1, :, :)) > 0.1_sp, &
          '3D Euler GPU benchmark has exact 0.00E+00 do concurrent vs explicit_loop parity')
-    deallocate(u_dc, u_lp, u1, w, sx, sy, sz)
+    deallocate(u_dc, u_lp, u1, w, sx, sy, sz, face, flux, pen, pen_lp, du)
   end subroutine test_bench_3d_euler_gpu_parity
 
   subroutine expect(cond, msg)

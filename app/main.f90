@@ -65,6 +65,7 @@ program swirltran_main
        fluid3d_zoom, fluid3d_set_cutaway, fluid3d_diagnostics, &
        fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb
   use swirltran_netcdf, only: vtk_write_volume_3d
+  use swirltran_grib2, only: grib2_is_grib2_file
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -193,7 +194,7 @@ program swirltran_main
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli, run_bench_archetypes_cli
   use swirltran_geo_cli, only: run_regrid_cli, run_clim_cli, run_verify_cli, &
-       run_ensemble_cli, run_doctor_cli
+       run_verify_order_cli, run_ensemble_cli, run_doctor_cli
   implicit none
 
   type(tui_palette_state_t) :: solo_pstate
@@ -207,7 +208,7 @@ program swirltran_main
   type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, import_npy_path, import_csv_path
-  character(len=256) :: import_nc_path, import_vtk_path
+  character(len=256) :: import_nc_path, import_vtk_path, import_grib2_path
   character(len=256) :: open_path, analyze_dir, verify_png_path
   character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
   character(len=256) :: slice_path, spectrum_path, export_path
@@ -223,7 +224,8 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
-  logical :: run_doctor, swirlmark_all, bench_steps_set
+  logical :: run_doctor, swirlmark_all, bench_steps_set, run_verify_order
+  character(len=32) :: verify_order_family
   integer :: n_ens
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg, quad_mode_arg
   character(len=24) :: earth_prog_arg
@@ -281,6 +283,8 @@ program swirltran_main
   run_doctor = .false.
   swirlmark_all = .false.
   bench_steps_set = .false.
+  run_verify_order = .false.
+  verify_order_family = 'all'
   n_ens = 0
   regrid_path = ''
   clim_path = ''
@@ -319,6 +323,7 @@ program swirltran_main
   import_npy_path = ''
   import_csv_path = ''
   import_nc_path = ''
+  import_grib2_path = ''
   import_vtk_path = ''
   open_path = ''
   analyze_dir = ''
@@ -647,6 +652,11 @@ program swirltran_main
     stop 0, quiet=.true.
   end if
 
+  if (len_trim(import_grib2_path) > 0) then
+    call run_import_generic_cli(trim(import_grib2_path), trim(out_dir), 'GRIB2', make_data_cli_cfg())
+    stop 0, quiet=.true.
+  end if
+
   if (run_doctor) then
     call run_doctor_cli(json_out)
     stop 0, quiet=.true.
@@ -664,6 +674,11 @@ program swirltran_main
 
   if (len_trim(clim_path) > 0) then
     call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field)
+    stop 0, quiet=.true.
+  end if
+
+  if (run_verify_order) then
+    call run_verify_order_cli(trim(verify_order_family), json_out)
     stop 0, quiet=.true.
   end if
 
@@ -813,8 +828,9 @@ program swirltran_main
 
   if (run_swirlmark) then
     if (swirlmark_all) then
-      call run_bench_archetypes_cli(size_set, nx, ny, merge(bench_steps, 4, size_set), &
-           bench_reps, trim(jsonl_path), trim(screenshot_path), trim(overlay_path))
+      call run_bench_archetypes_cli(size_set, nx, ny, merge(bench_steps, 4, bench_steps_set), &
+           bench_reps, trim(jsonl_path), trim(screenshot_path), trim(overlay_path), &
+           steps_set=bench_steps_set)
     else
       call run_swirlmark_cli(swirlmark_max_tier, bench_reps, mode, trim(jsonl_path), &
            trim(screenshot_path), swirlmark_compare_cpu, swirlmark_no_compare)
@@ -824,7 +840,9 @@ program swirltran_main
 
   if (run_bench .or. bench_sweep) then
     call run_benchmark_cli(bench_sweep, size_set, nx, ny, bench_steps, &
-         bench_reps, trim(solver_arg), trim(jsonl_path))
+         bench_reps, trim(solver_arg), trim(jsonl_path), &
+         steps_set=bench_steps_set, card_path=trim(screenshot_path), &
+         overlay_path=trim(overlay_path))
     stop 0, quiet=.true.
   end if
 
@@ -1202,6 +1220,7 @@ contains
          earth_data_path, earth_events_path, solar_path, buoy_path, overlay_path, &
          regrid_path, clim_path, verify_path_a, verify_path_b, ens_path, analyze_dir, &
          import_asc_path, import_npy_path, import_csv_path, import_nc_path, import_vtk_path, &
+         import_grib2_path, &
          export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, &
          open_path, helmholtz_path, pod_path, find_path, explore_path]
     do i = 1, size(outputs)
@@ -1233,7 +1252,7 @@ contains
     has_scene = art_mode .or. preset_name /= '' .or. demo_name /= '' .or. hurdat_path /= ''
     text_only = sha256_path /= '' .or. verify_png_path /= '' .or. import_asc_path /= '' .or. &
          import_npy_path /= '' .or. import_csv_path /= '' .or. import_nc_path /= '' .or. &
-         import_vtk_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
+         import_vtk_path /= '' .or. import_grib2_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
          (solar_path /= '' .and. preset_name == '') .or. run_bench .or. bench_sweep .or. &
          capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
@@ -1253,10 +1272,11 @@ contains
         (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
         (.not. (spectrum_path /= '')) .and. &
         (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
+        (.not. (run_bench .and. trim(solver_arg) == 'archetypes')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
       write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, pod, spectrum, ' // &
-           'slice, palette, earth, quad or swirlmark'
+           'slice, palette, earth, quad, swirlmark or bench archetypes'
       stop 2, quiet=.true.
     end if
     if (figure_path /= '' .and. explore_path == '') then
@@ -2343,7 +2363,7 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|euler3d|'// &
-               'euler-faces|euler3d-faces|mhd|mhd3d|fft|archetypes'
+               'euler-faces|euler3d-faces|euler-pencil|euler3d-pencil|mhd|mhd-pencil|mhd3d|fft|archetypes'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
@@ -2351,11 +2371,14 @@ contains
             trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
             trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler' .and. &
             trim(solver_arg) /= 'euler-faces' .and. trim(solver_arg) /= 'euler3d-faces' .and. &
+            trim(solver_arg) /= 'euler-pencil' .and. trim(solver_arg) /= 'euler3d-pencil' .and. &
             trim(solver_arg) /= 'euler3d' .and. trim(solver_arg) /= 'blast3d' .and. &
-            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'mhd3d' .and. &
+            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'mhd-pencil' .and. &
+            trim(solver_arg) /= 'mhd3d' .and. &
             trim(solver_arg) /= 'fft' .and. trim(solver_arg) /= 'archetypes') then
           write(error_unit, '(a)') &
-               '--solver must be mac, lbm, both, 3d, euler, euler3d, euler-faces, euler3d-faces, mhd, mhd3d, fft, or archetypes'
+               '--solver must be mac, lbm, both, 3d, euler, euler3d, euler-faces, euler3d-faces, ' // &
+               'euler-pencil, euler3d-pencil, mhd, mhd-pencil, mhd3d, fft, or archetypes'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2749,14 +2772,16 @@ contains
         else if (trim(nxt) == '3d' .or. trim(nxt) == 'lbm3d') then
           solver_arg = '3d'
           arg_i = arg_i + 1
-        else if (trim(nxt) == 'euler' .or. trim(nxt) == 'euler-faces' .or. trim(nxt) == 'euler3d-faces') then
+        else if (trim(nxt) == 'euler' .or. trim(nxt) == 'euler-faces' .or. &
+                 trim(nxt) == 'euler3d-faces' .or. trim(nxt) == 'euler-pencil' .or. &
+                 trim(nxt) == 'euler3d-pencil') then
           solver_arg = trim(nxt)
           arg_i = arg_i + 1
         else if (trim(nxt) == 'euler3d' .or. trim(nxt) == 'blast3d') then
           solver_arg = 'euler3d'
           arg_i = arg_i + 1
-        else if (trim(nxt) == 'mhd') then
-          solver_arg = 'mhd'
+        else if (trim(nxt) == 'mhd' .or. trim(nxt) == 'mhd-pencil') then
+          solver_arg = trim(nxt)
           arg_i = arg_i + 1
         else if (trim(nxt) == 'fft') then
           solver_arg = 'fft'
@@ -2793,14 +2818,31 @@ contains
       call get_command_argument(arg_i, clim_mode_arg)
       clim_mode_arg = to_lower_str(trim(clim_mode_arg))
     case ('verify')
-      if (arg_i + 1 >= argc) then
-        write(error_unit, '(a)') 'verify requires two scene packs: swirltran verify <forecast> <obs>'
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'verify requires "order [family]" or two scene packs: swirltran verify <forecast> <obs>'
         parsed_ok = .false.; return
       end if
       arg_i = arg_i + 1
-      call get_command_argument(arg_i, verify_path_a)
-      arg_i = arg_i + 1
-      call get_command_argument(arg_i, verify_path_b)
+      call get_command_argument(arg_i, nxt)
+      if (to_lower_str(trim(nxt)) == 'order') then
+        run_verify_order = .true.
+        verify_order_family = 'all'
+        if (arg_i < argc) then
+          call get_command_argument(arg_i + 1, nxt)
+          if (len_trim(nxt) > 0 .and. nxt(1:1) /= '-') then
+            arg_i = arg_i + 1
+            verify_order_family = to_lower_str(trim(nxt))
+          end if
+        end if
+      else
+        if (arg_i >= argc) then
+          write(error_unit, '(a)') 'verify requires two scene packs: swirltran verify <forecast> <obs>'
+          parsed_ok = .false.; return
+        end if
+        verify_path_a = trim(nxt)
+        arg_i = arg_i + 1
+        call get_command_argument(arg_i, verify_path_b)
+      end if
     case ('ensemble')
       n_ens = 0
       do while (arg_i < argc .and. n_ens < 8)
@@ -2924,10 +2966,13 @@ contains
         import_asc_path = trim(nxt)
       else if (ends_with_ci(trim(nxt), '.nc') .or. ends_with_ci(trim(nxt), '.cdf')) then
         import_nc_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.grib2') .or. ends_with_ci(trim(nxt), '.grb2') .or. &
+               ends_with_ci(trim(nxt), '.grib') .or. grib2_is_grib2_file(trim(nxt))) then
+        import_grib2_path = trim(nxt)
       else if (ends_with_ci(trim(nxt), '.vtk')) then
         import_vtk_path = trim(nxt)
       else
-        write(error_unit, '(a)') 'import supports .nc, .vtk, .npy, .csv, .tsv, and .asc files'
+        write(error_unit, '(a)') 'import supports .grib2, .nc, .vtk, .npy, .csv, .tsv, and .asc files'
         parsed_ok = .false.; return
       end if
     case ('list', 'ls', 'scenes')
@@ -7375,9 +7420,10 @@ contains
     logical :: is_pack
 
     if (raw_mode .or. fseq_mode .or. ends_with_ci(path, '.nc') .or. ends_with_ci(path, '.cdf') .or. &
+        ends_with_ci(path, '.grib2') .or. ends_with_ci(path, '.grb2') .or. ends_with_ci(path, '.grib') .or. &
         ends_with_ci(path, '.vtk') .or. ends_with_ci(path, '.npy') .or. &
         ends_with_ci(path, '.csv') .or. ends_with_ci(path, '.tsv') .or. &
-        ends_with_ci(path, '.asc')) then
+        ends_with_ci(path, '.asc') .or. grib2_is_grib2_file(trim(path))) then
       replay_dir = trim(path)
       return
     end if

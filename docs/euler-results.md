@@ -91,3 +91,37 @@ nvfortran -O3 -stdpar=gpu -gpu=cc89 -Minfo=accel "$src"/swirltran_{euler,euler3d
 ```
 
 The NVIDIA build targets compute capability 8.9. Choose the matching architecture for other hardware using the [compiler guide](https://docs.nvidia.com/hpc-sdk/compilers/hpc-compilers-user-guide/index.html). The palette module triggered an internal compiler error with `-stdpar` on this installation. Compiling auxiliary modules for the host kept both timed solvers on the same optimized flags.
+
+## Pencil-batched SIMD HLLC and HLLE (Wave 66, Issue #119)
+
+The historical `do_concurrent` and `face_flux` rows call a per-face subroutine with data-dependent branches (`if (sL >= 0)` / `if (sS >= 0)` / `if (sR <= 0)`), which blocks auto-vectorization on both GCC and Flang. The optional `pencil_simd` variants (`euler3d_bench_step_pencil_sp`, `euler_bench_step_pencil_sp`, `mhd_bench_step_pencil_sp`) inline branch-free `minmod`, branch-free positivity blending, and 0/1-weighted HLLC/HLLE fluxes over unit-stride `i` pencils using L1-resident row buffers without allocating full 3D face-flux arrays.
+
+```sh
+swirltran bench euler3d-pencil --size 64x64 --steps 4 --reps 5 --jsonl e3p.jsonl
+swirltran bench euler-pencil   --size 256x256 --steps 8 --reps 5 --jsonl e2p.jsonl
+swirltran bench mhd-pencil     --size 256x256 --steps 30 --reps 5 --jsonl mp.jsonl
+```
+
+Single-core Linux arm64 measurements (default `-O3`, five reps, median MCUPS):
+
+| Solver | Grid | GCC 16.2.0 baseline | GCC 16.2.0 `pencil_simd` | GCC ratio | Flang 22.1.8 baseline | Flang 22.1.8 `pencil_simd` | Flang ratio |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 3D Euler HLLC | 64 cubed | 2.86 (3.72 faces) | 15.67 (59.8 FPS) | 5.48x (4.21x vs faces) | 3.66 (5.55 faces) | 17.23 (65.7 FPS) | 4.71x (3.10x vs faces) |
+| 2D Euler HLLC | 256 squared | 5.19 | 32.52 (496 FPS) | 6.27x | 7.46 | 37.04 (565 FPS) | 4.97x |
+| 2.5D Flux-CT MHD | 256 squared | 13.55 | 31.94 (487 FPS) | 2.36x | 11.14 | 30.32 (463 FPS) | 2.72x |
+
+Verification receipts:
+- Under `-O3 -ffp-contract=off` (`--profile determinism`), `test/check_euler3d.f90`, `test/check_euler.f90`, and `test/check_mhd.f90` confirm zero bit mismatches between `pencil_simd` and scalar reference kernels across all conserved variables, plus Mach-50 near-vacuum positivity tests.
+- Under default `-O3`, FMA contraction gives `simd_vs_scalar = 2.34e-8` to `3.41e-8` and `dc_vs_loop = 0.00e+00`.
+- Both GCC (`-fopt-info-vec-optimized`) and Flang (`-Rpass=loop-vectorize`) CI jobs fail if `swirltran_euler3d.f90`, `swirltran_euler.f90`, or `swirltran_mhd.f90` lose SIMD loop vectorization.
+
+## 1D IGR vs branch-free HLLC evaluation (Wave 67, Issue #122, No-Go)
+
+[igr_1d_probe.f90](../experiments/euler/igr_1d_probe.f90) implements the Issue #122 first check: a standalone `real32` 1D Information Geometric Regularization step (unlimited linear reconstruction, local Lax-Friedrichs flux, warm-started Jacobi sweeps for entropic pressure `Sigma` with `alpha = 5 * dx^2`, SSP-RK2) against inline branch-free 1D MUSCL-HLLC on a 4096-cell Sod shock tube (1000 steps, 5 reps, pinned single arm64 core).
+
+| Compiler | Inline branch-free HLLC | IGR-5 (5 Jacobi sweeps) | IGR-10 (10 Jacobi sweeps) | Sod L1(128) HLLC vs IGR-5 | Sod L1(4096) HLLC vs IGR-5 |
+| --- | ---: | ---: | ---: | --- | --- |
+| GCC 16.2.0 `-O3` | 36.55 MCUPS | 37.36 MCUPS (1.022x) | 28.90 MCUPS (0.791x) | 4.03e-3 vs 2.10e-2 (5.2x worse) | 2.21e-4 vs 8.84e-4 (4.0x worse) |
+| Flang 22.1.8 `-O3` | 34.90 MCUPS | 38.30 MCUPS (1.097x) | 28.98 MCUPS (0.830x) | 4.03e-3 vs 2.10e-2 (5.2x worse) | 2.21e-4 vs 8.84e-4 (4.0x worse) |
+
+Both compilers vectorized every loop of both solvers (`16 byte vectors, unroll 4` on GCC 16.2.0; `width: 4` on Flang 22.1.8). Because `euler3d-pencil` already reaches `15.7-17.2 MCUPS` (`60-66 FPS` at `64^3` on one core) and vectorized IGR with 5-10 Jacobi sweeps delivers `0.79x-1.10x` of vectorized HLLC (below the Issue #122 2x Go gate) with 4x-5x larger Sod L1 density error, Issue #122 was closed as a measured No-Go and the probe remains in `experiments/euler/igr_1d_probe.f90`.

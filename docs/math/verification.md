@@ -116,3 +116,13 @@ analytic field. It gives no error bound on atmospheric predictions.
 - **True 3D Compressible Euler (`swirltran_euler3d`, `check_euler3d`):** 5-variable MUSCL-minmod + Hu-Adams-Shu positivity + Toro 3D HLLC + SSP-RK2 verified on 3D Sod X/Y/Z axis-permutation symmetry (`|X-Y| = 0`, `|X-Z| = 6.66e-16`), 3D Sedov-Taylor `t^(2/5)` blast (`oct_sym = 4.22e-15`, `dM/M = 6.66e-16`, `dE/E = 2.21e-16`), and 3D periodic vortex conservation.
 - **3D Smagorinsky LES & Q-Criterion (`swirltran_3d`, `check_3d`):** Verified eddy viscosity activation and Hunt-Wray-Moin `Q = 0.5*(||Omega||^2 - ||S||^2)` vortex-core detection.
 - **Helmholtz-Hodge & Snapshot POD (`swirltran_analysis`, `check_analysis`):** Verified exact L2 orthogonality (`7.36e-17`) of rotational/divergent components via 5-smooth FFT and exact orthonormal spatial EOF modes (`|<EOF1,EOF2>| = 4.49e-16`) via Jacobi eigendecomposition.
+
+## Wave 65 observed-order suite and 3D Euler linear waves (Issue #120)
+
+- **Tightened 3D Sod gate (`test/check_euler3d.f90`):** Tightened the 48-cell 3D Sod density L1 bound from `< 0.03` to `< 0.017` (measured `1.09e-2`) and added a 1st-order (`lim_theta = 0`) negative control that must exceed `0.020`.
+- **3D Euler oblique linear waves (`test/check_euler3d.f90`):** Advances small-amplitude (`1e-4`) oblique entropy and right/left-going acoustic waves along `(1, 1, 1)` on `8^3`, `16^3`, and `32^3` periodic grids:
+  - Oblique entropy wave: `L1(16) = 9.74e-6`, `L1(32) = 3.79e-6`, ratio `0.389` (second-order minmod-limited slope).
+  - Oblique right/left sound waves: `L1(32) = 4.19e-6`, ratio `0.416`, opposite-going symmetry `|R - L| / R = 4.39e-13`.
+  - Negative control: 1st-order (`lim_theta = 0`) gives ratio `0.646` (`> 0.52`), separating second-order reconstruction from 1st-order Godunov.
+  - `real32` benchmark kernel (`euler3d_bench_step_sp`): oblique entropy wave amplitude `1e-3`, `L1(32) = 3.80e-5`, ratio `0.393`.
+- **Unified multi-solver order table (`src/core/swirltran_order.f90`, Suite #50 `test/check_order.f90`, `swirltran verify order [<family|all>] [--json]`):** Measures observed spatial or temporal refinement ratio `r` and order `p = -log2(r)` across 12 registered solver families (`mac` `p=2.00`, `swe` `p=4.04`, `vorticity` `p=1.96`, `particles` `p=2.00`, `euler2d_muscl` `p=2.13`, `euler2d_weno5` `p=4.04`, `euler3d` `p=1.36` minmod-limited, `mhd2d` `p=1.90`, `mhd3d` `p=0.97` honest 1st-order Godunov HLLE, `lbm2d` `p=2.10`, `sphere_swe` `p=2.02`, `gyre` `p=1.93`) plus `noise_floor_check_dp` symmetry receipts.

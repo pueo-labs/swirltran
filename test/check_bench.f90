@@ -3,7 +3,8 @@ program check_bench
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_bench, only: VAR_LOOP, SWIRLMARK_NUM_TIERS, bench_row_t, swirlmark_tier_t, &
-       measure_triad_gbs, measure_triad_dc_gbs, swirlmark_detect_target, &
+       measure_triad_gbs, measure_triad_dc_gbs, measure_fma_gflops, &
+       measure_fma_peak_f32_gflops, measure_fma_peak_f64_gflops, swirlmark_detect_target, &
        run_bench_case, run_lbm_bench_case, write_bench_jsonl, &
        swirlmark_tier_spec, run_swirlmark_tier, run_swirlmark_tier_variant, &
        swirlmark_compute_score, rbsor_wavefront_f32, rbsor_wavefront_f64, &
@@ -12,6 +13,7 @@ program check_bench
 
   integer :: failures, k, u, ios
   real(dp) :: triad_med, triad_min, triad_max, dc_med, dc_min, dc_max
+  real(dp) :: axpy_med, axpy_min, axpy_max, pk32_med, pk32_min, pk32_max, pk64_med, pk64_min, pk64_max
   type(bench_row_t) :: rows(6)
   type(swirlmark_tier_t) :: ctier(1), ltier(1)
   type(status_t) :: st
@@ -31,6 +33,15 @@ program check_bench
   call measure_triad_dc_gbs(200000, 5, dc_med, dc_min, dc_max)
   call expect(dc_med > 0.01_dp .and. dc_min <= dc_med .and. dc_med <= dc_max, &
        'do_concurrent triad bandwidth kernel returns ordered positive GB/s')
+  call measure_fma_gflops(200000, 5, axpy_med, axpy_min, axpy_max)
+  call expect(axpy_med > 0.01_dp .and. axpy_min <= axpy_med .and. axpy_med <= axpy_max, &
+       'streaming axpy kernel returns ordered positive GFLOP/s')
+  call measure_fma_peak_f32_gflops(5, pk32_med, pk32_min, pk32_max)
+  call expect(pk32_med > 0.01_dp .and. pk32_min <= pk32_med .and. pk32_med <= pk32_max, &
+       'in-register real32 FMA peak kernel returns ordered positive GFLOP/s')
+  call measure_fma_peak_f64_gflops(5, pk64_med, pk64_min, pk64_max)
+  call expect(pk64_med > 0.01_dp .and. pk64_min <= pk64_med .and. pk64_med <= pk64_max, &
+       'in-register real64 FMA peak kernel returns ordered positive GFLOP/s')
 
   ! 1b. Target detection across GPU (AMD, NVIDIA, generic), Multi-Core CPU, and 1T CPU.
   call swirlmark_detect_target(tgt_id, tgt_lbl)

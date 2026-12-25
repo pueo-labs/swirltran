@@ -29,7 +29,7 @@ program check_euler
        euler_diagnostics, euler_display_field, euler_render_rgb, euler_checksum, &
        euler_sod_exact, euler_shu_vortex_exact, &
        euler_preset_from_name, euler_preset_name, &
-       euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
+       euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp, euler_bench_step_pencil_sp
   implicit none
 
   integer :: failures
@@ -460,6 +460,33 @@ contains
     call euler_destroy(sim)
     call euler_destroy(s1)
     call euler_destroy(s2)
+
+    ! Wave 66 (issue #119): 2D Euler pencil-batched SIMD parity & bit-exact check.
+    block
+      integer, parameter :: NP = 32
+      integer :: ldxp, sp_k
+      real(sp), allocatable :: up(:, :, :), ur(:, :, :), u1p(:, :, :), wp(:, :, :)
+      real(sp), allocatable :: sxp(:, :, :), syp(:, :, :), dup(:, :, :)
+      real(dp) :: rel_p
+      ldxp = euler_bench_ldx(NP)
+      allocate(up(ldxp, 4, NP), ur(ldxp, 4, NP), u1p(ldxp, 4, NP), wp(ldxp, 4, NP))
+      allocate(sxp(ldxp, 4, NP), syp(ldxp, 4, NP), dup(ldxp, 4, NP))
+      u1p = 0.0_sp; wp = 0.0_sp; sxp = 0.0_sp; syp = 0.0_sp; dup = 0.0_sp
+      call euler_bench_init_sp(ur, NP, NP, ldxp, 1.4_sp)
+      up = ur
+      do sp_k = 1, 4
+        call euler_bench_step_sp(ur, u1p, wp, sxp, syp, NP, NP, ldxp, 1.4_sp, 0.08_sp, .false.)
+        call euler_bench_step_pencil_sp(up, u1p, wp, sxp, syp, dup, NP, NP, ldxp, 1.4_sp, 0.08_sp, .true.)
+      end do
+      rel_p = sqrt(sum((real(up(1:NP, :, 1:NP), dp) - real(ur(1:NP, :, 1:NP), dp))**2) / &
+           max(1.0e-30_dp, sum(real(ur(1:NP, :, 1:NP), dp)**2)))
+      call expect(rel_p <= 1.0e-5_dp, '2D Euler pencil SIMD matches scalar reference')
+      if (index(compiler_options(), '-ffp-contract=off') > 0) then
+        call expect(all(transfer(up(1:NP, :, 1:NP), [0_i32]) == transfer(ur(1:NP, :, 1:NP), [0_i32])), &
+             '2D Euler pencil SIMD matches scalar bit-for-bit with contraction disabled')
+      end if
+      deallocate(up, ur, u1p, wp, sxp, syp, dup)
+    end block
   end subroutine test_mach3_bow_shock_and_presets
 
   subroutine expect(cond, msg)

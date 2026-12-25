@@ -115,9 +115,21 @@ Reproduce the 6-tier stress ladder and pure-Fortran scorecard PNG locally:
 
 ```sh
 fpm run --profile release -- swirlmark --jsonl bench_swirlmark.jsonl --screenshot bench_card.png
-swirltran bench 3d --steps 20 --reps 3       # 3D D3Q19 AA-LBM
-swirltran bench euler --steps 20 --reps 3    # 2D Compressible Euler MUSCL-HLLC
-swirltran bench euler3d --steps 20 --reps 3  # 3D Compressible Euler MUSCL-HLLC
+swirltran bench 3d --steps 20 --reps 3                # 3D D3Q19 AA-LBM
+swirltran bench euler --steps 20 --reps 3             # 2D Compressible Euler MUSCL-HLLC
+swirltran bench euler-pencil --steps 20 --reps 5      # Vectorized pencil-batched 2D Euler HLLC
+swirltran bench euler3d --steps 20 --reps 3           # 3D Compressible Euler MUSCL-HLLC
+swirltran bench euler3d-pencil --steps 4 --reps 5     # Vectorized pencil-batched 3D Euler HLLC
+swirltran bench mhd-pencil --steps 30 --reps 5        # Vectorized pencil-batched 2.5D Flux-CT MHD
+swirltran bench mhd3d --steps 20 --reps 7             # 3D Flux-CT MHD (median + [min..max] + div_rel)
+swirltran bench archetypes --screenshot roofline.png  # Host scorecard + empirical f32/f64 roofline PNG
+```
+
+### Wave 64-66 Benchmark Harness & Roofline Updates (Issues #123, #124, #119)
+
+- **`bench mhd3d` (#123):** Honors `--steps` with or without `--size`, removes the 3-rep cap on `--reps`, and reports median plus `[min..max]` in both terminal output and JSONL (`median_s`, `min_s`, `max_s`, `median_mcups`, `min_mcups`, `max_mcups`, `div_rel`).
+- **`bench archetypes` & roofline card (#124):** Separates memory-bound streaming `axpy_stream` (`y = a*x + b` over 2M `real64` elements) from true in-register compute-bound `fma_peak_f32` (6x8 independent lanes) and `fma_peak_f64` (6x4 independent lanes) microkernels (`64.5` / `44.7 GFLOP/s` on ARM64 GCC 16.2.0; `89.3` / `44.5 GFLOP/s` on ARM64 Flang 22.1.8). `write_roofline_card_png` draws the empirical DRAM bandwidth slope to the ridge point and horizontal `f32`/`f64` compute roofs, and `bench archetypes` discloses that default `32x32` / `16^3` grids are cache-resident relative to the 48 MB DRAM triad.
+- **Pencil-batched SIMD HLLC/HLLE (#119):** See [docs/euler-results.md](euler-results.md) for paired GCC 16 and Flang 22 measurements of `euler3d-pencil`, `euler-pencil`, and `mhd-pencil`.
 swirltran bench mhd --steps 20 --reps 3      # 2.5D Flux-CT MHD
 swirltran bench fft --steps 20 --reps 3      # 2D 5-Smooth Stockham FFT
 # Build and install a multi-core or GPU-offloaded local binary in one command:

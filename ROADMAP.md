@@ -76,6 +76,12 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 61 | Independent Euler planes, ordered flux accumulation and whole-state comparison | #114 | Serial and threaded Flang |
 | 62 | Optional Euler face fluxes and corrected GPU neighbor indexing | #113 | CPU and NVIDIA GPU measurements |
 | 63 | Installed Data Lab host trace and v2.3.0 distribution checks | #91, #41 (prep) | Windows host and three release platforms |
+| 64 | `bench mhd3d` median/steps/reps fix and `bench archetypes` in-register FMA peak roofline ceilings (done) | #123, #124 | Linux / macOS / Windows |
+| 65 | Observed-order verification suite (`swirltran_order`, Suite #50 `check_order`, `verify order`), tightened 3D Sod L1 gate, 3D oblique linear waves (done) | #120 | Linux (GCC + Flang) / macOS / Windows |
+| 66 | Pencil-batched branch-free SIMD HLLC/HLLE kernels (`euler3d-pencil`, `euler-pencil`, `mhd-pencil`, `4.7x-6.3x` Euler / `2.4x-2.7x` MHD) and GCC/Flang CI vectorizer gates (done) | #119 | Linux (GCC + Flang) / macOS / Windows |
+| 67 | 1D IGR vs branch-free HLLC evaluation probe (`experiments/euler/igr_1d_probe.f90`, measured No-Go recorded in `docs/euler-results.md`) (done) | #122 | Linux (GCC + Flang) |
+| 68 | Pure-Fortran GRIB2 reader (`swirltran_grib2`, Suite #51 `check_grib2`: T3.0, T5.0/5.2/5.3 GFS, T5.42 ECMWF CCSDS, Section 6 bitmaps) and Data Lab integration (done) | #121 | Linux (GCC + Flang) / macOS / Windows |
+| 69 | GRIB2 adversarial security hardening (`int64` descriptor/group guards, non-finite `ref_val`, CCSDS delta bounds) and full 51-suite cross-compiler verification (done) | #121, #118 | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 
