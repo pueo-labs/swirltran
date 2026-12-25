@@ -21,7 +21,7 @@ program check_geolab
   real(sp), parameter :: NODATA = -9999.0_sp
   real(dp), parameter :: PI = 3.141592653589793_dp
   integer :: failures, i, j, t, u, ios, vw, vh, vfr
-  real(sp) :: src(4, 3), dst(6, 5), wide(1025, 1), tiny(1, 1)
+  real(sp) :: src(4, 3), dst(6, 5), wide(4097, 1), tiny(1, 1)
   real(sp) :: zonal_f(8, 4), series(2, 2, 4), members(2, 2, 3)
   real(sp) :: mean(2, 2), spread(2, 2), forecast(4, 3), truth(4, 3)
   real(dp) :: zout(4), slope(2, 2), r2(2, 2), acc, rmse, bias
@@ -48,10 +48,10 @@ program check_geolab
 
   wide = 1.0_sp
   tiny = 0.0_sp
-  call geolab_regrid_bilinear(wide, 1025, 1, tiny, 1, 1, NODATA, st)
-  call expect(.not. status_is_ok(st), 'bilinear regrid rejects a side above 1024')
-  call geolab_regrid_conservative(wide, 1025, 1, tiny, 1, 1, NODATA, st)
-  call expect(.not. status_is_ok(st), 'conservative regrid rejects a side above 1024')
+  call geolab_regrid_bilinear(wide, 4097, 1, tiny, 1, 1, NODATA, st)
+  call expect(.not. status_is_ok(st), 'bilinear regrid rejects a side above 4096')
+  call geolab_regrid_conservative(wide, 4097, 1, tiny, 1, 1, NODATA, st)
+  call expect(.not. status_is_ok(st), 'conservative regrid rejects a side above 4096')
 
   do j = 1, 4
     do i = 1, 8

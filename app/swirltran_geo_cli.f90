@@ -6,7 +6,9 @@ module swirltran_geo_cli
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_read, scene_write, is_safe_scene_dir, is_safe_creation_path
+       scene_write, is_safe_scene_dir, is_safe_creation_path
+  use swirltran_scene_display, only: scene_prov_t, scene_write_provenance
+  use swirltran_data_cli, only: data_cli_cfg_t, load_any_grid_to_pack
   use swirltran_geolab, only: geolab_regrid_bilinear, geolab_regrid_conservative, &
        geolab_zonal_mean, geolab_meridional_mean, geolab_temporal_anomaly, &
        geolab_ols_trend, geolab_verify_scores, geolab_ensemble, &
@@ -21,11 +23,13 @@ module swirltran_geo_cli
 
 contains
 
-  subroutine run_regrid_cli(path, out_dir, mx, my, method, field_idx)
+  subroutine run_regrid_cli(path, out_dir, mx, my, method, field_idx, cfg)
     character(len=*), intent(in) :: path, out_dir, method
     integer, intent(in) :: mx, my, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: src, dst
-    type(status_t) :: st
+    type(scene_prov_t) :: prov
+    type(status_t) :: st, pst
     character(len=16) :: how
     integer :: f, t, nuse
     real(sp), allocatable :: slab(:, :)
@@ -35,15 +39,15 @@ contains
       write(error_unit, '(a)') 'regrid --method must be bilinear or conservative'
       stop 2, quiet=.true.
     end if
-    if (mx < 2 .or. my < 2 .or. mx > 1024 .or. my > 1024) then
-      write(error_unit, '(a)') 'regrid --shape must be WxH with each side in 2..1024'
+    if (mx < 2 .or. my < 2 .or. mx > 4096 .or. my > 4096) then
+      write(error_unit, '(a)') 'regrid --shape must be WxH with each side in 2..4096'
       stop 2, quiet=.true.
     end if
     if (.not. is_safe_scene_dir(out_dir)) then
       write(error_unit, '(a)') 'regrid --out path is empty, too long, or not a safe directory'
       stop 2, quiet=.true.
     end if
-    call scene_read(src, trim(path), st)
+    call load_any_grid_to_pack(trim(path), cfg, src, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > src%nfields) then
       call scene_destroy(src)
@@ -87,6 +91,7 @@ contains
       call scene_destroy(src); call scene_destroy(dst)
       call fail_status(st)
     end if
+    if (prov%loaded) call scene_write_provenance(prov, trim(out_dir), pst)
     write(output_unit, '(a)') &
          'regrid assumes a uniform global lat-lon grid from -90 to 90, longitude periodic'
     write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0,a,a)') &
@@ -96,10 +101,12 @@ contains
     call scene_destroy(dst)
   end subroutine run_regrid_cli
 
-  subroutine run_clim_cli(path, mode, field_idx)
+  subroutine run_clim_cli(path, mode, field_idx, cfg)
     character(len=*), intent(in) :: path, mode
     integer, intent(in) :: field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
     type(status_t) :: st
     character(len=16) :: how
     real(dp), allocatable :: series(:)
@@ -117,7 +124,7 @@ contains
       write(error_unit, '(a)') 'clim mode must be zonal, meridional, anomaly, or trend'
       stop 2, quiet=.true.
     end if
-    call scene_read(sc, trim(path), st)
+    call load_any_grid_to_pack(trim(path), cfg, sc, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > sc%nfields) then
       call scene_destroy(sc)
@@ -188,20 +195,22 @@ contains
     call scene_destroy(sc)
   end subroutine run_clim_cli
 
-  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method)
+  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method, cfg)
     character(len=*), intent(in) :: path_a, path_b, method
     integer, intent(in) :: field_idx
     logical, intent(in) :: do_regrid
+    type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: a, b
+    type(scene_prov_t) :: pa, pb
     type(status_t) :: st
     real(sp), allocatable :: rebinned(:, :)
     real(dp) :: acc, rmse, bias
     character(len=16) :: how
     integer :: fa, fb
 
-    call scene_read(a, trim(path_a), st)
+    call load_any_grid_to_pack(trim(path_a), cfg, a, pa, st)
     if (.not. status_is_ok(st)) call fail_status(st)
-    call scene_read(b, trim(path_b), st)
+    call load_any_grid_to_pack(trim(path_b), cfg, b, pb, st)
     if (.not. status_is_ok(st)) then
       call scene_destroy(a); call fail_status(st)
     end if
@@ -311,15 +320,17 @@ contains
     if (n_pass < n_rows) stop 1, quiet=.true.
   end subroutine run_verify_order_cli
 
-  subroutine run_ensemble_cli(paths, npath, out_dir, field_idx)
+  subroutine run_ensemble_cli(paths, npath, out_dir, field_idx, cfg)
     character(len=*), intent(in) :: paths(:), out_dir
     integer, intent(in) :: npath, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
     type(scene_pack_t) :: member, out
+    type(scene_prov_t) :: prov
     type(status_t) :: st
     real(sp), allocatable :: stack(:, :, :), mean(:, :), spread(:, :)
     integer :: m, nx, ny
     real(sp) :: nod
-    character(len=32) :: fname
+    character(len=32) :: fname, funits
 
     if (npath < 2 .or. npath > 8) then
       write(error_unit, '(a)') 'ensemble needs 2 to 8 scene-pack paths'
@@ -329,7 +340,7 @@ contains
       write(error_unit, '(a)') 'ensemble --out path is empty, too long, or not a safe directory'
       stop 2, quiet=.true.
     end if
-    call scene_read(member, trim(paths(1)), st)
+    call load_any_grid_to_pack(trim(paths(1)), cfg, member, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > member%nfields) then
       call scene_destroy(member)
@@ -339,11 +350,12 @@ contains
     nx = member%nx; ny = member%ny
     nod = member%nodata_value
     fname = member%field_names(field_idx)
+    funits = member%field_units(field_idx)
     allocate(stack(nx, ny, npath), mean(nx, ny), spread(nx, ny))
     stack(:, :, 1) = member%data(:, :, field_idx, 1)
     call scene_destroy(member)
     do m = 2, npath
-      call scene_read(member, trim(paths(m)), st)
+      call load_any_grid_to_pack(trim(paths(m)), cfg, member, prov, st)
       if (.not. status_is_ok(st)) call fail_status(st)
       if (member%nx /= nx .or. member%ny /= ny .or. field_idx > member%nfields) then
         call scene_destroy(member)
@@ -359,8 +371,8 @@ contains
     if (.not. status_is_ok(st)) call fail_status(st)
     out%field_names(1) = 'mean'
     out%field_names(2) = 'spread'
-    out%field_units(1) = '1'
-    out%field_units(2) = '1'
+    out%field_units(1) = trim(funits)
+    out%field_units(2) = trim(funits)
     out%scene_id = 'ensemble'
     out%title = 'ensemble ' // trim(fname)
     out%source_desc = 'population mean and RMS spread'

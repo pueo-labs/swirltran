@@ -1137,7 +1137,7 @@ contains
           meta%units = trim(u_raw)
           meta%has_units = .true.
         end if
-      else if (trim(fkind_l) == 'netcdf3') then
+      else if (trim(fkind_l) == 'netcdf3' .or. trim(fkind_l) == 'grib2') then
         if (len_trim(u_raw) > 0 .and. trim(u_raw) /= '1' .and. trim(u_low) /= 'unknown' .and. &
             trim(u_low) /= 'none' .and. trim(u_low) /= 'n/a' .and. trim(u_low) /= '?') then
           meta%units = trim(u_raw)

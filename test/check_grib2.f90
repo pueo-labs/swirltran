@@ -12,6 +12,7 @@ program check_grib2
   call test_fixture_all_templates()
   call test_ccsds_branches()
   call test_t53_order1_and_scan_modes()
+  call test_multistep_and_global_roll()
   call test_security_malformed_inputs()
 
   print '(a)', 'check_grib2: all passed'
@@ -385,6 +386,90 @@ contains
     call scene_destroy(sc)
     print '(a)', '[GRIB2 T5.3 order-1 + bitmap reuse 254 + scan modes] PASS'
   end subroutine test_t53_order1_and_scan_modes
+
+  !> Verify multi-step forecast stacking (nt=2 with UTC rollover) and global 0..360 lon roll.
+  subroutine test_multistep_and_global_roll()
+    character(len=*), parameter :: TMP_PATH = 'check_grib2_mstep.grib2'
+    character(len=1) :: buf(512)
+    integer :: n, m_start, m_len, i, step_idx, fcst_h
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+
+    n = 0
+    ! Write 2 messages of TMP 2m on global 4x2 grid (Lo1=0, Lo2=270, Di=90 -> rolls by 2 cols!)
+    ! Frame 1: +0h -> [10, 20, 30, 40] -> rolled [30, 40, 10, 20]
+    ! Frame 2: +30h (crosses day boundary 2026-12-31T00Z -> 2027-01-01T06Z!) -> [11, 21, 31, 41]
+    do step_idx = 1, 2
+      fcst_h = merge(0, 30, step_idx == 1)
+      m_start = n + 1
+      buf(n+1:n+4) = ['G','R','I','B']; n = n + 4
+      call append_u16(buf, n, 0)
+      call append_u8(buf, n, 0); call append_u8(buf, n, 2)
+      call append_u32(buf, n, 0_i64); call append_u32(buf, n, 0_i64)
+      ! Sec 1: 2026-12-31T00:00:00Z
+      call append_u32(buf, n, 21_i64); call append_u8(buf, n, 1)
+      call append_u16(buf, n, 7); call append_u16(buf, n, 0)
+      call append_u8(buf, n, 2); call append_u8(buf, n, 0); call append_u8(buf, n, 1)
+      call append_u16(buf, n, 2026); call append_u8(buf, n, 12); call append_u8(buf, n, 31)
+      call append_u8(buf, n, 0); call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+      call append_u8(buf, n, 0); call append_u8(buf, n, 1)
+      ! Sec 3: 4x2 global lat-lon (La1=45, Lo1=0, La2=-45, Lo2=270, scan=+i,-j=0)
+      call append_u32(buf, n, 72_i64); call append_u8(buf, n, 3); call append_u8(buf, n, 0)
+      call append_u32(buf, n, 8_i64); call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+      call append_u16(buf, n, 0)
+      do i = 15, 30; call append_u8(buf, n, 0); end do
+      call append_u32(buf, n, 4_i64); call append_u32(buf, n, 2_i64)
+      call append_u32(buf, n, 0_i64); call append_u32(buf, n, 0_i64)
+      call append_u32(buf, n, 45000000_i64); call append_u32(buf, n, 0_i64)
+      call append_u8(buf, n, 48)
+      call append_u32(buf, n, ior(2147483648_i64, 45000000_i64)) ! La2 = -45
+      call append_u32(buf, n, 270000000_i64) ! Lo2 = 270
+      call append_u32(buf, n, 90000000_i64); call append_u32(buf, n, 90000000_i64)
+      call append_u8(buf, n, 0)
+      ! Sec 4: TMP 2m, fcst_h hours
+      call append_u32(buf, n, 34_i64); call append_u8(buf, n, 4); call append_u16(buf, n, 0)
+      call append_u16(buf, n, 0); call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+      do i = 12, 17; call append_u8(buf, n, 0); end do
+      call append_u8(buf, n, 1); call append_u32(buf, n, int(fcst_h, i64))
+      call append_u8(buf, n, 103); call append_u8(buf, n, 0); call append_u32(buf, n, 2_i64)
+      do i = 29, 34; call append_u8(buf, n, 255); end do
+      ! Sec 5: T5.0 8-bit, n_coded=8
+      call append_u32(buf, n, 21_i64); call append_u8(buf, n, 5)
+      call append_u32(buf, n, 8_i64); call append_u16(buf, n, 0)
+      call append_u32(buf, n, 0_i64); call append_u16(buf, n, 0); call append_u16(buf, n, 0)
+      call append_u8(buf, n, 8); call append_u8(buf, n, 0)
+      ! Sec 6: no bitmap
+      call append_u32(buf, n, 6_i64); call append_u8(buf, n, 6); call append_u8(buf, n, 255)
+      ! Sec 7: north row [10,20,30,40]+(step-1), south row [50,60,70,80]+(step-1)
+      call append_u32(buf, n, 13_i64); call append_u8(buf, n, 7)
+      call append_u8(buf, n, 10 + step_idx - 1); call append_u8(buf, n, 20 + step_idx - 1)
+      call append_u8(buf, n, 30 + step_idx - 1); call append_u8(buf, n, 40 + step_idx - 1)
+      call append_u8(buf, n, 50 + step_idx - 1); call append_u8(buf, n, 60 + step_idx - 1)
+      call append_u8(buf, n, 70 + step_idx - 1); call append_u8(buf, n, 80 + step_idx - 1)
+      buf(n+1:n+4) = ['7','7','7','7']; n = n + 4
+      m_len = n - m_start + 1
+      buf(m_start + 12) = achar(iand(ishft(m_len, -24), 255))
+      buf(m_start + 13) = achar(iand(ishft(m_len, -16), 255))
+      buf(m_start + 14) = achar(iand(ishft(m_len, -8), 255))
+      buf(m_start + 15) = achar(iand(m_len, 255))
+    end do
+
+    call write_raw_file(TMP_PATH, buf, n)
+    call grib2_read_to_scene_pack(TMP_PATH, sc, prov, st)
+    call remove_file_quiet(TMP_PATH)
+    call assert_true(status_is_ok(st), 'multi-step GRIB2 ok: ' // trim(st%message))
+    call assert_true(sc%nt == 2 .and. sc%nfields == 1, 'stacked 2 time frames')
+    call assert_true(trim(sc%crs_desc) == 'wgs84-latlon', 'wgs84-latlon CRS set')
+    call assert_true(trim(prov%valid_utc(1)) == '2026-12-31T00:00:00Z' .and. &
+                     trim(prov%valid_utc(2)) == '2027-01-01T06:00:00Z', 'year-boundary valid_utc rollover')
+    ! North row (j=2 after S->N flip) rolled by ni/2=2: [30, 40, 10, 20]
+    call assert_true(abs(sc%data(1, 2, 1, 1) - 30.0_sp) < 1.0e-5_sp .and. &
+                     abs(sc%data(3, 2, 1, 1) - 10.0_sp) < 1.0e-5_sp .and. &
+                     abs(sc%data(1, 2, 1, 2) - 31.0_sp) < 1.0e-5_sp, 'global 0..360 lon roll + frame 2 exact')
+    call scene_destroy(sc)
+    print '(a)', '[GRIB2 Multi-Step Forecast + Global Lon Roll + Year UTC Rollover] PASS'
+  end subroutine test_multistep_and_global_roll
 
   subroutine test_security_malformed_inputs()
     character(len=*), parameter :: BAD_PATH = 'check_grib2_malformed.grib2'

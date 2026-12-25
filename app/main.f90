@@ -668,12 +668,12 @@ program swirltran_main
       stop 2, quiet=.true.
     end if
     call run_regrid_cli(trim(regrid_path), trim(out_dir), raw_nx, raw_ny, &
-         trim(regrid_method_arg), replay_field)
+         trim(regrid_method_arg), replay_field, make_data_cli_cfg())
     stop 0, quiet=.true.
   end if
 
   if (len_trim(clim_path) > 0) then
-    call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field)
+    call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field, make_data_cli_cfg())
     stop 0, quiet=.true.
   end if
 
@@ -684,7 +684,7 @@ program swirltran_main
 
   if (len_trim(verify_path_a) > 0) then
     call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
-         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method))
+         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg())
     stop 0, quiet=.true.
   end if
 
@@ -693,7 +693,7 @@ program swirltran_main
       write(error_unit, '(a)') 'ensemble requires --out DIR'
       stop 2, quiet=.true.
     end if
-    call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field)
+    call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field, make_data_cli_cfg())
     stop 0, quiet=.true.
   end if
 
