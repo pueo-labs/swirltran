@@ -31,36 +31,48 @@ module swirltran_modes
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
             ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
             ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
-            ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D
+            ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
+            ART_ACT_RUNUP, ART_ACT_EARTH_STORM
+  public :: VIBE_MOOD_ALL, VIBE_MOOD_EARTH, VIBE_MOOD_COSMOS, VIBE_MOOD_CALM, VIBE_NUM_MOODS
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
   public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
-  public :: art_act_frames, art_early_fade_frames, art_vibe_deck
+  public :: art_act_frames, art_early_fade_frames, art_vibe_deck, art_vibe_deck_mood
+  public :: vibe_mood_from_name, vibe_mood_name
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS        = 21
-  integer, parameter :: ART_ACT_SMOKE       = 1
-  integer, parameter :: ART_ACT_KH          = 2
-  integer, parameter :: ART_ACT_CLOUDS      = 3
-  integer, parameter :: ART_ACT_RT          = 4
-  integer, parameter :: ART_ACT_THERMAL     = 5
-  integer, parameter :: ART_ACT_FUJIWHARA   = 6
-  integer, parameter :: ART_ACT_KARMAN      = 7
-  integer, parameter :: ART_ACT_CYCLONE     = 8
-  integer, parameter :: ART_ACT_GYRE        = 9
-  integer, parameter :: ART_ACT_JUPITER     = 10
-  integer, parameter :: ART_ACT_SWE         = 11
-  integer, parameter :: ART_ACT_LBM         = 12
-  integer, parameter :: ART_ACT_LAVA        = 13
-  integer, parameter :: ART_ACT_VORTEX3D    = 14
-  integer, parameter :: ART_ACT_EULER       = 15
-  integer, parameter :: ART_ACT_MHD         = 16
-  integer, parameter :: ART_ACT_BAROCLINIC  = 17
-  integer, parameter :: ART_ACT_EULER3D     = 18
-  integer, parameter :: ART_ACT_EARTH_BLUE  = 19
-  integer, parameter :: ART_ACT_EARTH_EQUAL = 20
-  integer, parameter :: ART_ACT_MHD3D       = 21
+  integer, parameter :: ART_NUM_ACTS         = 24
+  integer, parameter :: ART_ACT_SMOKE        = 1
+  integer, parameter :: ART_ACT_KH           = 2
+  integer, parameter :: ART_ACT_CLOUDS       = 3
+  integer, parameter :: ART_ACT_RT           = 4
+  integer, parameter :: ART_ACT_THERMAL      = 5
+  integer, parameter :: ART_ACT_FUJIWHARA    = 6
+  integer, parameter :: ART_ACT_KARMAN       = 7
+  integer, parameter :: ART_ACT_CYCLONE      = 8
+  integer, parameter :: ART_ACT_GYRE         = 9
+  integer, parameter :: ART_ACT_JUPITER      = 10
+  integer, parameter :: ART_ACT_SWE          = 11
+  integer, parameter :: ART_ACT_LBM          = 12
+  integer, parameter :: ART_ACT_LAVA         = 13
+  integer, parameter :: ART_ACT_VORTEX3D     = 14
+  integer, parameter :: ART_ACT_EULER        = 15
+  integer, parameter :: ART_ACT_MHD          = 16
+  integer, parameter :: ART_ACT_BAROCLINIC   = 17
+  integer, parameter :: ART_ACT_EULER3D      = 18
+  integer, parameter :: ART_ACT_EARTH_BLUE   = 19
+  integer, parameter :: ART_ACT_EARTH_EQUAL  = 20
+  integer, parameter :: ART_ACT_MHD3D        = 21
+  integer, parameter :: ART_ACT_EARTH_AURORA = 22
+  integer, parameter :: ART_ACT_RUNUP        = 23
+  integer, parameter :: ART_ACT_EARTH_STORM  = 24
+
+  integer, parameter :: VIBE_MOOD_ALL    = 1
+  integer, parameter :: VIBE_MOOD_EARTH  = 2
+  integer, parameter :: VIBE_MOOD_COSMOS = 3
+  integer, parameter :: VIBE_MOOD_CALM   = 4
+  integer, parameter :: VIBE_NUM_MOODS   = 4
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -387,7 +399,7 @@ contains
       act%category = 'Cartography'
       act%label = 'XX. Equal Earth Ertel PV & Isobars'
       act%equation = 'q = (f + zeta)/h  |  Savric 2018 Equal Earth'
-    case default
+    case (21)
       act%solver_kind = ART_ACT_MHD3D
       act%theme_id = THEME_P31
       act%warmup_steps = 10
@@ -397,6 +409,36 @@ contains
       act%category = '3D Plasma'
       act%label = 'XXI. 3D Magnetic Blast (MUSCL-CT)'
       act%equation = 'dB/dt = curl(u x B), div B = 0  |  3D Flux-CT'
+    case (22)
+      act%solver_kind = ART_ACT_EARTH_AURORA
+      act%theme_id = THEME_ICE
+      act%warmup_steps = 10
+      act%ideal_sec = 22
+      act%is_transient = .false.
+      act%slug = 'aurora'
+      act%category = 'Space Wx'
+      act%label = 'XXII. Aurora & VIIRS Night Earth'
+      act%equation = 'NASA VIIRS Black Marble  |  Geomagnetic Oval'
+    case (23)
+      act%solver_kind = ART_ACT_RUNUP
+      act%theme_id = THEME_THERMAL
+      act%warmup_steps = 18
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%slug = 'runup'
+      act%category = 'Coastal'
+      act%label = 'XXIII. Coastal Tsunami Run-Up'
+      act%equation = 'dh/dt + div(hu) = 0  |  Audusse (2004) HLL'
+    case default
+      act%solver_kind = ART_ACT_EARTH_STORM
+      act%theme_id = THEME_P31
+      act%warmup_steps = 10
+      act%ideal_sec = 20
+      act%is_transient = .false.
+      act%slug = 'katrina'
+      act%category = 'Hurricane'
+      act%label = 'XXIV. Hurricane Katrina (NOAA HURDAT2)'
+      act%equation = 'Holland (1980) Vortex  |  150 kt / 902 hPa'
     end select
   end function art_get_act
 
@@ -435,6 +477,12 @@ contains
         trim(low) == 'earth') low = 'earth-globe'
     if (trim(low) == 'pv' .or. trim(low) == 'eqearth') low = 'equal-earth'
     if (trim(low) == 'mhdblast3d' .or. trim(low) == 'fluxrope3d') low = 'mhd3d'
+    if (trim(low) == 'aurora-earth' .or. trim(low) == 'night-earth' .or. &
+        trim(low) == 'blackmarble' .or. trim(low) == 'night') low = 'aurora'
+    if (trim(low) == 'shoreline' .or. trim(low) == 'coast' .or. &
+        trim(low) == 'tsunami-runup') low = 'runup'
+    if (trim(low) == 'hurricane' .or. trim(low) == 'hurdat' .or. &
+        trim(low) == 'storm') low = 'katrina'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)
@@ -524,6 +572,131 @@ contains
     seed = 42_i64 + int(cyc, i64) * 101_i64 + int(k, i64) * 17_i64
   end function art_act_seed
 
+  !> Parse --mood all|earth|cosmos|calm (and friendly aliases) into VIBE_MOOD_*.
+  pure subroutine vibe_mood_from_name(name, mood_id, st)
+    character(len=*), intent(in) :: name
+    integer, intent(out) :: mood_id
+    type(status_t), intent(out) :: st
+    character(len=24) :: low
+    integer :: i, ic
+
+    st = status_ok()
+    mood_id = VIBE_MOOD_ALL
+    low = ''
+    do i = 1, min(len_trim(name), len(low))
+      ic = iachar(name(i:i))
+      if (ic >= iachar('A') .and. ic <= iachar('Z')) then
+        low(i:i) = achar(ic + 32)
+      else
+        low(i:i) = name(i:i)
+      end if
+    end do
+
+    select case (trim(low))
+    case ('all', 'full', 'everything', '')
+      mood_id = VIBE_MOOD_ALL
+    case ('earth', 'planet', 'weather', 'ocean', 'geo', 'satellite')
+      mood_id = VIBE_MOOD_EARTH
+    case ('cosmos', 'space', 'plasma', '3d', 'shock', 'astro')
+      mood_id = VIBE_MOOD_COSMOS
+    case ('calm', 'chill', 'fluid', 'zen', 'ambient', 'lounge', 'soft')
+      mood_id = VIBE_MOOD_CALM
+    case default
+      st = status_fail(STAT_INVALID_ARG, &
+           'Unknown --mood: ' // trim(low) // ' (valid: all, earth, cosmos, calm)')
+    end select
+  end subroutine vibe_mood_from_name
+
+  !> Canonical lowercase name for VIBE_MOOD_*.
+  pure function vibe_mood_name(mood_id) result(name)
+    integer, intent(in) :: mood_id
+    character(len=8) :: name
+
+    select case (mood_id)
+    case (VIBE_MOOD_EARTH);  name = 'earth'
+    case (VIBE_MOOD_COSMOS); name = 'cosmos'
+    case (VIBE_MOOD_CALM);   name = 'calm'
+    case default;            name = 'all'
+    end select
+  end function vibe_mood_name
+
+  !> Deterministic non-repeating Fisher-Yates deck for a curated vibe mood playlist.
+  !> Fills deck(1:deck_n) with distinct act indices, opens Cycle 1 on a mood hero,
+  !> and guarantees deck(1) /= prev_last across cycle boundaries.
+  pure subroutine art_vibe_deck_mood(mood_id, cycle_num, seed_in, deck, deck_n, prev_last)
+    integer, intent(in) :: mood_id, cycle_num
+    integer(i64), intent(in) :: seed_in
+    integer, intent(out) :: deck(ART_NUM_ACTS), deck_n
+    integer, intent(in), optional :: prev_last
+    integer, parameter :: HERO_ALL(8) = [ &
+         ART_ACT_EARTH_BLUE, ART_ACT_EARTH_AURORA, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
+         ART_ACT_MHD3D, ART_ACT_VORTEX3D, ART_ACT_LAVA, ART_ACT_EARTH_STORM ]
+    integer, parameter :: MOOD_EARTH(10) = [ &
+         ART_ACT_EARTH_BLUE, ART_ACT_EARTH_AURORA, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
+         ART_ACT_EARTH_STORM, ART_ACT_RUNUP, ART_ACT_CLOUDS, ART_ACT_GYRE, &
+         ART_ACT_CYCLONE, ART_ACT_JUPITER ]
+    integer, parameter :: MOOD_COSMOS(7) = [ &
+         ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, ART_ACT_MHD, ART_ACT_EULER3D, &
+         ART_ACT_EULER, ART_ACT_VORTEX3D, ART_ACT_JUPITER ]
+    integer, parameter :: MOOD_CALM(9) = [ &
+         ART_ACT_EARTH_BLUE, ART_ACT_EARTH_AURORA, ART_ACT_LAVA, ART_ACT_VORTEX3D, &
+         ART_ACT_RUNUP, ART_ACT_GYRE, ART_ACT_CLOUDS, ART_ACT_THERMAL, ART_ACT_SMOKE ]
+    integer :: i, j, tmp, hero, pos
+    integer(i64) :: st
+
+    deck = 0
+    select case (mood_id)
+    case (VIBE_MOOD_EARTH)
+      deck_n = size(MOOD_EARTH)
+      deck(1:deck_n) = MOOD_EARTH
+    case (VIBE_MOOD_COSMOS)
+      deck_n = size(MOOD_COSMOS)
+      deck(1:deck_n) = MOOD_COSMOS
+    case (VIBE_MOOD_CALM)
+      deck_n = size(MOOD_CALM)
+      deck(1:deck_n) = MOOD_CALM
+    case default
+      deck_n = ART_NUM_ACTS
+      do i = 1, ART_NUM_ACTS
+        deck(i) = i
+      end do
+    end select
+
+    st = ieor(iand(abs(seed_in), 2147483647_i64) + 1234567_i64, &
+              int(max(1, cycle_num), i64) * 2654435_i64 + int(mood_id, i64) * 97_i64)
+    st = iand(st, 2147483647_i64)
+    do i = deck_n, 2, -1
+      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
+      j = 1 + int(mod(st, int(i, i64)))
+      tmp = deck(i); deck(i) = deck(j); deck(j) = tmp
+    end do
+
+    if (cycle_num <= 1) then
+      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
+      select case (mood_id)
+      case (VIBE_MOOD_EARTH)
+        hero = MOOD_EARTH(1 + int(mod(st, 4_i64)))
+      case (VIBE_MOOD_COSMOS)
+        hero = MOOD_COSMOS(1 + int(mod(st, 3_i64)))
+      case (VIBE_MOOD_CALM)
+        hero = MOOD_CALM(1 + int(mod(st, 4_i64)))
+      case default
+        hero = HERO_ALL(1 + int(mod(st, int(size(HERO_ALL), i64))))
+      end select
+      pos = 1
+      do i = 1, deck_n
+        if (deck(i) == hero) then
+          pos = i; exit
+        end if
+      end do
+      tmp = deck(1); deck(1) = deck(pos); deck(pos) = tmp
+    else if (present(prev_last)) then
+      if (deck(1) == prev_last .and. deck_n >= 2) then
+        tmp = deck(1); deck(1) = deck(2); deck(2) = tmp
+      end if
+    end if
+  end subroutine art_vibe_deck_mood
+
   !> Deterministic non-repeating Fisher-Yates deck for multi-hour vibe/screensaver cycles.
   !> Guarantees every act appears once per cycle, opens Cycle 1 on a flagship showstopper,
   !> and avoids repeating prev_last in slot 1 across consecutive cycles.
@@ -532,35 +705,12 @@ contains
     integer(i64), intent(in) :: seed_in
     integer, intent(out) :: deck(ART_NUM_ACTS)
     integer, intent(in), optional :: prev_last
-    integer, parameter :: HERO_ACTS(6) = [ &
-         ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
-         ART_ACT_MHD3D, ART_ACT_VORTEX3D, ART_ACT_LAVA ]
-    integer :: i, j, tmp, hero, pos
-    integer(i64) :: st
+    integer :: deck_n
 
-    do i = 1, ART_NUM_ACTS
-      deck(i) = i
-    end do
-    st = ieor(abs(seed_in) + 1469598103934665603_i64, int(max(1, cycle_num), i64) * 2654435761_i64)
-    do i = ART_NUM_ACTS, 2, -1
-      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
-      j = 1 + int(mod(st, int(i, i64)))
-      tmp = deck(i); deck(i) = deck(j); deck(j) = tmp
-    end do
-    if (cycle_num <= 1) then
-      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
-      hero = HERO_ACTS(1 + int(mod(st, 6_i64)))
-      pos = 1
-      do i = 1, ART_NUM_ACTS
-        if (deck(i) == hero) then
-          pos = i; exit
-        end if
-      end do
-      tmp = deck(1); deck(1) = deck(pos); deck(pos) = tmp
-    else if (present(prev_last)) then
-      if (deck(1) == prev_last .and. ART_NUM_ACTS >= 2) then
-        tmp = deck(1); deck(1) = deck(2); deck(2) = tmp
-      end if
+    if (present(prev_last)) then
+      call art_vibe_deck_mood(VIBE_MOOD_ALL, cycle_num, seed_in, deck, deck_n, prev_last=prev_last)
+    else
+      call art_vibe_deck_mood(VIBE_MOOD_ALL, cycle_num, seed_in, deck, deck_n)
     end if
   end subroutine art_vibe_deck
 

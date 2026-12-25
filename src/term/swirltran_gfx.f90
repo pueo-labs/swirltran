@@ -240,20 +240,22 @@ contains
   end subroutine gfx_base64_encode
 
   !> Build a Kitty Graphics Protocol frame (compressed PNG f=100, quiet q=2).
-  !> For frame_no <= 1 (default), emits universal transmit+display a=T,i=<id>,p=1.
+  !> For frame_no <= 1 (default), emits universal transmit+display a=T,i=<id>,p=1
+  !> (with optional terminal cell scaling c=<disp_cols>,r=<disp_rows>).
   !> For frame_no > 1, emits native Kitty animation root-frame replacement a=f,r=1,X=1,i=<id>
   !> to update the GPU image texture in-place with zero re-placement flicker.
-  subroutine gfx_build_kitty_png(rgb, w, h, buf, out_len, st, use_sync, frame_no, image_id)
+  subroutine gfx_build_kitty_png(rgb, w, h, buf, out_len, st, use_sync, frame_no, image_id, &
+       disp_cols, disp_rows)
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb(3, w, h)
     character(len=:), allocatable, intent(out) :: buf
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync
-    integer, intent(in), optional :: frame_no, image_id
+    integer, intent(in), optional :: frame_no, image_id, disp_cols, disp_rows
     character(len=1), allocatable :: png_b(:)
     character(len=:), allocatable :: b64
-    integer :: png_n, b64_n, nchunks, cap, pos, off, clen, m_flag, fno, img_id
+    integer :: png_n, b64_n, nchunks, cap, pos, off, clen, m_flag, fno, img_id, dc, dr
     integer, parameter :: CHUNK_SZ = 4096
     logical :: do_sync
 
@@ -263,6 +265,9 @@ contains
     if (present(frame_no)) fno = max(1, frame_no)
     img_id = 1
     if (present(image_id)) img_id = max(1, image_id)
+    dc = 0; dr = 0
+    if (present(disp_cols)) dc = max(0, disp_cols)
+    if (present(disp_rows)) dr = max(0, disp_rows)
     out_len = 0
     call encode_rgb_png_bytes(rgb, w, h, png_b, png_n, st)
     if (.not. status_is_ok(st)) then
@@ -273,7 +278,7 @@ contains
     deallocate(png_b)
 
     nchunks = max(1, (b64_n + CHUNK_SZ - 1) / CHUNK_SZ)
-    cap = b64_n + nchunks * 64 + 64
+    cap = b64_n + nchunks * 64 + 96
     allocate(character(len=cap) :: buf)
     pos = 0
     if (do_sync) call put_s(buf, pos, sync_start())
@@ -287,7 +292,14 @@ contains
         if (fno <= 1) then
           call put_s(buf, pos, ESC // '_Ga=T,f=100,i=')
           call put_u(buf, pos, img_id)
-          call put_s(buf, pos, ',p=1,q=2,m=')
+          call put_s(buf, pos, ',p=1')
+          if (dc > 0 .and. dr > 0) then
+            call put_s(buf, pos, ',c=')
+            call put_u(buf, pos, dc)
+            call put_s(buf, pos, ',r=')
+            call put_u(buf, pos, dr)
+          end if
+          call put_s(buf, pos, ',q=2,m=')
         else
           call put_s(buf, pos, ESC // '_Ga=f,r=1,X=1,f=100,i=')
           call put_u(buf, pos, img_id)

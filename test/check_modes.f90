@@ -8,18 +8,22 @@ program check_modes
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
        ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
        ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
-       ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, &
+       ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
+       ART_ACT_RUNUP, ART_ACT_EARTH_STORM, &
+       VIBE_MOOD_ALL, VIBE_MOOD_EARTH, VIBE_MOOD_COSMOS, VIBE_MOOD_CALM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, art_vibe_deck, &
+       art_vibe_deck_mood, vibe_mood_from_name, vibe_mood_name, &
        art_fade_envelope, art_act_seed, art_format_placard, activity_reset, activity_update
   implicit none
 
   integer :: failures, nx, ny, k, f_rt, f_jup, deck1(ART_NUM_ACTS), deck2(ART_NUM_ACTS)
+  integer :: mdeck1(ART_NUM_ACTS), mdeck2(ART_NUM_ACTS), dn1, dn2, mid
   logical :: seen(ART_NUM_ACTS)
   type(status_t) :: st
   type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, &
-                     act15, act16, act17, act18, act19, act20, act21, prev_act
+                     act15, act16, act17, act18, act19, act20, act21, act22, act23, act24, prev_act
   type(activity_tracker_t) :: tr
   logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
@@ -71,8 +75,8 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 21-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 21, 'exhibition playlist has 21 curated physics acts')
+  ! 5. Museum 24-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
+  call expect(ART_NUM_ACTS == 24, 'exhibition playlist has 24 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -103,6 +107,9 @@ program check_modes
   act19 = art_get_act(19)
   act20 = art_get_act(20)
   act21 = art_get_act(21)
+  act22 = art_get_act(22)
+  act23 = art_get_act(23)
+  act24 = art_get_act(24)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -162,14 +169,23 @@ program check_modes
   call expect(act21%solver_kind == ART_ACT_MHD3D .and. act21%theme_id == THEME_P31 .and. &
        art_find_act_by_slug('mhd3d') == 21 .and. art_find_act_by_slug('mhdblast3d') == 21, &
        'act XXI showcases 3D MUSCL-CT Magnetic Blast')
+  call expect(act22%solver_kind == ART_ACT_EARTH_AURORA .and. act22%theme_id == THEME_ICE .and. &
+       art_find_act_by_slug('aurora') == 22 .and. art_find_act_by_slug('blackmarble') == 22, &
+       'act XXII showcases Carrington Aurora & VIIRS Night Earth')
+  call expect(act23%solver_kind == ART_ACT_RUNUP .and. act23%theme_id == THEME_THERMAL .and. &
+       art_find_act_by_slug('runup') == 23 .and. art_find_act_by_slug('shoreline') == 23, &
+       'act XXIII showcases Audusse Coastal Tsunami Run-Up')
+  call expect(act24%solver_kind == ART_ACT_EARTH_STORM .and. act24%theme_id == THEME_P31 .and. &
+       art_find_act_by_slug('katrina') == 24 .and. art_find_act_by_slug('hurricane') == 24, &
+       'act XXIV showcases NOAA HURDAT2 Hurricane Katrina')
 
-  ! 5b. Vibe / screensaver multi-hour non-repeating shuffled deck & slow fade envelope.
+  ! 5b. Vibe / screensaver multi-hour non-repeating shuffled deck, moods & slow fade envelope.
   call art_vibe_deck(1, 2026_i64, deck1)
   seen = .false.
   do k = 1, ART_NUM_ACTS
     if (deck1(k) >= 1 .and. deck1(k) <= ART_NUM_ACTS) seen(deck1(k)) = .true.
   end do
-  call expect(all(seen), 'art_vibe_deck cycle 1 covers all 21 acts with zero duplicates')
+  call expect(all(seen), 'art_vibe_deck cycle 1 covers all 24 acts with zero duplicates')
   call art_vibe_deck(2, 2026_i64, deck2, prev_last=deck1(ART_NUM_ACTS))
   seen = .false.
   do k = 1, ART_NUM_ACTS
@@ -177,6 +193,27 @@ program check_modes
   end do
   call expect(all(seen) .and. deck2(1) /= deck1(ART_NUM_ACTS) .and. any(deck1 /= deck2), &
        'art_vibe_deck cycle 2 reshuffles cleanly with zero boundary repeat')
+  call vibe_mood_from_name('earth', mid, st)
+  call expect(status_is_ok(st) .and. mid == VIBE_MOOD_EARTH .and. trim(vibe_mood_name(mid)) == 'earth', &
+       'vibe_mood_from_name parses earth mood')
+  call vibe_mood_from_name('space', mid, st)
+  call expect(status_is_ok(st) .and. mid == VIBE_MOOD_COSMOS .and. trim(vibe_mood_name(mid)) == 'cosmos', &
+       'vibe_mood_from_name maps space alias to cosmos mood')
+  call vibe_mood_from_name('chill', mid, st)
+  call expect(status_is_ok(st) .and. mid == VIBE_MOOD_CALM .and. trim(vibe_mood_name(mid)) == 'calm', &
+       'vibe_mood_from_name maps chill alias to calm mood')
+  call vibe_mood_from_name('bogus-mood', mid, st)
+  call expect(.not. status_is_ok(st), 'vibe_mood_from_name rejects invalid mood')
+  call art_vibe_deck_mood(VIBE_MOOD_EARTH, 1, 2026_i64, mdeck1, dn1)
+  call art_vibe_deck_mood(VIBE_MOOD_EARTH, 2, 2026_i64, mdeck2, dn2, prev_last=mdeck1(dn1))
+  call expect(dn1 == 10 .and. dn2 == 10 .and. mdeck2(1) /= mdeck1(dn1), &
+       'earth mood deck shuffles 10 planetary worlds with zero cycle-boundary repeat')
+  call art_vibe_deck_mood(VIBE_MOOD_COSMOS, 1, 2026_i64, mdeck1, dn1)
+  call expect(dn1 == 7 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
+       'cosmos mood deck yields 7 cosmic/plasma acts')
+  call art_vibe_deck_mood(VIBE_MOOD_CALM, 1, 2026_i64, mdeck1, dn1)
+  call expect(dn1 == 9 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
+       'calm mood deck yields 9 serene fluid/earth acts')
   call expect(art_fade_envelope(15, 600, slow_fade=.true.) > 0.0_sp .and. &
        art_fade_envelope(15, 600, slow_fade=.true.) < 1.0_sp .and. &
        art_fade_envelope(300, 600, slow_fade=.true.) == 1.0_sp .and. &

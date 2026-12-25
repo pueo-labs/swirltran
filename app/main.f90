@@ -107,7 +107,7 @@ program swirltran_main
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
   use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, &
-       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
+       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, gallery_vibe, trigger_all
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_PV, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
@@ -131,10 +131,11 @@ program swirltran_main
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
-       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_CAPTION_OFF, &
-       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
-       scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
-       art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
+       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, VIBE_MOOD_ALL, &
+       ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
+       art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
+       vibe_mood_from_name, art_fade_envelope, art_act_seed, activity_reset, activity_update
   use swirltran_scene, only: scene_pack_t, scene_destroy, &
        APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
@@ -240,6 +241,8 @@ program swirltran_main
   character(len=256) :: earth_data_path, earth_events_path
   character(len=:), allocatable :: examples
   logical :: size_set, seconds_set, interactive_on, art_mode, vibe_mode, act_sec_set
+  integer :: vibe_mood_id
+  character(len=24) :: vibe_mood_arg
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
@@ -398,6 +401,8 @@ program swirltran_main
   interactive_on = .false.
   art_mode = .false.
   vibe_mode = .false.
+  vibe_mood_id = VIBE_MOOD_ALL
+  vibe_mood_arg = 'all'
   act_sec_set = .false.
   has_query_ij = .false.
   has_query_ll = .false.
@@ -460,6 +465,10 @@ program swirltran_main
   call parse_cli(ok)
   if (.not. ok) stop 2, quiet=.true.
   if (vibe_mode) then
+    call vibe_mood_from_name(trim(vibe_mood_arg), vibe_mood_id, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message); stop 2, quiet=.true.
+    end if
     if (.not. fps_set) fps = 24
     if (.not. act_sec_set) act_seconds = 42
     if (.not. hud_set) show_hud = .false.
@@ -932,7 +941,7 @@ program swirltran_main
          afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
          pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
          save_scene_png, apply_live_theme_decay, apply_live_display_optics, &
-         vibe_mode_opt=vibe_mode)
+         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id)
     stop 0, quiet=.true.
   end if
 
@@ -2280,6 +2289,15 @@ contains
       case ('--vibe', '--screensaver', '--ambient', '--zen')
         art_mode = .true.
         vibe_mode = .true.
+      case ('--mood')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--mood requires all|earth|cosmos|calm'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, vibe_mood_arg)
+        art_mode = .true.
+        vibe_mode = .true.
       case ('--display')
         i = i + 1
         if (i > argc) then
@@ -2773,6 +2791,13 @@ contains
     case ('vibe', 'screensaver', 'ambient', 'zen', 'lounge')
       art_mode = .true.
       vibe_mode = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0 .and. nxt(1:1) /= '-') then
+          vibe_mood_arg = trim(nxt)
+          arg_i = arg_i + 1
+        end if
+      end if
     case ('menu')
       art_mode = .true.
       studio_menu_init = .true.
@@ -3280,11 +3305,12 @@ contains
     if (status_is_ok(cst)) call gallery_baroclinic(cst)
     if (status_is_ok(cst)) call gallery_mhd3d(cst)
     if (status_is_ok(cst)) call gallery_euler3d(cst)
+    if (status_is_ok(cst)) call gallery_vibe(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
       stop 1, quiet=.true.
     end if
-    write(output_unit, '(a)') 'captured 11 full-size GIFs and crisp previews in docs/media'
+    write(output_unit, '(a)') 'captured 12 full-size GIFs and crisp previews in docs/media'
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
@@ -8951,7 +8977,12 @@ contains
 
     if (gfx_proto == GFX_KITTY) then
       fno = merge(gfx_frame_seq, 1, gfx_kitty_anim)
-      call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, frame_no=fno)
+      if (env_found .and. env_cols >= 24 .and. env_rows >= 10) then
+        call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, &
+             frame_no=fno, disp_cols=env_cols, disp_rows=max(8, env_rows - 1))
+      else
+        call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, frame_no=fno)
+      end if
     else if (gfx_proto == GFX_SIXEL) then
       if (gfx_sixel_persist .and. (.not. gfx_sixel_primed)) then
         call gfx_build_sixel_palette_init(gbuf, glen)

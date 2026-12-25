@@ -9,7 +9,8 @@ module swirltran_gallery
        THEME_AMBER, THEME_THERMAL, DISPLAY_OLED
   use swirltran_earth, only: earth_sim_t, earth_init, earth_step, earth_destroy, earth_render_rgb, &
        earth_trigger_disaster, earth_attach_atmosphere, earth_attach_hurdat, &
-       earth_enable_prognostic, EARTH_LAYER_TEMP, &
+       earth_enable_prognostic, earth_set_camera, EARTH_LAYER_TEMP, EARTH_LAYER_WIND, &
+       EARTH_LAYER_PV, EARTH_PROJ_EQUAL_EARTH, &
        EARTH_DIS_METEOR, EARTH_DIS_HURRICANE, EARTH_DIS_VOLCANO, EARTH_DIS_SOLAR, EARTH_DIS_TSUNAMI
   use swirltran_mhd3d, only: mhd3d_t, mhd3d_init, mhd3d_destroy, mhd3d_init_blast, &
        mhd3d_step, mhd3d_suggest_dt, mhd3d_render_rgb
@@ -17,10 +18,11 @@ module swirltran_gallery
        euler3d_step, euler3d_render_rgb, EULER3D_BC_OUTFLOW, EULER3D_PRESET_BLAST
   use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy
   use swirltran_hurdat, only: hurdat_archive_t, hurdat_read_file, hurdat_find_storm, hurdat_destroy
+  use swirltran_png, only: write_earth_showcase_png
   implicit none
   private
   public :: gallery_t, gallery_begin, gallery_add, gallery_finish, gallery_earth, &
-       gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
+       gallery_baroclinic, gallery_mhd3d, gallery_euler3d, gallery_vibe, trigger_all
 
   type :: gallery_t
     type(apng_writer_t) :: png
@@ -299,4 +301,142 @@ contains
          'docs/media/swirltran-euler3d.gif', rgb_seq, w, h, count, 9, st, preview_div=2)
     deallocate(rgb_seq)
   end subroutine gallery_euler3d
+
+  !> Capture a seamless looping 4-world optical cross-dissolve showcase of `swirltran vibe`
+  !> (NASA Blue Marble -> Aurora & VIIRS Night Earth -> Equal Earth Ertel PV -> 3D MHD Blast)
+  !> plus the high-res `swirltran-earth-aurora.png` showcase still.
+  subroutine gallery_vibe(st)
+    type(status_t), intent(out) :: st
+    type(earth_sim_t) :: e_blue, e_aur, e_pv
+    type(mhd3d_t) :: s_mhd3d
+    type(palette_lut_t) :: lut
+    type(scene_pack_t) :: spk
+    type(status_t) :: lst
+    integer, parameter :: w = 1152, h = 720, seg = 16, xf = 4, n_worlds = 4
+    integer, parameter :: total_f = n_worlds * seg
+    integer, allocatable :: worlds(:, :, :, :, :), rgb_seq(:, :, :, :), aur_png(:, :, :)
+    integer :: t, k, next_k, out_idx
+    real(dp) :: dt_u, yaw_d
+    real(sp) :: u
+
+    call palette_init(lut, THEME_AMBER, st)
+    if (.not. status_is_ok(st)) return
+
+    allocate(worlds(3, w, h, seg + xf, n_worlds))
+
+    ! World 1: NASA Blue Marble Earth + Open-Meteo Winds & VIIRS Night Terminator.
+    call earth_init(e_blue, 240, 120, 2026_i64, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(worlds); return
+    end if
+    call scene_read(spk, 'scenarios/global_weather_sample', lst)
+    if (status_is_ok(lst)) then
+      if (spk%nfields >= 4) then
+        call earth_attach_atmosphere(e_blue, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
+             spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), 'Open-Meteo Global', lst, &
+             nodata=spk%nodata_value, south_to_north=.true.)
+      end if
+      call scene_destroy(spk)
+    end if
+    call earth_set_camera(e_blue, lon_deg=8.0_dp, lat_deg=14.0_dp, zoom_factor=1.06_dp)
+    e_blue%sun_lon_deg = -40.0_dp
+    e_blue%auto_spin = .true.
+    e_blue%layer = EARTH_LAYER_WIND
+    do t = 1, 6; call earth_step(e_blue); end do
+    do t = 1, seg + xf
+      call earth_step(e_blue)
+      call earth_render_rgb(e_blue, lut, DISPLAY_OLED, worlds(:, :, :, t, 1), w, h, 1.0_dp)
+    end do
+    call earth_destroy(e_blue)
+
+    ! World 2: Carrington Aurora & NASA VIIRS Black Marble Night Earth (Europe + North America).
+    call earth_init(e_aur, 240, 120, 2027_i64, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(worlds); return
+    end if
+    call earth_set_camera(e_aur, lon_deg=-18.0_dp, lat_deg=54.0_dp, zoom_factor=1.10_dp)
+    e_aur%sun_lon_deg = 162.0_dp
+    e_aur%sun_lat_deg = -14.0_dp
+    e_aur%auto_spin = .true.
+    e_aur%layer = EARTH_LAYER_WIND
+    call earth_trigger_disaster(e_aur, EARTH_DIS_SOLAR, -18.0_dp, 68.0_dp)
+    do t = 1, 6; call earth_step(e_aur); end do
+    do t = 1, seg + xf
+      call earth_step(e_aur)
+      e_aur%sun_lon_deg = modulo(e_aur%cam_lon_deg + 172.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+      call earth_render_rgb(e_aur, lut, DISPLAY_OLED, worlds(:, :, :, t, 2), w, h, 1.0_dp)
+    end do
+    ! Export crisp 1600x960 standalone showcase still of Aurora & VIIRS Night Earth.
+    allocate(aur_png(3, 1600, 960))
+    call earth_render_rgb(e_aur, lut, DISPLAY_OLED, aur_png, 1600, 960, 1.0_dp)
+    call write_earth_showcase_png('docs/media/swirltran-earth-aurora.png', aur_png, 1600, 960, &
+         'SWIRLTRAN EARTH  |  CARRINGTON AURORA & VIIRS BLACK MARBLE NIGHT LIGHTS', &
+         'NASA VIIRS Black Marble  |  Geomagnetic Oval  |  Natural Earth 1:50m', &
+         'swirltran vibe  |  Pure Fortran 2018  |  Zero External Dependencies', lst, &
+         scale_lut=lut, cbar_lo='0 m/s', cbar_hi='56 m/s', cbar_title='10m Wind')
+    deallocate(aur_png)
+    call earth_destroy(e_aur)
+
+    ! World 3: Equal Earth 2-Layer Baroclinic Ertel Potential Vorticity & Isobars.
+    call earth_init(e_pv, 240, 120, 2028_i64, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(worlds); return
+    end if
+    e_pv%proj = EARTH_PROJ_EQUAL_EARTH
+    call earth_enable_prognostic(e_pv, 'baroclinic', st, pre_days=14.0_dp)
+    if (.not. status_is_ok(st)) then
+      call earth_destroy(e_pv); deallocate(worlds); return
+    end if
+    e_pv%layer = EARTH_LAYER_PV
+    e_pv%show_contours = .true.
+    do t = 1, 4; call earth_step(e_pv); end do
+    do t = 1, seg + xf
+      call earth_step(e_pv)
+      call earth_render_rgb(e_pv, lut, DISPLAY_OLED, worlds(:, :, :, t, 3), w, h, 1.0_dp)
+    end do
+    call earth_destroy(e_pv)
+
+    ! World 4: 3D MUSCL-CT Magnetic Blast with Blinn-Phong & Fresnel rim lighting.
+    call mhd3d_init(s_mhd3d, 36, 36, 36, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, st)
+    if (.not. status_is_ok(st)) then
+      deallocate(worlds); return
+    end if
+    call mhd3d_init_blast(s_mhd3d)
+    do t = 1, 24
+      dt_u = mhd3d_suggest_dt(s_mhd3d, 0.32_dp)
+      call mhd3d_step(s_mhd3d, dt_u, .true.)
+    end do
+    do t = 1, seg + xf
+      dt_u = mhd3d_suggest_dt(s_mhd3d, 0.32_dp)
+      call mhd3d_step(s_mhd3d, dt_u, .true.)
+      call mhd3d_step(s_mhd3d, dt_u, .true.)
+      yaw_d = 18.0_dp + real(t - 1, dp) * 3.6_dp
+      call mhd3d_render_rgb(s_mhd3d, worlds(:, :, :, t, 4), w, h, yaw_deg=yaw_d, &
+           pitch_deg=24.0_dp, zoom_in=2.30_dp, cutaway_in=.true.)
+    end do
+    call mhd3d_destroy(s_mhd3d)
+
+    ! Stitch all 4 worlds into an infinitely looping optical cross-dissolve sequence.
+    allocate(rgb_seq(3, w, h, total_f))
+    out_idx = 0
+    do k = 1, n_worlds
+      next_k = mod(k, n_worlds) + 1
+      do t = 1, seg - xf
+        out_idx = out_idx + 1
+        rgb_seq(:, :, :, out_idx) = worlds(:, :, :, t + xf, k)
+      end do
+      do t = 1, xf
+        out_idx = out_idx + 1
+        u = real(t, sp) / real(xf + 1, sp)
+        u = u * u * (3.0_sp - 2.0_sp * u)
+        rgb_seq(:, :, :, out_idx) = max(0, min(255, nint( &
+             (1.0_sp - u) * real(worlds(:, :, :, seg + t, k), sp) + &
+             u * real(worlds(:, :, :, t, next_k), sp))))
+      end do
+    end do
+    deallocate(worlds)
+    call write_rgb_gif_pair('docs/media/swirltran-vibe-preview.gif', &
+         'docs/media/swirltran-vibe.gif', rgb_seq, w, h, total_f, 9, st, preview_div=2)
+    deallocate(rgb_seq)
+  end subroutine gallery_vibe
 end module swirltran_gallery
