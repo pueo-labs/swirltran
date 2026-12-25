@@ -174,14 +174,17 @@ contains
                spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), 'Open-Meteo Global', lst, &
                nodata=spk%nodata_value, south_to_north=.true.)
           if (status_is_ok(lst)) then
-            sim%cam_lon_deg = -45.0_dp
-            sim%cam_lat_deg = 22.0_dp
-            sim%sun_lon_deg = -65.0_dp
+            sim%cam_lon_deg = -18.0_dp
+            sim%cam_lat_deg = 18.0_dp
+            sim%sun_lon_deg = -25.0_dp
             sim%auto_spin = .true.
           end if
         end if
         call scene_destroy(spk)
       end if
+      do t = 1, 6
+        call earth_step(sim)
+      end do
     end if
     allocate(rgb_seq(3, w, h, count))
     do t = 1, count
@@ -211,10 +214,13 @@ contains
       call earth_destroy(sim); return
     end if
     sim%layer = EARTH_LAYER_TEMP
-    sim%cam_lon_deg = -55.0_dp
-    sim%cam_lat_deg = 32.0_dp
-    sim%sun_lon_deg = -65.0_dp
+    sim%cam_lon_deg = -35.0_dp
+    sim%cam_lat_deg = 30.0_dp
+    sim%sun_lon_deg = -45.0_dp
     sim%auto_spin = .true.
+    do t = 1, 6
+      call earth_step(sim)
+    end do
 
     allocate(rgb_seq(3, w, h, count))
     do t = 1, count

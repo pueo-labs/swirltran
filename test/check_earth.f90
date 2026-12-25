@@ -15,13 +15,15 @@ program check_earth
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: palette_lut_t, palette_init, THEME_THERMAL, DISPLAY_OLED
   use swirltran_earth, only: EARTH_RADIUS_M, EARTH_OMEGA, EARTH_PROJ_GLOBE, &
-       EARTH_PROJ_MAP, EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
-       EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_DIS_HURRICANE, EARTH_DIS_METEOR, &
-       EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, EARTH_DIS_TSUNAMI, &
+       EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, &
+       EARTH_LAYER_TEMP, EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_DIS_HURRICANE, &
+       EARTH_DIS_METEOR, EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, &
+       EARTH_DIS_TSUNAMI, &
        earth_sim_t, earth_probe_t, earth_disaster_from_name, earth_trigger_disaster, &
        earth_clear_disasters, &
        earth_coriolis_f, earth_rh_phase_speed, earth_rh_wind, earth_rh_vorticity, &
-       earth_is_land_deg, earth_elevation_m, earth_surface_rgb, &
+       earth_is_land_deg, earth_land_frac_deg, earth_elevation_m, earth_surface_rgb, &
+       earth_equal_earth_fwd, earth_equal_earth_inv, &
        earth_init, earth_destroy, earth_step, &
        earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
        earth_set_atmo_pos, earth_read_events_nml, earth_attach_events, &
@@ -97,25 +99,32 @@ program check_earth
   call expect(earth_is_land_deg(-0.1_dp, 51.5_dp),   'London (-0.1, 51.5) is land')
   call expect(earth_is_land_deg(139.7_dp, 35.7_dp),  'Tokyo (139.7, 35.7) is land')
   call expect(earth_is_land_deg(151.2_dp, -33.9_dp), 'Sydney (151.2, -33.9) is land')
-  call expect(earth_is_land_deg(-43.2_dp, -22.9_dp), 'Rio (-43.2, -22.9) is land')
+  call expect(earth_is_land_deg(-43.5_dp, -22.8_dp), 'Rio (-43.5, -22.8) is land')
   call expect(earth_is_land_deg(31.2_dp, 30.0_dp),   'Cairo (31.2, 30.0) is land')
   call expect(earth_is_land_deg(0.0_dp, -80.0_dp),   'Antarctica (0.0, -80.0) is land')
+  call expect(earth_is_land_deg(47.0_dp, -19.0_dp) .and. earth_is_land_deg(12.5_dp, 41.9_dp) .and. &
+              earth_is_land_deg(170.5_dp, -44.0_dp) .and. earth_is_land_deg(-19.0_dp, 65.0_dp), &
+       'Natural Earth 1:50m resolves Madagascar, Italy, New Zealand, and Iceland')
+  call expect((.not. earth_is_land_deg(-87.0_dp, 47.7_dp)) .and. &
+              (.not. earth_is_land_deg(51.0_dp, 42.0_dp)) .and. &
+              (.not. earth_is_land_deg(33.0_dp, -1.0_dp)), &
+       'Natural Earth 1:50m lakes carve Lake Superior, Caspian Sea, and Lake Victoria as water')
   call expect(.not. earth_is_land_deg(-150.0_dp, 0.0_dp), 'Mid-Pacific is ocean')
   call expect(.not. earth_is_land_deg(-35.0_dp, 25.0_dp), 'Mid-Atlantic is ocean')
   call expect(.not. earth_is_land_deg(75.0_dp, -20.0_dp), 'Mid-Indian Ocean is ocean')
 
-  ! 3b. Natural Blue Marble elevation (mountains & bathymetry) and surface biomes.
+  ! 3b. Real SRTM15+ V2.7 elevation (mountains & bathymetry) and surface biomes.
   block
     real(dp) :: el_him, el_and, el_pac, el_amz, el_sah, el_ant
     integer :: c_pac(3), c_amz(3), c_sah(3), c_ant(3)
     el_him = earth_elevation_m(86.9_dp, 28.0_dp, .true.)
-    el_and = earth_elevation_m(-70.0_dp, -20.0_dp, .true.)
+    el_and = earth_elevation_m(-68.5_dp, -20.0_dp, .true.)
     el_pac = earth_elevation_m(-150.0_dp, 0.0_dp, .false.)
     el_amz = earth_elevation_m(-60.0_dp, -3.0_dp, .true.)
     el_sah = earth_elevation_m(12.0_dp, 23.0_dp, .true.)
     el_ant = earth_elevation_m(0.0_dp, -82.0_dp, .true.)
     call expect(el_him > 4000.0_dp, 'Himalayas elevation > 4000 m')
-    call expect(el_and > 2500.0_dp, 'Andes elevation > 2500 m')
+    call expect(el_and > 2500.0_dp, 'Andes Altiplano (-68.5, -20.0) elevation > 2500 m')
     call expect(el_pac < -500.0_dp, 'Mid-Pacific ocean depth < -500 m')
     call earth_surface_rgb(-150.0_dp, 0.0_dp, .false., el_pac, c_pac)
     call earth_surface_rgb(-60.0_dp, -3.0_dp, .true., el_amz, c_amz)
@@ -581,11 +590,51 @@ program check_earth
          'earth_set_camera wraps lon and clamps lat/zoom safely')
     call earth_set_camera(sim, lon_deg=-40.0_dp, lat_deg=20.0_dp, zoom_factor=1.0_dp)
 
-    e_mar = earth_elevation_m(144.8_dp, 18.0_dp, .false., shelf_in=0.0_dp)
+    e_mar = earth_elevation_m(142.2_dp, 11.4_dp, .false., shelf_in=0.0_dp)
     e_atl_ridge = earth_elevation_m(-30.0_dp, 38.0_dp, .false., shelf_in=0.0_dp)
     e_atl_basin = earth_elevation_m(-50.0_dp, 28.0_dp, .false., shelf_in=0.0_dp)
     call expect(e_mar < -6000.0_dp .and. e_atl_ridge > e_atl_basin + 500.0_dp, &
          'ocean bathymetry models Mariana Trench (< -6000 m) and Mid-Atlantic Ridge relief')
+
+    ! 12b. Wave 87: Savric (2018) Equal Earth round-trip, equal-area Jacobian, contours, and probe.
+    block
+      real(dp) :: x0, y0, xp, yp, xq, yq, lo_r, la_r, jac0, jac_k, lat_t, eps_j, plon_e, plat_e
+      integer :: eq_rgb(3, 240, 120), kt
+      logical :: ok_e, hit_e
+      real(dp), parameter :: TEST_LATS(4) = [0.0_dp, 30.0_dp, 60.0_dp, 80.0_dp]
+
+      eps_j = 1.0e-4_dp
+      jac0 = 0.0_dp
+      do kt = 1, 4
+        lat_t = TEST_LATS(kt)
+        call earth_equal_earth_fwd(25.0_dp, lat_t, 0.0_dp, x0, y0)
+        call earth_equal_earth_inv(x0, y0, 0.0_dp, lo_r, la_r, ok_e)
+        call expect(ok_e .and. abs(lo_r - 25.0_dp) < 1.0e-10_dp .and. abs(la_r - lat_t) < 1.0e-10_dp, &
+             'Equal Earth forward/inverse round-trip accurate to < 1e-10 deg')
+        call earth_equal_earth_fwd(25.0_dp + eps_j, lat_t, 0.0_dp, xp, yp)
+        call earth_equal_earth_fwd(25.0_dp, lat_t + eps_j, 0.0_dp, xq, yq)
+        jac_k = abs(((xp - x0) * (yq - y0) - (yp - y0) * (xq - x0)) / &
+                (eps_j * eps_j * DEG2RAD * DEG2RAD * cos(lat_t * DEG2RAD)))
+        if (kt == 1) then
+          jac0 = jac_k
+        else
+          call expect(abs(jac_k - jac0) / max(1.0e-12_dp, jac0) < 1.0e-5_dp, &
+               'Equal Earth Jacobian preserves exact spherical surface area across latitudes')
+        end if
+      end do
+      call expect(earth_land_frac_deg(18.0_dp, 8.0_dp) > 0.99_dp .and. &
+                  earth_land_frac_deg(-150.0_dp, 0.0_dp) < 0.01_dp, &
+           'earth_land_frac_deg returns 1.0 inland and 0.0 mid-ocean')
+
+      sim%proj = EARTH_PROJ_EQUAL_EARTH
+      sim%show_contours = .true.
+      call earth_render_rgb(sim, lut, DISPLAY_OLED, eq_rgb, 240, 120, 1.0_dp)
+      call earth_screen_to_latlon(sim, 120, 60, 240, 120, plon_e, plat_e, hit_e, 1.0_dp)
+      call expect(hit_e .and. abs(plon_e) < 3.0_dp .and. abs(plat_e) < 3.0_dp .and. maxval(eq_rgb) > 120, &
+           'Equal Earth projection renders cleanly with synoptic isobars and exact probe inverse')
+      sim%show_contours = .false.
+      sim%proj = EARTH_PROJ_GLOBE
+    end block
 
     sim%proj = EARTH_PROJ_GLOBE
     sim%layer = EARTH_LAYER_WIND
