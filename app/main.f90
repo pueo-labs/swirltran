@@ -169,8 +169,12 @@ program swirltran_main
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
-       tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
+       tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
        tty_poll_event, tty_restore
+  use swirltran_perf, only: QUALITY_AUTO, QUALITY_LOW, NUM_QUALITY_MODES, perf_gov_t, &
+       quality_mode_from_name, quality_mode_name, perf_tier_name, perf_gov_init, &
+       perf_gov_set_mode, perf_gov_update, perf_tier_sixel_colors, &
+       perf_resolve_canvas, perf_act_render_dims
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -210,7 +214,7 @@ program swirltran_main
   integer :: solo_toast_frames, solo_hud_awake
   logical :: solo_hud_auto
   character(len=32) :: demo_name, demo_mode, theme_arg, adv_arg, pres_arg
-  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg, gfx_arg
+  character(len=32) :: gen_case, preset_name, solver_arg, scale_arg, display_arg, color_arg, gfx_arg, quality_arg
   character(len=256) :: screenshot_path, apng_path, gif_path, out_dir, jsonl_path
   type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
@@ -256,7 +260,8 @@ program swirltran_main
   logical :: les_on, qcrit_on, euler_order_set, scope_on, nc_level_set, nc_all_levels_on, explore_3d_on
   logical :: has_gt, has_lt, has_between, find_bottom, has_bbox
   logical :: ra_set, pr_set, re_set, ri_set, atwood_set, has_specialized
-  integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, adv_scheme, pres_method, nx_art, ny_art
+  integer :: fps, seconds, max_frames, nx, ny, hysteresis, quant_step, gfx_proto, quality_mode
+  integer :: adv_scheme, pres_method, nx_art, ny_art
   integer :: bench_steps, bench_reps, swirlmark_max_tier, cinema_w, cinema_h, act_seconds, studio_start_act
   integer :: query_ix, query_iy, replay_field, query_frame, u_field_idx, v_field_idx, pod_modes, euler_order
   integer :: derive_kind, find_top_k
@@ -309,6 +314,8 @@ program swirltran_main
   color_arg = 'auto'
   gfx_arg = 'half'
   gfx_proto = GFX_HALF
+  quality_arg = 'auto'
+  quality_mode = QUALITY_AUTO
   gfx_frame_seq = 0
   gfx_last_w = 0
   gfx_last_h = 0
@@ -476,6 +483,11 @@ program swirltran_main
     particles_on = .true.
   end if
   if (eco_mode .and. (.not. fps_set)) fps = 10
+  call quality_mode_from_name(trim(quality_arg), quality_mode, st)
+  if (.not. status_is_ok(st)) then
+    write(error_unit, '(a)') trim(st%message); stop 2, quiet=.true.
+  end if
+  if (quality_mode == QUALITY_LOW .and. (.not. fps_set)) fps = 15
 
   mode = detect_color_mode()
   select case (trim(color_arg))
@@ -948,7 +960,7 @@ program swirltran_main
          afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
          pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
          save_scene_png, apply_live_theme_decay, apply_live_display_optics, &
-         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id)
+         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id, quality_mode_opt=quality_mode)
     stop 0, quiet=.true.
   end if
 
@@ -1957,6 +1969,13 @@ contains
         end if
         call get_command_argument(i, gfx_arg)
         gfx_set = .true.
+      case ('--quality', '--perf')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--quality requires auto|low|medium|high|ultra'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, quality_arg)
       case ('--quant-step')
         i = i + 1
         if (i > argc) then
@@ -7728,12 +7747,18 @@ contains
     integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d, h_idx
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h
     integer :: prev_mc, prev_mr, down_mc, down_mr, probe_py, px_w, px_h, win_pw, win_ph, q_pw, q_ph, rw_e, rh_e
-    integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
+    integer :: new_pw, new_ph, e_qmode
+    integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1, c_rf0
     real(dp) :: target_dt_s, elapsed_s, fps_now, plon, plat, drag_scale
-    real(sp) :: write_ms
+    real(sp) :: write_ms, frame_ms
+    type(perf_gov_t) :: egov
     logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, &
-               is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e, probe_k, probe_s
+               is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e, probe_k, probe_s, &
+               e_is_ssh, e_tchg
 
+    e_is_ssh = tty_is_ssh()
+    e_qmode = quality_mode
+    call perf_gov_init(egov, e_qmode, e_is_ssh, target_fps)
     vw = max(40, min(260, req_w - mod(req_w, 2)))
     vh = max(24, min(140, req_h - mod(req_h, 2)))
     if ((.not. is_headless) .and. color_mode /= MODE_PLAIN .and. (.not. size_set)) then
@@ -7741,6 +7766,7 @@ contains
       if (tfound .and. term_c >= 40 .and. term_r >= 14) then
         vw = max(40, min(260, term_c - mod(term_c, 2)))
         vh = max(24, min(156, 2 * (term_r - 2)))
+        env_cols = term_c; env_rows = term_r; env_found = .true.
       end if
     end if
 
@@ -7826,7 +7852,7 @@ contains
               if (eprov%n_times > 0) data_details = trim(data_details) // '  valid ' // &
                    scene_sanitize_ascii(eprov%valid_utc(1))
             else
-              data_title = trim(data_path)
+              data_title = scene_sanitize_ascii(data_path)
             end if
             block
               integer :: fi, iu, iv, icl, itmp, iu250, iv250, iu850, iv850, ti, ii, jj, n_ok_t
@@ -8090,13 +8116,8 @@ contains
             win_pw = q_pw; win_ph = q_ph
           end if
         end if
-        if (gfx_proto == GFX_SIXEL) then
-          px_w = max(320, min(1920, win_pw - 4))
-          px_h = max(180, min(1068, ((max(180, win_ph - 20)) / 6) * 6))
-        else
-          px_w = max(480, min(1280, win_pw))
-          px_h = max(270, min(720, win_ph))
-        end if
+        call perf_resolve_canvas(egov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
+             e_is_ssh, px_w, px_h)
         allocate(rgb_hd(3, px_w, px_h))
         use_hd_e = .true.
       end if
@@ -8238,6 +8259,21 @@ contains
               else
                 e_hud_auto = .true.; e_hud_awake = max(60, 4 * max(1, target_fps))
               end if
+            else if (kc == iachar('u')) then
+              e_qmode = mod(egov%mode + 1, NUM_QUALITY_MODES)
+              call perf_gov_set_mode(egov, e_qmode)
+              if (use_hd_e) then
+                call perf_resolve_canvas(egov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
+                     e_is_ssh, new_pw, new_ph)
+                if (new_pw /= px_w .or. new_ph /= px_h) then
+                  px_w = new_pw; px_h = new_ph
+                  deallocate(rgb_hd)
+                  allocate(rgb_hd(3, px_w, px_h))
+                end if
+              end if
+              sim%alert_msg = 'QUALITY: ' // trim(quality_mode_name(egov%mode)) // ' (' // &
+                   trim(perf_tier_name(egov%tier)) // ')'
+              sim%alert_frames = 60
             else if (kc == iachar('s')) then
               allocate(png_rgb(3, 1120, 640))
               call earth_render_rgb(sim, lut, cur_disp, png_rgb, 1120, 640, 1.0_dp)
@@ -8302,10 +8338,10 @@ contains
         if (skip_render .and. (.not. paused)) then
           skip_render = .false.
         else
+          call system_clock(c_rf0)
           if (use_hd_e) then
-            if (px_w > 1024 .or. px_h > 640) then
-              rw_e = min(1024, px_w)
-              rh_e = max(180, min(640, nint(real(rw_e, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+            call perf_act_render_dims(egov%tier, 1, px_w, px_h, rw_e, rh_e)
+            if (rw_e < px_w .or. rh_e < px_h) then
               allocate(rgb_mid(3, rw_e, rh_e))
               call earth_render_rgb(sim, lut, cur_disp, rgb_mid, rw_e, rh_e, 1.0_dp)
               call flowviz_upscale_rgb(rgb_mid, rw_e, rh_e, rgb_hd, px_w, px_h)
@@ -8323,37 +8359,55 @@ contains
           if (e_hud_pin .or. paused .or. sim%alert_frames > 0 .or. sim%has_probe .or. &
               (e_hud_auto .and. e_hud_awake > 0)) then
             if (sim%alert_frames > 0) then
-              footer_s = ' ' // trim(sim%alert_msg) // '  [e:next  1-6:disasters  c:clear  h:HUD]'
+              footer_s = ' ' // scene_sanitize_ascii(sim%alert_msg) // '  [e:next  1-6:disasters  c:clear  h:HUD]'
             else if (sim%has_probe) then
               call earth_probe_point(sim, sim%probe_lon_deg, sim%probe_lat_deg, e_probe)
-              footer_s = ' ' // trim(earth_format_probe(e_probe)) // '  [+/-:Zoom e:Event r:Reset c:Clear]'
+              footer_s = ' ' // scene_sanitize_ascii(earth_format_probe(e_probe)) // &
+                   '  [+/-:Zoom e:Event r:Reset c:Clear]'
             else if (sim%layer == EARTH_LAYER_DATA) then
-              footer_s = ' ' // trim(data_title) // '  ' // trim(data_details)
+              footer_s = ' ' // scene_sanitize_ascii(data_title) // '  ' // scene_sanitize_ascii(data_details)
             else if (sim%has_hurdat) then
               call earth_hurdat_subtitle(sim, legend)
-              footer_s = ' Hurricane ' // trim(sim%hd_name) // ' (' // trim(sim%hd_id) // ')  ' // trim(legend)
+              footer_s = ' Hurricane ' // scene_sanitize_ascii(sim%hd_name) // ' (' // &
+                   scene_sanitize_ascii(sim%hd_id) // ')  ' // scene_sanitize_ascii(legend)
             else if (sim%use_prog_swe) then
-              footer_s = ' ' // trim(earth_prognostic_subtitle(sim)) // '  [w:SWE p:Map l:Layer +/-:Zoom h:HUD]'
+              footer_s = ' ' // scene_sanitize_ascii(earth_prognostic_subtitle(sim)) // &
+                   '  [w:SWE p:Map l:Layer +/-:Zoom h:HUD]'
             else
               write(footer_s, '(a,a,a,a,a,a,a,f4.1,a,f5.1,a)') &
                    ' EARTH ', trim(earth_proj_name(sim%proj)), ' | ', trim(earth_layer_name(sim%layer)), &
                    ' | ', trim(palette_theme_name(cur_tid)), ' ', sim%cam_zoom, 'x ', fps_now, &
-                   'fps  +/-:Zoom Click:Probe e:Events p:Map l:Layer r:Reset h:HUD q:Quit'
+                   'fps  +/-:Zoom Click:Probe e:Events p:Map l:Layer u:Qual r:Reset h:HUD q:Quit'
             end if
           else
             footer_s = ''
           end if
           call system_clock(c_w0)
           if (use_hd_e) then
-            call write_rgb_gfx_frame(rgb_hd, px_w, px_h, color_mode, sync_on, rst)
+            call write_rgb_gfx_frame(rgb_hd, px_w, px_h, color_mode, sync_on, rst, &
+                 max_colors=perf_tier_sixel_colors(egov%tier))
           else if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-            call write_rgb_gfx_frame(rgb, vw, vh, color_mode, sync_on, rst)
+            call write_rgb_gfx_frame(rgb, vw, vh, color_mode, sync_on, rst, &
+                 max_colors=perf_tier_sixel_colors(egov%tier))
           else
             call renderer_build_rgb_frame(erend, rgb, trim(footer_s), rst)
             if (status_is_ok(rst)) call renderer_write_frame(erend, output_unit, rst)
           end if
           call system_clock(c_w1)
           write_ms = real(c_w1 - c_w0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
+          if (use_hd_e .and. (.not. paused)) then
+            frame_ms = real(c_w1 - c_rf0, sp) * 1000.0_sp / real(max(1_i64, c_rate), sp)
+            call perf_gov_update(egov, frame_ms, e_tchg)
+            if (e_tchg) then
+              call perf_resolve_canvas(egov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
+                   e_is_ssh, new_pw, new_ph)
+              if (new_pw /= px_w .or. new_ph /= px_h) then
+                px_w = new_pw; px_h = new_ph
+                deallocate(rgb_hd)
+                allocate(rgb_hd(3, px_w, px_h))
+              end if
+            end if
+          end if
           call renderer_adapt_bandwidth(erend, write_ms, real(target_dt_s * 1000.0_dp, sp), skip_render)
         end if
         call pace_frame(c_target, c_rate, target_dt_s, tty, paused)
@@ -9019,17 +9073,19 @@ contains
   !> Emit a 24-bit RGB canvas through Kitty, Sixel, or Unicode 13 Sextant graphics.
   !> Uses Kitty in-place animation frames (a=f,r=1) on native Kitty after frame 1
   !> and persistent Sixel color registers (CSI ? 1070 l) on terminals that support them.
-  subroutine write_rgb_gfx_frame(rgb, w, h, color_mode, sync_on, rst, out_u)
+  subroutine write_rgb_gfx_frame(rgb, w, h, color_mode, sync_on, rst, out_u, max_colors)
     integer, intent(in) :: w, h, color_mode
     integer, intent(in) :: rgb(3, w, h)
     logical, intent(in) :: sync_on
     type(status_t), intent(out) :: rst
-    integer, intent(in), optional :: out_u
+    integer, intent(in), optional :: out_u, max_colors
     character(len=:), allocatable :: gbuf
-    integer :: glen, u_dst, fno
+    integer :: glen, u_dst, fno, six_n
 
     u_dst = output_unit
     if (present(out_u)) u_dst = out_u
+    six_n = 128
+    if (present(max_colors)) six_n = max(16, min(232, max_colors))
     if (w /= gfx_last_w .or. h /= gfx_last_h) then
       gfx_frame_seq = 0
       gfx_last_w = w
@@ -9054,7 +9110,7 @@ contains
         gfx_sixel_primed = .true.
       end if
       call gfx_build_sixel(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, &
-           emit_palette=(.not. gfx_sixel_persist))
+           emit_palette=(.not. gfx_sixel_persist), max_colors=six_n)
     else
       call gfx_build_sextant_frame(rgb, w, h, color_mode, gbuf, glen, rst, use_sync=sync_on)
     end if

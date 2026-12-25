@@ -100,13 +100,13 @@ detect_compiler() {
     command -v "$USER_FC" || { echo "Compiler not found: $USER_FC" >&2; exit 1; }
     return
   fi
-  for cand in /opt/rocm/bin/amdflang amdflang nvfortran flang flang-22 flang-21 flang-20 flang-new gfortran; do
+  for cand in /opt/rocm/bin/amdflang amdflang nvfortran ifx flang flang-22 flang-21 flang-20 flang-new gfortran; do
     if command -v "$cand" >/dev/null 2>&1; then
       command -v "$cand"
       return
     fi
   done
-  echo "No supported Fortran 2018 compiler found (tried amdflang, nvfortran, flang, gfortran)." >&2
+  echo "No supported Fortran 2018 compiler found (tried amdflang, nvfortran, ifx, flang, gfortran)." >&2
   exit 1
 }
 
@@ -120,6 +120,9 @@ case "$FC_BIN:$FC_VER" in
     ;;
   *nvfortran*|*NVIDIA*)
     FC_KIND="nvfortran"
+    ;;
+  *ifx*|*Intel*)
+    FC_KIND="ifx"
     ;;
   *flang*|*LLVM*)
     FC_KIND="flang"
@@ -216,17 +219,22 @@ PY
 
 mapfile -t ALL_SRCS < <(resolve_sources)
 
-# Split shared host sources from the 7 hot benchmark kernel modules
-# (fft + lbm + bench + 3d + euler + euler3d + mhd) and CLI benchmark runner.
-# Pass 1 compiles ALL_SRCS in topological order so every .mod is generated
-# cleanly into $MOD_DIR, while keeping only non-kernel objects in COMMON_OBJS.
+# Split shared host sources from:
+#   - KERNEL_SRCS: 7 zero-derived-type GPU + multi-core benchmark kernels
+#   - VISUAL_MP_SRCS: interactive raymarch, VFX, Earth, MHD3D, and Sixel do concurrent modules
+#     (parallelized across all host CPU cores on cpump/gpu targets for 4K gaming rigs & HPC)
+#   - CLI_MAIN_SRCS: benchmark CLI runner
 KERNEL_SRCS=()
+VISUAL_MP_SRCS=()
 CLI_MAIN_SRCS=()
 for src in "${ALL_SRCS[@]}"; do
   base="$(basename "$src")"
   case "$base" in
     swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90)
       KERNEL_SRCS+=("$src")
+      ;;
+    swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
+      VISUAL_MP_SRCS+=("$src")
       ;;
     swirltran_bench_cli.f90)
       CLI_MAIN_SRCS+=("$src")
@@ -242,7 +250,7 @@ mkdir -p "$MOD_DIR" "$OBJ_DIR"
 mod_flag_for() {
   case "$FC_KIND" in
     gfortran)  printf '%s' "-J$1" ;;
-    nvfortran) printf '%s' "-module $1" ;;
+    nvfortran|ifx) printf '%s' "-module $1" ;;
     *)         printf '%s' "-module-dir $1" ;;
   esac
 }
@@ -251,6 +259,9 @@ CPU_OPT_FLAGS=("-O3")
 case "$FC_KIND" in
   gfortran|amdflang|flang)
     CPU_OPT_FLAGS+=("-march=native")
+    ;;
+  ifx)
+    CPU_OPT_FLAGS+=("-xHost")
     ;;
 esac
 
@@ -282,7 +293,7 @@ for src in "${ALL_SRCS[@]}"; do
   obj="$OBJ_DIR/${stem}.o"
   "$FC_BIN" "${CPU_OPT_FLAGS[@]}" "${MOD_COMMON_ARGS[@]}" "-I$MOD_DIR" -c "$src" -o "$obj"
   case "$base" in
-    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90)
+    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90|swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
       rm -f "$obj"
       ;;
     *)
@@ -296,11 +307,13 @@ build_target() {
   local kflags="$2"
   local mflags="$3"
   local lflags="$4"
+  local vflags="${5:-$mflags}"
   local tdir="$WORK/tgt_${tag}"
   mkdir -p "$tdir"
   # shellcheck disable=SC2207
   local mod_t=($(mod_flag_for "$tdir"))
   local kobjs=()
+  local vobjs=()
   local mobjs=()
   local src obj
   for src in "${KERNEL_SRCS[@]}"; do
@@ -308,6 +321,12 @@ build_target() {
     # shellcheck disable=SC2086
     "$FC_BIN" $kflags "${mod_t[@]}" "-I$tdir" "-I$MOD_DIR" -c "$src" -o "$obj"
     kobjs+=("$obj")
+  done
+  for src in "${VISUAL_MP_SRCS[@]}"; do
+    obj="$tdir/$(basename "$src" .f90).o"
+    # shellcheck disable=SC2086
+    "$FC_BIN" $vflags "${mod_t[@]}" "-I$tdir" "-I$MOD_DIR" -c "$src" -o "$obj"
+    vobjs+=("$obj")
   done
   for src in "${CLI_MAIN_SRCS[@]}"; do
     obj="$tdir/$(basename "$src" .f90).o"
@@ -319,7 +338,7 @@ build_target() {
   # shellcheck disable=SC2086
   "$FC_BIN" $mflags "${mod_t[@]}" "-I$tdir" "-I$MOD_DIR" -c "$REPO_ROOT/app/main.f90" -o "$main_obj" || return 1
   # shellcheck disable=SC2086
-  "$FC_BIN" $lflags "${COMMON_OBJS[@]}" "${kobjs[@]}" "${mobjs[@]}" "$main_obj" -o "$tdir/swirltran" || return 1
+  "$FC_BIN" $lflags "${COMMON_OBJS[@]}" "${kobjs[@]}" "${vobjs[@]}" "${mobjs[@]}" "$main_obj" -o "$tdir/swirltran" || return 1
   printf '%s\n' "$tdir/swirltran"
 }
 
@@ -352,6 +371,10 @@ case "$FC_KIND" in
   nvfortran)
     MP_KFLAGS="-O3 -stdpar=multicore"
     MP_LFLAGS="-O3 -stdpar=multicore"
+    ;;
+  ifx)
+    MP_KFLAGS="-O3 -xHost -qopenmp -fopenmp-target-do-concurrent"
+    MP_LFLAGS="-O3 -xHost -qopenmp"
     ;;
   flang)
     OMP_LIBDIR="$(dirname "$(find /usr/lib /usr/local/lib -name 'libomp.so*' 2>/dev/null | head -n 1 || true)" 2>/dev/null || true)"
@@ -392,7 +415,7 @@ if [ -n "$DETECTED_GPU" ] && { [ -z "$INSTALL_FAST" ] || [ "$INSTALL_TARGET" = "
   fi
   if [ -n "$GPU_KFLAGS" ]; then
     echo "[build] Target 3: GPU Offload (${DETECTED_GPU})..."
-    if BIN_GPU="$(build_target "gpu" "$GPU_KFLAGS" "$GPU_MFLAGS" "$GPU_LFLAGS" 2>"$WORK/gpu_build.err")"; then
+    if BIN_GPU="$(build_target "gpu" "$GPU_KFLAGS" "$GPU_MFLAGS" "$GPU_LFLAGS" "${MP_KFLAGS:-$GPU_MFLAGS}" 2>"$WORK/gpu_build.err")"; then
       TARGETS+=("gpu")
       LABELS+=("GPU Offload (${DETECTED_GPU})")
       BINS+=("$BIN_GPU")

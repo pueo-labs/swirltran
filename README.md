@@ -69,9 +69,10 @@ swirltran swirlmark --max-tier 1
 ## Explore
 
 ```sh
-swirltran vibe                              # Zen 26-world HD Sixel/Kitty shop screensaver (bloom + cross-dissolves)
+swirltran vibe                              # Zen 26-world HD Sixel/Kitty shop screensaver (adaptive quality, key: u)
+swirltran vibe --quality low                # Potato PC / SSH mode (compact 48-64 color Sixel, 22-29 FPS 1T)
 swirltran vibe earth                        # Curated mood playlists: all, earth, cosmos, calm (live key: g)
-swirltran blackhole                         # Relativistic Schwarzschild black hole (72-step RK4 null geodesics)
+swirltran blackhole --quality ultra         # Relativistic Schwarzschild black hole (up to 4K / 96-step RK4)
 swirltran coral                             # Gray-Scott 2.5D bioluminescent coral reaction-diffusion
 swirltran play                              # 26-scene interactive studio. Tab opens the menu.
 swirltran 3d                                # Studio rings. Space pauses, i/k lift, z centers.
@@ -96,9 +97,9 @@ For a finite, non-interactive run, add `--frames N --headless`. The [users' guid
 
 Build from source with [fpm](https://fpm.fortran-lang.org/) and gfortran 15+ or LLVM Flang 21+ using `fpm install --profile release` (or `--profile release_native`, or `bash tools/swirlmark.sh --install-fast ~/.local/bin/swirltran` for multi-core/GPU `do concurrent` builds).
 
-**New in [v2.4.1](CHANGELOG.md)** Full-window native HD Sixel and Kitty pixel graphics in `swirltran vibe`, `swirltran earth`, `swirltran blackhole`, and `swirltran coral` (pure-Fortran live VT100 `DA1` + Kitty APC capability probing and XTWINOPS `CSI 14 t` pixel-size detection so `foot`, Ghostty, Kitty, and WezTerm render up to `1920x1068` native pixels with 128-color adaptive centroid Sixel quantization), pure-Fortran HDR separable Gaussian bloom + Narkowicz ACES filmic tonemapping + auto-fading frosted-glass `vibe` plaques, physically prograde West-to-East Earth rotation with wind-roughened ocean sun glint and 3D cloud parallax shadows, shallow-seafloor wave caustics, and two new Studio/`vibe` worlds (**Act XXV Bioluminescent Gray-Scott Coral** and **Act XXVI Relativistic Schwarzschild Black Hole**, bringing Studio and `vibe` to **26 curated worlds**). Built on **v2.4.0**'s embedded NASA Blue Marble + VIIRS Night Lights + `0.125 deg` Natural Earth 1:50m coastlines + SRTM15+ relief, Equal Earth projection, Ertel PV, synoptic isobars & `H`/`L` markers, native pure-Fortran GRIB2 (NOAA GFS/HRRR & ECMWF IFS/AIFS), 2nd-order 3D MUSCL-CT MHD, and 18-family `verify order`.
+**New in [v2.4.2](CHANGELOG.md)** Adaptive potato-to-4K/HPC performance scaling (`src/core/swirltran_perf.f90`, Suite #52 `check_perf`): `--quality auto|low|medium|high|ultra` (aliases `potato`/`fast`, `balanced`, `hpc`/`4k`; live `u` key) dynamically adjusts canvas resolution, Sixel palette size (`48..192`), HDR bloom, 3D/Gray-Scott grid size, and Black Hole RK4 steps (`32..96`) so single-core potatoes and SSH links stay fluid (`22-29 FPS`, `47-70 KB/frame`) while fast workstations and supercomputers unlock native 4K (`3840x2160` Kitty) and multi-core `do concurrent` raytracing (`bash tools/swirlmark.sh --install-fast`, `3.7x` end-to-end speedup on `blackhole`, plus Intel `ifx` support). Includes Round 4 security & overflow hardening (64-bit Sixel histogram accumulators + `do concurrent` palette lookup, adversarial DA1 overflow guard, Black Hole RK4 finiteness guards, ACES input clamping, Earth footer ASCII sanitization, and SSRF hardening). Built on **v2.4.1**'s full-window HD Sixel/Kitty auto-probing, HDR bloom + ACES, frosted `vibe` plaques, Black Hole & Gray-Scott Coral (26 worlds), prograde NASA Blue Marble + VIIRS Earth, Equal Earth, Ertel PV, native GRIB2, 3D MUSCL-CT MHD, and 18-family `verify order`.
 
-## Highlights (51 Pure-Fortran Test Suites)
+## Highlights (52 Pure-Fortran Test Suites)
 
 | Area | Commands | Highlights & Deep-Dive Docs |
 |---|---|---|

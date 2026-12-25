@@ -9,7 +9,7 @@
 module swirltran_gfx
   use, intrinsic :: iso_fortran_env, only: int8
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp
+  use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, &
        STAT_INVALID_ARG
   use swirltran_palette, only: palette_lut_t, LUT_SIZE, bayer4_dither, rgb_to_256_xterm
@@ -319,6 +319,11 @@ contains
     if (present(disp_cols)) dc = max(0, disp_cols)
     if (present(disp_rows)) dr = max(0, disp_rows)
     out_len = 0
+    if (w < 1 .or. h < 1 .or. w > 4096 .or. h > 4096) then
+      st = status_fail(STAT_INVALID_ARG, 'gfx_build_kitty_png: invalid dimensions')
+      allocate(character(len=0) :: buf)
+      return
+    end if
     call encode_rgb_png_bytes(rgb, w, h, png_b, png_n, st)
     if (.not. status_is_ok(st)) then
       allocate(character(len=0) :: buf)
@@ -433,27 +438,30 @@ contains
   end subroutine gfx_build_sixel_palette_init
 
   !> Build a DEC Sixel graphics frame with RLE band compression.
-  !> When emit_palette=.true. (default), builds a per-frame adaptive 192-color centroid
-  !> palette from a 4-bit RGB histogram (zero 6x6x6 banding, gentle Bayer dither).
+  !> When emit_palette=.true. (default), builds a per-frame adaptive centroid palette
+  !> (default 128 colors, tunable 16..232 via max_colors) from a 4-bit RGB histogram.
   !> When emit_palette=.false., reuses persistent 0..231 registers primed by gfx_build_sixel_palette_init.
-  subroutine gfx_build_sixel(rgb, w, h, buf, out_len, st, use_sync, emit_palette)
+  subroutine gfx_build_sixel(rgb, w, h, buf, out_len, st, use_sync, emit_palette, max_colors)
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb(3, w, h)
     character(len=:), allocatable, intent(out) :: buf
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync, emit_palette
-    integer, parameter :: N_COL = 232, N_ADAPT = 128, N_BINS = 4096
+    integer, intent(in), optional :: max_colors
+    integer, parameter :: N_COL = 232, N_BINS = 4096
     integer, allocatable :: qidx(:, :)
     integer(int8), allocatable :: band_masks(:, :)
-    integer :: bin_cnt(0:N_BINS - 1), bin_sr(0:N_BINS - 1), bin_sg(0:N_BINS - 1), bin_sb(0:N_BINS - 1)
+    integer(i64) :: bin_cnt(0:N_BINS - 1), bin_sr(0:N_BINS - 1), bin_sg(0:N_BINS - 1), bin_sb(0:N_BINS - 1)
+    integer(i64) :: act_score(N_BINS), best_score, sc, cap64
+    integer :: act_r(N_BINS), act_g(N_BINS), act_b(N_BINS)
     integer :: bin_reg(0:N_BINS - 1), active_bins(N_BINS), pal_rgb(3, 0:N_COL - 1)
     integer :: reg_map(0:N_COL - 1), col_slot(0:N_COL - 1), active_cols(N_COL)
     integer :: slot_xmin(N_COL), slot_xmax(N_COL)
     logical :: picked(0:N_BINS - 1)
-    integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, reg_id, n_reg, mask, prev_m, run_len
-    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m, step_h, xs, xe
-    integer :: b_idx, n_nonempty, k, best_k, best_b, best_score, sc, dr, dg, db, d2, best_d2
+    integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, n_reg, mask, prev_m, run_len
+    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m, step_h, xs, xe, n_adapt
+    integer :: b_idx, n_nonempty, k, best_k, best_b, dr, dg, db, d2, best_d2
     logical :: do_sync, do_pal
 
     st = status_ok()
@@ -467,31 +475,38 @@ contains
     if (present(use_sync)) do_sync = use_sync
     do_pal = .true.
     if (present(emit_palette)) do_pal = emit_palette
+    n_adapt = 128
+    if (present(max_colors)) n_adapt = max(16, min(N_COL, max_colors))
 
     allocate(qidx(w, h), band_masks(w, N_COL))
 
     if (do_pal) then
-      ! Fast 4-bit RGB histogram (2x subsampled on HD frames) -> exact centroid palette (128 colors).
-      step_h = merge(2, 1, w * h > 160000)
-      bin_cnt = 0; bin_sr = 0; bin_sg = 0; bin_sb = 0
+      ! Fast 4-bit RGB histogram (subsampled on HD/4K frames) -> exact 64-bit centroid palette.
+      step_h = max(1, min(4, nint(sqrt(real(int(w, i64) * int(h, i64), sp) / 160000.0_sp))))
+      bin_cnt = 0_i64; bin_sr = 0_i64; bin_sg = 0_i64; bin_sb = 0_i64
       do y = 1, h, step_h
         do x = 1, w, step_h
           r = max(0, min(255, rgb(1, x, y)))
           g = max(0, min(255, rgb(2, x, y)))
           b = max(0, min(255, rgb(3, x, y)))
           b_idx = ior(ior(shiftl(shiftr(r, 4), 8), shiftl(shiftr(g, 4), 4)), shiftr(b, 4))
-          bin_cnt(b_idx) = bin_cnt(b_idx) + 1
-          bin_sr(b_idx) = bin_sr(b_idx) + r
-          bin_sg(b_idx) = bin_sg(b_idx) + g
-          bin_sb(b_idx) = bin_sb(b_idx) + b
+          bin_cnt(b_idx) = bin_cnt(b_idx) + 1_i64
+          bin_sr(b_idx) = bin_sr(b_idx) + int(r, i64)
+          bin_sg(b_idx) = bin_sg(b_idx) + int(g, i64)
+          bin_sb(b_idx) = bin_sb(b_idx) + int(b, i64)
         end do
       end do
 
       n_nonempty = 0
       do b_idx = 0, N_BINS - 1
-        if (bin_cnt(b_idx) > 0) then
+        if (bin_cnt(b_idx) > 0_i64) then
           n_nonempty = n_nonempty + 1
           active_bins(n_nonempty) = b_idx
+          act_r(n_nonempty) = int(bin_sr(b_idx) / bin_cnt(b_idx))
+          act_g(n_nonempty) = int(bin_sg(b_idx) / bin_cnt(b_idx))
+          act_b(n_nonempty) = int(bin_sb(b_idx) / bin_cnt(b_idx))
+          act_score(n_nonempty) = bin_cnt(b_idx) + &
+               16_i64 * int(max(act_r(n_nonempty), max(act_g(n_nonempty), act_b(n_nonempty))), i64)
         end if
       end do
 
@@ -501,55 +516,55 @@ contains
       ! Slot 0 is always pure black for crisp OLED obsidian space/backgrounds.
       pal_rgb(:, 0) = 0
       n_reg = 1
-      if (bin_cnt(0) > 0) then
+      if (bin_cnt(0) > 0_i64) then
         bin_reg(0) = 0
         picked(0) = .true.
       end if
 
-      if (n_nonempty <= N_ADAPT) then
+      if (n_nonempty <= n_adapt) then
         do k = 1, n_nonempty
           b_idx = active_bins(k)
           if (picked(b_idx)) cycle
-          if (n_reg >= N_ADAPT) exit
-          pal_rgb(1, n_reg) = bin_sr(b_idx) / bin_cnt(b_idx)
-          pal_rgb(2, n_reg) = bin_sg(b_idx) / bin_cnt(b_idx)
-          pal_rgb(3, n_reg) = bin_sb(b_idx) / bin_cnt(b_idx)
+          if (n_reg >= n_adapt) exit
+          pal_rgb(1, n_reg) = act_r(k)
+          pal_rgb(2, n_reg) = act_g(k)
+          pal_rgb(3, n_reg) = act_b(k)
           bin_reg(b_idx) = n_reg
           picked(b_idx) = .true.
           n_reg = n_reg + 1
         end do
       else
-        ! Select up to N_ADAPT-1 bins balancing population and bright highlights (stars/cities/streamlines).
-        do while (n_reg < N_ADAPT)
-          best_score = -1
-          best_b = -1
+        ! Select up to n_adapt-1 bins balancing population and bright highlights (zero inner divisions).
+        do while (n_reg < n_adapt)
+          best_score = -1_i64
+          best_k = -1
           do k = 1, n_nonempty
             b_idx = active_bins(k)
             if (picked(b_idx)) cycle
-            r = bin_sr(b_idx) / bin_cnt(b_idx)
-            g = bin_sg(b_idx) / bin_cnt(b_idx)
-            b = bin_sb(b_idx) / bin_cnt(b_idx)
-            sc = bin_cnt(b_idx) + 16 * max(r, max(g, b))
+            sc = act_score(k)
             if (sc > best_score) then
               best_score = sc
-              best_b = b_idx
+              best_k = k
             end if
           end do
-          if (best_b < 0) exit
-          pal_rgb(1, n_reg) = bin_sr(best_b) / bin_cnt(best_b)
-          pal_rgb(2, n_reg) = bin_sg(best_b) / bin_cnt(best_b)
-          pal_rgb(3, n_reg) = bin_sb(best_b) / bin_cnt(best_b)
+          if (best_k < 0) exit
+          best_b = active_bins(best_k)
+          pal_rgb(1, n_reg) = act_r(best_k)
+          pal_rgb(2, n_reg) = act_g(best_k)
+          pal_rgb(3, n_reg) = act_b(best_k)
           bin_reg(best_b) = n_reg
           picked(best_b) = .true.
           n_reg = n_reg + 1
         end do
-        ! Map all 4096 4-bit bins to their nearest selected palette centroid (handles step_h=2 & dither).
-        do b_idx = 0, N_BINS - 1
-          if (bin_reg(b_idx) >= 0) cycle
-          if (bin_cnt(b_idx) > 0) then
-            r = bin_sr(b_idx) / bin_cnt(b_idx)
-            g = bin_sg(b_idx) / bin_cnt(b_idx)
-            b = bin_sb(b_idx) / bin_cnt(b_idx)
+      end if
+
+      ! Parallel nearest-centroid map for all 4096 4-bit bins (handles step_h > 1 & Bayer micro-dither).
+      do concurrent (b_idx = 0:N_BINS - 1) local(r, g, b, best_d2, best_k, c, dr, dg, db, d2)
+        if (bin_reg(b_idx) < 0) then
+          if (bin_cnt(b_idx) > 0_i64) then
+            r = int(bin_sr(b_idx) / bin_cnt(b_idx))
+            g = int(bin_sg(b_idx) / bin_cnt(b_idx))
+            b = int(bin_sb(b_idx) / bin_cnt(b_idx))
           else
             r = shiftr(b_idx, 8) * 16 + 8
             g = iand(shiftr(b_idx, 4), 15) * 16 + 8
@@ -565,28 +580,8 @@ contains
             end if
           end do
           bin_reg(b_idx) = best_k
-        end do
-      end if
-
-      ! Ensure any unvisited bin (when n_nonempty <= N_ADAPT with step_h=2) maps cleanly too.
-      if (n_nonempty <= N_ADAPT) then
-        do b_idx = 0, N_BINS - 1
-          if (bin_reg(b_idx) >= 0) cycle
-          r = shiftr(b_idx, 8) * 16 + 8
-          g = iand(shiftr(b_idx, 4), 15) * 16 + 8
-          b = iand(b_idx, 15) * 16 + 8
-          best_d2 = huge(1)
-          best_k = 0
-          do c = 0, n_reg - 1
-            dr = r - pal_rgb(1, c); dg = g - pal_rgb(2, c); db = b - pal_rgb(3, c)
-            d2 = 2 * dr * dr + 4 * dg * dg + 3 * db * db
-            if (d2 < best_d2) then
-              best_d2 = d2; best_k = c
-            end if
-          end do
-          bin_reg(b_idx) = best_k
-        end do
-      end if
+        end if
+      end do
 
       ! Quantize every pixel in O(1) with subtle +/-5 Bayer micro-dither for silky gradients.
       do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, b_idx)
@@ -616,9 +611,10 @@ contains
       end do
     end if
 
-    ! Worst-case buffer estimate: palette header + active colors per band + guaranteed trailer.
-    ! Reserve 32 trailing bytes so closing ESC \ and sync_end() are never truncated.
-    cap = 64 + merge(N_COL * 24, 0, do_pal) + ((h + 5) / 6) * (w * 7 + N_COL * 8) + 64
+    ! Worst-case buffer estimate in 64-bit arithmetic + guaranteed 64-byte trailer reserve.
+    cap64 = 64_i64 + int(merge(N_COL * 24, 0, do_pal), i64) + &
+            int((h + 5) / 6, i64) * (int(w, i64) * 7_i64 + int(N_COL, i64) * 8_i64) + 128_i64
+    cap = int(min(cap64, 67108864_i64))
     allocate(character(len=cap) :: buf)
     pos = 0
     if (do_sync) call put_s(buf, pos, sync_start())
@@ -648,7 +644,7 @@ contains
     col_slot = 0
     band_masks = 0_int8
     do by = 1, h, 6
-      if (pos > cap - 32) exit
+      if (pos > cap - 64) exit
       n_active = 0
       do dy = 0, 5
         yy = by + dy
@@ -675,7 +671,7 @@ contains
       do slot = 1, n_active
         c = active_cols(slot)
         xs = slot_xmin(slot); xe = slot_xmax(slot)
-        if (pos <= cap - 32) then
+        if (pos <= cap - 64 - (xe - xs + 16)) then
           if (slot > 1) call put_s(buf, pos, '$')
           call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
           if (xs > 1) call emit_sixel_run(buf, pos, 0, xs - 1)
@@ -694,10 +690,9 @@ contains
         band_masks(xs:xe, slot) = 0_int8
         col_slot(c) = 0
       end do
-      if (by + 6 <= h .and. pos <= cap - 32) call put_s(buf, pos, '-')
+      if (by + 6 <= h .and. pos <= cap - 64) call put_s(buf, pos, '-')
     end do
 
-    if (pos > cap - 20) pos = cap - 20
     call put_s(buf, pos, ESC // '\')
     if (do_sync) call put_s(buf, pos, sync_end())
     out_len = pos

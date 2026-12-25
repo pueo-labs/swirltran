@@ -75,6 +75,7 @@ contains
     integer :: x, y, i0, i1, j0, j1, k
     real(sp) :: gx, gy, fx, fy, a, b, v, c_rgb(3), d
 
+    if (nx < 1 .or. ny < 1 .or. px_w < 1 .or. px_h < 1) return
     use_dither = .false.
     if (present(dither)) use_dither = dither
     if (nx == px_w .and. ny == px_h) then
@@ -121,6 +122,7 @@ contains
     integer :: x, y, i0, i1, j0, j1, c
     real(sp) :: gx, gy, fx, fy, w00, w10, w01, w11
 
+    if (sw < 1 .or. sh < 1 .or. dw < 1 .or. dh < 1) return
     if (sw == dw .and. sh == dh) then
       dst = src
       return
@@ -183,13 +185,16 @@ contains
 
     ! 1. Box-downsample + soft-knee bright-pass extraction into 1/4-res HDR glow buffer.
     do concurrent (by = 1:bh, bx = 1:bw) local(x0, y0, x1, y1, r_f, g_f, b_f, lum, excess)
-      x0 = max(1, min(w, (bx - 1) * w / bw + 1))
-      y0 = max(1, min(h, (by - 1) * h / bh + 1))
+      x0 = max(1, min(w, int(int(bx - 1, i64) * int(w, i64) / int(bw, i64)) + 1))
+      y0 = max(1, min(h, int(int(by - 1, i64) * int(h, i64) / int(bh, i64)) + 1))
       x1 = max(1, min(w, x0 + max(1, w / (2 * bw))))
       y1 = max(1, min(h, y0 + max(1, h / (2 * bh))))
-      r_f = 0.25_sp * real(rgb(1, x0, y0) + rgb(1, x1, y0) + rgb(1, x0, y1) + rgb(1, x1, y1), sp) / 255.0_sp
-      g_f = 0.25_sp * real(rgb(2, x0, y0) + rgb(2, x1, y0) + rgb(2, x0, y1) + rgb(2, x1, y1), sp) / 255.0_sp
-      b_f = 0.25_sp * real(rgb(3, x0, y0) + rgb(3, x1, y0) + rgb(3, x0, y1) + rgb(3, x1, y1), sp) / 255.0_sp
+      r_f = 0.25_sp * real(max(0, min(255, rgb(1, x0, y0))) + max(0, min(255, rgb(1, x1, y0))) + &
+                           max(0, min(255, rgb(1, x0, y1))) + max(0, min(255, rgb(1, x1, y1))), sp) / 255.0_sp
+      g_f = 0.25_sp * real(max(0, min(255, rgb(2, x0, y0))) + max(0, min(255, rgb(2, x1, y0))) + &
+                           max(0, min(255, rgb(2, x0, y1))) + max(0, min(255, rgb(2, x1, y1))), sp) / 255.0_sp
+      b_f = 0.25_sp * real(max(0, min(255, rgb(3, x0, y0))) + max(0, min(255, rgb(3, x1, y0))) + &
+                           max(0, min(255, rgb(3, x0, y1))) + max(0, min(255, rgb(3, x1, y1))), sp) / 255.0_sp
       lum = max(0.2126_sp * r_f + 0.7152_sp * g_f + 0.0722_sp * b_f, max(r_f, max(g_f, b_f)) * 0.85_sp)
       if (lum > thr) then
         excess = (lum - thr) * inv_span
@@ -239,7 +244,7 @@ contains
       v_fac = max(0.55_sp, 1.0_sp - vig * 0.5_sp * (dx * dx + dy * dy))
 
       do c = 1, 3
-        val = (real(rgb(c, x, y), sp) / 255.0_sp + str * ( &
+        val = (real(max(0, min(255, rgb(c, x, y))), sp) / 255.0_sp + str * ( &
              w00 * b0(c, x0, y0) + w10 * b0(c, x1, y0) + &
              w01 * b0(c, x0, y1) + w11 * b0(c, x1, y1))) * v_fac
         if (val > 0.72_sp) then

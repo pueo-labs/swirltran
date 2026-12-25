@@ -383,14 +383,24 @@ def _validate_public_url(url: str, *, require_https: bool = False) -> urllib.par
     if origin.scheme not in allowed or not origin.hostname:
         raise ValueError(f"Unsupported or disallowed URL scheme: {origin.scheme!r}")
     host = origin.hostname.lower().rstrip(".")
-    if host in ("localhost", "ip6-localhost") or host.endswith(".localhost") or host.endswith(".local"):
+    if (
+        host in ("localhost", "ip6-localhost")
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
         raise ValueError(f"Refusing local host URL: {host!r}")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
     if ip is not None and (
-        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
     ):
         raise ValueError(f"Refusing non-public IP URL: {host!r}")
     return origin

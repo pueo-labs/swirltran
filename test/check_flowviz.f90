@@ -105,6 +105,13 @@ program check_flowviz
     call expect(minval(img) >= 0 .and. maxval(img) <= 255 .and. &
          sum(img(:, 96, 60)) < 20 .and. maxval(img) > 150, &
          'Schwarzschild black hole renders dark event horizon shadow and bright Doppler disk')
+
+    ! Out-of-range RGB clamping in bloom/ACES prevents negative ACES pole NaNs.
+    img = -50
+    img(:, 40:60, 40:60) = 400
+    call flowviz_apply_bloom_aces(img, 192, 120, threshold=0.50_sp, strength=0.60_sp, vignette=0.14_sp)
+    call expect(minval(img) >= 0 .and. maxval(img) <= 255, &
+         'flowviz_apply_bloom_aces clamps negative/overshoot RGB safely without NaN')
     deallocate(img, tr)
   end block
 
