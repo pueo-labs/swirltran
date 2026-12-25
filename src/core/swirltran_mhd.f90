@@ -41,7 +41,7 @@ module swirltran_mhd
   public :: mhd_diagnostics, mhd_display_field, mhd_render_rgb, mhd_checksum
   public :: mhd_alfven_exact
   public :: mhd_preset_from_name, mhd_preset_name, mhd_view_name
-  public :: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
+  public :: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp, mhd_bench_step_pencil_sp
 
   integer, parameter :: MHD_BC_PERIODIC = 0
   integer, parameter :: MHD_BC_OUTFLOW  = 1
@@ -2050,5 +2050,375 @@ contains
       end if
     end do
   end subroutine mhd_bench_step_sp
+
+  !> Wave 66 (issue #119): Pencil-batched, branch-free 2.5D Flux-CT MHD HLLE step.
+  !> Inlines mhd_cf_sp and 0/1-weighted HLLE along unit-stride i = 1:nx pencils
+  !> so both GCC 16 and LLVM Flang 22 vectorize the face solves bit-identically.
+  pure subroutine mhd_bench_step_pencil_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+       nx, ny, ldx, gam, dt_dx, use_dc)
+    integer, intent(in) :: nx, ny, ldx
+    real(sp), intent(in) :: gam, dt_dx
+    logical, intent(in) :: use_dc
+    real(sp), intent(inout) :: u(ldx, 8, ny), u1(ldx, 8, ny), w(ldx, 8, ny)
+    real(sp), intent(inout) :: fx(ldx, 8, ny), fy(ldx, 8, ny)
+    real(sp), intent(inout) :: bxf(ldx, ny), byf(ldx, ny), bxf1(ldx, ny), byf1(ldx, ny), ezc(ldx, ny)
+    real(sp), parameter :: RMIN = 1.0e-5_sp, PMIN = 1.0e-5_sp
+    real(sp) :: gm1, inv_gm1, rc, vx, vy, vz, bx, by, bz, pc, ke, me, emin
+    real(sp) :: rL(nx), vnL(nx), vtL(nx), vzL(nx), pL(nx), bnA(nx), btL(nx), bzL(nx)
+    real(sp) :: rR(nx), vnR(nx), vtR(nx), vzR(nx), pR(nx), btR(nx), bzR(nx)
+    real(sp) :: inv_r, p_s, a2, b2, bn2, disc, cfL, cfR, sL, sR, inv_ds, bn
+    real(sp) :: b2L, ptL, eL, vdbL, b2R, ptR, eR, vdbR
+    real(sp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8, fr1, fr2, fr3, fr4, fr5, fr7, fr8
+    real(sp) :: fm1, fm2, fm3, fm4, fm5, fm7, fm8, wtL, wtR, wtM
+    real(sp) :: d1, d2, d3, d4, d5, d8
+    integer :: stg, i, j, im, ip, jm, jp
+
+    gm1 = gam - 1.0_sp
+    inv_gm1 = 1.0_sp / gm1
+
+    do stg = 1, 2
+      if (stg == 1) then
+        do j = 1, ny
+          do i = 1, nx
+            rc = max(RMIN, u(i, 1, j))
+            vx = u(i, 2, j) / rc; vy = u(i, 3, j) / rc; vz = u(i, 4, j) / rc
+            bx = u(i, 6, j); by = u(i, 7, j); bz = u(i, 8, j)
+            pc = max(PMIN, gm1 * (u(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                  0.5_sp * (bx * bx + by * by + bz * bz)))
+            w(i, 1, j) = rc; w(i, 2, j) = vx; w(i, 3, j) = vy; w(i, 4, j) = vz
+            w(i, 5, j) = pc; w(i, 6, j) = bx; w(i, 7, j) = by; w(i, 8, j) = bz
+          end do
+        end do
+      else
+        do j = 1, ny
+          do i = 1, nx
+            rc = max(RMIN, u1(i, 1, j))
+            vx = u1(i, 2, j) / rc; vy = u1(i, 3, j) / rc; vz = u1(i, 4, j) / rc
+            bx = u1(i, 6, j); by = u1(i, 7, j); bz = u1(i, 8, j)
+            pc = max(PMIN, gm1 * (u1(i, 5, j) - 0.5_sp * rc * (vx * vx + vy * vy + vz * vz) - &
+                                  0.5_sp * (bx * bx + by * by + bz * bz)))
+            w(i, 1, j) = rc; w(i, 2, j) = vx; w(i, 3, j) = vy; w(i, 4, j) = vz
+            w(i, 5, j) = pc; w(i, 6, j) = bx; w(i, 7, j) = by; w(i, 8, j) = bz
+          end do
+        end do
+      end if
+
+      ! Unit-stride X and Y pencils with inline branch-free HLLE.
+      do j = 1, ny
+        jp = merge(1, j + 1, j == ny)
+        ! X faces: (i | i+1)
+        do i = 1, nx - 1
+          rL(i) = w(i, 1, j); vnL(i) = w(i, 2, j); vtL(i) = w(i, 3, j); vzL(i) = w(i, 4, j)
+          pL(i) = w(i, 5, j); btL(i) = w(i, 7, j); bzL(i) = w(i, 8, j)
+          rR(i) = w(i + 1, 1, j); vnR(i) = w(i + 1, 2, j); vtR(i) = w(i + 1, 3, j); vzR(i) = w(i + 1, 4, j)
+          pR(i) = w(i + 1, 5, j); btR(i) = w(i + 1, 7, j); bzR(i) = w(i + 1, 8, j)
+        end do
+        rL(nx) = w(nx, 1, j); vnL(nx) = w(nx, 2, j); vtL(nx) = w(nx, 3, j); vzL(nx) = w(nx, 4, j)
+        pL(nx) = w(nx, 5, j); btL(nx) = w(nx, 7, j); bzL(nx) = w(nx, 8, j)
+        rR(nx) = w(1, 1, j); vnR(nx) = w(1, 2, j); vtR(nx) = w(1, 3, j); vzR(nx) = w(1, 4, j)
+        pR(nx) = w(1, 5, j); btR(nx) = w(1, 7, j); bzR(nx) = w(1, 8, j)
+        if (stg == 1) then
+          bnA(1:nx) = bxf(1:nx, j)
+        else
+          bnA(1:nx) = bxf1(1:nx, j)
+        end if
+        if (use_dc) then
+          do concurrent (i = 1:nx) local(bn,inv_r,p_s,a2,b2,bn2,disc,cfL,cfR,sL,sR,inv_ds, &
+               b2L,ptL,eL,vdbL,b2R,ptR,eR,vdbR,fl1,fl2,fl3,fl4,fl5,fl7,fl8, &
+               fr1,fr2,fr3,fr4,fr5,fr7,fr8,fm1,fm2,fm3,fm4,fm5,fm7,fm8,wtL,wtR,wtM)
+            bn = bnA(i)
+            inv_r = 1.0_sp / max(RMIN, rL(i)); p_s = max(PMIN, pL(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfL = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            inv_r = 1.0_sp / max(RMIN, rR(i)); p_s = max(PMIN, pR(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfR = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            sL = min(vnL(i) - cfL, vnR(i) - cfR); sR = max(vnL(i) + cfL, vnR(i) + cfR)
+            b2L = bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)
+            ptL = pL(i) + 0.5_sp * b2L
+            eL = pL(i) * inv_gm1 + 0.5_sp * rL(i) * (vnL(i)**2 + vtL(i)**2 + vzL(i)**2) + 0.5_sp * b2L
+            vdbL = vnL(i) * bn + vtL(i) * btL(i) + vzL(i) * bzL(i)
+            fl1 = rL(i) * vnL(i); fl2 = fl1 * vnL(i) + ptL - bn * bn
+            fl3 = fl1 * vtL(i) - bn * btL(i); fl4 = fl1 * vzL(i) - bn * bzL(i)
+            fl5 = (eL + ptL) * vnL(i) - bn * vdbL
+            fl7 = vnL(i) * btL(i) - vtL(i) * bn; fl8 = vnL(i) * bzL(i) - vzL(i) * bn
+            b2R = bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)
+            ptR = pR(i) + 0.5_sp * b2R
+            eR = pR(i) * inv_gm1 + 0.5_sp * rR(i) * (vnR(i)**2 + vtR(i)**2 + vzR(i)**2) + 0.5_sp * b2R
+            vdbR = vnR(i) * bn + vtR(i) * btR(i) + vzR(i) * bzR(i)
+            fr1 = rR(i) * vnR(i); fr2 = fr1 * vnR(i) + ptR - bn * bn
+            fr3 = fr1 * vtR(i) - bn * btR(i); fr4 = fr1 * vzR(i) - bn * bzR(i)
+            fr5 = (eR + ptR) * vnR(i) - bn * vdbR
+            fr7 = vnR(i) * btR(i) - vtR(i) * bn; fr8 = vnR(i) * bzR(i) - vzR(i) * bn
+            inv_ds = 1.0_sp / max(1.0e-12_sp, sR - sL)
+            fm1 = (sR * fl1 - sL * fr1 + sL * sR * (rR(i) - rL(i))) * inv_ds
+            fm2 = (sR * fl2 - sL * fr2 + sL * sR * (rR(i) * vnR(i) - rL(i) * vnL(i))) * inv_ds
+            fm3 = (sR * fl3 - sL * fr3 + sL * sR * (rR(i) * vtR(i) - rL(i) * vtL(i))) * inv_ds
+            fm4 = (sR * fl4 - sL * fr4 + sL * sR * (rR(i) * vzR(i) - rL(i) * vzL(i))) * inv_ds
+            fm5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+            fm7 = (sR * fl7 - sL * fr7 + sL * sR * (btR(i) - btL(i))) * inv_ds
+            fm8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR(i) - bzL(i))) * inv_ds
+            wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
+            wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
+            wtM = 1.0_sp - wtL - wtR
+            fx(i, 1, j) = wtL * fl1 + wtR * fr1 + wtM * fm1
+            fx(i, 2, j) = wtL * fl2 + wtR * fr2 + wtM * fm2
+            fx(i, 3, j) = wtL * fl3 + wtR * fr3 + wtM * fm3
+            fx(i, 4, j) = wtL * fl4 + wtR * fr4 + wtM * fm4
+            fx(i, 5, j) = wtL * fl5 + wtR * fr5 + wtM * fm5
+            fx(i, 6, j) = 0.0_sp
+            fx(i, 7, j) = wtL * fl7 + wtR * fr7 + wtM * fm7
+            fx(i, 8, j) = wtL * fl8 + wtR * fr8 + wtM * fm8
+          end do
+        else
+          do i = 1, nx
+            bn = bnA(i)
+            inv_r = 1.0_sp / max(RMIN, rL(i)); p_s = max(PMIN, pL(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfL = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            inv_r = 1.0_sp / max(RMIN, rR(i)); p_s = max(PMIN, pR(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfR = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            sL = min(vnL(i) - cfL, vnR(i) - cfR); sR = max(vnL(i) + cfL, vnR(i) + cfR)
+            b2L = bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)
+            ptL = pL(i) + 0.5_sp * b2L
+            eL = pL(i) * inv_gm1 + 0.5_sp * rL(i) * (vnL(i)**2 + vtL(i)**2 + vzL(i)**2) + 0.5_sp * b2L
+            vdbL = vnL(i) * bn + vtL(i) * btL(i) + vzL(i) * bzL(i)
+            fl1 = rL(i) * vnL(i); fl2 = fl1 * vnL(i) + ptL - bn * bn
+            fl3 = fl1 * vtL(i) - bn * btL(i); fl4 = fl1 * vzL(i) - bn * bzL(i)
+            fl5 = (eL + ptL) * vnL(i) - bn * vdbL
+            fl7 = vnL(i) * btL(i) - vtL(i) * bn; fl8 = vnL(i) * bzL(i) - vzL(i) * bn
+            b2R = bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)
+            ptR = pR(i) + 0.5_sp * b2R
+            eR = pR(i) * inv_gm1 + 0.5_sp * rR(i) * (vnR(i)**2 + vtR(i)**2 + vzR(i)**2) + 0.5_sp * b2R
+            vdbR = vnR(i) * bn + vtR(i) * btR(i) + vzR(i) * bzR(i)
+            fr1 = rR(i) * vnR(i); fr2 = fr1 * vnR(i) + ptR - bn * bn
+            fr3 = fr1 * vtR(i) - bn * btR(i); fr4 = fr1 * vzR(i) - bn * bzR(i)
+            fr5 = (eR + ptR) * vnR(i) - bn * vdbR
+            fr7 = vnR(i) * btR(i) - vtR(i) * bn; fr8 = vnR(i) * bzR(i) - vzR(i) * bn
+            inv_ds = 1.0_sp / max(1.0e-12_sp, sR - sL)
+            fm1 = (sR * fl1 - sL * fr1 + sL * sR * (rR(i) - rL(i))) * inv_ds
+            fm2 = (sR * fl2 - sL * fr2 + sL * sR * (rR(i) * vnR(i) - rL(i) * vnL(i))) * inv_ds
+            fm3 = (sR * fl3 - sL * fr3 + sL * sR * (rR(i) * vtR(i) - rL(i) * vtL(i))) * inv_ds
+            fm4 = (sR * fl4 - sL * fr4 + sL * sR * (rR(i) * vzR(i) - rL(i) * vzL(i))) * inv_ds
+            fm5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+            fm7 = (sR * fl7 - sL * fr7 + sL * sR * (btR(i) - btL(i))) * inv_ds
+            fm8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR(i) - bzL(i))) * inv_ds
+            wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
+            wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
+            wtM = 1.0_sp - wtL - wtR
+            fx(i, 1, j) = wtL * fl1 + wtR * fr1 + wtM * fm1
+            fx(i, 2, j) = wtL * fl2 + wtR * fr2 + wtM * fm2
+            fx(i, 3, j) = wtL * fl3 + wtR * fr3 + wtM * fm3
+            fx(i, 4, j) = wtL * fl4 + wtR * fr4 + wtM * fm4
+            fx(i, 5, j) = wtL * fl5 + wtR * fr5 + wtM * fm5
+            fx(i, 6, j) = 0.0_sp
+            fx(i, 7, j) = wtL * fl7 + wtR * fr7 + wtM * fm7
+            fx(i, 8, j) = wtL * fl8 + wtR * fr8 + wtM * fm8
+          end do
+        end if
+
+        ! Y faces: (j | jp) along unit-stride i
+        do i = 1, nx
+          rL(i) = w(i, 1, j); vnL(i) = w(i, 3, j); vtL(i) = w(i, 2, j); vzL(i) = w(i, 4, j)
+          pL(i) = w(i, 5, j); btL(i) = w(i, 6, j); bzL(i) = w(i, 8, j)
+          rR(i) = w(i, 1, jp); vnR(i) = w(i, 3, jp); vtR(i) = w(i, 2, jp); vzR(i) = w(i, 4, jp)
+          pR(i) = w(i, 5, jp); btR(i) = w(i, 6, jp); bzR(i) = w(i, 8, jp)
+        end do
+        if (stg == 1) then
+          bnA(1:nx) = byf(1:nx, j)
+        else
+          bnA(1:nx) = byf1(1:nx, j)
+        end if
+        if (use_dc) then
+          do concurrent (i = 1:nx) local(bn,inv_r,p_s,a2,b2,bn2,disc,cfL,cfR,sL,sR,inv_ds, &
+               b2L,ptL,eL,vdbL,b2R,ptR,eR,vdbR,fl1,fl2,fl3,fl4,fl5,fl7,fl8, &
+               fr1,fr2,fr3,fr4,fr5,fr7,fr8,fm1,fm2,fm3,fm4,fm5,fm7,fm8,wtL,wtR,wtM)
+            bn = bnA(i)
+            inv_r = 1.0_sp / max(RMIN, rL(i)); p_s = max(PMIN, pL(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfL = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            inv_r = 1.0_sp / max(RMIN, rR(i)); p_s = max(PMIN, pR(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfR = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            sL = min(vnL(i) - cfL, vnR(i) - cfR); sR = max(vnL(i) + cfL, vnR(i) + cfR)
+            b2L = bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)
+            ptL = pL(i) + 0.5_sp * b2L
+            eL = pL(i) * inv_gm1 + 0.5_sp * rL(i) * (vnL(i)**2 + vtL(i)**2 + vzL(i)**2) + 0.5_sp * b2L
+            vdbL = vnL(i) * bn + vtL(i) * btL(i) + vzL(i) * bzL(i)
+            fl1 = rL(i) * vnL(i); fl2 = fl1 * vnL(i) + ptL - bn * bn
+            fl3 = fl1 * vtL(i) - bn * btL(i); fl4 = fl1 * vzL(i) - bn * bzL(i)
+            fl5 = (eL + ptL) * vnL(i) - bn * vdbL
+            fl7 = vnL(i) * btL(i) - vtL(i) * bn; fl8 = vnL(i) * bzL(i) - vzL(i) * bn
+            b2R = bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)
+            ptR = pR(i) + 0.5_sp * b2R
+            eR = pR(i) * inv_gm1 + 0.5_sp * rR(i) * (vnR(i)**2 + vtR(i)**2 + vzR(i)**2) + 0.5_sp * b2R
+            vdbR = vnR(i) * bn + vtR(i) * btR(i) + vzR(i) * bzR(i)
+            fr1 = rR(i) * vnR(i); fr2 = fr1 * vnR(i) + ptR - bn * bn
+            fr3 = fr1 * vtR(i) - bn * btR(i); fr4 = fr1 * vzR(i) - bn * bzR(i)
+            fr5 = (eR + ptR) * vnR(i) - bn * vdbR
+            fr7 = vnR(i) * btR(i) - vtR(i) * bn; fr8 = vnR(i) * bzR(i) - vzR(i) * bn
+            inv_ds = 1.0_sp / max(1.0e-12_sp, sR - sL)
+            fm1 = (sR * fl1 - sL * fr1 + sL * sR * (rR(i) - rL(i))) * inv_ds
+            fm2 = (sR * fl2 - sL * fr2 + sL * sR * (rR(i) * vnR(i) - rL(i) * vnL(i))) * inv_ds
+            fm3 = (sR * fl3 - sL * fr3 + sL * sR * (rR(i) * vtR(i) - rL(i) * vtL(i))) * inv_ds
+            fm4 = (sR * fl4 - sL * fr4 + sL * sR * (rR(i) * vzR(i) - rL(i) * vzL(i))) * inv_ds
+            fm5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+            fm7 = (sR * fl7 - sL * fr7 + sL * sR * (btR(i) - btL(i))) * inv_ds
+            fm8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR(i) - bzL(i))) * inv_ds
+            wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
+            wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
+            wtM = 1.0_sp - wtL - wtR
+            fy(i, 1, j) = wtL * fl1 + wtR * fr1 + wtM * fm1
+            fy(i, 3, j) = wtL * fl2 + wtR * fr2 + wtM * fm2
+            fy(i, 2, j) = wtL * fl3 + wtR * fr3 + wtM * fm3
+            fy(i, 4, j) = wtL * fl4 + wtR * fr4 + wtM * fm4
+            fy(i, 5, j) = wtL * fl5 + wtR * fr5 + wtM * fm5
+            fy(i, 6, j) = wtL * fl7 + wtR * fr7 + wtM * fm7
+            fy(i, 7, j) = 0.0_sp
+            fy(i, 8, j) = wtL * fl8 + wtR * fr8 + wtM * fm8
+          end do
+        else
+          do i = 1, nx
+            bn = bnA(i)
+            inv_r = 1.0_sp / max(RMIN, rL(i)); p_s = max(PMIN, pL(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfL = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            inv_r = 1.0_sp / max(RMIN, rR(i)); p_s = max(PMIN, pR(i))
+            a2 = gam * p_s * inv_r; b2 = (bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)) * inv_r
+            bn2 = (bn * bn) * inv_r
+            disc = max(0.0_sp, (a2 + b2) * (a2 + b2) - 4.0_sp * a2 * bn2)
+            cfR = sqrt(max(1.0e-10_sp, 0.5_sp * (a2 + b2 + sqrt(disc))))
+            sL = min(vnL(i) - cfL, vnR(i) - cfR); sR = max(vnL(i) + cfL, vnR(i) + cfR)
+            b2L = bn * bn + btL(i) * btL(i) + bzL(i) * bzL(i)
+            ptL = pL(i) + 0.5_sp * b2L
+            eL = pL(i) * inv_gm1 + 0.5_sp * rL(i) * (vnL(i)**2 + vtL(i)**2 + vzL(i)**2) + 0.5_sp * b2L
+            vdbL = vnL(i) * bn + vtL(i) * btL(i) + vzL(i) * bzL(i)
+            fl1 = rL(i) * vnL(i); fl2 = fl1 * vnL(i) + ptL - bn * bn
+            fl3 = fl1 * vtL(i) - bn * btL(i); fl4 = fl1 * vzL(i) - bn * bzL(i)
+            fl5 = (eL + ptL) * vnL(i) - bn * vdbL
+            fl7 = vnL(i) * btL(i) - vtL(i) * bn; fl8 = vnL(i) * bzL(i) - vzL(i) * bn
+            b2R = bn * bn + btR(i) * btR(i) + bzR(i) * bzR(i)
+            ptR = pR(i) + 0.5_sp * b2R
+            eR = pR(i) * inv_gm1 + 0.5_sp * rR(i) * (vnR(i)**2 + vtR(i)**2 + vzR(i)**2) + 0.5_sp * b2R
+            vdbR = vnR(i) * bn + vtR(i) * btR(i) + vzR(i) * bzR(i)
+            fr1 = rR(i) * vnR(i); fr2 = fr1 * vnR(i) + ptR - bn * bn
+            fr3 = fr1 * vtR(i) - bn * btR(i); fr4 = fr1 * vzR(i) - bn * bzR(i)
+            fr5 = (eR + ptR) * vnR(i) - bn * vdbR
+            fr7 = vnR(i) * btR(i) - vtR(i) * bn; fr8 = vnR(i) * bzR(i) - vzR(i) * bn
+            inv_ds = 1.0_sp / max(1.0e-12_sp, sR - sL)
+            fm1 = (sR * fl1 - sL * fr1 + sL * sR * (rR(i) - rL(i))) * inv_ds
+            fm2 = (sR * fl2 - sL * fr2 + sL * sR * (rR(i) * vnR(i) - rL(i) * vnL(i))) * inv_ds
+            fm3 = (sR * fl3 - sL * fr3 + sL * sR * (rR(i) * vtR(i) - rL(i) * vtL(i))) * inv_ds
+            fm4 = (sR * fl4 - sL * fr4 + sL * sR * (rR(i) * vzR(i) - rL(i) * vzL(i))) * inv_ds
+            fm5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+            fm7 = (sR * fl7 - sL * fr7 + sL * sR * (btR(i) - btL(i))) * inv_ds
+            fm8 = (sR * fl8 - sL * fr8 + sL * sR * (bzR(i) - bzL(i))) * inv_ds
+            wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
+            wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
+            wtM = 1.0_sp - wtL - wtR
+            fy(i, 1, j) = wtL * fl1 + wtR * fr1 + wtM * fm1
+            fy(i, 3, j) = wtL * fl2 + wtR * fr2 + wtM * fm2
+            fy(i, 2, j) = wtL * fl3 + wtR * fr3 + wtM * fm3
+            fy(i, 4, j) = wtL * fl4 + wtR * fr4 + wtM * fm4
+            fy(i, 5, j) = wtL * fl5 + wtR * fr5 + wtM * fm5
+            fy(i, 6, j) = wtL * fl7 + wtR * fr7 + wtM * fm7
+            fy(i, 7, j) = 0.0_sp
+            fy(i, 8, j) = wtL * fl8 + wtR * fr8 + wtM * fm8
+          end do
+        end if
+      end do
+
+      do j = 1, ny
+        jp = merge(1, j + 1, j == ny)
+        do i = 1, nx - 1
+          ezc(i, j) = 0.25_sp * (-fx(i, 7, j) - fx(i, 7, jp) + fy(i, 6, j) + fy(i + 1, 6, j))
+        end do
+        ezc(nx, j) = 0.25_sp * (-fx(nx, 7, j) - fx(nx, 7, jp) + fy(nx, 6, j) + fy(1, 6, j))
+      end do
+
+      if (stg == 1) then
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
+          bxf1(1, j) = bxf(1, j) - dt_dx * (ezc(1, j) - ezc(1, jm))
+          byf1(1, j) = byf(1, j) + dt_dx * (ezc(1, j) - ezc(nx, j))
+          do i = 2, nx
+            bxf1(i, j) = bxf(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm))
+            byf1(i, j) = byf(i, j) + dt_dx * (ezc(i, j) - ezc(i - 1, j))
+          end do
+        end do
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
+          do i = 1, nx
+            im = merge(nx, i - 1, i == 1)
+            d1 = max(RMIN, u(i, 1, j) - dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm))))
+            d2 = u(i, 2, j) - dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm)))
+            d3 = u(i, 3, j) - dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm)))
+            d4 = u(i, 4, j) - dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm)))
+            d5 = u(i, 5, j) - dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm)))
+            d8 = u(i, 8, j) - dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm)))
+            bx = 0.5_sp * (bxf1(im, j) + bxf1(i, j))
+            by = 0.5_sp * (byf1(i, jm) + byf1(i, j))
+            bz = d8
+            ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+            me = 0.5_sp * (bx * bx + by * by + bz * bz)
+            emin = ke + me + PMIN * inv_gm1
+            u1(i, 1, j) = d1; u1(i, 2, j) = d2; u1(i, 3, j) = d3; u1(i, 4, j) = d4
+            u1(i, 5, j) = max(emin, d5); u1(i, 6, j) = bx; u1(i, 7, j) = by; u1(i, 8, j) = bz
+          end do
+        end do
+      else
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
+          bxf(1, j) = 0.5_sp * (bxf(1, j) + bxf1(1, j) - dt_dx * (ezc(1, j) - ezc(1, jm)))
+          byf(1, j) = 0.5_sp * (byf(1, j) + byf1(1, j) + dt_dx * (ezc(1, j) - ezc(nx, j)))
+          do i = 2, nx
+            bxf(i, j) = 0.5_sp * (bxf(i, j) + bxf1(i, j) - dt_dx * (ezc(i, j) - ezc(i, jm)))
+            byf(i, j) = 0.5_sp * (byf(i, j) + byf1(i, j) + dt_dx * (ezc(i, j) - ezc(i - 1, j)))
+          end do
+        end do
+        do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
+          do i = 1, nx
+            im = merge(nx, i - 1, i == 1)
+            d1 = max(RMIN, 0.5_sp * (u(i, 1, j) + u1(i, 1, j) - &
+                 dt_dx * ((fx(i, 1, j) - fx(im, 1, j)) + (fy(i, 1, j) - fy(i, 1, jm)))))
+            d2 = 0.5_sp * (u(i, 2, j) + u1(i, 2, j) - &
+                 dt_dx * ((fx(i, 2, j) - fx(im, 2, j)) + (fy(i, 2, j) - fy(i, 2, jm))))
+            d3 = 0.5_sp * (u(i, 3, j) + u1(i, 3, j) - &
+                 dt_dx * ((fx(i, 3, j) - fx(im, 3, j)) + (fy(i, 3, j) - fy(i, 3, jm))))
+            d4 = 0.5_sp * (u(i, 4, j) + u1(i, 4, j) - &
+                 dt_dx * ((fx(i, 4, j) - fx(im, 4, j)) + (fy(i, 4, j) - fy(i, 4, jm))))
+            d5 = 0.5_sp * (u(i, 5, j) + u1(i, 5, j) - &
+                 dt_dx * ((fx(i, 5, j) - fx(im, 5, j)) + (fy(i, 5, j) - fy(i, 5, jm))))
+            d8 = 0.5_sp * (u(i, 8, j) + u1(i, 8, j) - &
+                 dt_dx * ((fx(i, 8, j) - fx(im, 8, j)) + (fy(i, 8, j) - fy(i, 8, jm))))
+            bx = 0.5_sp * (bxf(im, j) + bxf(i, j))
+            by = 0.5_sp * (byf(i, jm) + byf(i, j))
+            bz = d8
+            ke = 0.5_sp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+            me = 0.5_sp * (bx * bx + by * by + bz * bz)
+            emin = ke + me + PMIN * inv_gm1
+            u(i, 1, j) = d1; u(i, 2, j) = d2; u(i, 3, j) = d3; u(i, 4, j) = d4
+            u(i, 5, j) = max(emin, d5); u(i, 6, j) = bx; u(i, 7, j) = by; u(i, 8, j) = bz
+          end do
+        end do
+      end if
+    end do
+  end subroutine mhd_bench_step_pencil_sp
 
 end module swirltran_mhd

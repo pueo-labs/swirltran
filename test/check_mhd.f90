@@ -24,7 +24,7 @@ program check_mhd
        mhd_step, mhd_step_cfl, mhd_pulse, mhd_stir, &
        mhd_diagnostics, mhd_display_field, mhd_render_rgb, mhd_checksum, &
        mhd_alfven_exact, mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
-       mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
+       mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp, mhd_bench_step_pencil_sp
   implicit none
 
   integer :: failures, i, j, vm, dp_prof
@@ -299,6 +299,18 @@ contains
          'mhd_bench_step_sp do-concurrent matches sequential bit-for-bit')
     call expect(max_divb < 5.0e-6_sp, 'mhd_bench_step_sp preserves Flux-CT div_h(B) to real32 machine eps')
     call expect(min_r > 0.05_sp, 'mhd_bench_step_sp preserves strictly positive plasma density')
+
+    ! Wave 66 (issue #119): 2.5D MHD pencil-batched SIMD HLLE parity & div(B) check.
+    call mhd_bench_init_sp(u_dc, bxf_dc, byf_dc, NB, NB, ldx, gam_sp)
+    do k = 1, 6
+      call mhd_bench_step_pencil_sp(u_dc, u1, w, fx, fy, bxf_dc, byf_dc, bxf1, byf1, ezc, &
+           NB, NB, ldx, gam_sp, dt_dx, use_dc=.true.)
+    end do
+    diff_u = maxval(abs(u_dc(1:NB, :, 1:NB) - u_sq(1:NB, :, 1:NB)))
+    diff_b = max(maxval(abs(bxf_dc(1:NB, 1:NB) - bxf_sq(1:NB, 1:NB))), &
+                 maxval(abs(byf_dc(1:NB, 1:NB) - byf_sq(1:NB, 1:NB))))
+    call expect(diff_u <= 1.0e-5_sp .and. diff_b <= 1.0e-5_sp, &
+         'mhd_bench_step_pencil_sp matches sequential HLLE reference')
 
     deallocate(u_dc, u1, w, fx, fy, bxf_dc, byf_dc, bxf1, byf1, ezc, u_sq, bxf_sq, byf_sq)
   end subroutine test_mhd_bench_sp

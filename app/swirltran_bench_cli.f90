@@ -17,9 +17,12 @@ module swirltran_bench_cli
        print_bench_header, print_bench_row, write_bench_jsonl
   use swirltran_plot, only: write_roofline_card_png
   use swirltran_3d, only: lbm3d_opt_ldx, lbm3d_opt_ldy, lbm3d_bench_step_aa_sp, W19
-  use swirltran_euler, only: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp
-  use swirltran_euler3d, only: euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp
-  use swirltran_mhd, only: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp
+  use swirltran_euler, only: euler_bench_ldx, euler_bench_init_sp, euler_bench_step_sp, &
+       euler_bench_step_pencil_sp
+  use swirltran_euler3d, only: euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp, &
+       euler3d_bench_step_pencil_sp
+  use swirltran_mhd, only: mhd_bench_ldx, mhd_bench_init_sp, mhd_bench_step_sp, &
+       mhd_bench_step_pencil_sp
   use swirltran_fft, only: FFT_MAX_STAGES, fft_is_5smooth, fft_bench_plan_sp, fft_bench_2d_sp
   use swirltran_mhd3d, only: mhd3d_t, mhd3d_diag_t, mhd3d_init, mhd3d_destroy, &
        mhd3d_init_blast, mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics
@@ -69,14 +72,23 @@ contains
     else if (trim(schoice) == 'euler-faces') then
       call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, faces=.true.)
       return
+    else if (trim(schoice) == 'euler-pencil') then
+      call run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, pencil=.true.)
+      return
     else if (trim(schoice) == 'euler3d' .or. trim(schoice) == 'blast3d') then
       call run_bench_euler3d_cli(custom_size, req_nx, nsteps, nreps, jpath)
       return
     else if (trim(schoice) == 'euler3d-faces') then
       call run_bench_euler3d_cli(custom_size, req_nx, nsteps, nreps, jpath, faces=.true.)
       return
+    else if (trim(schoice) == 'euler3d-pencil') then
+      call run_bench_euler3d_cli(custom_size, req_nx, nsteps, nreps, jpath, pencil=.true.)
+      return
     else if (trim(schoice) == 'mhd') then
       call run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath)
+      return
+    else if (trim(schoice) == 'mhd-pencil') then
+      call run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, pencil=.true.)
       return
     else if (trim(schoice) == 'mhd3d') then
       call run_bench_mhd3d_cli(custom_size, min(req_nx, req_ny), nsteps, nreps, jpath, steps_set=has_steps)
@@ -304,21 +316,21 @@ contains
   end subroutine run_bench_3d_cli
 
   !> Flat-array GPU/CPU SSP-RK2 MUSCL-HLLC 2D Compressible Euler benchmark.
-  subroutine run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, headline, faces)
+  subroutine run_bench_euler_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, headline, faces, pencil)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_nx, req_ny, nsteps, nreps
     character(len=*), intent(in) :: jpath
     real(dp), intent(out), optional :: headline
-    logical, intent(in), optional :: faces
-    logical :: use_faces
+    logical, intent(in), optional :: faces, pencil
+    logical :: use_faces, use_pencil
     integer :: model_bytes, ios, m
-    real(sp), allocatable :: flux(:, :, :, :)
+    real(sp), allocatable :: flux(:, :, :, :), du(:, :, :)
     integer :: nx_b, ny_b, ldx, stp, nr, r, s, i, j
     real(sp), allocatable :: u(:, :, :), u1(:, :, :), w(:, :, :), sx(:, :, :), sy(:, :, :)
-    real(sp), allocatable :: u_ref(:, :, :)
+    real(sp), allocatable :: u_ref(:, :, :), u_lp(:, :, :)
     real(dp), allocatable :: times(:)
     real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_e, bw_pct
-    real(dp) :: err_s, ref_s, rel_l2
+    real(dp) :: err_s, ref_s, rel_l2, dc_err, dc_l2
     real(sp) :: gam, dt_dx
     integer(i64) :: c0, c1, crate
     type(bench_row_t) :: jrow(1)
@@ -329,7 +341,15 @@ contains
 
     use_faces = .false.
     if (present(faces)) use_faces = faces
-    model_bytes = merge(464, 336, use_faces)
+    use_pencil = .false.
+    if (present(pencil)) use_pencil = pencil
+    if (use_pencil) then
+      model_bytes = 368
+    else if (use_faces) then
+      model_bytes = 464
+    else
+      model_bytes = 336
+    end if
 
     nx_b = 512; ny_b = 512
     if (custom_size) then
@@ -357,6 +377,14 @@ contains
         write(error_unit, '(a)') 'Cannot allocate euler face fluxes. Try a smaller --size.'
         stop 1, quiet=.true.
       end if
+    end if
+    if (use_pencil) then
+      allocate(du(ldx, 4, ny_b), u_lp(ldx, 4, ny_b), stat=ios)
+      if (ios /= 0) then
+        write(error_unit, '(a)') 'Cannot allocate euler pencil workspace. Try a smaller --size.'
+        stop 1, quiet=.true.
+      end if
+      du = 0.0_sp
     end if
     u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp
 
@@ -413,20 +441,38 @@ contains
     fps_e = real(stp, dp) / med_s
 
     write(output_unit, '(a)') '================================================================================'
-    if (use_faces) then
+    if (use_pencil) then
+      write(output_unit, '(a)') 'SWIRLTRAN 2D COMPRESSIBLE EULER BENCHMARK (pencil_simd, f32, 368 B/cell)'
+    else if (use_faces) then
       write(output_unit, '(a)') 'SWIRLTRAN 2D COMPRESSIBLE EULER BENCHMARK (face_flux, f32, 464 B/cell)'
     else
       write(output_unit, '(a)') 'SWIRLTRAN 2D COMPRESSIBLE EULER BENCHMARK (SSP-RK2 MUSCL-HLLC, f32, 336 B/cell)'
     end if
     write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
     write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
-    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
-         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
-         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    if (use_pencil) then
+      u_lp = u_ref
+      call euler_bench_init_sp(u_lp, nx_b, ny_b, ldx, gam)
+      u_ref = u_lp
+      do s = 1, 4
+        call euler_bench_step_pencil_sp(u_lp, u1, w, sx, sy, du, nx_b, ny_b, ldx, gam, dt_dx, .false.)
+        call euler_bench_step_pencil_sp(u_ref, u1, w, sx, sy, du, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      end do
+      dc_err = sum((real(u_ref(1:nx_b, :, 1:ny_b), dp) - real(u_lp(1:nx_b, :, 1:ny_b), dp))**2)
+      dc_l2 = sqrt(dc_err / max(1.0e-30_dp, sum(real(u_lp(1:nx_b, :, 1:ny_b), dp)**2)))
+      ok_e = ok_e .and. (dc_l2 <= 1.0e-6_dp)
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,es9.2,a,a)') &
+           'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+           '   simd_vs_scalar=', rel_l2, '   dc_vs_loop=', dc_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    else
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+           'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+           '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    end if
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_e, ' FPS'
-    if (use_faces) then
+    if (use_faces .or. use_pencil) then
       write(output_unit, '(a,2f12.6)') 'elapsed seconds (min, max) ', times(1), times(nr)
     else
       write(output_unit, '(a,f6.1,a)') &
@@ -437,6 +483,7 @@ contains
     if (len_trim(jpath) > 0) then
       jrow(1)%variant = 'do_concurrent'
       if (use_faces) jrow(1)%variant = 'face_flux'
+      if (use_pencil) jrow(1)%variant = 'pencil_simd'
       jrow(1)%solver = 'euler_hllc_rk2'
       jrow(1)%prec_bits = 32
       jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr
@@ -457,6 +504,8 @@ contains
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
+    if (allocated(du)) deallocate(du)
+    if (allocated(u_lp)) deallocate(u_lp)
     deallocate(u, u1, w, sx, sy, u_ref, times)
     if (.not. ok_e) then
       write(error_unit, '(a)') 'euler benchmark correctness receipt FAILED'
@@ -465,7 +514,9 @@ contains
 
   contains
     subroutine advance()
-      if (use_faces) then
+      if (use_pencil) then
+        call euler_bench_step_pencil_sp(u, u1, w, sx, sy, du, nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      else if (use_faces) then
         call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true., flux)
       else
         call euler_bench_step_sp(u, u1, w, sx, sy, nx_b, ny_b, ldx, gam, dt_dx, .true.)
@@ -474,21 +525,22 @@ contains
   end subroutine run_bench_euler_cli
 
   !> Flat-array GPU/CPU 3D Compressible Euler finite-volume benchmark (SSP-RK2 MUSCL-HLLC, f32).
-  subroutine run_bench_euler3d_cli(custom_size, req_n, nsteps, nreps, jpath, headline, faces)
+  subroutine run_bench_euler3d_cli(custom_size, req_n, nsteps, nreps, jpath, headline, faces, pencil)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_n, nsteps, nreps
     character(len=*), intent(in) :: jpath
     real(dp), intent(out), optional :: headline
-    logical, intent(in), optional :: faces
-    logical :: use_faces
+    logical, intent(in), optional :: faces, pencil
+    logical :: use_faces, use_pencil
     integer :: model_bytes, ios, m
-    real(sp), allocatable :: flux(:, :, :, :, :)
+    real(sp), allocatable :: flux(:, :, :, :, :), du(:, :, :, :)
     integer :: n_c, ldx, stp, nr, r, s, i, j, k
     real(sp), allocatable :: u(:, :, :, :), u1(:, :, :, :), w(:, :, :, :)
-    real(sp), allocatable :: sx(:, :, :, :), sy(:, :, :, :), sz(:, :, :, :), u_ref(:, :, :, :)
+    real(sp), allocatable :: sx(:, :, :, :), sy(:, :, :, :), sz(:, :, :, :)
+    real(sp), allocatable :: u_ref(:, :, :, :), u_lp(:, :, :, :)
     real(dp), allocatable :: times(:)
     real(dp) :: triad_med, triad_min, triad_max, med_s, cells_tot, mcups, gbs, fps_e, bw_pct
-    real(dp) :: err_s, ref_s, rel_l2
+    real(dp) :: err_s, ref_s, rel_l2, dc_err, dc_l2
     real(sp) :: gam, dt_dx
     integer(i64) :: c0, c1, crate
     type(bench_row_t) :: jrow(1)
@@ -499,7 +551,15 @@ contains
 
     use_faces = .false.
     if (present(faces)) use_faces = faces
-    model_bytes = merge(740, 500, use_faces)
+    use_pencil = .false.
+    if (present(pencil)) use_pencil = pencil
+    if (use_pencil) then
+      model_bytes = 580
+    else if (use_faces) then
+      model_bytes = 740
+    else
+      model_bytes = 500
+    end if
 
     n_c = 96
     if (custom_size) n_c = max(16, min(160, req_n))
@@ -525,6 +585,14 @@ contains
         write(error_unit, '(a)') 'Cannot allocate euler3d face fluxes. Try a smaller --size.'
         stop 1, quiet=.true.
       end if
+    end if
+    if (use_pencil) then
+      allocate(du(ldx, 5, n_c, n_c), u_lp(ldx, 5, n_c, n_c), stat=ios)
+      if (ios /= 0) then
+        write(error_unit, '(a)') 'Cannot allocate euler3d pencil workspace. Try a smaller --size.'
+        stop 1, quiet=.true.
+      end if
+      du = 0.0_sp
     end if
     u1 = 0.0_sp; w = 0.0_sp; sx = 0.0_sp; sy = 0.0_sp; sz = 0.0_sp
     call euler3d_bench_init_sp(u_ref, n_c, n_c, n_c, ldx, gam)
@@ -581,20 +649,37 @@ contains
     fps_e = real(stp, dp) / med_s
 
     write(output_unit, '(a)') '================================================================================'
-    if (use_faces) then
+    if (use_pencil) then
+      write(output_unit, '(a)') 'SWIRLTRAN 3D COMPRESSIBLE EULER BENCHMARK (pencil_simd, f32, 580 B/cell)'
+    else if (use_faces) then
       write(output_unit, '(a)') 'SWIRLTRAN 3D COMPRESSIBLE EULER BENCHMARK (face_flux, f32, 740 B/cell)'
     else
       write(output_unit, '(a)') 'SWIRLTRAN 3D COMPRESSIBLE EULER BENCHMARK (SSP-RK2 MUSCL-HLLC, f32, 500 B/cell)'
     end if
     write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
     write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
-    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
-         'grid:     ', n_c, 'x', n_c, 'x', n_c, '   steps=', stp, '   reps=', nr, &
-         '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    if (use_pencil) then
+      call euler3d_bench_init_sp(u_lp, n_c, n_c, n_c, ldx, gam)
+      u_ref = u_lp
+      do s = 1, 4
+        call euler3d_bench_step_pencil_sp(u_lp, u1, w, sx, sy, sz, du, n_c, n_c, n_c, ldx, gam, dt_dx, .false.)
+        call euler3d_bench_step_pencil_sp(u_ref, u1, w, sx, sy, sz, du, n_c, n_c, n_c, ldx, gam, dt_dx, .true.)
+      end do
+      dc_err = sum((real(u_ref(1:n_c, :, 1:n_c, 1:n_c), dp) - real(u_lp(1:n_c, :, 1:n_c, 1:n_c), dp))**2)
+      dc_l2 = sqrt(dc_err / max(1.0e-30_dp, sum(real(u_lp(1:n_c, :, 1:n_c, 1:n_c), dp)**2)))
+      ok_e = ok_e .and. (dc_l2 <= 1.0e-6_dp)
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,es9.2,a,es9.2,a,a)') &
+           'grid:     ', n_c, 'x', n_c, 'x', n_c, '   steps=', stp, '   reps=', nr, &
+           '   simd_vs_scalar=', rel_l2, '   dc_vs_loop=', dc_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    else
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,i0,a,es9.2,a,a)') &
+           'grid:     ', n_c, 'x', n_c, 'x', n_c, '   steps=', stp, '   reps=', nr, &
+           '   dc_vs_loop=', rel_l2, '   ', merge('PASS', 'FAIL', ok_e)
+    end if
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_e, ' FPS'
-    if (use_faces) then
+    if (use_faces .or. use_pencil) then
       write(output_unit, '(a,2f12.6)') 'elapsed seconds (min, max) ', times(1), times(nr)
     else
       write(output_unit, '(a,f6.1,a)') &
@@ -605,6 +690,7 @@ contains
     if (len_trim(jpath) > 0) then
       jrow(1)%variant = 'do_concurrent'
       if (use_faces) jrow(1)%variant = 'face_flux'
+      if (use_pencil) jrow(1)%variant = 'pencil_simd'
       jrow(1)%solver = 'euler3d_hllc_rk2'
       jrow(1)%prec_bits = 32
       jrow(1)%nx = n_c; jrow(1)%ny = n_c * n_c; jrow(1)%steps = stp; jrow(1)%reps = nr
@@ -625,6 +711,8 @@ contains
       end if
       write(output_unit, '(a,a)') 'wrote JSONL benchmark rows: ', trim(jpath)
     end if
+    if (allocated(du)) deallocate(du)
+    if (allocated(u_lp)) deallocate(u_lp)
     deallocate(u, u1, w, sx, sy, sz, u_ref, times)
     if (.not. ok_e) then
       write(error_unit, '(a)') 'euler3d benchmark correctness receipt FAILED'
@@ -633,7 +721,9 @@ contains
 
   contains
     subroutine advance()
-      if (use_faces) then
+      if (use_pencil) then
+        call euler3d_bench_step_pencil_sp(u, u1, w, sx, sy, sz, du, n_c, n_c, n_c, ldx, gam, dt_dx, .true.)
+      else if (use_faces) then
         call euler3d_bench_step_sp(u, u1, w, sx, sy, sz, n_c, n_c, n_c, ldx, gam, dt_dx, .true., flux)
       else
         call euler3d_bench_step_sp(u, u1, w, sx, sy, sz, n_c, n_c, n_c, ldx, gam, dt_dx, .true.)
@@ -642,11 +732,13 @@ contains
   end subroutine run_bench_euler3d_cli
 
   !> Flat-array GPU/CPU 2.5D Flux-CT Compressible MHD benchmark (SSP-RK2, div(B)=0).
-  subroutine run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, headline)
+  subroutine run_bench_mhd_cli(custom_size, req_nx, req_ny, nsteps, nreps, jpath, headline, pencil)
     logical, intent(in) :: custom_size
     integer, intent(in) :: req_nx, req_ny, nsteps, nreps
     character(len=*), intent(in) :: jpath
     real(dp), intent(out), optional :: headline
+    logical, intent(in), optional :: pencil
+    logical :: use_pencil
     integer :: nx_b, ny_b, ldx, stp, nr, r, s, i, j, im, jm
     real(sp), allocatable :: u(:, :, :), u1(:, :, :), w(:, :, :), fx(:, :, :), fy(:, :, :)
     real(sp), allocatable :: bxf(:, :), byf(:, :), bxf1(:, :), byf1(:, :), ezc(:, :)
@@ -661,6 +753,9 @@ contains
     character(len=16) :: tgt_id
     character(len=32) :: tgt_lbl
     logical :: ok_m
+
+    use_pencil = .false.
+    if (present(pencil)) use_pencil = pencil
 
     nx_b = 512; ny_b = 512
     if (custom_size) then
@@ -692,10 +787,17 @@ contains
     call mhd_bench_step_sp(u_ref, u1, w, fx, fy, bxf_ref, byf_ref, bxf1, byf1, ezc, &
          nx_b, ny_b, ldx, gam, dt_dx, .false.)
     call mhd_bench_init_sp(u, bxf, byf, nx_b, ny_b, ldx, gam)
-    call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
-         nx_b, ny_b, ldx, gam, dt_dx, .true.)
-    call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
-         nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    if (use_pencil) then
+      call mhd_bench_step_pencil_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+           nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      call mhd_bench_step_pencil_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+           nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    else
+      call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+           nx_b, ny_b, ldx, gam, dt_dx, .true.)
+      call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+           nx_b, ny_b, ldx, gam, dt_dx, .true.)
+    end if
 
     err_s = 0.0_dp; ref_s = 0.0_dp; max_divb = 0.0_dp
     min_r = huge(1.0_sp)
@@ -722,8 +824,13 @@ contains
       call mhd_bench_init_sp(u, bxf, byf, nx_b, ny_b, ldx, gam)
       call system_clock(c0)
       do s = 1, stp
-        call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
-             nx_b, ny_b, ldx, gam, dt_dx, .true.)
+        if (use_pencil) then
+          call mhd_bench_step_pencil_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+               nx_b, ny_b, ldx, gam, dt_dx, .true.)
+        else
+          call mhd_bench_step_sp(u, u1, w, fx, fy, bxf, byf, bxf1, byf1, ezc, &
+               nx_b, ny_b, ldx, gam, dt_dx, .true.)
+        end if
       end do
       call system_clock(c1)
       times(r) = max(1.0e-9_dp, real(c1 - c0, dp) / real(crate, dp))
@@ -748,12 +855,22 @@ contains
     fps_m = real(stp, dp) / med_s
 
     write(output_unit, '(a)') '================================================================================'
-    write(output_unit, '(a)') 'SWIRLTRAN 2.5D FLUX-CT MHD BENCHMARK (SSP-RK2 HLLE+CT, f32, 680 B/cell)'
+    if (use_pencil) then
+      write(output_unit, '(a)') 'SWIRLTRAN 2.5D FLUX-CT MHD BENCHMARK (pencil_simd HLLE+CT, f32, 680 B/cell)'
+    else
+      write(output_unit, '(a)') 'SWIRLTRAN 2.5D FLUX-CT MHD BENCHMARK (SSP-RK2 HLLE+CT, f32, 680 B/cell)'
+    end if
     write(output_unit, '(a,a,a,a,a)') 'target:   ', trim(tgt_lbl), ' (', trim(tgt_id), ')'
     write(output_unit, '(a,f7.2,a)') 'triad BW: ', triad_med, ' GB/s'
-    write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es8.2,a,es8.2,a,a)') &
-         'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
-         '   divB=', max_divb, '   dc_l2=', rel_l2, '   ', merge('PASS', 'FAIL', ok_m)
+    if (use_pencil) then
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es8.2,a,es8.2,a,a)') &
+           'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+           '   divB=', max_divb, '   simd_vs_scalar=', rel_l2, '   ', merge('PASS', 'FAIL', ok_m)
+    else
+      write(output_unit, '(a,i0,a,i0,a,i0,a,i0,a,es8.2,a,es8.2,a,a)') &
+           'grid:     ', nx_b, 'x', ny_b, '   steps=', stp, '   reps=', nr, &
+           '   divB=', max_divb, '   dc_l2=', rel_l2, '   ', merge('PASS', 'FAIL', ok_m)
+    end if
     write(output_unit, '(a,f8.2,a,f7.2,a,f6.1,a,f10.2,a)') &
          'result:   ', mcups, ' MCUPS   |   ', gbs, ' GB/s (', bw_pct, '% BW)   |   ', &
          fps_m, ' FPS'
@@ -762,7 +879,7 @@ contains
     write(output_unit, '(a)') '================================================================================'
 
     if (len_trim(jpath) > 0) then
-      jrow(1)%variant = 'do_concurrent'
+      jrow(1)%variant = merge('pencil_simd     ', 'do_concurrent   ', use_pencil)
       jrow(1)%solver = 'mhd_fluxct_rk2'
       jrow(1)%prec_bits = 32
       jrow(1)%nx = nx_b; jrow(1)%ny = ny_b; jrow(1)%steps = stp; jrow(1)%reps = nr

@@ -2355,7 +2355,7 @@ contains
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') '--solver requires mac|lbm|both|3d|euler|euler3d|'// &
-               'euler-faces|euler3d-faces|mhd|mhd3d|fft|archetypes'
+               'euler-faces|euler3d-faces|euler-pencil|euler3d-pencil|mhd|mhd-pencil|mhd3d|fft|archetypes'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, solver_arg)
@@ -2363,11 +2363,14 @@ contains
             trim(solver_arg) /= 'both' .and. trim(solver_arg) /= '3d' .and. &
             trim(solver_arg) /= 'lbm3d' .and. trim(solver_arg) /= 'euler' .and. &
             trim(solver_arg) /= 'euler-faces' .and. trim(solver_arg) /= 'euler3d-faces' .and. &
+            trim(solver_arg) /= 'euler-pencil' .and. trim(solver_arg) /= 'euler3d-pencil' .and. &
             trim(solver_arg) /= 'euler3d' .and. trim(solver_arg) /= 'blast3d' .and. &
-            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'mhd3d' .and. &
+            trim(solver_arg) /= 'mhd' .and. trim(solver_arg) /= 'mhd-pencil' .and. &
+            trim(solver_arg) /= 'mhd3d' .and. &
             trim(solver_arg) /= 'fft' .and. trim(solver_arg) /= 'archetypes') then
           write(error_unit, '(a)') &
-               '--solver must be mac, lbm, both, 3d, euler, euler3d, euler-faces, euler3d-faces, mhd, mhd3d, fft, or archetypes'
+               '--solver must be mac, lbm, both, 3d, euler, euler3d, euler-faces, euler3d-faces, ' // &
+               'euler-pencil, euler3d-pencil, mhd, mhd-pencil, mhd3d, fft, or archetypes'
           parsed_ok = .false.; return
         end if
       case ('--gen-scene')
@@ -2761,14 +2764,16 @@ contains
         else if (trim(nxt) == '3d' .or. trim(nxt) == 'lbm3d') then
           solver_arg = '3d'
           arg_i = arg_i + 1
-        else if (trim(nxt) == 'euler' .or. trim(nxt) == 'euler-faces' .or. trim(nxt) == 'euler3d-faces') then
+        else if (trim(nxt) == 'euler' .or. trim(nxt) == 'euler-faces' .or. &
+                 trim(nxt) == 'euler3d-faces' .or. trim(nxt) == 'euler-pencil' .or. &
+                 trim(nxt) == 'euler3d-pencil') then
           solver_arg = trim(nxt)
           arg_i = arg_i + 1
         else if (trim(nxt) == 'euler3d' .or. trim(nxt) == 'blast3d') then
           solver_arg = 'euler3d'
           arg_i = arg_i + 1
-        else if (trim(nxt) == 'mhd') then
-          solver_arg = 'mhd'
+        else if (trim(nxt) == 'mhd' .or. trim(nxt) == 'mhd-pencil') then
+          solver_arg = trim(nxt)
           arg_i = arg_i + 1
         else if (trim(nxt) == 'fft') then
           solver_arg = 'fft'

@@ -18,7 +18,8 @@ program check_euler3d
        euler3d_step_cfl, euler3d_step, euler3d_pulse, euler3d_orbit, euler3d_zoom, &
        euler3d_set_cutaway, euler3d_set_view, euler3d_diagnostics, euler3d_checksum, &
        euler3d_render_scalar, euler3d_render_rgb, &
-       euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp
+       euler3d_bench_ldx, euler3d_bench_init_sp, euler3d_bench_step_sp, &
+       euler3d_bench_step_pencil_sp
   implicit none
 
   integer :: failures
@@ -408,7 +409,8 @@ contains
 
   subroutine test_bench_3d_euler_gpu_parity()
     real(sp), allocatable :: face(:, :, :, :), flux(:, :, :, :, :)
-    real(dp) :: relative
+    real(sp), allocatable :: pen(:, :, :, :), pen_lp(:, :, :, :), du(:, :, :, :)
+    real(dp) :: relative, rel_pen, rel_pdc
     integer, parameter :: N = 16
     integer :: ldx, s, i, j, k, m
     real(sp), allocatable :: u_dc(:, :, :, :), u_lp(:, :, :, :), u1(:, :, :, :)
@@ -426,19 +428,59 @@ contains
     u_lp = u_dc
 
     allocate(face(ldx, 5, N, N), flux(ldx, 5, N, N, 3))
-    face = u_lp
+    allocate(pen(ldx, 5, N, N), pen_lp(ldx, 5, N, N), du(ldx, 5, N, N))
+    face = u_lp; pen = u_lp; pen_lp = u_lp; du = 0.0_sp
     do s = 1, 4
       call euler3d_bench_step_sp(u_dc, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
       call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
       call euler3d_bench_step_sp(face, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true., flux)
+      call euler3d_bench_step_pencil_sp(pen, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
+      call euler3d_bench_step_pencil_sp(pen_lp, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
       relative = sqrt(sum((real(face(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
            sum(real(u_lp(1:N, :, :, :), dp)**2))
+      rel_pen = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
+           sum(real(u_lp(1:N, :, :, :), dp)**2))
+      rel_pdc = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(pen_lp(1:N, :, :, :), dp))**2) / &
+           sum(real(pen_lp(1:N, :, :, :), dp)**2))
       call expect(relative <= 1.e-5_dp, 'euler3d shared face fluxes agree with all conserved fields')
+      call expect(rel_pen <= 1.e-5_dp .and. rel_pdc == 0.0_dp, &
+           'euler3d pencil SIMD agrees with scalar reference and has exact dc_vs_loop=0')
       if (index(compiler_options(), '-ffp-contract=off') > 0) then
         call expect(all(transfer(face(1:N, :, :, :), [0_i32]) == transfer(u_lp(1:N, :, :, :), [0_i32])), &
              'euler3d shared face fluxes match every bit with contraction disabled')
+        call expect(all(transfer(pen(1:N, :, :, :), [0_i32]) == transfer(u_lp(1:N, :, :, :), [0_i32])), &
+             'euler3d pencil SIMD matches every bit (including sign bits) with contraction disabled')
       end if
     end do
+
+    ! Extreme state safety check (issue #119): near-vacuum + Mach-50 supersonic shock -> zero NaN/Inf.
+    pen = 0.0_sp
+    do k = 1, N
+      do j = 1, N
+        do i = 1, N
+          if (i <= N / 2) then
+            pen(i, 1, j, k) = 1.0_sp
+            pen(i, 2, j, k) = 50.0_sp
+            pen(i, 3, j, k) = 0.0_sp
+            pen(i, 4, j, k) = 0.0_sp
+            pen(i, 5, j, k) = 1.0_sp / 0.4_sp + 0.5_sp * 2500.0_sp
+          else
+            pen(i, 1, j, k) = 1.0e-5_sp
+            pen(i, 2, j, k) = 0.0_sp
+            pen(i, 3, j, k) = 0.0_sp
+            pen(i, 4, j, k) = 0.0_sp
+            pen(i, 5, j, k) = 1.0e-5_sp / 0.4_sp
+          end if
+        end do
+      end do
+    end do
+    u_lp = pen
+    call euler3d_bench_step_pencil_sp(pen, u1, w, sx, sy, sz, du, N, N, N, ldx, 1.4_sp, 0.002_sp, .true.)
+    call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.002_sp, .false.)
+    rel_pen = sqrt(sum((real(pen(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2) / &
+         max(1.0e-30_dp, sum(real(u_lp(1:N, :, :, :), dp)**2)))
+    call expect(all(ieee_is_finite(pen(1:N, :, :, :))) .and. rel_pen <= 1.0e-5_dp, &
+         'euler3d pencil SIMD stays finite and matches scalar on Mach-50 vacuum shock')
 
     err2 = 0.0_dp; ref2 = 0.0_dp
     do k = 1, N
@@ -451,13 +493,20 @@ contains
         end do
       end do
     end do
+    ! Recompute dc_vs_loop on the smooth blast state (before extreme shock overwrote u_lp).
+    call euler3d_bench_init_sp(u_dc, N, N, N, ldx, 1.4_sp)
+    u_lp = u_dc
+    call euler3d_bench_step_sp(u_dc, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .true.)
+    call euler3d_bench_step_sp(u_lp, u1, w, sx, sy, sz, N, N, N, ldx, 1.4_sp, 0.04_sp, .false.)
+    err2 = sum((real(u_dc(1:N, :, :, :), dp) - real(u_lp(1:N, :, :, :), dp))**2)
+    ref2 = sum(real(u_lp(1:N, :, :, :), dp)**2)
     rel_l2 = sqrt(err2 / max(1.0e-30_dp, ref2))
     write(output_unit, '(a,es9.2,a,f6.3)') &
          '[3D Euler GPU Bench 16^3] dc_vs_loop=', rel_l2, ' max_rho=', maxval(u_dc(1:N, 1, 1:N, 1:N))
     call expect(rel_l2 == 0.0_dp .and. all(ieee_is_finite(u_dc(1:N, :, :, :))) .and. &
                 minval(u_dc(1:N, 1, :, :)) > 0.1_sp, &
          '3D Euler GPU benchmark has exact 0.00E+00 do concurrent vs explicit_loop parity')
-    deallocate(u_dc, u_lp, u1, w, sx, sy, sz)
+    deallocate(u_dc, u_lp, u1, w, sx, sy, sz, face, flux, pen, pen_lp, du)
   end subroutine test_bench_3d_euler_gpu_parity
 
   subroutine expect(cond, msg)
