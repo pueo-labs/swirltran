@@ -65,6 +65,7 @@ program swirltran_main
        fluid3d_zoom, fluid3d_set_cutaway, fluid3d_diagnostics, &
        fluid3d_checksum, fluid3d_render_scalar, fluid3d_render_rgb
   use swirltran_netcdf, only: vtk_write_volume_3d
+  use swirltran_grib2, only: grib2_is_grib2_file
   use swirltran_swe, only: swe_sim_t, swe_diag_t, swe_init, swe_destroy, &
        swe_step, swe_init_preset, swe_init_tsunami_preset, &
        swe_init_terrain_tsunami, swe_inject_drop, &
@@ -207,7 +208,7 @@ program swirltran_main
   type(gif_writer_t) :: scene_gif
   character(len=256) :: scenario_path, replay_dir, record_input_path, replay_input_path
   character(len=256) :: sha256_path, import_asc_path, import_npy_path, import_csv_path
-  character(len=256) :: import_nc_path, import_vtk_path
+  character(len=256) :: import_nc_path, import_vtk_path, import_grib2_path
   character(len=256) :: open_path, analyze_dir, verify_png_path
   character(len=256) :: info_path, stats_path, diff_path_a, diff_path_b
   character(len=256) :: slice_path, spectrum_path, export_path
@@ -322,6 +323,7 @@ program swirltran_main
   import_npy_path = ''
   import_csv_path = ''
   import_nc_path = ''
+  import_grib2_path = ''
   import_vtk_path = ''
   open_path = ''
   analyze_dir = ''
@@ -647,6 +649,11 @@ program swirltran_main
 
   if (len_trim(import_vtk_path) > 0) then
     call run_import_generic_cli(trim(import_vtk_path), trim(out_dir), 'VTK', make_data_cli_cfg())
+    stop 0, quiet=.true.
+  end if
+
+  if (len_trim(import_grib2_path) > 0) then
+    call run_import_generic_cli(trim(import_grib2_path), trim(out_dir), 'GRIB2', make_data_cli_cfg())
     stop 0, quiet=.true.
   end if
 
@@ -1213,6 +1220,7 @@ contains
          earth_data_path, earth_events_path, solar_path, buoy_path, overlay_path, &
          regrid_path, clim_path, verify_path_a, verify_path_b, ens_path, analyze_dir, &
          import_asc_path, import_npy_path, import_csv_path, import_nc_path, import_vtk_path, &
+         import_grib2_path, &
          export_path, info_path, stats_path, diff_path_a, diff_path_b, slice_path, spectrum_path, &
          open_path, helmholtz_path, pod_path, find_path, explore_path]
     do i = 1, size(outputs)
@@ -1244,7 +1252,7 @@ contains
     has_scene = art_mode .or. preset_name /= '' .or. demo_name /= '' .or. hurdat_path /= ''
     text_only = sha256_path /= '' .or. verify_png_path /= '' .or. import_asc_path /= '' .or. &
          import_npy_path /= '' .or. import_csv_path /= '' .or. import_nc_path /= '' .or. &
-         import_vtk_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
+         import_vtk_path /= '' .or. import_grib2_path /= '' .or. analyze_dir /= '' .or. buoy_path /= '' .or. &
          (solar_path /= '' .and. preset_name == '') .or. run_bench .or. bench_sweep .or. &
          capture_readme .or. gen_case /= '' .or. &
          has_query_ij .or. has_query_ll .or. info_path /= '' .or. stats_path /= '' .or. &
@@ -2958,10 +2966,13 @@ contains
         import_asc_path = trim(nxt)
       else if (ends_with_ci(trim(nxt), '.nc') .or. ends_with_ci(trim(nxt), '.cdf')) then
         import_nc_path = trim(nxt)
+      else if (ends_with_ci(trim(nxt), '.grib2') .or. ends_with_ci(trim(nxt), '.grb2') .or. &
+               ends_with_ci(trim(nxt), '.grib') .or. grib2_is_grib2_file(trim(nxt))) then
+        import_grib2_path = trim(nxt)
       else if (ends_with_ci(trim(nxt), '.vtk')) then
         import_vtk_path = trim(nxt)
       else
-        write(error_unit, '(a)') 'import supports .nc, .vtk, .npy, .csv, .tsv, and .asc files'
+        write(error_unit, '(a)') 'import supports .grib2, .nc, .vtk, .npy, .csv, .tsv, and .asc files'
         parsed_ok = .false.; return
       end if
     case ('list', 'ls', 'scenes')
@@ -7409,9 +7420,10 @@ contains
     logical :: is_pack
 
     if (raw_mode .or. fseq_mode .or. ends_with_ci(path, '.nc') .or. ends_with_ci(path, '.cdf') .or. &
+        ends_with_ci(path, '.grib2') .or. ends_with_ci(path, '.grb2') .or. ends_with_ci(path, '.grib') .or. &
         ends_with_ci(path, '.vtk') .or. ends_with_ci(path, '.npy') .or. &
         ends_with_ci(path, '.csv') .or. ends_with_ci(path, '.tsv') .or. &
-        ends_with_ci(path, '.asc')) then
+        ends_with_ci(path, '.asc') .or. grib2_is_grib2_file(trim(path))) then
       replay_dir = trim(path)
       return
     end if

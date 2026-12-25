@@ -17,6 +17,8 @@ module swirltran_data_cli
        vtk_read_to_scene_pack, vtk_write_scene_pack, raw_read_to_scene_pack, &
        fseq_read_to_scene_pack, &
        npy_write_scene_pack, csv_write_scene_pack, asc_write_scene_pack
+  use swirltran_grib2, only: grib2_read_to_scene_pack, grib2_write_info, &
+       grib2_write_info_json, grib2_is_grib2_file
   use swirltran_analysis, only: DATA_CONTRACT_SCHEMA, CMP_COMPARABLE, CMP_INCOMPATIBLE, &
        DERIVE_NONE, field_stats_t, field_diff_t, data_input_meta_t, data_compare_eval_t, &
        helmholtz_2d_t, pod_result_t, find_query_t, find_result_t, &
@@ -79,7 +81,7 @@ module swirltran_data_cli
 
 contains
 
-  pure function detect_input_format(path, cfg) result(fmt_s)
+  function detect_input_format(path, cfg) result(fmt_s)
     character(len=*), intent(in) :: path
     type(data_cli_cfg_t), intent(in) :: cfg
     character(len=16) :: fmt_s
@@ -90,6 +92,9 @@ contains
       fmt_s = 'raw'
     else if (ends_with_ci(trim(path), '.nc') .or. ends_with_ci(trim(path), '.cdf')) then
       fmt_s = 'netcdf3'
+    else if (ends_with_ci(trim(path), '.grib2') .or. ends_with_ci(trim(path), '.grb2') .or. &
+             ends_with_ci(trim(path), '.grib')) then
+      fmt_s = 'grib2'
     else if (ends_with_ci(trim(path), '.vtk')) then
       fmt_s = 'vtk'
     else if (ends_with_ci(trim(path), '.npy')) then
@@ -98,6 +103,8 @@ contains
       fmt_s = 'csv'
     else if (ends_with_ci(trim(path), '.asc')) then
       fmt_s = 'asc'
+    else if (grib2_is_grib2_file(trim(path))) then
+      fmt_s = 'grib2'
     else
       fmt_s = 'swrlpk01'
     end if
@@ -230,6 +237,15 @@ contains
           call nc3_read_to_scene_pack(trim(path), sc, prov, rst)
         end if
       end if
+    else if (ends_with_ci(trim(path), '.grib2') .or. ends_with_ci(trim(path), '.grb2') .or. &
+             ends_with_ci(trim(path), '.grib') .or. grib2_is_grib2_file(trim(path))) then
+      if (len_trim(cfg%nc_var) > 0) then
+        call grib2_read_to_scene_pack(trim(path), sc, prov, rst, var_name=trim(cfg%nc_var))
+      else if (cfg%nc_level_set) then
+        call grib2_read_to_scene_pack(trim(path), sc, prov, rst, msg_index=cfg%nc_level)
+      else
+        call grib2_read_to_scene_pack(trim(path), sc, prov, rst)
+      end if
     else if (ends_with_ci(trim(path), '.vtk')) then
       call vtk_read_to_scene_pack(trim(path), sc, prov, rst, &
            level_idx=merge(cfg%nc_level, 0, cfg%nc_level_set))
@@ -320,7 +336,7 @@ contains
     type(data_input_meta_t) :: meta
     type(status_t) :: rst, ncst
     integer :: f, sel_frame, sel_field
-    logical :: is_nc, is_v1
+    logical :: is_nc, is_grib2, is_v1
     character(len=16) :: fmt_s
 
     sel_frame = 1; if (present(q_frame)) sel_frame = q_frame
@@ -328,6 +344,7 @@ contains
     is_v1 = (trim(cfg%contract_ver) == 'v1')
     fmt_s = detect_input_format(path, cfg)
     is_nc = (trim(fmt_s) == 'netcdf3')
+    is_grib2 = (trim(fmt_s) == 'grib2')
     call load_any_grid_to_pack(trim(path), cfg, sc, prov, rst)
     if (.not. status_is_ok(rst)) then
       if (is_nc .and. is_v1) then
@@ -343,8 +360,25 @@ contains
         else
           write(output_unit, '(a)') 'null}'
         end if
+      else if (is_grib2 .and. is_v1) then
+        write(output_unit, '(a,a,a,a,a,a,a,a,a)', advance='no') &
+             '{"schema":"', DATA_CONTRACT_SCHEMA, '","swirltran_version":"', SWIRLTRAN_VERSION, &
+             '","command":"info","framing":"json","path":"', json_escape_ascii(path), &
+             '","format":"grib2","selection_error":"', json_escape_ascii(rst%message), '","grib2":'
+        call grib2_write_info_json(output_unit, trim(path), ncst)
+        if (status_is_ok(ncst)) then
+          write(output_unit, '(a)') '}'
+          write(error_unit, '(a)') trim(rst%message)
+          stop 2, quiet=.true.
+        else
+          write(output_unit, '(a)') 'null}'
+        end if
       else if (is_nc .and. cfg%json_out) then
         call nc3_write_info_json(output_unit, trim(path), ncst)
+        write(output_unit, '(a)') ''
+        if (status_is_ok(ncst)) return
+      else if (is_grib2 .and. cfg%json_out) then
+        call grib2_write_info_json(output_unit, trim(path), ncst)
         write(output_unit, '(a)') ''
         if (status_is_ok(ncst)) return
       else if (is_nc .and. (.not. cfg%json_out)) then
@@ -352,6 +386,13 @@ contains
         write(output_unit, '(a,a)') 'SWIRLTRAN NETCDF-3 SCHEMA: ', trim(path)
         write(output_unit, '(a)') repeat('-', 72)
         call nc3_write_info(output_unit, trim(path), ncst)
+        write(output_unit, '(a)') repeat('=', 72)
+        if (status_is_ok(ncst)) return
+      else if (is_grib2 .and. (.not. cfg%json_out)) then
+        write(output_unit, '(a)') repeat('=', 72)
+        write(output_unit, '(a,a)') 'SWIRLTRAN GRIB2 INVENTORY: ', trim(path)
+        write(output_unit, '(a)') repeat('-', 72)
+        call grib2_write_info(output_unit, trim(path), ncst)
         write(output_unit, '(a)') repeat('=', 72)
         if (status_is_ok(ncst)) return
       end if
@@ -376,6 +417,10 @@ contains
       if (is_nc) then
         write(output_unit, '(a)', advance='no') ',"netcdf":'
         call nc3_write_info_json(output_unit, trim(path), ncst)
+        if (.not. status_is_ok(ncst)) write(output_unit, '(a)', advance='no') 'null'
+      else if (is_grib2) then
+        write(output_unit, '(a)', advance='no') ',"grib2":'
+        call grib2_write_info_json(output_unit, trim(path), ncst)
         if (.not. status_is_ok(ncst)) write(output_unit, '(a)', advance='no') 'null'
       end if
       write(output_unit, '(a)') '}'
@@ -417,6 +462,9 @@ contains
       if (is_nc) then
         write(output_unit, '(a)') repeat('-', 72)
         call nc3_write_info(output_unit, trim(path), rst)
+      else if (is_grib2) then
+        write(output_unit, '(a)') repeat('-', 72)
+        call grib2_write_info(output_unit, trim(path), rst)
       end if
       write(output_unit, '(a)') repeat('=', 72)
     end if

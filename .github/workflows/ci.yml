@@ -894,6 +894,18 @@ jobs:
           run import scene.nc --out nc_imp
           run open nc_imp --headless --frames 1
           run import scene.vtk --out vtk_imp
+          mkdir -p grib_imp
+          run info scenarios/grib2_sample.grib2
+          run info scenarios/grib2_sample.grib2 --json
+          run info scenarios/grib2_sample.grib2 --contract v1
+          run stats scenarios/grib2_sample.grib2 --var PRMSL --json
+          run stats scenarios/grib2_sample.grib2 --var TMP --contract v1
+          run stats scenarios/grib2_sample.grib2 --level 6
+          run explore scenarios/grib2_sample.grib2 --var TMP --headless --frames 1
+          run earth scenarios/grib2_sample.grib2 --var PRMSL --headless --frames 1
+          run open scenarios/grib2_sample.grib2 --headless --frames 1
+          run import scenarios/grib2_sample.grib2 --out grib_imp
+          run open grib_imp --headless --frames 1
           run --capture-readme
           for image in docs/media/*.png; do run --verify-png "$image"; done
           if "$exe" kh --record-apng same.png --screenshot same.png --frames 1 2>error.log; then exit 1; fi
