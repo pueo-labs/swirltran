@@ -22,12 +22,12 @@ module swirltran_tty
   public :: KEY_TAB, KEY_ENTER, KEY_ESC, KEY_SPACE, KEY_BACKSPACE
   public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
-  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size
+  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics
   public :: tty_enter_display, tty_enter_raw
   public :: tty_set_vtime, tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
   public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
-  public :: parse_xtwinops_pixels
+  public :: parse_xtwinops_pixels, parse_gfx_probe_reply
 
   integer, parameter :: EV_NONE  = 0
   integer, parameter :: EV_KEY   = 1
@@ -594,6 +594,88 @@ contains
     call tty_set_vtime(tty, prev_vt)
     if (nbuf >= 9) call parse_xtwinops_pixels(buf, nbuf, px_w, px_h, found)
   end subroutine tty_query_pixel_size
+
+  !> Parse combined Kitty Graphics Query + VT100 Primary Device Attributes (DA1) reply.
+  !> Kitty/Ghostty/WezTerm answer `ESC_Gi=31;OK ESC\`; Sixel terminals (foot, iTerm2,
+  !> Windows Terminal, mlterm, xterm-vt340) include attribute `4` in `ESC[?Ps;...c`.
+  pure subroutine parse_gfx_probe_reply(buf, nbuf, has_kitty, has_sixel)
+    character(len=*), intent(in) :: buf
+    integer, intent(in) :: nbuf
+    logical, intent(out) :: has_kitty, has_sixel
+    integer :: p_da, p_c, i, val
+    logical :: in_num
+
+    has_kitty = .false.
+    has_sixel = .false.
+    if (nbuf <= 0) return
+
+    if (index(buf(1:nbuf), achar(27) // '_Gi=31;OK') > 0) then
+      has_kitty = .true.
+      return
+    end if
+
+    p_da = index(buf(1:nbuf), achar(27) // '[?')
+    if (p_da <= 0) return
+    p_c = index(buf(p_da + 3:nbuf), 'c')
+    if (p_c <= 0) return
+    p_c = p_da + 2 + p_c
+
+    val = 0
+    in_num = .false.
+    do i = p_da + 3, p_c
+      if (buf(i:i) >= '0' .and. buf(i:i) <= '9') then
+        val = val * 10 + (iachar(buf(i:i)) - iachar('0'))
+        in_num = .true.
+      else
+        if (in_num .and. val == 4) then
+          has_sixel = .true.
+          return
+        end if
+        val = 0
+        in_num = .false.
+      end if
+    end do
+  end subroutine parse_gfx_probe_reply
+
+  !> Probe live terminal for Kitty Graphics or DEC Sixel support regardless of $TERM.
+  !> Sends a 1x1 Kitty query followed by VT100 DA1 (`ESC[c`): both supporting and
+  !> non-supporting terminals reply to DA1 in ~1 ms, avoiding unnecessary timeouts.
+  subroutine tty_probe_graphics(tty, out_u, has_kitty, has_sixel)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: out_u
+    logical, intent(out) :: has_kitty, has_sixel
+    character(len=128) :: buf
+    character(len=1), parameter :: ESC = achar(27)
+    integer :: ios, nbuf, b, prev_vt, k
+    logical :: got
+
+    has_kitty = .false.
+    has_sixel = .false.
+    if ((.not. tty%raw_active) .or. (.not. tty%tty_open)) return
+
+    do k = 1, 64
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+    end do
+
+    prev_vt = tty%vtime_tenths
+    call tty_set_vtime(tty, 1)
+    write(out_u, '(a)', advance='no', iostat=ios) &
+         ESC // '_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA' // ESC // '\' // ESC // '[c'
+    flush(out_u, iostat=ios)
+
+    buf = ''
+    nbuf = 0
+    do k = 1, len(buf)
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+      nbuf = nbuf + 1
+      buf(nbuf:nbuf) = achar(b)
+      if (b == iachar('c') .and. index(buf(1:nbuf), ESC // '[?') > 0) exit
+    end do
+    call tty_set_vtime(tty, prev_vt)
+    if (nbuf > 0) call parse_gfx_probe_reply(buf, nbuf, has_kitty, has_sixel)
+  end subroutine tty_probe_graphics
 
   !> Poll one byte from /dev/tty in non-blocking raw mode.
   subroutine tty_poll_byte(tty, byte_val, got_byte)

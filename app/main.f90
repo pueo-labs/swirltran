@@ -168,8 +168,9 @@ program swirltran_main
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_enter_display, &
-       tty_enter_raw, tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
+       tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
+       tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -178,7 +179,7 @@ program swirltran_main
        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
        tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
        tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
-  use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
+  use swirltran_gfx, only: GFX_AUTO, GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
@@ -486,11 +487,14 @@ program swirltran_main
     mode = MODE_PLAIN
   end select
   if (force_plain) mode = MODE_PLAIN
-  if ((vibe_mode .or. run_earth) .and. (.not. gfx_set) .and. (.not. headless) .and. &
-      mode /= MODE_PLAIN) then
+  if (((vibe_mode .or. run_earth) .and. (.not. gfx_set) .and. (.not. headless) .and. &
+       mode /= MODE_PLAIN) .or. trim(gfx_arg) == 'auto') then
     gfx_proto = gfx_detect_protocol()
-  else if (trim(gfx_arg) == 'auto') then
-    gfx_proto = gfx_detect_protocol()
+    if (gfx_proto == GFX_HALF .and. (.not. headless) .and. mode /= MODE_PLAIN .and. &
+        (vibe_mode .or. art_mode .or. run_earth)) then
+      ! Defer live VT100 DA1 / Kitty APC probe to raw tty startup (catches foot with TERM=xterm-256color).
+      gfx_proto = GFX_AUTO
+    end if
   else
     call gfx_protocol_from_name(trim(gfx_arg), gfx_proto, st)
     if (.not. status_is_ok(st)) then
@@ -7723,7 +7727,7 @@ contains
     real(dp) :: target_dt_s, elapsed_s, fps_now, plon, plat, drag_scale
     real(sp) :: write_ms
     logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, &
-               is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e
+               is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e, probe_k, probe_s
 
     vw = max(40, min(260, req_w - mod(req_w, 2)))
     vh = max(24, min(140, req_h - mod(req_h, 2)))
@@ -8058,6 +8062,20 @@ contains
       if (live_keys) then
         call tty_enter_raw(tty, rst)
         if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+      end if
+      if (gfx_proto == GFX_AUTO) then
+        if (tty%raw_active) then
+          call tty_probe_graphics(tty, output_unit, probe_k, probe_s)
+          if (probe_k) then
+            gfx_proto = GFX_KITTY
+          else if (probe_s) then
+            gfx_proto = GFX_SIXEL
+          else
+            gfx_proto = GFX_HALF
+          end if
+        else
+          gfx_proto = GFX_HALF
+        end if
       end if
       if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
         win_pw = vw * 9; win_ph = max(1, vh / 2) * 18; got_px = .false.

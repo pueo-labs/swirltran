@@ -10,7 +10,7 @@ program check_gfx
        gfx_base64_encode, gfx_build_kitty_png, gfx_build_kitty_anim_ctrl, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame
-  use swirltran_tty, only: parse_xtwinops_pixels
+  use swirltran_tty, only: parse_xtwinops_pixels, parse_gfx_probe_reply
   use swirltran_flowviz, only: flowviz_scalar_to_rgb_scaled, flowviz_upscale_rgb
   implicit none
 
@@ -84,12 +84,18 @@ program check_gfx
 
   block
     integer :: px_w, px_h, hd_rgb(3, 32, 24), up_rgb(3, 64, 48)
-    logical :: ok_px
+    logical :: ok_px, pk, ps
     call parse_xtwinops_pixels(ESC // '[4;1080;1920t', 14, px_w, px_h, ok_px)
     call expect(ok_px .and. px_w == 1920 .and. px_h == 1080, &
          'parse_xtwinops_pixels parses ESC[4;1080;1920t')
     call parse_xtwinops_pixels(ESC // '[4;10;10t', 10, px_w, px_h, ok_px)
     call expect(.not. ok_px, 'parse_xtwinops_pixels rejects implausibly tiny dimensions')
+    call parse_gfx_probe_reply(ESC // '_Gi=31;OK' // ESC // '\' // ESC // '[?62;4c', 20, pk, ps)
+    call expect(pk .and. (.not. ps), 'parse_gfx_probe_reply detects Kitty APC OK reply')
+    call parse_gfx_probe_reply(ESC // '[?62;4;22;28c', 14, pk, ps)
+    call expect((.not. pk) .and. ps, 'parse_gfx_probe_reply detects foot DA1 Sixel attribute 4')
+    call parse_gfx_probe_reply(ESC // '[?62;1;22c', 11, pk, ps)
+    call expect((.not. pk) .and. (.not. ps), 'parse_gfx_probe_reply rejects non-Sixel DA1 reply')
     call palette_init(lut, THEME_P31, st)
     call flowviz_scalar_to_rgb_scaled(field, 16, 12, lut, hd_rgb, 32, 24, dither=.false.)
     call flowviz_upscale_rgb(hd_rgb, 32, 24, up_rgb, 64, 48)

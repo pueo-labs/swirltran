@@ -163,8 +163,9 @@ module swirltran_studio_cli
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_enter_display, &
-       tty_enter_raw, tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
+       tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
+       tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -173,7 +174,7 @@ module swirltran_studio_cli
        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
        tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
        tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
-  use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
+  use swirltran_gfx, only: GFX_AUTO, GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
@@ -257,8 +258,8 @@ contains
     logical, intent(in) :: lock_init, menu_init, has_override_tid
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path, apng_out
-    integer, intent(inout) :: display_prof
-    integer, intent(in) :: gfx_proto, quant_step
+    integer, intent(inout) :: display_prof, gfx_proto
+    integer, intent(in) :: quant_step
     logical, intent(in) :: hud_set, dither_on, dither_set, afterglow_explicit
     logical, intent(inout) :: contours_on, shade_on, lic_on
     real(sp), intent(inout) :: lic_phase
@@ -328,6 +329,7 @@ contains
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
     logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade, got_px, is_hd_px
+    logical :: probe_kitty, probe_sixel
 
     vibe_mode = .false.
     if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
@@ -411,6 +413,21 @@ contains
       if (endless .and. (.not. tty%raw_active)) then
         endless = .false.
         total_frames = ART_NUM_ACTS * act_frames
+      end if
+      if (gfx_proto == GFX_AUTO) then
+        if (color_mode /= MODE_PLAIN .and. tty%raw_active) then
+          call tty_probe_graphics(tty, output_unit, probe_kitty, probe_sixel)
+          if (probe_kitty) then
+            gfx_proto = GFX_KITTY
+          else if (probe_sixel) then
+            gfx_proto = GFX_SIXEL
+          else
+            gfx_proto = GFX_HALF
+          end if
+        else
+          gfx_proto = GFX_HALF
+        end if
+        can_studio_pal = (gfx_proto == GFX_HALF)
       end if
       if (color_mode /= MODE_PLAIN) then
         if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
