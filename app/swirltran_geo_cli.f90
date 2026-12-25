@@ -14,6 +14,7 @@ module swirltran_geo_cli
        geolab_ols_trend, geolab_verify_scores, geolab_ensemble, &
        doctor_report_t, doctor_fill
   use swirltran_order, only: ORDER_NUM_FAMILIES, order_row_t, order_run_family, order_run_all
+  use swirltran_plot, only: plot_verify_skill_png
   use swirltran_tty, only: tty_query_size
   implicit none
   private
@@ -245,24 +246,33 @@ contains
     call scene_destroy(sc)
   end subroutine run_clim_cli
 
-  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method, cfg, json_out)
+  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method, cfg, json_out, &
+       all_frames, plot_path)
     character(len=*), intent(in) :: path_a, path_b, method
     integer, intent(in) :: field_idx
     logical, intent(in) :: do_regrid
     type(data_cli_cfg_t), intent(in) :: cfg
-    logical, intent(in), optional :: json_out
+    logical, intent(in), optional :: json_out, all_frames
+    character(len=*), intent(in), optional :: plot_path
     type(scene_pack_t) :: a, b
     type(scene_prov_t) :: pa, pb
     type(status_t) :: st
     real(sp), allocatable :: rebinned(:, :)
-    real(dp) :: acc, rmse, bias
+    real(dp), allocatable :: acc_arr(:), rmse_arr(:), bias_arr(:)
+    real(dp) :: acc, rmse, bias, m_acc, m_rmse, m_bias
     character(len=16) :: how
     character(len=24) :: s_acc, s_rmse, s_bias
-    integer :: fa, fb
-    logical :: as_json, did_regrid
+    character(len=32) :: utc_s
+    character(len=256) :: out_png
+    integer :: fa, fb, t, nt_run, tb
+    logical :: as_json, do_all, did_regrid
 
     as_json = .false.
     if (present(json_out)) as_json = json_out
+    do_all = .false.
+    if (present(all_frames)) do_all = all_frames
+    out_png = ''
+    if (present(plot_path)) out_png = trim(plot_path)
     did_regrid = .false.
     how = 'none'
 
@@ -288,37 +298,108 @@ contains
       how = normalize_method(method)
       if (len_trim(how) == 0) how = 'conservative'
       allocate(rebinned(a%nx, a%ny))
-      if (trim(how) == 'bilinear') then
-        call geolab_regrid_bilinear(b%data(:, :, fb, 1), b%nx, b%ny, &
-             rebinned, a%nx, a%ny, b%nodata_value, st)
+      did_regrid = .true.
+      if (.not. as_json) write(output_unit, '(a,a)') &
+           'verify resampled B onto A on a uniform lat-lon grid, method=', trim(how)
+    end if
+
+    if (do_all) then
+      if (b%nt == 1) then
+        nt_run = a%nt
       else
-        call geolab_regrid_conservative(b%data(:, :, fb, 1), b%nx, b%ny, &
-             rebinned, a%nx, a%ny, b%nodata_value, st)
+        nt_run = min(a%nt, b%nt)
+      end if
+    else
+      nt_run = 1
+    end if
+    allocate(acc_arr(nt_run), rmse_arr(nt_run), bias_arr(nt_run))
+
+    do t = 1, nt_run
+      tb = merge(1, t, b%nt == 1)
+      if (did_regrid) then
+        if (trim(how) == 'bilinear') then
+          call geolab_regrid_bilinear(b%data(:, :, fb, tb), b%nx, b%ny, &
+               rebinned, a%nx, a%ny, b%nodata_value, st)
+        else
+          call geolab_regrid_conservative(b%data(:, :, fb, tb), b%nx, b%ny, &
+               rebinned, a%nx, a%ny, b%nodata_value, st)
+        end if
+        if (.not. status_is_ok(st)) then
+          call scene_destroy(a); call scene_destroy(b); call fail_status(st)
+        end if
+        call geolab_verify_scores(a%data(:, :, fa, t), rebinned, a%nx, a%ny, &
+             a%nodata_value, acc, rmse, bias, st)
+      else
+        call geolab_verify_scores(a%data(:, :, fa, t), b%data(:, :, fb, tb), &
+             a%nx, a%ny, a%nodata_value, acc, rmse, bias, st)
       end if
       if (.not. status_is_ok(st)) then
         call scene_destroy(a); call scene_destroy(b); call fail_status(st)
       end if
-      did_regrid = .true.
-      if (.not. as_json) write(output_unit, '(a,a)') &
-           'verify resampled B onto A on a uniform lat-lon grid, method=', trim(how)
-      call geolab_verify_scores(a%data(:, :, fa, 1), rebinned, a%nx, a%ny, &
-           a%nodata_value, acc, rmse, bias, st)
-    else
-      call geolab_verify_scores(a%data(:, :, fa, 1), b%data(:, :, fb, 1), &
-           a%nx, a%ny, a%nodata_value, acc, rmse, bias, st)
+      acc_arr(t) = acc; rmse_arr(t) = rmse; bias_arr(t) = bias
+    end do
+
+    if (len_trim(out_png) > 0) then
+      call plot_verify_skill_png(trim(out_png), trim(a%field_names(fa)), &
+           trim(a%field_units(fa)), acc_arr, rmse_arr, bias_arr, nt_run, st)
+      if (.not. status_is_ok(st)) then
+        call scene_destroy(a); call scene_destroy(b); call fail_status(st)
+      end if
+      if (.not. as_json) write(output_unit, '(a,a)') 'saved verification scorecard: ', trim(out_png)
     end if
-    if (.not. status_is_ok(st)) then
-      call scene_destroy(a); call scene_destroy(b); call fail_status(st)
-    end if
-    if (as_json) then
-      call fmt_json_dp(acc, s_acc); call fmt_json_dp(rmse, s_rmse); call fmt_json_dp(bias, s_bias)
-      write(output_unit, '(a,a,a,a,a,a,a,a,a,a,a,a,a)') &
-           '{"command":"verify","field":"', trim(ascii_one_line(a%field_names(fa))), &
-           '","regrid":', merge('true ', 'false', did_regrid), ',"method":"', trim(how), &
-           '","acc":', trim(s_acc), ',"rmse":', trim(s_rmse), ',"bias":', trim(s_bias), '}'
+
+    if (.not. do_all) then
+      acc = acc_arr(1); rmse = rmse_arr(1); bias = bias_arr(1)
+      if (as_json) then
+        call fmt_json_dp(acc, s_acc); call fmt_json_dp(rmse, s_rmse); call fmt_json_dp(bias, s_bias)
+        write(output_unit, '(a,a,a,a,a,a,a,a,a,a,a,a,a)') &
+             '{"command":"verify","field":"', trim(ascii_one_line(a%field_names(fa))), &
+             '","regrid":', merge('true ', 'false', did_regrid), ',"method":"', trim(how), &
+             '","acc":', trim(s_acc), ',"rmse":', trim(s_rmse), ',"bias":', trim(s_bias), '}'
+      else
+        write(output_unit, '(a,f8.4,a,es12.4,a,es12.4)') &
+             'verify acc=', acc, ' rmse=', rmse, ' bias=', bias
+      end if
     else
-      write(output_unit, '(a,f8.4,a,es12.4,a,es12.4)') &
-           'verify acc=', acc, ' rmse=', rmse, ' bias=', bias
+      m_acc = sum(acc_arr) / real(nt_run, dp)
+      m_rmse = sum(rmse_arr) / real(nt_run, dp)
+      m_bias = sum(bias_arr) / real(nt_run, dp)
+      if (as_json) then
+        call fmt_json_dp(m_acc, s_acc); call fmt_json_dp(m_rmse, s_rmse); call fmt_json_dp(m_bias, s_bias)
+        write(output_unit, '(a,a,a,a,a,a,a,i0,a,a,a,a,a,a,a)', advance='no') &
+             '{"command":"verify","field":"', trim(ascii_one_line(a%field_names(fa))), &
+             '","regrid":', merge('true ', 'false', did_regrid), ',"method":"', trim(how), &
+             '","n_frames":', nt_run, ',"mean_acc":', trim(s_acc), &
+             ',"mean_rmse":', trim(s_rmse), ',"mean_bias":', trim(s_bias), ',"frames":['
+        do t = 1, nt_run
+          if (pa%loaded .and. t <= pa%n_times) then
+            utc_s = trim(ascii_one_line(pa%valid_utc(t)))
+          else
+            write(utc_s, '(a,i0)') 'frame-', t
+          end if
+          call fmt_json_dp(acc_arr(t), s_acc)
+          call fmt_json_dp(rmse_arr(t), s_rmse)
+          call fmt_json_dp(bias_arr(t), s_bias)
+          write(output_unit, '(a,i0,a,a,a,a,a,a,a,a,a)', advance='no') &
+               '{"frame":', t, ',"valid_utc":"', trim(utc_s), &
+               '","acc":', trim(s_acc), ',"rmse":', trim(s_rmse), ',"bias":', trim(s_bias), '}'
+          if (t < nt_run) write(output_unit, '(a)', advance='no') ','
+        end do
+        write(output_unit, '(a)') ']}'
+      else
+        write(output_unit, '(a)') 'frame  valid_utc              acc       rmse         bias'
+        do t = 1, nt_run
+          if (pa%loaded .and. t <= pa%n_times) then
+            utc_s = trim(ascii_one_line(pa%valid_utc(t)))
+          else
+            write(utc_s, '(a,i0)') 'frame-', t
+          end if
+          write(output_unit, '(i5,2x,a20,1x,f8.4,1x,es12.4,1x,es12.4)') &
+               t, utc_s(1:20), acc_arr(t), rmse_arr(t), bias_arr(t)
+        end do
+        write(output_unit, '(a,i0,a,f8.4,a,es12.4,a,es12.4)') &
+             'verify summary (n=', nt_run, ') mean_acc=', m_acc, ' mean_rmse=', m_rmse, ' mean_bias=', m_bias
+      end if
     end if
     call scene_destroy(a)
     call scene_destroy(b)

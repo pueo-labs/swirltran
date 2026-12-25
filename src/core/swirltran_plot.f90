@@ -21,7 +21,7 @@ module swirltran_plot
   private
 
   public :: plot_field_figure_png, plot_spectrum_png, plot_line_png, plot_pod_png
-  public :: write_roofline_card_png
+  public :: write_roofline_card_png, plot_verify_skill_png
 
   integer, parameter :: BG_CANVAS(3) = [ 10,  13,  18]
   integer, parameter :: BG_CARD(3)   = [ 16,  20,  28]
@@ -1243,5 +1243,201 @@ contains
     read(tok(1:q), *, iostat=ios) val
     ok = (ios == 0 .and. ieee_is_finite(val))
   end function number_after_key
+
+  !> Publication-grade dual-panel NWP forecast verification scorecard PNG:
+  !> Left panel: Anomaly Correlation Coefficient ACC(t) with 0.60 skill threshold.
+  !> Right panel: RMSE(t) and Bias(t) evolution across lead steps.
+  subroutine plot_verify_skill_png(path, label, units, acc, rmse, bias, n, st)
+    character(len=*), intent(in) :: path, label, units
+    integer, intent(in) :: n
+    real(dp), intent(in) :: acc(n), rmse(n), bias(n)
+    type(status_t), intent(out) :: st
+
+    integer, parameter :: W = 1040, H = 580
+    integer, parameter :: LX0 = 76, LY0 = 104, LW = 416, LH = 368
+    integer, parameter :: RX0 = 576, RY0 = 104, RW = 416, RH = 368
+    integer, parameter :: C_ACC(3)  = [ 64, 214, 255]
+    integer, parameter :: C_THR(3)  = [248, 200,  78]
+    integer, parameter :: C_RMSE(3) = [255, 146,  72]
+    integer, parameter :: C_BIAS(3) = [148, 168, 255]
+    integer, allocatable :: img(:, :, :)
+    integer :: i, k, n_skill, n_ticks
+    real(dp) :: acc_lo, acc_hi, err_lo, err_hi, span_e, m_acc, m_rmse, m_bias, mx_rmse, v_t
+    real(sp) :: xp, yp, x_prev, y_prev, x_cur, y_cur, tw, y_thr, y_zero, frac
+    character(len=128) :: hdr_s, sub_s, stat_s, t_s, u_s
+
+    st = status_ok()
+    if (.not. is_safe_png_path(path)) then
+      st = status_fail(STAT_INVALID_ARG, 'plot_verify_skill_png: invalid output path'); return
+    end if
+    if (n < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'plot_verify_skill_png: need at least 1 lead frame'); return
+    end if
+
+    u_s = trim(scene_sanitize_ascii(units))
+    if (len_trim(u_s) == 0) u_s = '1'
+    m_acc = 0.0_dp; m_rmse = 0.0_dp; m_bias = 0.0_dp; mx_rmse = 0.0_dp
+    acc_lo = -0.2_dp; acc_hi = 1.0_dp
+    err_lo = 0.0_dp; err_hi = 1.0e-6_dp
+    n_skill = 0
+    do i = 1, n
+      if (ieee_is_finite(acc(i))) then
+        m_acc = m_acc + acc(i)
+        if (acc(i) < acc_lo) acc_lo = max(-1.0_dp, floor(acc(i) * 5.0_dp) * 0.2_dp)
+        if (acc(i) >= 0.6_dp) n_skill = n_skill + 1
+      end if
+      if (ieee_is_finite(rmse(i))) then
+        m_rmse = m_rmse + rmse(i)
+        if (rmse(i) > mx_rmse) mx_rmse = rmse(i)
+        if (rmse(i) > err_hi) err_hi = rmse(i)
+      end if
+      if (ieee_is_finite(bias(i))) then
+        m_bias = m_bias + bias(i)
+        if (bias(i) < err_lo) err_lo = bias(i)
+        if (bias(i) > err_hi) err_hi = bias(i)
+      end if
+    end do
+    m_acc = m_acc / real(n, dp)
+    m_rmse = m_rmse / real(n, dp)
+    m_bias = m_bias / real(n, dp)
+    span_e = max(1.0e-6_dp, err_hi - err_lo)
+    err_lo = err_lo - 0.12_dp * span_e
+    err_hi = err_hi + 0.14_dp * span_e
+
+    allocate(img(3, W, H))
+    call fill_canvas(img, W, H)
+
+    ! Header banner.
+    hdr_s = 'FORECAST VERIFICATION SCORECARD : ' // trim(scene_sanitize_ascii(label))
+    call draw_sdf_text(img, W, H, 30.0_sp, 18.0_sp, 16.5_sp, 0.072_sp, &
+         trim(hdr_s(1:min(68, len_trim(hdr_s)))), TXT_HI, tw)
+    write(sub_s, '(a,i0,a,f6.3,a,a,1x,a,a,i0,a,i0)') 'leads=', n, '   mean ACC=', m_acc, &
+         '   mean RMSE=', trim(fmt_num(m_rmse)), trim(u_s), '   skill(ACC>=0.6)=', n_skill, '/', n
+    call draw_sdf_text(img, W, H, 30.0_sp, 44.0_sp, 11.0_sp, 0.068_sp, trim(sub_s), TXT_MID, tw)
+
+    ! Left Panel: ACC(t)
+    call draw_sdf_text(img, W, H, real(LX0, sp), real(LY0 - 20, sp), 11.5_sp, 0.072_sp, &
+         'ANOMALY CORRELATION (ACC)', C_ACC, tw)
+    call draw_sdf_rrect(img, W, H, real(LX0 - 2, sp), real(LY0 - 2, sp), real(LW + 4, sp), real(LH + 4, sp), &
+         5.0_sp, BG_PLOT, 1.0_sp, BD_CARD, 0.90_sp)
+    do k = 0, 6
+      frac = real(k, sp) / 6.0_sp
+      v_t = acc_lo + real(frac, dp) * (acc_hi - acc_lo)
+      yp = real(LY0 + LH, sp) - frac * real(LH, sp)
+      call draw_sdf_line(img, W, H, real(LX0, sp), yp, real(LX0 + LW, sp), yp, 0.5_sp, GRID_C, 0.75_sp)
+      write(t_s, '(f5.2)') v_t
+      call draw_sdf_text(img, W, H, real(LX0 - 6, sp) - measure_sdf_text(trim(adjustl(t_s)), 9.5_sp), &
+           yp - 4.5_sp, 9.5_sp, 0.068_sp, trim(adjustl(t_s)), TXT_MID, tw)
+    end do
+    ! Dashed 0.60 WMO useful-skill reference line.
+    if (0.6_dp >= acc_lo .and. 0.6_dp <= acc_hi) then
+      y_thr = real(LY0 + LH, sp) - real((0.6_dp - acc_lo) / (acc_hi - acc_lo), sp) * real(LH, sp)
+      do k = 0, 25
+        xp = real(LX0 + 4, sp) + real(k, sp) * real(LW - 8, sp) / 26.0_sp
+        call draw_sdf_line(img, W, H, xp, y_thr, min(real(LX0 + LW - 4, sp), xp + 9.0_sp), y_thr, &
+             1.0_sp, C_THR, 0.85_sp)
+      end do
+      call draw_sdf_text(img, W, H, real(LX0 + LW - 84, sp), y_thr - 13.0_sp, 9.0_sp, 0.070_sp, &
+           '0.60 SKILL', C_THR, tw)
+    end if
+    ! ACC curve + nodes.
+    do i = 1, n
+      if (.not. ieee_is_finite(acc(i))) cycle
+      if (n == 1) then
+        x_cur = real(LX0, sp) + 0.5_sp * real(LW, sp)
+      else
+        x_cur = real(LX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(LW - 20, sp)
+      end if
+      y_cur = real(LY0 + LH, sp) - real((max(acc_lo, min(acc_hi, acc(i))) - acc_lo) / (acc_hi - acc_lo), sp) * real(LH, sp)
+      if (i > 1 .and. ieee_is_finite(acc(i - 1))) then
+        call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.8_sp, C_ACC, 0.96_sp)
+      end if
+      call draw_sdf_rrect(img, W, H, x_cur - 3.5_sp, y_cur - 3.5_sp, 7.0_sp, 7.0_sp, 3.5_sp, C_ACC, 1.0_sp, TXT_HI, 0.9_sp)
+      x_prev = x_cur; y_prev = y_cur
+    end do
+
+    ! Right Panel: RMSE(t) & Bias(t)
+    call draw_sdf_text(img, W, H, real(RX0, sp), real(RY0 - 20, sp), 11.5_sp, 0.072_sp, &
+         'RMSE & BIAS (' // trim(u_s) // ')', C_RMSE, tw)
+    call draw_sdf_text(img, W, H, real(RX0 + RW - 118, sp), real(RY0 - 20, sp), 9.5_sp, 0.070_sp, &
+         'RMSE', C_RMSE, tw)
+    call draw_sdf_text(img, W, H, real(RX0 + RW - 58, sp), real(RY0 - 20, sp), 9.5_sp, 0.070_sp, &
+         'BIAS', C_BIAS, tw)
+    call draw_sdf_rrect(img, W, H, real(RX0 - 2, sp), real(RY0 - 2, sp), real(RW + 4, sp), real(RH + 4, sp), &
+         5.0_sp, BG_PLOT, 1.0_sp, BD_CARD, 0.90_sp)
+    do k = 0, 5
+      frac = real(k, sp) / 5.0_sp
+      v_t = err_lo + real(frac, dp) * (err_hi - err_lo)
+      yp = real(RY0 + RH, sp) - frac * real(RH, sp)
+      call draw_sdf_line(img, W, H, real(RX0, sp), yp, real(RX0 + RW, sp), yp, 0.5_sp, GRID_C, 0.75_sp)
+      t_s = fmt_num(v_t)
+      call draw_sdf_text(img, W, H, real(RX0 - 6, sp) - measure_sdf_text(trim(t_s), 9.5_sp), &
+           yp - 4.5_sp, 9.5_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
+    end do
+    if (0.0_dp >= err_lo .and. 0.0_dp <= err_hi) then
+      y_zero = real(RY0 + RH, sp) - real((0.0_dp - err_lo) / (err_hi - err_lo), sp) * real(RH, sp)
+      call draw_sdf_line(img, W, H, real(RX0, sp), y_zero, real(RX0 + RW, sp), y_zero, 0.8_sp, AXIS_C, 0.85_sp)
+    end if
+    ! RMSE curve + nodes.
+    do i = 1, n
+      if (.not. ieee_is_finite(rmse(i))) cycle
+      if (n == 1) then
+        x_cur = real(RX0, sp) + 0.5_sp * real(RW, sp)
+      else
+        x_cur = real(RX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(RW - 20, sp)
+      end if
+      y_cur = real(RY0 + RH, sp) - real((rmse(i) - err_lo) / (err_hi - err_lo), sp) * real(RH, sp)
+      if (i > 1 .and. ieee_is_finite(rmse(i - 1))) then
+        call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.8_sp, C_RMSE, 0.96_sp)
+      end if
+      call draw_sdf_rrect(img, W, H, x_cur - 3.5_sp, y_cur - 3.5_sp, 7.0_sp, 7.0_sp, 3.5_sp, C_RMSE, 1.0_sp, TXT_HI, 0.9_sp)
+      x_prev = x_cur; y_prev = y_cur
+    end do
+    ! Bias curve + nodes.
+    do i = 1, n
+      if (.not. ieee_is_finite(bias(i))) cycle
+      if (n == 1) then
+        x_cur = real(RX0, sp) + 0.5_sp * real(RW, sp)
+      else
+        x_cur = real(RX0 + 10, sp) + real(i - 1, sp) / real(n - 1, sp) * real(RW - 20, sp)
+      end if
+      y_cur = real(RY0 + RH, sp) - real((bias(i) - err_lo) / (err_hi - err_lo), sp) * real(RH, sp)
+      if (i > 1 .and. ieee_is_finite(bias(i - 1))) then
+        call draw_sdf_line(img, W, H, x_prev, y_prev, x_cur, y_cur, 1.5_sp, C_BIAS, 0.92_sp)
+      end if
+      call draw_sdf_rrect(img, W, H, x_cur - 2.8_sp, y_cur - 2.8_sp, 5.6_sp, 5.6_sp, 2.8_sp, C_BIAS, 1.0_sp, TXT_HI, 0.8_sp)
+      x_prev = x_cur; y_prev = y_cur
+    end do
+
+    ! X-axis lead ticks for both panels.
+    n_ticks = min(n, 6)
+    do k = 1, n_ticks
+      if (n_ticks == 1) then
+        i = 1; frac = 0.5_sp
+      else
+        i = 1 + nint(real(k - 1, dp) / real(n_ticks - 1, dp) * real(n - 1, dp))
+        frac = real(i - 1, sp) / real(max(1, n - 1), sp)
+      end if
+      write(t_s, '(a,i0)') 'T', i
+      xp = real(LX0 + 10, sp) + frac * real(LW - 20, sp)
+      call draw_sdf_text(img, W, H, xp - 0.5_sp * measure_sdf_text(trim(t_s), 9.5_sp), &
+           real(LY0 + LH + 9, sp), 9.5_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
+      xp = real(RX0 + 10, sp) + frac * real(RW - 20, sp)
+      call draw_sdf_text(img, W, H, xp - 0.5_sp * measure_sdf_text(trim(t_s), 9.5_sp), &
+           real(RY0 + RH + 9, sp), 9.5_sp, 0.068_sp, trim(t_s), TXT_MID, tw)
+    end do
+
+    ! Bottom summary strip.
+    call draw_sdf_rrect(img, W, H, 28.0_sp, real(H - 68, sp), real(W - 56, sp), 44.0_sp, &
+         6.0_sp, BG_CARD, 0.96_sp, BD_CARD, 0.85_sp)
+    write(t_s, '(f6.3)') acc(n)
+    write(stat_s, '(a,f6.3,a,i0,a,a,a,a,a,a,1x,a)') 'ACC(T1)=', acc(1), '   ACC(T', n, ')=', trim(adjustl(t_s)), &
+         '   max RMSE=', trim(fmt_num(mx_rmse)), '   mean Bias=', trim(fmt_num(m_bias)), trim(u_s)
+    call draw_sdf_text(img, W, H, 44.0_sp, real(H - 51, sp), 11.0_sp, 0.068_sp, trim(stat_s), TXT_HI, tw)
+
+    call write_rgb_png(trim(path), img, W, H, st, &
+         description='swirltran NWP forecast verification scorecard: ' // trim(label))
+    deallocate(img)
+  end subroutine plot_verify_skill_png
 
 end module swirltran_plot

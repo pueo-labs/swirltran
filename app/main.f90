@@ -689,7 +689,9 @@ program swirltran_main
 
   if (len_trim(verify_path_a) > 0) then
     call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
-         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg(), json_out)
+         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg(), &
+         json_out=json_out, all_frames=all_frames_on, &
+         plot_path=trim(merge(figure_path, screenshot_path, len_trim(figure_path) > 0)))
     stop 0, quiet=.true.
   end if
 
@@ -1284,15 +1286,16 @@ contains
         (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
         (.not. (spectrum_path /= '')) .and. &
         (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
+        (.not. (verify_path_a /= '')) .and. &
         (.not. (run_bench .and. trim(solver_arg) == 'archetypes')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, pod, spectrum, ' // &
-           'slice, palette, earth, quad, swirlmark or bench archetypes'
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, verify, pod, ' // &
+           'spectrum, slice, palette, earth, quad, swirlmark or bench archetypes'
       stop 2, quiet=.true.
     end if
-    if (figure_path /= '' .and. explore_path == '') then
-      write(error_unit, '(a)') '--figure requires explore <path>'
+    if (figure_path /= '' .and. explore_path == '' .and. verify_path_a == '') then
+      write(error_unit, '(a)') '--figure requires explore <path> or verify <fcst> <obs>'
       stop 2, quiet=.true.
     end if
   end subroutine validate_outputs
