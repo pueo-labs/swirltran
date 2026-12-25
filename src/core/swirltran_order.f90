@@ -8,7 +8,16 @@ module swirltran_order
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_status, only: status_t, status_ok, status_fail, status_is_ok, STAT_INVALID_ARG
-  use swirltran_grid, only: BC_PERIODIC, mac_grid_t, grid_init, grid_destroy, compute_divergence
+  use swirltran_grid, only: BC_PERIODIC, BC_WALL, mac_grid_t, grid_init, grid_destroy, compute_divergence
+  use swirltran_advect, only: ADV_MACCORMACK, advect_scalar
+  use swirltran_pressure, only: PRES_EXACT_DCT, pressure_solver_t, &
+       pressure_init, pressure_destroy, pressure_solve
+  use swirltran_convect, only: convect_sim_t, convect_diag_t, convect_init, &
+       convect_destroy, convect_init_eigenmode, convect_step, convect_diagnostics
+  use swirltran_shoreline, only: SHORE_BC_PERIODIC, shore_sim_t, shore_init, &
+       shore_destroy, shore_step
+  use swirltran_3d, only: FLUID3D_BC_PERIODIC, fluid3d_sim_t, fluid3d_init, &
+       fluid3d_destroy, fluid3d_init_shear_wave, fluid3d_step
   use swirltran_swe, only: swe_sim_t, swe_init, swe_destroy, swe_step
   use swirltran_vorticity, only: arakawa_jacobian_dp
   use swirltran_particles, only: particle_cloud_t, particles_init, particles_destroy, particles_step_psi
@@ -25,7 +34,9 @@ module swirltran_order
        lbm_init_taylor_green, lbm_step, lbm_kinetic_energy
   use swirltran_sphere_swe, only: SPHERE_RADIUS_M, SPHERE_GRAV, sphere_swe_t, &
        sphere_swe_init, sphere_swe_destroy, sphere_swe_init_williamson2, &
-       sphere_swe_step, sphere_swe_williamson2_exact
+       sphere_swe_step, sphere_swe_williamson2_exact, sphere_swe2_t, &
+       sphere_swe2_init, sphere_swe2_destroy, sphere_swe2_init_baroclinic, &
+       sphere_swe2_step_rk4
   use swirltran_gyre, only: GYRE_FORCING_STOMMEL, gyre_sim_t, gyre_init, &
        gyre_destroy, gyre_init_stommel_oracle, gyre_step, gyre_stommel_exact_psi
   implicit none
@@ -35,7 +46,7 @@ module swirltran_order
   public :: order_family_name, order_run_family, order_run_all
   public :: noise_floor_check_dp
 
-  integer, parameter :: ORDER_NUM_FAMILIES = 12
+  integer, parameter :: ORDER_NUM_FAMILIES = 18
   real(dp), parameter :: PI_DP = 3.14159265358979323846_dp
 
   type :: order_row_t
@@ -69,6 +80,12 @@ contains
     case (10); name = 'lbm2d'
     case (11); name = 'sphere_swe'
     case (12); name = 'gyre'
+    case (13); name = 'advect'
+    case (14); name = 'pressure'
+    case (15); name = 'convect'
+    case (16); name = 'shoreline'
+    case (17); name = 'lbm3d'
+    case (18); name = 'sphere_swe2'
     case default; name = ''
     end select
   end function order_family_name
@@ -121,11 +138,24 @@ contains
       call run_order_sphere_swe(row, st)
     case ('gyre', 'stommel')
       call run_order_gyre(row, st)
+    case ('advect', 'maccormack')
+      call run_order_advect(row, st)
+    case ('pressure', 'poisson', 'dct')
+      call run_order_pressure(row, st)
+    case ('convect', 'rayleigh_benard', 'rb')
+      call run_order_convect(row, st)
+    case ('shoreline', 'runup', 'audusse')
+      call run_order_shoreline(row, st)
+    case ('lbm3d', 'd3q19', 'fluid3d')
+      call run_order_lbm3d(row, st)
+    case ('sphere_swe2', 'baroclinic')
+      call run_order_sphere_swe2(row, st)
     case default
       st = status_fail(STAT_INVALID_ARG, &
            'Unknown solver family "' // trim(family) // &
            '". Expected one of: mac, swe, vorticity, particles, euler2d_muscl, ' // &
-           'euler2d_weno5, euler3d, mhd2d, mhd3d, lbm2d, sphere_swe, gyre, or all')
+           'euler2d_weno5, euler3d, mhd2d, mhd3d, lbm2d, sphere_swe, gyre, ' // &
+           'advect, pressure, convect, shoreline, lbm3d, sphere_swe2, or all')
     end select
   end subroutine order_run_family
 
@@ -738,6 +768,305 @@ contains
     end do
     call finalize_row(row, 1.70_dp)
   end subroutine run_order_gyre
+
+  ! 13. MacCormack 2D smooth sinusoidal scalar advection (periodic [0, 2*pi]^2).
+  subroutine run_order_advect(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    integer, parameter :: NS(3) = [16, 32, 64]
+    real(dp), parameter :: U0 = 1.0_dp, V0 = 0.5_dp, T_END = 0.4_dp
+    integer :: ir, n, i, j, s, nsteps
+    real(dp) :: h, dt_d, x, y, ex, d_val, l1, linf
+    real(sp), allocatable :: q(:, :), qn(:, :), qh(:, :), qb(:, :), qlo(:, :), qhi(:, :)
+    real(sp), allocatable :: u(:, :), v(:, :)
+    integer, allocatable :: mask(:, :)
+
+    st = status_ok()
+    row%family = 'advect'
+    row%test_case = 'MacCormack 2D scalar advection'
+    row%n_res = 3
+    row%res = NS
+    do ir = 1, 3
+      n = NS(ir)
+      h = 2.0_dp * PI_DP / real(n, dp)
+      nsteps = n / 4
+      dt_d = T_END / real(nsteps, dp)
+      allocate(q(n, n), qn(n, n), qh(n, n), qb(n, n), qlo(n, n), qhi(n, n))
+      allocate(u(0:n, n), v(n, 0:n), mask(n, n))
+      u = real(U0, sp); v = real(V0, sp); mask = 1
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) * h
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) * h
+          q(i, j) = real(sin(x) * cos(y), sp)
+        end do
+      end do
+      do s = 1, nsteps
+        call advect_scalar(q, u, v, mask, n, n, real(h, sp), real(dt_d, sp), &
+             BC_PERIODIC, ADV_MACCORMACK, qn, qh, qb, qlo, qhi)
+        q = qn
+      end do
+      l1 = 0.0_dp; linf = 0.0_dp
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) * h
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) * h
+          ex = sin(x - U0 * T_END) * cos(y - V0 * T_END)
+          d_val = abs(real(q(i, j), dp) - ex)
+          l1 = l1 + d_val
+          if (d_val > linf) linf = d_val
+        end do
+      end do
+      row%l1_err(ir) = l1 / real(n * n, dp)
+      row%linf_err(ir) = linf
+      deallocate(q, qn, qh, qb, qlo, qhi, u, v, mask)
+    end do
+    call finalize_row(row, 1.70_dp)
+  end subroutine run_order_advect
+
+  ! 14. Exact DCT MAC Poisson solver MMS (Neumann walls on [0, pi]^2).
+  subroutine run_order_pressure(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    type(pressure_solver_t) :: ps
+    integer, parameter :: NS(3) = [16, 32, 64]
+    integer :: ir, n, i, j
+    real(dp) :: h, x, y, ex, d_val, l1, linf
+    real(sp), allocatable :: rhs(:, :), p(:, :)
+    integer, allocatable :: mask(:, :)
+
+    st = status_ok()
+    row%family = 'pressure'
+    row%test_case = 'Exact DCT Poisson MMS'
+    row%n_res = 3
+    row%res = NS
+    do ir = 1, 3
+      n = NS(ir)
+      h = PI_DP / real(n, dp)
+      call pressure_init(ps, n, n, real(h, sp), BC_WALL, PRES_EXACT_DCT, st)
+      if (.not. status_is_ok(st)) return
+      allocate(rhs(n, n), p(n, n), mask(n, n))
+      mask = 1; p = 0.0_sp
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) * h
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) * h
+          rhs(i, j) = real(-2.0_dp * cos(x) * cos(y), sp)
+        end do
+      end do
+      call pressure_solve(ps, rhs, mask, p)
+      l1 = 0.0_dp; linf = 0.0_dp
+      do j = 1, n
+        y = (real(j, dp) - 0.5_dp) * h
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) * h
+          ex = cos(x) * cos(y)
+          d_val = abs(real(p(i, j), dp) - ex)
+          l1 = l1 + d_val
+          if (d_val > linf) linf = d_val
+        end do
+      end do
+      row%l1_err(ir) = l1 / real(n * n, dp)
+      row%linf_err(ir) = linf
+      deallocate(rhs, p, mask)
+      call pressure_destroy(ps)
+    end do
+    call finalize_row(row, 1.85_dp)
+  end subroutine run_order_pressure
+
+  ! 15. Boussinesq Rayleigh-Benard linear eigenmode growth rate convergence to continuous theory.
+  subroutine run_order_convect(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    type(convect_sim_t) :: sim
+    type(convect_diag_t) :: dg
+    integer, parameter :: NYS(3) = [12, 24, 48]
+    real(dp), parameter :: RA = 2000.0_dp, PR = 1.0_dp, W_BOX = 1.5_dp
+    integer :: ir, ny, nx, s, n_settle, n_meas
+    real(dp) :: a, k2, sig_cont, dt_ff, w1, w2, sig_num, rel_e
+
+    st = status_ok()
+    row%family = 'convect'
+    row%test_case = 'Rayleigh-Benard linear growth'
+    row%n_res = 3
+    row%res = NYS
+    a = PI_DP / W_BOX
+    k2 = a * a + PI_DP * PI_DP
+    sig_cont = -k2 + sqrt(RA * a * a / k2)
+
+    do ir = 1, 3
+      ny = NYS(ir)
+      nx = nint(W_BOX * real(ny, dp))
+      dt_ff = 0.004_dp * real((48 / ny)**2, dp)
+      n_settle = 5 * (ny / 12)**2
+      n_meas   = 10 * (ny / 12)**2
+      call convect_init(sim, nx, ny, RA, PR, real(dt_ff, sp), ADV_MACCORMACK, st)
+      if (.not. status_is_ok(st)) return
+      call convect_init_eigenmode(sim, 1.0e-5_dp, 1)
+      do s = 1, n_settle
+        call convect_step(sim)
+      end do
+      dg = convect_diagnostics(sim)
+      w1 = max(dg%max_w, 1.0e-30_dp)
+      do s = 1, n_meas
+        call convect_step(sim)
+      end do
+      dg = convect_diagnostics(sim)
+      w2 = max(dg%max_w, 1.0e-30_dp)
+      sig_num = (log(w2 / w1) / (real(n_meas, dp) * dt_ff)) * sqrt(RA * PR)
+      rel_e = abs(sig_num - sig_cont) / abs(sig_cont)
+      row%l1_err(ir) = rel_e
+      row%linf_err(ir) = rel_e
+      call convect_destroy(sim)
+    end do
+    call finalize_row(row, 1.70_dp)
+  end subroutine run_order_convect
+
+  ! 16. Audusse (2004) well-balanced 2nd-order MUSCL-HLL smooth periodic gravity wave.
+  subroutine run_order_shoreline(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    type(shore_sim_t) :: sim
+    integer, parameter :: NS(3) = [16, 32, 64]
+    real(dp), parameter :: G_SW = 9.81_dp, AMP = 1.0e-5_dp, T_END = 0.05_dp
+    integer :: ir, n, i, j
+    real(dp) :: c0, x, h_ex, d_val, l1, linf
+
+    st = status_ok()
+    row%family = 'shoreline'
+    row%test_case = 'Audusse MUSCL-HLL gravity wave'
+    row%n_res = 3
+    row%res = NS
+    c0 = sqrt(G_SW)
+    do ir = 1, 3
+      n = NS(ir)
+      call shore_init(sim, n, 8, 8.0_dp / real(n, dp), G_SW, 0.0_dp, &
+           SHORE_BC_PERIODIC, SHORE_BC_PERIODIC, st, second_order=.true.)
+      if (.not. status_is_ok(st)) return
+      sim%z = 0.0_dp
+      do j = 1, 8
+        do i = 1, n
+          x = (real(i, dp) - 0.5_dp) * sim%dx
+          sim%h(i, j)  = 1.0_dp + AMP * cos(2.0_dp * PI_DP * x)
+          sim%hu(i, j) = sim%h(i, j) * c0 * AMP * cos(2.0_dp * PI_DP * x)
+          sim%hv(i, j) = 0.0_dp
+        end do
+      end do
+      call shore_step(sim, T_END)
+      l1 = 0.0_dp; linf = 0.0_dp
+      do i = 1, n
+        x = (real(i, dp) - 0.5_dp) * sim%dx
+        h_ex = 1.0_dp + AMP * cos(2.0_dp * PI_DP * (x - c0 * sim%sim_time))
+        d_val = abs(sim%h(i, 2) - h_ex) / AMP
+        l1 = l1 + d_val
+        if (d_val > linf) linf = d_val
+      end do
+      row%l1_err(ir) = l1 / real(n, dp)
+      row%linf_err(ir) = linf
+      call shore_destroy(sim)
+    end do
+    call finalize_row(row, 1.70_dp)
+  end subroutine run_order_shoreline
+
+  ! 17. 3D D3Q19 LBM analytical decaying shear wave (nu = (tau - 0.5)/3).
+  subroutine run_order_lbm3d(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    type(fluid3d_sim_t) :: sim
+    integer, parameter :: NS(3) = [8, 16, 32]
+    real(dp), parameter :: TAU = 0.80_dp, U0 = 0.02_dp
+    integer :: ir, n, s, nsteps, j, k
+    real(dp) :: nu, ky, kz, y, z, ux_ex, d_val, l1, linf
+
+    st = status_ok()
+    row%family = 'lbm3d'
+    row%test_case = '3D D3Q19 LBM shear-wave decay'
+    row%n_res = 3
+    row%res = NS
+    nu = (TAU - 0.5_dp) / 3.0_dp
+    do ir = 1, 3
+      n = NS(ir)
+      call fluid3d_init(sim, 8, n, n, TAU, FLUID3D_BC_PERIODIC, st)
+      if (.not. status_is_ok(st)) return
+      call fluid3d_init_shear_wave(sim, U0)
+      nsteps = (n / 8) * (n / 8) * 4
+      do s = 1, nsteps
+        call fluid3d_step(sim)
+      end do
+      ky = 2.0_dp * PI_DP / real(n, dp)
+      kz = 2.0_dp * PI_DP / real(n, dp)
+      l1 = 0.0_dp; linf = 0.0_dp
+      do k = 1, n
+        z = real(k - 1, dp) + 0.5_dp
+        do j = 1, n
+          y = real(j - 1, dp) + 0.5_dp
+          ux_ex = U0 * cos(ky * y) * cos(kz * z) * exp(-nu * (ky * ky + kz * kz) * real(nsteps, dp))
+          d_val = abs(sim%ux(4, j, k) - ux_ex) / U0
+          l1 = l1 + d_val
+          if (d_val > linf) linf = d_val
+        end do
+      end do
+      row%l1_err(ir) = l1 / real(n * n, dp)
+      row%linf_err(ir) = linf
+      call fluid3d_destroy(sim)
+    end do
+    call finalize_row(row, 1.60_dp)
+  end subroutine run_order_lbm3d
+
+  ! 18. 2-layer Phillips baroclinic spherical SWE RK4 temporal self-convergence.
+  subroutine run_order_sphere_swe2(row, st)
+    type(order_row_t), intent(out) :: row
+    type(status_t), intent(out) :: st
+    type(sphere_swe2_t) :: s4, s8, s16, s32
+    integer, parameter :: NLON = 24, NLAT = 12
+    real(dp), parameter :: T_END = 600.0_dp
+    integer :: ir, k, nsteps
+    real(dp) :: dt_s, err_l1, err_li
+
+    st = status_ok()
+    row%family = 'sphere_swe2'
+    row%test_case = '2-layer baroclinic SWE RK4'
+    row%n_res = 3
+    row%res = [4, 8, 16]
+
+    call sphere_swe2_init(s4,  NLON, NLAT, st); if (.not. status_is_ok(st)) return
+    call sphere_swe2_init(s8,  NLON, NLAT, st); if (.not. status_is_ok(st)) return
+    call sphere_swe2_init(s16, NLON, NLAT, st); if (.not. status_is_ok(st)) return
+    call sphere_swe2_init(s32, NLON, NLAT, st); if (.not. status_is_ok(st)) return
+    call sphere_swe2_init_baroclinic(s4,  hyperdiff_in=0.0_dp)
+    call sphere_swe2_init_baroclinic(s8,  hyperdiff_in=0.0_dp)
+    call sphere_swe2_init_baroclinic(s16, hyperdiff_in=0.0_dp)
+    call sphere_swe2_init_baroclinic(s32, hyperdiff_in=0.0_dp)
+
+    do ir = 1, 4
+      select case (ir)
+      case (1); nsteps = 4
+      case (2); nsteps = 8
+      case (3); nsteps = 16
+      case default; nsteps = 32
+      end select
+      dt_s = T_END / real(nsteps, dp)
+      do k = 1, nsteps
+        select case (ir)
+        case (1); call sphere_swe2_step_rk4(s4,  dt_s)
+        case (2); call sphere_swe2_step_rk4(s8,  dt_s)
+        case (3); call sphere_swe2_step_rk4(s16, dt_s)
+        case default; call sphere_swe2_step_rk4(s32, dt_s)
+        end select
+      end do
+    end do
+
+    call diff_2d(s4%h(:, :, 1),  s32%h(:, :, 1), NLON, NLAT, err_l1, err_li)
+    row%l1_err(1) = err_l1; row%linf_err(1) = err_li
+    call diff_2d(s8%h(:, :, 1),  s32%h(:, :, 1), NLON, NLAT, err_l1, err_li)
+    row%l1_err(2) = err_l1; row%linf_err(2) = err_li
+    call diff_2d(s16%h(:, :, 1), s32%h(:, :, 1), NLON, NLAT, err_l1, err_li)
+    row%l1_err(3) = err_l1; row%linf_err(3) = err_li
+
+    call sphere_swe2_destroy(s4);  call sphere_swe2_destroy(s8)
+    call sphere_swe2_destroy(s16); call sphere_swe2_destroy(s32)
+    call finalize_row(row, 3.60_dp)
+  end subroutine run_order_sphere_swe2
 
   pure subroutine diff_2d(a, b, nx, ny, l1, linf)
     integer, intent(in) :: nx, ny

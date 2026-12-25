@@ -354,10 +354,10 @@ contains
       write(output_unit, '(a)', advance='no') '['
       do k = 1, n_rows
         nr = rows(k)%n_res
-        write(s_l1, '(g0.6)') rows(k)%l1_err(nr)
-        write(s_li, '(g0.6)') rows(k)%linf_err(nr)
-        write(s_rat, '(g0.6)') rows(k)%ratio_last
-        write(s_ord, '(f0.3)') rows(k)%obs_order
+        call fmt_json_dp(rows(k)%l1_err(nr), s_l1)
+        call fmt_json_dp(rows(k)%linf_err(nr), s_li)
+        call fmt_json_dp(rows(k)%ratio_last, s_rat)
+        call fmt_json_dp(rows(k)%obs_order, s_ord)
         if (k > 1) write(output_unit, '(a)', advance='no') ','
         write(output_unit, '(a,a,a,a,a,i0,a,a,a,a,a,a,a,a,a,a,a)', advance='no') &
              '{"family":"', trim(rows(k)%family), '","case":"', trim(rows(k)%test_case), &

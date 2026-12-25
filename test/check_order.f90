@@ -20,10 +20,10 @@ program check_order
   call order_run_family('nonexistent_solver', bad_row, st)
   call expect(.not. status_is_ok(st), 'order_run_family rejects unknown solver family')
 
-  ! 2. Run all 12 registered solver families and assert every convergence gate passes.
+  ! 2. Run all 18 registered solver families and assert every convergence gate passes.
   call order_run_all(rows, n_out, st)
   call expect(status_is_ok(st) .and. n_out == ORDER_NUM_FAMILIES, &
-       'order_run_all executes all 12 registered solver families')
+       'order_run_all executes all 18 registered solver families')
   do k = 1, n_out
     write(output_unit, '(a,a14,a,f6.3,a,f5.2,a,es9.2,a,a)') &
          '[order] ', rows(k)%family, ' ratio=', rows(k)%ratio_last, &
