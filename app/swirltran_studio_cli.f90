@@ -16,8 +16,7 @@ module swirltran_studio_cli
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: is_safe_png_path, write_rgb_png, write_field_png, write_palette_sheet_png, &
-       write_studio_tui_png, &
-       write_earth_showcase_png, &
+       write_studio_tui_png, write_earth_showcase_png, png_overlay_vibe_plaque, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
@@ -93,6 +92,10 @@ module swirltran_studio_cli
        mhd_render_rgb, mhd_checksum
   use swirltran_mhd3d, only: mhd3d_t, mhd3d_init, mhd3d_destroy, mhd3d_init_blast, &
        mhd3d_step, mhd3d_suggest_dt, mhd3d_render_rgb
+  use swirltran_grayscott, only: gs_sim_t, gs_init, gs_destroy, gs_step, gs_pulse, &
+       gs_stir, gs_display_field, gs_render_rgb
+  use swirltran_blackhole, only: bh_sim_t, bh_init, bh_step, bh_orbit, bh_pulse, &
+       bh_render_scalar, bh_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -125,7 +128,8 @@ module swirltran_studio_cli
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
        ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
        ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
-       ART_ACT_RUNUP, ART_ACT_EARTH_STORM, VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
+       ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
+       VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -163,8 +167,9 @@ module swirltran_studio_cli
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
-       tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
+       tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
+       tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -173,11 +178,12 @@ module swirltran_studio_cli
        tui_palette_handle_key, tui_palette_hit_test, tui_status_hit_test, &
        tui_build_status_bar, tui_build_palette_overlay, tui_write_frame_with_chrome, &
        tui_write_welcome, tui_write_catalog, tui_write_help, tui_suggest_command
-  use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
+  use swirltran_gfx, only: GFX_AUTO, GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
-  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_scalar_to_rgb_scaled, &
+       flowviz_upscale_rgb, flowviz_apply_bloom_aces, flowviz_apply_trail, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, next_snapshot_path, &
@@ -256,8 +262,8 @@ contains
     logical, intent(in) :: lock_init, menu_init, has_override_tid
     real(sp), intent(in) :: decay
     character(len=*), intent(in) :: cap_path, apng_out
-    integer, intent(inout) :: display_prof
-    integer, intent(in) :: gfx_proto, quant_step
+    integer, intent(inout) :: display_prof, gfx_proto
+    integer, intent(in) :: quant_step
     logical, intent(in) :: hud_set, dither_on, dither_set, afterglow_explicit
     logical, intent(inout) :: contours_on, shade_on, lic_on
     real(sp), intent(inout) :: lic_phase
@@ -291,6 +297,8 @@ contains
     type(euler3d_sim_t) :: s_eu3d
     type(mhd3d_t) :: s_mhd3d
     type(shore_sim_t) :: s_shore
+    type(gs_sim_t) :: s_gs
+    type(bh_sim_t) :: s_bh
     type(hurdat_archive_t) :: s_harc
     type(scene_pack_t) :: s_wpack
     type(particle_cloud_t) :: pc
@@ -300,6 +308,7 @@ contains
     type(rt_diag_t) :: dg_rt
     type(swe_diag_t) :: dg_swe
     type(renderer_t) :: r
+    type(palette_lut_t) :: snap_lut
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(tui_palette_state_t) :: pstate
@@ -307,6 +316,7 @@ contains
     type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err, wst
     real(sp), allocatable :: disp(:, :), disp_raw(:, :), lic_buf(:, :), u_tan(:, :), v_tan(:, :)
     integer, allocatable :: rgb_act(:, :, :), rgb_shot(:, :, :), prev_rgb(:, :, :)
+    integer, allocatable :: rgb_mid(:, :, :), rgb_sim(:, :, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     character(len=64) :: snap_name, toast_msg
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
@@ -315,16 +325,18 @@ contains
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
     integer :: tui_act, tui_val, active_scene_num, cur_fps, vibe_cycle, vibe_pos, vibe_deck(ART_NUM_ACTS)
     integer :: vibe_deck_n, vibe_mood, mhd3d_n, pulse_iv, h_idx, xfade_n
+    integer :: px_w, px_h, win_pw, win_ph, q_pw, q_ph, rw_e, rh_e, rw_3d, rh_3d
     integer, parameter :: lift_limit = 6
     integer :: lift_step
     real(sp) :: eye_lift, xf_u
     integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act, vibe_seed
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
     real(dp) :: mhd3d_yaw, mhd3d_pitch, dt_mhd3d
-    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
+    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac, plq_a, blm_str, blm_thr
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
-    logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade
+    logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade, got_px, is_hd_px
+    logical :: probe_kitty, probe_sixel
 
     vibe_mode = .false.
     if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
@@ -353,13 +365,7 @@ contains
 
     allocate(disp(w, h), disp_raw(w, h))
     disp = 0.0_sp; disp_raw = 0.0_sp
-    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
-      allocate(rgb_act(3, w, h))
-      if (vibe_mode) then
-        allocate(prev_rgb(3, w, h))
-        prev_rgb = 0
-      end if
-    end if
+    px_w = w; px_h = h; is_hd_px = .false.
     can_studio_pal = (gfx_proto == GFX_HALF)
     prev_rgb_path = .false.
     if (vibe_mode .and. (.not. hud_set)) then
@@ -414,6 +420,48 @@ contains
       if (endless .and. (.not. tty%raw_active)) then
         endless = .false.
         total_frames = ART_NUM_ACTS * act_frames
+      end if
+      if (gfx_proto == GFX_AUTO) then
+        if (color_mode /= MODE_PLAIN .and. tty%raw_active) then
+          call tty_probe_graphics(tty, output_unit, probe_kitty, probe_sixel)
+          if (probe_kitty) then
+            gfx_proto = GFX_KITTY
+          else if (probe_sixel) then
+            gfx_proto = GFX_SIXEL
+          else
+            gfx_proto = GFX_HALF
+          end if
+        else
+          gfx_proto = GFX_HALF
+        end if
+        can_studio_pal = (gfx_proto == GFX_HALF)
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
+          win_pw = w * 9
+          win_ph = max(1, h / 2) * 18
+          got_px = .false.
+          if (tty%raw_active) then
+            call tty_query_pixel_size(tty, output_unit, q_pw, q_ph, got_px)
+            if (got_px) then
+              win_pw = q_pw
+              win_ph = q_ph
+            end if
+          end if
+          if (gfx_proto == GFX_SIXEL) then
+            px_w = max(320, min(1920, win_pw - 4))
+            px_h = max(180, min(1068, ((max(180, win_ph - 20)) / 6) * 6))
+          else
+            px_w = max(480, min(1280, win_pw))
+            px_h = max(270, min(720, win_ph))
+          end if
+          is_hd_px = (px_w /= w .or. px_h /= h)
+        end if
+        allocate(rgb_act(3, px_w, px_h))
+        if (vibe_mode) then
+          allocate(prev_rgb(3, px_w, px_h))
+          prev_rgb = 0
+        end if
       end if
     end if
     if (do_apng) then
@@ -629,6 +677,7 @@ contains
         call earth_init(s_baro, 192, 96, seed_act, rst)
         if (status_is_ok(rst)) then
           call earth_set_camera(s_baro, lon_deg=-30.0_dp, lat_deg=36.0_dp, zoom_factor=1.08_dp)
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           call earth_enable_prognostic(s_baro, 'baroclinic', rst, pre_days=merge(2.0_dp, 10.0_dp, is_headless))
           if (status_is_ok(rst)) then
             s_baro%layer = merge(EARTH_LAYER_PV, EARTH_LAYER_TEMP, mod(acts_shown, 2) == 0)
@@ -665,6 +714,7 @@ contains
                lat_deg=18.0_dp, zoom_factor=1.06_dp)
           s_baro%sun_lon_deg = modulo(s_baro%cam_lon_deg - 48.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
           s_baro%auto_spin = .true.
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           s_baro%layer = EARTH_LAYER_WIND
           do ws = 1, max(1, min(w_steps, 6))
             call earth_step(s_baro)
@@ -706,6 +756,7 @@ contains
           s_baro%sun_lon_deg = 165.0_dp
           s_baro%sun_lat_deg = -14.0_dp
           s_baro%auto_spin = .true.
+          if (vibe_mode) s_baro%spin_dps = 0.16_dp
           s_baro%layer = EARTH_LAYER_WIND
           call earth_trigger_disaster(s_baro, EARTH_DIS_SOLAR, -15.0_dp, 68.0_dp)
           do ws = 1, max(1, min(w_steps, 6))
@@ -745,6 +796,16 @@ contains
             call earth_step(s_baro)
           end do
         end if
+      case (ART_ACT_GRAYSCOTT)
+        call gs_init(s_gs, min(192, max(96, w)), min(120, max(64, h)), seed_act, rst)
+        if (status_is_ok(rst)) then
+          call gs_step(s_gs, merge(18, 950, is_headless .and. len_trim(cap_path) == 0))
+        end if
+      case (ART_ACT_BLACKHOLE)
+        call bh_init(s_bh, seed_act)
+        do ws = 1, max(1, min(w_steps, 4))
+          call bh_step(s_bh)
+        end do
       end select
 
       if (.not. status_is_ok(rst)) then
@@ -856,6 +917,10 @@ contains
                     s_baro%cam_lat_deg = max(-85.0_dp, min(85.0_dp, s_baro%cam_lat_deg - real(vy, dp) * 3.0_dp))
                   case (ART_ACT_RUNUP)
                     call shore_stir(s_shore, gx, gy, merge(1.5_sp, -1.5_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_GRAYSCOTT)
+                    call gs_stir(s_gs, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_BLACKHOLE)
+                    call bh_orbit(s_bh, 0.08_sp * vx, -0.04_sp * vy)
                   case (ART_ACT_EULER3D)
                     call euler3d_orbit(s_eu3d, 0.16_sp * vx, 0.12_sp * vy)
                   case (ART_ACT_MHD3D)
@@ -1093,6 +1158,14 @@ contains
                 call shore_inject_wave(s_shore)
                 toast_msg = 'coastal swell pulsed'
                 toast_frames = 35
+              case (ART_ACT_GRAYSCOTT)
+                call gs_pulse(s_gs)
+                toast_msg = 'coral bud seeded'
+                toast_frames = 35
+              case (ART_ACT_BLACKHOLE)
+                call bh_pulse(s_bh)
+                toast_msg = 'accretion flare pulsed'
+                toast_frames = 35
               case (ART_ACT_EULER3D)
                 call euler3d_pulse(s_eu3d)
                 toast_msg = '3d shock blast pulsed'
@@ -1127,7 +1200,9 @@ contains
                       act%solver_kind == ART_ACT_MHD3D .or. &
                       act%solver_kind == ART_ACT_EARTH_AURORA .or. &
                       act%solver_kind == ART_ACT_RUNUP .or. &
-                      act%solver_kind == ART_ACT_EARTH_STORM)
+                      act%solver_kind == ART_ACT_EARTH_STORM .or. &
+                      act%solver_kind == ART_ACT_GRAYSCOTT .or. &
+                      act%solver_kind == ART_ACT_BLACKHOLE)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -1245,6 +1320,17 @@ contains
             call shore_step(s_shore, 0.35_dp)
           end if
           if (need_scalar) call shore_display_field(s_shore, disp)
+        case (ART_ACT_GRAYSCOTT)
+          if ((.not. paused) .or. single_step) call gs_step(s_gs, merge(2, 6, is_headless))
+          if (need_scalar) then
+            do concurrent (lj = 1:h, li = 1:w)
+              disp(li, lj) = max(0.0_sp, min(1.0_sp, s_gs%v(min(s_gs%nx, max(1, (li * s_gs%nx) / max(1, w))), &
+                                                            min(s_gs%ny, max(1, (lj * s_gs%ny) / max(1, h)))) * 2.6_sp))
+            end do
+          end if
+        case (ART_ACT_BLACKHOLE)
+          if ((.not. paused) .or. single_step) call bh_step(s_bh)
+          if (need_scalar) call bh_render_scalar(s_bh, disp, w, h)
         case (ART_ACT_EULER3D)
           if ((.not. paused) .or. single_step) then
             call euler3d_step(s_eu3d, 0.012_dp)
@@ -1275,6 +1361,8 @@ contains
           case (ART_ACT_VORTEX3D); call fluid3d_pulse(s_3d)
           case (ART_ACT_MHD);      call mhd_pulse(s_mhd)
           case (ART_ACT_RUNUP);    call shore_inject_wave(s_shore)
+          case (ART_ACT_GRAYSCOTT); call gs_pulse(s_gs)
+          case (ART_ACT_BLACKHOLE); call bh_pulse(s_bh)
           end select
         end if
 
@@ -1328,6 +1416,10 @@ contains
               call earth_render_rgb(s_baro, r%plut, display_prof, rgb_shot, shot_w, shot_h, 1.0_dp)
             case (ART_ACT_RUNUP)
               call shore_render_rgb(s_shore, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_GRAYSCOTT)
+              call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_BLACKHOLE)
+              call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_EULER3D)
               call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_MHD3D)
@@ -1436,29 +1528,82 @@ contains
               if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
                 select case (act%solver_kind)
                 case (ART_ACT_LAVA)
-                  call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
+                  call lava_render_rgb(s_lava, display_prof, rgb_act, px_w, px_h)
                 case (ART_ACT_VORTEX3D)
-                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h, eye_lift)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d, eye_lift)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, px_w, px_h, eye_lift)
+                  end if
                 case (ART_ACT_MHD)
-                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
+                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, px_w, px_h)
                 case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
                       ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM)
-                  call earth_render_rgb(s_baro, r%plut, display_prof, rgb_act, w, h, 1.0_dp)
+                  if (px_w > 1024 .or. px_h > 640) then
+                    rw_e = min(1024, px_w)
+                    rh_e = max(180, min(640, nint(real(rw_e, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_e, rh_e))
+                    call earth_render_rgb(s_baro, r%plut, display_prof, rgb_mid, rw_e, rh_e, 1.0_dp)
+                    call flowviz_upscale_rgb(rgb_mid, rw_e, rh_e, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call earth_render_rgb(s_baro, r%plut, display_prof, rgb_act, px_w, px_h, 1.0_dp)
+                  end if
                 case (ART_ACT_RUNUP)
-                  call shore_render_rgb(s_shore, display_prof, rgb_act, w, h)
+                  call shore_render_rgb(s_shore, display_prof, rgb_act, px_w, px_h)
+                case (ART_ACT_GRAYSCOTT)
+                  call gs_render_rgb(s_gs, display_prof, rgb_act, px_w, px_h)
+                case (ART_ACT_BLACKHOLE)
+                  if (px_w > 540 .or. px_h > 324) then
+                    rw_3d = min(540, px_w)
+                    rh_3d = max(120, min(324, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call bh_render_rgb(s_bh, display_prof, rgb_mid, rw_3d, rh_3d)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call bh_render_rgb(s_bh, display_prof, rgb_act, px_w, px_h)
+                  end if
                 case (ART_ACT_EULER3D)
-                  call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_act, w, h)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_act, px_w, px_h)
+                  end if
                 case (ART_ACT_MHD3D)
-                  call mhd3d_render_rgb(s_mhd3d, rgb_act, w, h, yaw_deg=mhd3d_yaw, &
-                       pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call mhd3d_render_rgb(s_mhd3d, rgb_mid, rw_3d, rh_3d, yaw_deg=mhd3d_yaw, &
+                         pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call mhd3d_render_rgb(s_mhd3d, rgb_act, px_w, px_h, yaw_deg=mhd3d_yaw, &
+                         pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                  end if
                 case default
-                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
+                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, px_w, px_h)
                 end select
                 if (fade_g < 0.999_sp) then
                   rgb_act = max(0, min(255, nint(real(rgb_act, sp) * fade_g)))
                 end if
+              else if (is_hd_px .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+                call flowviz_scalar_to_rgb_scaled(disp, w, h, r%plut, rgb_act, px_w, px_h, dither=.false.)
               else
-                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_act, dither=.true.)
+                allocate(rgb_sim(3, w, h))
+                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_sim, dither=.true.)
                 if (lic_on) then
                   if (.not. paused) lic_phase = modulo(lic_phase + 0.045_sp, 1.0_sp)
                   allocate(lic_buf(w, h), u_tan(w, h), v_tan(w, h))
@@ -1479,13 +1624,32 @@ contains
                     end do
                   end if
                   call flowviz_lic(u_tan, v_tan, w, h, lic_phase, lic_buf, periodic=.false., half_len=6)
-                  call flowviz_blend_lic_rgb(rgb_act, lic_buf, w, h, 0.72_sp)
+                  call flowviz_blend_lic_rgb(rgb_sim, lic_buf, w, h, 0.72_sp)
                   deallocate(lic_buf, u_tan, v_tan)
                 end if
-                if (shade_on) call flowviz_shade_heightfield(rgb_act, disp, w, h, &
+                if (shade_on) call flowviz_shade_heightfield(rgb_sim, disp, w, h, &
                      10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
-                if (contours_on) call flowviz_overlay_contours(rgb_act, disp, w, h, &
+                if (contours_on) call flowviz_overlay_contours(rgb_sim, disp, w, h, &
                      10, r%plut%rgb(:, 248), 0.65_sp)
+                if (is_hd_px) then
+                  call flowviz_upscale_rgb(rgb_sim, w, h, rgb_act, px_w, px_h)
+                else
+                  rgb_act = rgb_sim
+                end if
+                deallocate(rgb_sim)
+              end if
+              if (is_hd_px .and. (display_prof == DISPLAY_OLED .or. display_prof == DISPLAY_CRT)) then
+                select case (act%solver_kind)
+                case (ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_MHD3D, ART_ACT_EULER3D, &
+                      ART_ACT_LAVA, ART_ACT_GRAYSCOTT, ART_ACT_MHD, ART_ACT_VORTEX3D)
+                  blm_thr = 0.50_sp; blm_str = 0.56_sp
+                case (ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM)
+                  blm_thr = 0.68_sp; blm_str = 0.28_sp
+                case default
+                  blm_thr = 0.58_sp; blm_str = 0.36_sp
+                end select
+                call flowviz_apply_bloom_aces(rgb_act, px_w, px_h, threshold=blm_thr, &
+                     strength=blm_str, vignette=0.14_sp)
               end if
               if (in_xfade) then
                 xf_u = real(f_act, sp) / real(max(1, xfade_n), sp)
@@ -1493,8 +1657,29 @@ contains
                 rgb_act = max(0, min(255, nint((1.0_sp - xf_u) * real(prev_rgb, sp) + &
                           xf_u * real(rgb_act, sp))))
               end if
+              if (vibe_mode .and. is_hd_px) then
+                ! Whisper-quiet frosted-glass museum plaque for the first ~3.5 s of each world,
+                ! then dissolves smoothly to 0% alpha into pure borderless art (h brings it back).
+                plq_a = 0.0_sp
+                if (f_act >= 10 .and. f_act <= 116) then
+                  if (f_act < 26) then
+                    plq_a = real(f_act - 10, sp) / 16.0_sp
+                  else if (f_act <= 88) then
+                    plq_a = 1.0_sp
+                  else
+                    plq_a = real(116 - f_act, sp) / 28.0_sp
+                  end if
+                  plq_a = plq_a * plq_a * (3.0_sp - 2.0_sp * plq_a)
+                else if (hud_awake > 0) then
+                  plq_a = min(1.0_sp, real(hud_awake, sp) / 24.0_sp)
+                end if
+                if (plq_a > 0.02_sp) then
+                  call png_overlay_vibe_plaque(rgb_act, px_w, px_h, trim(act%label), &
+                       trim(act%equation), plq_a)
+                end if
+              end if
               if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-                call write_rgb_gfx_frame(rgb_act, w, h, color_mode, r%use_sync, rst, output_unit)
+                call write_rgb_gfx_frame(rgb_act, px_w, px_h, color_mode, r%use_sync, rst, output_unit)
               else
                 call renderer_build_rgb_frame(r, rgb_act, '', rst)
                 if (status_is_ok(rst)) then
@@ -1522,9 +1707,48 @@ contains
         if (use_rgb_path .and. allocated(rgb_act)) then
           prev_rgb = rgb_act
         else
-          call flowviz_scalar_to_rgb(disp_raw, w, h, r%plut, prev_rgb, dither=.false.)
+          call flowviz_scalar_to_rgb_scaled(disp_raw, w, h, r%plut, prev_rgb, px_w, px_h, dither=.false.)
         end if
         has_prev_rgb = .true.
+      end if
+
+      if (len_trim(cap_path) > 0 .and. act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+        shot_w = min(1600, max(960, 4 * w))
+        shot_h = min(960, max(540, 4 * h))
+        call palette_init(snap_lut, cur_tid, rst)
+        allocate(rgb_shot(3, shot_w, shot_h))
+        select case (act%solver_kind)
+        case (ART_ACT_LAVA)
+          call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_VORTEX3D)
+          call fluid3d_render_rgb(s_3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h, eye_lift)
+        case (ART_ACT_MHD)
+          call mhd_render_rgb(s_mhd, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
+              ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM)
+          call earth_render_rgb(s_baro, snap_lut, display_prof, rgb_shot, shot_w, shot_h, 1.0_dp)
+        case (ART_ACT_RUNUP)
+          call shore_render_rgb(s_shore, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_GRAYSCOTT)
+          call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_BLACKHOLE)
+          call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_EULER3D)
+          call euler3d_render_rgb(s_eu3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_MHD3D)
+          call mhd3d_render_rgb(s_mhd3d, rgb_shot, shot_w, shot_h, yaw_deg=mhd3d_yaw, &
+               pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+        case default
+          call euler_render_rgb(s_euler, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        end select
+        call flowviz_apply_bloom_aces(rgb_shot, shot_w, shot_h, threshold=0.52_sp, &
+             strength=0.50_sp, vignette=0.14_sp)
+        call png_overlay_vibe_plaque(rgb_shot, shot_w, shot_h, trim(act%label), &
+             trim(act%equation), 0.92_sp)
+        call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+             description='swirltran studio: ' // trim(act%label))
+        deallocate(rgb_shot)
+        if (.not. status_is_ok(rst)) act_err = rst
       end if
 
       select case (act%solver_kind)
@@ -1546,6 +1770,8 @@ contains
       case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
             ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM); call earth_destroy(s_baro)
       case (ART_ACT_RUNUP);              call shore_destroy(s_shore)
+      case (ART_ACT_GRAYSCOTT);          call gs_destroy(s_gs)
+      case (ART_ACT_BLACKHOLE)
       case (ART_ACT_EULER3D);            call euler3d_destroy(s_eu3d)
       case (ART_ACT_MHD3D);              call mhd3d_destroy(s_mhd3d)
       end select
@@ -1557,11 +1783,13 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
-      if (.not. status_is_ok(rst)) then
-        if (do_apng) call apng_finish(aw, fst)
-        call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      if (.not. act_is_rgb .or. contours_on .or. shade_on .or. lic_on) then
+        call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
+        if (.not. status_is_ok(rst)) then
+          if (do_apng) call apng_finish(aw, fst)
+          call particles_destroy(pc)
+          deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+        end if
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if

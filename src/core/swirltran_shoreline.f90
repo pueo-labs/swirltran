@@ -1170,14 +1170,14 @@ contains
     integer :: nx, ny, px, py, i0, i1, j0, j1
     real(dp) :: fx, fy, gx, gy, wx, wy, w00, w10, w01, w11
     real(dp) :: h_b, z_b, eta_b, wm_b, spd_b
-    real(dp) :: dzdx, dzdy, hill, cont, z_n, wet_k, dep_k, foam, crest, glint
+    real(dp) :: dzdx, dzdy, hill, cont, z_n, wet_k, dep_k, foam, crest, glint, caust
     real(dp) :: cr, cg, cb, br, bg, bb, scan_m
 
     nx = sim%nx; ny = sim%ny
     do concurrent (py = 1:h_px, px = 1:w_px) &
          local(fy, gy, j0, j1, wy, scan_m, fx, gx, i0, i1, wx, w00, w10, w01, w11, &
                h_b, z_b, eta_b, wm_b, spd_b, dzdx, dzdy, hill, cont, z_n, wet_k, &
-               dep_k, foam, crest, glint, cr, cg, cb, br, bg, bb)
+               dep_k, foam, crest, glint, caust, cr, cg, cb, br, bg, bb)
       fy = 1.0_dp - (real(py, dp) - 0.5_dp) / real(max(1, h_px), dp)
       gy = max(1.0_dp, min(real(ny, dp), fy * real(ny, dp) + 0.5_dp))
       j0 = max(1, min(ny, int(gy))); j1 = min(ny, j0 + 1); wy = gy - real(j0, dp)
@@ -1241,9 +1241,15 @@ contains
           dep_k = max(0.0_dp, min(1.0_dp, -z_b / 1.05_dp))
           crest = max(0.0_dp, min(1.0_dp, tanh(2.8_dp * max(0.0_dp, eta_b))))
           foam = max(0.0_dp, min(1.0_dp, 0.55_dp * crest + 0.35_dp * max(0.0_dp, spd_b - 0.6_dp) * (1.0_dp - dep_k)))
-          cr =  28.0_dp * (1.0_dp - dep_k) +  10.0_dp * dep_k + 150.0_dp * foam + 95.0_dp * glint
-          cg = 148.0_dp * (1.0_dp - dep_k) +  36.0_dp * dep_k + 102.0_dp * foam + 90.0_dp * glint
-          cb = 176.0_dp * (1.0_dp - dep_k) +  82.0_dp * dep_k +  78.0_dp * foam + 80.0_dp * glint
+          ! Optical sunlight caustics focused onto shallow seafloor by wave-surface curvature.
+          caust = max(0.0_dp, 1.0_dp - dep_k) * &
+                  max(0.0_dp, 0.55_dp * sin(18.0_dp * fx + 9.0_dp * dzdx + 2.4_dp * sim%sim_time) * &
+                              cos(16.0_dp * fy + 9.0_dp * dzdy - 1.9_dp * sim%sim_time) + &
+                              0.45_dp * max(0.0_dp, crest - 0.15_dp))
+          caust = caust * caust * (1.0_dp - foam)
+          cr =  28.0_dp * (1.0_dp - dep_k) +  10.0_dp * dep_k + 150.0_dp * foam + 95.0_dp * glint + 48.0_dp * caust
+          cg = 148.0_dp * (1.0_dp - dep_k) +  36.0_dp * dep_k + 102.0_dp * foam + 90.0_dp * glint + 78.0_dp * caust
+          cb = 176.0_dp * (1.0_dp - dep_k) +  82.0_dp * dep_k +  78.0_dp * foam + 80.0_dp * glint + 64.0_dp * caust
         end if
       end if
 

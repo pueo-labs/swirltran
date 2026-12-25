@@ -22,10 +22,12 @@ module swirltran_tty
   public :: KEY_TAB, KEY_ENTER, KEY_ESC, KEY_SPACE, KEY_BACKSPACE
   public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
-  public :: tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw
+  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics
+  public :: tty_enter_display, tty_enter_raw
   public :: tty_set_vtime, tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
   public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
+  public :: parse_xtwinops_pixels, parse_gfx_probe_reply
 
   integer, parameter :: EV_NONE  = 0
   integer, parameter :: EV_KEY   = 1
@@ -521,6 +523,159 @@ contains
       call parse_ansi_key_seq(buf, nbuf, ev)
     end if
   end subroutine tty_poll_event
+
+  !> Parse XTWINOPS pixel-size reply `ESC [ 4 ; <height_px> ; <width_px> t`.
+  pure subroutine parse_xtwinops_pixels(buf, nbuf, px_w, px_h, ok)
+    character(len=*), intent(in) :: buf
+    integer, intent(in) :: nbuf
+    integer, intent(out) :: px_w, px_h
+    logical, intent(out) :: ok
+    integer :: p_esc, p1, p2, p_t, h_v, w_v
+    logical :: ok_h, ok_w
+
+    px_w = 0; px_h = 0; ok = .false.
+    if (nbuf < 9) return
+    p_esc = index(buf(1:nbuf), achar(27) // '[4;')
+    if (p_esc <= 0) return
+    p1 = p_esc + 3
+    p2 = index(buf(p1 + 1:nbuf), ';')
+    if (p2 <= 0) return
+    p2 = p1 + p2
+    p_t = index(buf(p2 + 1:nbuf), 't')
+    if (p_t <= 0) return
+    p_t = p2 + p_t
+    if (p2 <= p1 + 1 .or. p_t <= p2 + 1) return
+
+    call parse_pos_int(buf(p1 + 1:p2 - 1), h_v, ok_h)
+    call parse_pos_int(buf(p2 + 1:p_t - 1), w_v, ok_w)
+    if (ok_h .and. ok_w .and. w_v >= 64 .and. w_v <= 7680 .and. &
+        h_v >= 64 .and. h_v <= 4320) then
+      px_w = w_v
+      px_h = h_v
+      ok = .true.
+    end if
+  end subroutine parse_xtwinops_pixels
+
+  !> Query real terminal text-area size in physical pixels via XTWINOPS `CSI 14 t`.
+  !> Requires raw mode (`tty%raw_active .and. tty%tty_open`). Returns in ~1 ms on
+  !> foot, kitty, ghostty, wezterm, iTerm2, and xterm, or falls back after 100 ms.
+  subroutine tty_query_pixel_size(tty, out_u, px_w, px_h, found)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: out_u
+    integer, intent(out) :: px_w, px_h
+    logical, intent(out) :: found
+    character(len=48) :: buf
+    integer :: ios, nbuf, b, prev_vt, k
+    logical :: got
+
+    px_w = 0; px_h = 0; found = .false.
+    if ((.not. tty%raw_active) .or. (.not. tty%tty_open)) return
+
+    ! Drain any pending stale input bytes before issuing the query.
+    do k = 1, 64
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+    end do
+
+    prev_vt = tty%vtime_tenths
+    call tty_set_vtime(tty, 1)
+    write(out_u, '(a)', advance='no', iostat=ios) achar(27) // '[14t'
+    flush(out_u, iostat=ios)
+
+    buf = ''
+    nbuf = 0
+    do k = 1, len(buf)
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+      nbuf = nbuf + 1
+      buf(nbuf:nbuf) = achar(b)
+      if (b == iachar('t') .and. index(buf(1:nbuf), achar(27) // '[4;') > 0) exit
+    end do
+    call tty_set_vtime(tty, prev_vt)
+    if (nbuf >= 9) call parse_xtwinops_pixels(buf, nbuf, px_w, px_h, found)
+  end subroutine tty_query_pixel_size
+
+  !> Parse combined Kitty Graphics Query + VT100 Primary Device Attributes (DA1) reply.
+  !> Kitty/Ghostty/WezTerm answer `ESC_Gi=31;OK ESC\`; Sixel terminals (foot, iTerm2,
+  !> Windows Terminal, mlterm, xterm-vt340) include attribute `4` in `ESC[?Ps;...c`.
+  pure subroutine parse_gfx_probe_reply(buf, nbuf, has_kitty, has_sixel)
+    character(len=*), intent(in) :: buf
+    integer, intent(in) :: nbuf
+    logical, intent(out) :: has_kitty, has_sixel
+    integer :: p_da, p_c, i, val
+    logical :: in_num
+
+    has_kitty = .false.
+    has_sixel = .false.
+    if (nbuf <= 0) return
+
+    if (index(buf(1:nbuf), achar(27) // '_Gi=31;OK') > 0) then
+      has_kitty = .true.
+      return
+    end if
+
+    p_da = index(buf(1:nbuf), achar(27) // '[?')
+    if (p_da <= 0) return
+    p_c = index(buf(p_da + 3:nbuf), 'c')
+    if (p_c <= 0) return
+    p_c = p_da + 2 + p_c
+
+    val = 0
+    in_num = .false.
+    do i = p_da + 3, p_c
+      if (buf(i:i) >= '0' .and. buf(i:i) <= '9') then
+        val = val * 10 + (iachar(buf(i:i)) - iachar('0'))
+        in_num = .true.
+      else
+        if (in_num .and. val == 4) then
+          has_sixel = .true.
+          return
+        end if
+        val = 0
+        in_num = .false.
+      end if
+    end do
+  end subroutine parse_gfx_probe_reply
+
+  !> Probe live terminal for Kitty Graphics or DEC Sixel support regardless of $TERM.
+  !> Sends a 1x1 Kitty query followed by VT100 DA1 (`ESC[c`): both supporting and
+  !> non-supporting terminals reply to DA1 in ~1 ms, avoiding unnecessary timeouts.
+  subroutine tty_probe_graphics(tty, out_u, has_kitty, has_sixel)
+    type(tty_state_t), intent(inout) :: tty
+    integer, intent(in) :: out_u
+    logical, intent(out) :: has_kitty, has_sixel
+    character(len=128) :: buf
+    character(len=1), parameter :: ESC = achar(27)
+    integer :: ios, nbuf, b, prev_vt, k
+    logical :: got
+
+    has_kitty = .false.
+    has_sixel = .false.
+    if ((.not. tty%raw_active) .or. (.not. tty%tty_open)) return
+
+    do k = 1, 64
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+    end do
+
+    prev_vt = tty%vtime_tenths
+    call tty_set_vtime(tty, 1)
+    write(out_u, '(a)', advance='no', iostat=ios) &
+         ESC // '_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA' // ESC // '\' // ESC // '[c'
+    flush(out_u, iostat=ios)
+
+    buf = ''
+    nbuf = 0
+    do k = 1, len(buf)
+      call tty_poll_byte(tty, b, got)
+      if (.not. got) exit
+      nbuf = nbuf + 1
+      buf(nbuf:nbuf) = achar(b)
+      if (b == iachar('c') .and. index(buf(1:nbuf), ESC // '[?') > 0) exit
+    end do
+    call tty_set_vtime(tty, prev_vt)
+    if (nbuf > 0) call parse_gfx_probe_reply(buf, nbuf, has_kitty, has_sixel)
+  end subroutine tty_probe_graphics
 
   !> Poll one byte from /dev/tty in non-blocking raw mode.
   subroutine tty_poll_byte(tty, byte_val, got_byte)

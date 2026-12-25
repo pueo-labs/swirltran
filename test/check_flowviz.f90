@@ -2,11 +2,15 @@
 !> (animated LIC streamlines, anti-aliased contours, 2.5D heightfield shading, and RGB raster).
 program check_flowviz
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp
+  use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
-  use swirltran_palette, only: THEME_THERMAL, palette_lut_t, palette_init
-  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
+  use swirltran_palette, only: THEME_THERMAL, DISPLAY_OLED, palette_lut_t, palette_init
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_apply_bloom_aces, &
+       flowviz_apply_trail, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
+  use swirltran_png, only: png_overlay_vibe_plaque
+  use swirltran_grayscott, only: gs_sim_t, gs_init, gs_destroy, gs_step, gs_render_rgb
+  use swirltran_blackhole, only: bh_sim_t, bh_init, bh_step, bh_render_rgb
   implicit none
 
   integer, parameter :: NX = 40, NY = 32
@@ -67,6 +71,42 @@ program check_flowviz
   call expect(minval(rgb) >= 0 .and. maxval(rgb) <= 255 .and. &
        rgb(1, NX / 2 - 4, NY / 2 - 4) > rgb(1, NX / 2 + 4, NY / 2 + 4), &
        'flowviz_shade_heightfield illuminates sun-facing slope brighter than leeward slope')
+
+  ! Wave 92: HDR optical bloom + ACES, phosphor trail, frosted vibe plaque, Gray-Scott & Black Hole.
+  block
+    integer, allocatable :: img(:, :, :), tr(:, :, :)
+    type(gs_sim_t) :: gs
+    type(bh_sim_t) :: bh
+    allocate(img(3, 192, 120), tr(3, 192, 120))
+    img = 0
+    img(:, 92:100, 56:64) = 255
+    call flowviz_apply_bloom_aces(img, 192, 120, threshold=0.50_sp, strength=0.65_sp, vignette=0.10_sp)
+    call expect(minval(img) >= 0 .and. maxval(img) <= 255 .and. img(1, 86, 60) > 5, &
+         'flowviz_apply_bloom_aces scatters soft optical glow around bright sources')
+    tr = img; img = 0
+    call flowviz_apply_trail(img, tr, 192, 120, 0.75_sp)
+    call expect(img(1, 96, 60) > 40 .and. maxval(img) <= 255, &
+         'flowviz_apply_trail preserves decaying luminous phosphor ribbons')
+    call png_overlay_vibe_plaque(img, 192, 120, 'XXVI. Black Hole', 'GR Null Geodesics', 0.85_sp)
+    call expect(minval(img) >= 0 .and. maxval(img) <= 255 .and. maxval(img(:, 10:150, 70:115)) > 30, &
+         'png_overlay_vibe_plaque composites frosted-glass museum card cleanly')
+
+    call gs_init(gs, 64, 48, 2026_i64, st)
+    call expect(status_is_ok(st), 'gs_init succeeds')
+    call gs_step(gs, 25)
+    call gs_render_rgb(gs, DISPLAY_OLED, img, 192, 120)
+    call expect(minval(img) >= 0 .and. maxval(img) <= 255 .and. maxval(img) > 80, &
+         'Gray-Scott morphogenesis produces vivid bounded bioluminescent coral RGB')
+    call gs_destroy(gs)
+
+    call bh_init(bh, 2026_i64)
+    call bh_step(bh)
+    call bh_render_rgb(bh, DISPLAY_OLED, img, 192, 120)
+    call expect(minval(img) >= 0 .and. maxval(img) <= 255 .and. &
+         sum(img(:, 96, 60)) < 20 .and. maxval(img) > 150, &
+         'Schwarzschild black hole renders dark event horizon shadow and bright Doppler disk')
+    deallocate(img, tr)
+  end block
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_flowviz: ', failures, ' failed'

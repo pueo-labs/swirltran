@@ -6,10 +6,12 @@ program check_gfx
   use swirltran_palette, only: THEME_P31, palette_lut_t, palette_init
   use swirltran_ansi, only: MODE_TRUE, MODE_256, MODE_PLAIN
   use swirltran_gfx, only: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, &
-       gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, &
+       gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, gfx_detect_from_env, &
        gfx_base64_encode, gfx_build_kitty_png, gfx_build_kitty_anim_ctrl, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame
+  use swirltran_tty, only: parse_xtwinops_pixels, parse_gfx_probe_reply
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb_scaled, flowviz_upscale_rgb
   implicit none
 
   integer :: failures, proto, i, j, b64_len, out_len, six_full_len, six_reuse_len
@@ -55,6 +57,20 @@ program check_gfx
   call expect(.not. status_is_ok(st), 'reject unknown gfx protocol')
   proto = gfx_detect_protocol()
   call expect(proto >= GFX_HALF .and. proto <= GFX_KITTY, 'gfx_detect_protocol returns valid enum')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'foot', '') == GFX_SIXEL, &
+       'TERM=foot detects GFX_SIXEL')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'foot-extra', '') == GFX_SIXEL, &
+       'TERM=foot-extra detects GFX_SIXEL')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'xterm-ghostty', '') == GFX_KITTY, &
+       'TERM=xterm-ghostty detects GFX_KITTY')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'xterm-kitty', '') == GFX_KITTY, &
+       'TERM=xterm-kitty detects GFX_KITTY')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'xterm-256color', 'WezTerm') == GFX_KITTY, &
+       'TERM_PROGRAM=WezTerm detects GFX_KITTY')
+  call expect(gfx_detect_from_env('', '', '', '', '', '', '', 'xterm-256color', 'iTerm.app') == GFX_SIXEL, &
+       'TERM_PROGRAM=iTerm.app detects GFX_SIXEL')
+  call expect(gfx_detect_from_env('1', '', '', '', '', '', '', 'foot', '') == GFX_HALF, &
+       'NO_COLOR=1 forces GFX_HALF even on foot')
 
   ! Build a smooth test RGB + scalar canvas.
   do j = 1, 12
@@ -65,6 +81,27 @@ program check_gfx
       rgb(3, i, j) = mod(i * 19 + j * 11, 255)
     end do
   end do
+
+  block
+    integer :: px_w, px_h, hd_rgb(3, 32, 24), up_rgb(3, 64, 48)
+    logical :: ok_px, pk, ps
+    call parse_xtwinops_pixels(ESC // '[4;1080;1920t', 14, px_w, px_h, ok_px)
+    call expect(ok_px .and. px_w == 1920 .and. px_h == 1080, &
+         'parse_xtwinops_pixels parses ESC[4;1080;1920t')
+    call parse_xtwinops_pixels(ESC // '[4;10;10t', 10, px_w, px_h, ok_px)
+    call expect(.not. ok_px, 'parse_xtwinops_pixels rejects implausibly tiny dimensions')
+    call parse_gfx_probe_reply(ESC // '_Gi=31;OK' // ESC // '\' // ESC // '[?62;4c', 20, pk, ps)
+    call expect(pk .and. (.not. ps), 'parse_gfx_probe_reply detects Kitty APC OK reply')
+    call parse_gfx_probe_reply(ESC // '[?62;4;22;28c', 14, pk, ps)
+    call expect((.not. pk) .and. ps, 'parse_gfx_probe_reply detects foot DA1 Sixel attribute 4')
+    call parse_gfx_probe_reply(ESC // '[?62;1;22c', 11, pk, ps)
+    call expect((.not. pk) .and. (.not. ps), 'parse_gfx_probe_reply rejects non-Sixel DA1 reply')
+    call palette_init(lut, THEME_P31, st)
+    call flowviz_scalar_to_rgb_scaled(field, 16, 12, lut, hd_rgb, 32, 24, dither=.false.)
+    call flowviz_upscale_rgb(hd_rgb, 32, 24, up_rgb, 64, 48)
+    call expect(all(hd_rgb >= 0 .and. hd_rgb <= 255) .and. all(up_rgb >= 0 .and. up_rgb <= 255), &
+         'HD bilinear scalar-to-RGB and RGB upscaling stay within [0,255]')
+  end block
 
   ! 3. Kitty Graphics Protocol PNG sequence (root a=T on frame 1, animation a=f on frame > 1, a=a ctrl).
   call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true.)

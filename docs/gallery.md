@@ -6,7 +6,7 @@
 
 Open a preview for the full-size GIF. The 1152 x 720 globe loops use the bundled Open-Meteo sample and the NOAA Katrina track with modeled winds. The default Earth scene without data is synthetic. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
 
-| Ambient 24-world shop screensaver · `swirltran vibe [earth\|cosmos\|calm]` | Real global weather · `earth scenarios/global_weather_sample` | 2-Layer Baroclinic Cyclogenesis · `earth --prognostic baroclinic` |
+| Ambient 26-world shop screensaver · `swirltran vibe [earth\|cosmos\|calm]` | Real global weather · `earth scenarios/global_weather_sample` | 2-Layer Baroclinic Cyclogenesis · `earth --prognostic baroclinic` |
 |---|---|---|
 | [![Seamless optical cross-dissolve loop of swirltran vibe across Blue Marble Earth, Aurora & VIIRS Night Earth, Equal Earth Ertel PV, and 3D MHD Blast](media/swirltran-vibe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-vibe.gif) | [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![2-layer coupled baroclinic spherical shallow-water fronts rotating on 3D globe](media/swirltran-earth-baroclinic-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-baroclinic.gif) |
 
@@ -105,6 +105,10 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 | 2-Layer Baroclinic Ertel PV (`earth --prognostic baroclinic --layer pv --contours`) | Equal Earth Cartography (`earth --proj equal-earth --prognostic baroclinic --contours`) |
 |---|---|
 | [![2-layer baroclinic spherical shallow-water Ertel Potential Vorticity in PVU with geopotential isobars, H/L pressure centers, and colorbar](media/swirltran-earth-pv.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-pv.png) | [![Savric 2018 Equal Earth equal-area map with NASA Blue Marble land albedo, Natural Earth 1:50m coastlines, synoptic isobars, H/L markers, and streamlines](media/swirltran-earth-map.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-map.png) |
+
+| Relativistic Schwarzschild Black Hole (`swirltran blackhole`) | Gray-Scott Bioluminescent Coral (`swirltran coral`) |
+|---|---|
+| [![Pure-Fortran 72-step RK4 Binet null-geodesic raytracer of a Schwarzschild black hole with gravitationally lensed accretion arches, photon ring, Doppler-beamed disk, and HDR ACES bloom](media/swirltran-blackhole.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-blackhole.png) | [![Pure-Fortran 9-point Mehrstellen Gray-Scott reaction-diffusion coral morphogenesis with smooth 2.5D bioluminescent glossy shading and HDR ACES bloom](media/swirltran-coral.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-coral.png) |
 
 | Carrington Aurora & NASA VIIRS Night Lights (`swirltran vibe earth`) |
 |---|

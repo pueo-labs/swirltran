@@ -19,14 +19,15 @@ module swirltran_gfx
   implicit none
   private
 
-  public :: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, NUM_GFX_PROTOCOLS
-  public :: gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol
+  public :: GFX_AUTO, GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, NUM_GFX_PROTOCOLS
+  public :: gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, gfx_detect_from_env
   public :: gfx_base64_encode
   public :: gfx_build_kitty_png, gfx_build_kitty_anim_ctrl
   public :: gfx_build_sixel, gfx_build_sixel_palette_init
   public :: gfx_build_sextant_frame, gfx_build_braille_frame
   public :: gfx_write_bytes
 
+  integer, parameter :: GFX_AUTO          = 0
   integer, parameter :: GFX_HALF          = 1
   integer, parameter :: GFX_SEXTANT       = 2
   integer, parameter :: GFX_BRAILLE       = 3
@@ -165,29 +166,78 @@ contains
     end select
   end subroutine gfx_protocol_from_name
 
+  !> Pure terminal protocol classifier from environment strings (unit-testable).
+  pure function gfx_detect_from_env(no_color, kitty_id, ghostty_dir, wezterm_pane, &
+       wt_sess, foot_pid, iterm_id, term_val, term_prog) result(proto)
+    character(len=*), intent(in) :: no_color, kitty_id, ghostty_dir, wezterm_pane
+    character(len=*), intent(in) :: wt_sess, foot_pid, iterm_id, term_val, term_prog
+    integer :: proto
+    character(len=64) :: tlow, plow
+    integer :: i, ic
+
+    proto = GFX_HALF
+    if (len_trim(no_color) > 0) return
+
+    if (len_trim(kitty_id) > 0 .or. len_trim(ghostty_dir) > 0 .or. len_trim(wezterm_pane) > 0) then
+      proto = GFX_KITTY; return
+    end if
+
+    plow = ''
+    do i = 1, min(len_trim(term_prog), len(plow))
+      ic = iachar(term_prog(i:i))
+      plow(i:i) = merge(achar(ic + 32), term_prog(i:i), ic >= iachar('A') .and. ic <= iachar('Z'))
+    end do
+    select case (trim(plow))
+    case ('ghostty', 'wezterm', 'kitty')
+      proto = GFX_KITTY; return
+    case ('iterm.app', 'mintty', 'contour', 'rio', 'blackbox')
+      proto = GFX_SIXEL; return
+    end select
+
+    tlow = ''
+    do i = 1, min(len_trim(term_val), len(tlow))
+      ic = iachar(term_val(i:i))
+      tlow(i:i) = merge(achar(ic + 32), term_val(i:i), ic >= iachar('A') .and. ic <= iachar('Z'))
+    end do
+    if (index(trim(tlow), 'kitty') > 0 .or. index(trim(tlow), 'ghostty') > 0 .or. &
+        index(trim(tlow), 'wezterm') > 0) then
+      proto = GFX_KITTY; return
+    end if
+    if (len_trim(tlow) >= 4) then
+      if (tlow(1:4) == 'foot') then
+        proto = GFX_SIXEL; return
+      end if
+    end if
+    if (index(trim(tlow), 'mlterm') > 0 .or. index(trim(tlow), 'yaft') > 0 .or. &
+        index(trim(tlow), 'contour') > 0) then
+      proto = GFX_SIXEL; return
+    end if
+
+    if (len_trim(wt_sess) > 0 .or. len_trim(foot_pid) > 0 .or. len_trim(iterm_id) > 0) then
+      proto = GFX_SIXEL; return
+    end if
+  end function gfx_detect_from_env
+
   !> Detect best supported inline graphics protocol from terminal environment variables.
   function gfx_detect_protocol() result(proto)
     integer :: proto
-    character(len=128) :: val
+    character(len=128) :: v_nc, v_kit, v_gho, v_wez, v_wt, v_ft, v_it, v_term, v_prog
     integer :: n
 
-    proto = GFX_HALF
-    call get_environment_variable('NO_COLOR', val, length=n)
-    if (n > 0) return
+    v_nc = ''; v_kit = ''; v_gho = ''; v_wez = ''
+    v_wt = ''; v_ft = ''; v_it = ''; v_term = ''; v_prog = ''
+    call get_environment_variable('NO_COLOR', v_nc, length=n)
+    call get_environment_variable('KITTY_WINDOW_ID', v_kit, length=n)
+    call get_environment_variable('GHOSTTY_RESOURCES_DIR', v_gho, length=n)
+    call get_environment_variable('WEZTERM_PANE', v_wez, length=n)
+    call get_environment_variable('WT_SESSION', v_wt, length=n)
+    call get_environment_variable('FOOT_PID', v_ft, length=n)
+    call get_environment_variable('ITERM_SESSION_ID', v_it, length=n)
+    call get_environment_variable('TERM', v_term, length=n)
+    call get_environment_variable('TERM_PROGRAM', v_prog, length=n)
 
-    call get_environment_variable('KITTY_WINDOW_ID', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-    call get_environment_variable('GHOSTTY_RESOURCES_DIR', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-    call get_environment_variable('WEZTERM_PANE', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-
-    call get_environment_variable('WT_SESSION', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
-    call get_environment_variable('FOOT_PID', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
-    call get_environment_variable('ITERM_SESSION_ID', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
+    proto = gfx_detect_from_env(trim(v_nc), trim(v_kit), trim(v_gho), trim(v_wez), &
+         trim(v_wt), trim(v_ft), trim(v_it), trim(v_term), trim(v_prog))
   end function gfx_detect_protocol
 
   !> Pure-Fortran RFC 4648 Base64 encoder.
@@ -382,8 +432,9 @@ contains
     out_len = pos
   end subroutine gfx_build_sixel_palette_init
 
-  !> Build a DEC Sixel graphics frame (216-color 6x6x6 RGB cube + 16 greys, Bayer dither + RLE).
-  !> When emit_palette=.true. (default), compacts active colors to dense 0..n_used-1 registers.
+  !> Build a DEC Sixel graphics frame with RLE band compression.
+  !> When emit_palette=.true. (default), builds a per-frame adaptive 192-color centroid
+  !> palette from a 4-bit RGB histogram (zero 6x6x6 banding, gentle Bayer dither).
   !> When emit_palette=.false., reuses persistent 0..231 registers primed by gfx_build_sixel_palette_init.
   subroutine gfx_build_sixel(rgb, w, h, buf, out_len, st, use_sync, emit_palette)
     integer, intent(in) :: w, h
@@ -392,13 +443,17 @@ contains
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync, emit_palette
-    integer, parameter :: N_COL = 232
+    integer, parameter :: N_COL = 232, N_ADAPT = 128, N_BINS = 4096
     integer, allocatable :: qidx(:, :)
     integer(int8), allocatable :: band_masks(:, :)
-    logical :: used(0:N_COL - 1)
+    integer :: bin_cnt(0:N_BINS - 1), bin_sr(0:N_BINS - 1), bin_sg(0:N_BINS - 1), bin_sb(0:N_BINS - 1)
+    integer :: bin_reg(0:N_BINS - 1), active_bins(N_BINS), pal_rgb(3, 0:N_COL - 1)
     integer :: reg_map(0:N_COL - 1), col_slot(0:N_COL - 1), active_cols(N_COL)
+    integer :: slot_xmin(N_COL), slot_xmax(N_COL)
+    logical :: picked(0:N_BINS - 1)
     integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, reg_id, n_reg, mask, prev_m, run_len
-    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m
+    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m, step_h, xs, xe
+    integer :: b_idx, n_nonempty, k, best_k, best_b, best_score, sc, dr, dg, db, d2, best_d2
     logical :: do_sync, do_pal
 
     st = status_ok()
@@ -414,22 +469,152 @@ contains
     if (present(emit_palette)) do_pal = emit_palette
 
     allocate(qidx(w, h), band_masks(w, N_COL))
-    do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, lum, ir, ig, ib, idx)
-      d_off = nint(bayer4_dither(x, y) * 32.0_sp)
-      r = max(0, min(255, rgb(1, x, y) + d_off))
-      g = max(0, min(255, rgb(2, x, y) + d_off))
-      b = max(0, min(255, rgb(3, x, y) + d_off))
-      if (abs(r - g) <= 10 .and. abs(g - b) <= 10 .and. abs(r - b) <= 10) then
-        lum = (r + g + b) / 3
-        idx = 216 + max(0, min(15, (lum * 15 + 127) / 255))
-      else
-        ir = max(0, min(5, (r * 5 + 127) / 255))
-        ig = max(0, min(5, (g * 5 + 127) / 255))
-        ib = max(0, min(5, (b * 5 + 127) / 255))
-        idx = 36 * ir + 6 * ig + ib
+
+    if (do_pal) then
+      ! Fast 4-bit RGB histogram (2x subsampled on HD frames) -> exact centroid palette (128 colors).
+      step_h = merge(2, 1, w * h > 160000)
+      bin_cnt = 0; bin_sr = 0; bin_sg = 0; bin_sb = 0
+      do y = 1, h, step_h
+        do x = 1, w, step_h
+          r = max(0, min(255, rgb(1, x, y)))
+          g = max(0, min(255, rgb(2, x, y)))
+          b = max(0, min(255, rgb(3, x, y)))
+          b_idx = ior(ior(shiftl(shiftr(r, 4), 8), shiftl(shiftr(g, 4), 4)), shiftr(b, 4))
+          bin_cnt(b_idx) = bin_cnt(b_idx) + 1
+          bin_sr(b_idx) = bin_sr(b_idx) + r
+          bin_sg(b_idx) = bin_sg(b_idx) + g
+          bin_sb(b_idx) = bin_sb(b_idx) + b
+        end do
+      end do
+
+      n_nonempty = 0
+      do b_idx = 0, N_BINS - 1
+        if (bin_cnt(b_idx) > 0) then
+          n_nonempty = n_nonempty + 1
+          active_bins(n_nonempty) = b_idx
+        end if
+      end do
+
+      pal_rgb = 0
+      bin_reg = -1
+      picked = .false.
+      ! Slot 0 is always pure black for crisp OLED obsidian space/backgrounds.
+      pal_rgb(:, 0) = 0
+      n_reg = 1
+      if (bin_cnt(0) > 0) then
+        bin_reg(0) = 0
+        picked(0) = .true.
       end if
-      qidx(x, y) = idx
-    end do
+
+      if (n_nonempty <= N_ADAPT) then
+        do k = 1, n_nonempty
+          b_idx = active_bins(k)
+          if (picked(b_idx)) cycle
+          if (n_reg >= N_ADAPT) exit
+          pal_rgb(1, n_reg) = bin_sr(b_idx) / bin_cnt(b_idx)
+          pal_rgb(2, n_reg) = bin_sg(b_idx) / bin_cnt(b_idx)
+          pal_rgb(3, n_reg) = bin_sb(b_idx) / bin_cnt(b_idx)
+          bin_reg(b_idx) = n_reg
+          picked(b_idx) = .true.
+          n_reg = n_reg + 1
+        end do
+      else
+        ! Select up to N_ADAPT-1 bins balancing population and bright highlights (stars/cities/streamlines).
+        do while (n_reg < N_ADAPT)
+          best_score = -1
+          best_b = -1
+          do k = 1, n_nonempty
+            b_idx = active_bins(k)
+            if (picked(b_idx)) cycle
+            r = bin_sr(b_idx) / bin_cnt(b_idx)
+            g = bin_sg(b_idx) / bin_cnt(b_idx)
+            b = bin_sb(b_idx) / bin_cnt(b_idx)
+            sc = bin_cnt(b_idx) + 16 * max(r, max(g, b))
+            if (sc > best_score) then
+              best_score = sc
+              best_b = b_idx
+            end if
+          end do
+          if (best_b < 0) exit
+          pal_rgb(1, n_reg) = bin_sr(best_b) / bin_cnt(best_b)
+          pal_rgb(2, n_reg) = bin_sg(best_b) / bin_cnt(best_b)
+          pal_rgb(3, n_reg) = bin_sb(best_b) / bin_cnt(best_b)
+          bin_reg(best_b) = n_reg
+          picked(best_b) = .true.
+          n_reg = n_reg + 1
+        end do
+        ! Map all 4096 4-bit bins to their nearest selected palette centroid (handles step_h=2 & dither).
+        do b_idx = 0, N_BINS - 1
+          if (bin_reg(b_idx) >= 0) cycle
+          if (bin_cnt(b_idx) > 0) then
+            r = bin_sr(b_idx) / bin_cnt(b_idx)
+            g = bin_sg(b_idx) / bin_cnt(b_idx)
+            b = bin_sb(b_idx) / bin_cnt(b_idx)
+          else
+            r = shiftr(b_idx, 8) * 16 + 8
+            g = iand(shiftr(b_idx, 4), 15) * 16 + 8
+            b = iand(b_idx, 15) * 16 + 8
+          end if
+          best_d2 = huge(1)
+          best_k = 0
+          do c = 0, n_reg - 1
+            dr = r - pal_rgb(1, c); dg = g - pal_rgb(2, c); db = b - pal_rgb(3, c)
+            d2 = 2 * dr * dr + 4 * dg * dg + 3 * db * db
+            if (d2 < best_d2) then
+              best_d2 = d2; best_k = c
+            end if
+          end do
+          bin_reg(b_idx) = best_k
+        end do
+      end if
+
+      ! Ensure any unvisited bin (when n_nonempty <= N_ADAPT with step_h=2) maps cleanly too.
+      if (n_nonempty <= N_ADAPT) then
+        do b_idx = 0, N_BINS - 1
+          if (bin_reg(b_idx) >= 0) cycle
+          r = shiftr(b_idx, 8) * 16 + 8
+          g = iand(shiftr(b_idx, 4), 15) * 16 + 8
+          b = iand(b_idx, 15) * 16 + 8
+          best_d2 = huge(1)
+          best_k = 0
+          do c = 0, n_reg - 1
+            dr = r - pal_rgb(1, c); dg = g - pal_rgb(2, c); db = b - pal_rgb(3, c)
+            d2 = 2 * dr * dr + 4 * dg * dg + 3 * db * db
+            if (d2 < best_d2) then
+              best_d2 = d2; best_k = c
+            end if
+          end do
+          bin_reg(b_idx) = best_k
+        end do
+      end if
+
+      ! Quantize every pixel in O(1) with subtle +/-5 Bayer micro-dither for silky gradients.
+      do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, b_idx)
+        d_off = nint(bayer4_dither(x, y) * 10.0_sp)
+        r = max(0, min(255, rgb(1, x, y) + d_off))
+        g = max(0, min(255, rgb(2, x, y) + d_off))
+        b = max(0, min(255, rgb(3, x, y) + d_off))
+        b_idx = ior(ior(shiftl(shiftr(r, 4), 8), shiftl(shiftr(g, 4), 4)), shiftr(b, 4))
+        qidx(x, y) = bin_reg(b_idx)
+      end do
+    else
+      do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, lum, ir, ig, ib, idx)
+        d_off = nint(bayer4_dither(x, y) * 32.0_sp)
+        r = max(0, min(255, rgb(1, x, y) + d_off))
+        g = max(0, min(255, rgb(2, x, y) + d_off))
+        b = max(0, min(255, rgb(3, x, y) + d_off))
+        if (abs(r - g) <= 10 .and. abs(g - b) <= 10 .and. abs(r - b) <= 10) then
+          lum = (r + g + b) / 3
+          idx = 216 + max(0, min(15, (lum * 15 + 127) / 255))
+        else
+          ir = max(0, min(5, (r * 5 + 127) / 255))
+          ig = max(0, min(5, (g * 5 + 127) / 255))
+          ib = max(0, min(5, (b * 5 + 127) / 255))
+          idx = 36 * ir + 6 * ig + ib
+        end if
+        qidx(x, y) = idx
+      end do
+    end if
 
     ! Worst-case buffer estimate: palette header + active colors per band + guaranteed trailer.
     ! Reserve 32 trailing bytes so closing ESC \ and sync_end() are never truncated.
@@ -442,30 +627,13 @@ contains
     call put_u(buf, pos, w); call put_s(buf, pos, ';'); call put_u(buf, pos, h)
 
     if (do_pal) then
-      used = .false.
-      do y = 1, h
-        do x = 1, w
-          used(qidx(x, y)) = .true.
-        end do
-      end do
-      ! Compact active colors into dense 0..n_reg-1 register IDs for shorter #id band prefixes.
-      n_reg = 0
       reg_map = 0
-      do c = 0, N_COL - 1
-        if (.not. used(c)) cycle
-        reg_id = n_reg
-        reg_map(c) = reg_id
-        n_reg = n_reg + 1
-        if (c < 216) then
-          ir = c / 36
-          ig = mod(c / 6, 6)
-          ib = mod(c, 6)
-          rv = ir * 20; gv = ig * 20; bv = ib * 20
-        else
-          rv = ((c - 216) * 100 + 7) / 15
-          gv = rv; bv = rv
-        end if
-        call put_s(buf, pos, '#'); call put_u(buf, pos, reg_id)
+      do c = 0, n_reg - 1
+        reg_map(c) = c
+        rv = (pal_rgb(1, c) * 100 + 127) / 255
+        gv = (pal_rgb(2, c) * 100 + 127) / 255
+        bv = (pal_rgb(3, c) * 100 + 127) / 255
+        call put_s(buf, pos, '#'); call put_u(buf, pos, c)
         call put_s(buf, pos, ';2;'); call put_u(buf, pos, rv)
         call put_s(buf, pos, ';'); call put_u(buf, pos, gv)
         call put_s(buf, pos, ';'); call put_u(buf, pos, bv)
@@ -476,8 +644,9 @@ contains
       end do
     end if
 
-    ! Emit 6-row Sixel bands via 1-pass unit-stride mask accumulation + !count RLE.
+    ! Emit 6-row Sixel bands via bounded-span [xmin..xmax] mask accumulation + !count RLE.
     col_slot = 0
+    band_masks = 0_int8
     do by = 1, h, 6
       if (pos > cap - 32) exit
       n_active = 0
@@ -493,7 +662,11 @@ contains
             slot = n_active
             col_slot(c) = slot
             active_cols(slot) = c
-            band_masks(1:w, slot) = 0_int8
+            slot_xmin(slot) = x
+            slot_xmax(slot) = x
+          else
+            if (x < slot_xmin(slot)) slot_xmin(slot) = x
+            if (x > slot_xmax(slot)) slot_xmax(slot) = x
           end if
           band_masks(x, slot) = ior(band_masks(x, slot), int(bit_m, int8))
         end do
@@ -501,23 +674,25 @@ contains
 
       do slot = 1, n_active
         c = active_cols(slot)
-        if (pos > cap - 32) exit
-        if (slot > 1) call put_s(buf, pos, '$')
-        call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
-        prev_m = -1; run_len = 0
-        do x = 1, w
-          mask = int(band_masks(x, slot))
-          if (mask == prev_m) then
-            run_len = run_len + 1
-          else
-            if (run_len > 0) call emit_sixel_run(buf, pos, prev_m, run_len)
-            prev_m = mask; run_len = 1
-          end if
-        end do
-        if (run_len > 0 .and. prev_m /= 0) call emit_sixel_run(buf, pos, prev_m, run_len)
-      end do
-      do slot = 1, n_active
-        col_slot(active_cols(slot)) = 0
+        xs = slot_xmin(slot); xe = slot_xmax(slot)
+        if (pos <= cap - 32) then
+          if (slot > 1) call put_s(buf, pos, '$')
+          call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
+          if (xs > 1) call emit_sixel_run(buf, pos, 0, xs - 1)
+          prev_m = -1; run_len = 0
+          do x = xs, xe
+            mask = int(band_masks(x, slot))
+            if (mask == prev_m) then
+              run_len = run_len + 1
+            else
+              if (run_len > 0) call emit_sixel_run(buf, pos, prev_m, run_len)
+              prev_m = mask; run_len = 1
+            end if
+          end do
+          if (run_len > 0 .and. prev_m /= 0) call emit_sixel_run(buf, pos, prev_m, run_len)
+        end if
+        band_masks(xs:xe, slot) = 0_int8
+        col_slot(c) = 0
       end do
       if (by + 6 <= h .and. pos <= cap - 32) call put_s(buf, pos, '-')
     end do
