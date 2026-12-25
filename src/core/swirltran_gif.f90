@@ -10,7 +10,7 @@ module swirltran_gif
   implicit none
   private
 
-  public :: write_gif
+  public :: write_gif, write_rgb_gif_pair
   public :: gif_writer_t, gif_begin, gif_add_indexed_frame, gif_add_field_frame, gif_finish
 
   type :: gif_writer_t
@@ -38,19 +38,24 @@ contains
 
   !> One byte per pixel (x,y,t). Delay is in hundredths of a second.
   !> Optional delta=.true. crops frames f > 1 to the minimal changed bounding rectangle.
-  subroutine write_gif(path, frames, palette, delay, st, delta)
+  !> Optional trans_delta=.true. also masks unchanged pixels to transparent index 255 on f > 1
+  !> (callers using trans_delta should quantize active colors into indices 0..254).
+  subroutine write_gif(path, frames, palette, delay, st, delta, trans_delta)
     character(len=*), intent(in) :: path
     character, contiguous, intent(in) :: frames(:, :, :)
     integer, intent(in) :: palette(3, 0:255), delay
     type(status_t), intent(out) :: st
-    logical, intent(in), optional :: delta
+    logical, intent(in), optional :: delta, trans_delta
     character(len=4) :: dims
     character, allocatable :: packed(:), sub(:, :), sub_buf(:)
-    integer :: u, ios, err, f, i, j, length, w, h, x0, x1, y0, y1, sw, sh, sub_cap
-    logical :: use_delta
+    integer :: u, ios, err, f, i, j, length, w, h, x0, x1, y0, y1, sw, sh, sub_cap, gx, gy
+    logical :: use_delta, use_trans
 
     use_delta = .false.
     if (present(delta)) use_delta = delta
+    use_trans = .false.
+    if (present(trans_delta)) use_trans = trans_delta
+    if (use_trans) use_delta = .true.
     if (.not.is_safe_png_path(path)) then
       st = status_fail(STAT_INVALID_ARG, 'Unsafe GIF output path')
       return
@@ -77,9 +82,23 @@ contains
         sw = x1 - x0 + 1
         sh = y1 - y0 + 1
         allocate(sub(sw, sh))
-        sub = frames(x0:x1, y0:y1, f)
-        write(u, iostat=ios) '!', char(249), char(4), char(4), word(delay), word(0), &
-             ',', word(x0 - 1), word(y0 - 1), word(sw), word(sh), char(0), char(8)
+        if (use_trans) then
+          do gy = 1, sh
+            do gx = 1, sw
+              if (frames(x0 + gx - 1, y0 + gy - 1, f) == frames(x0 + gx - 1, y0 + gy - 1, f - 1)) then
+                sub(gx, gy) = char(255)
+              else
+                sub(gx, gy) = frames(x0 + gx - 1, y0 + gy - 1, f)
+              end if
+            end do
+          end do
+          write(u, iostat=ios) '!', char(249), char(4), char(5), word(delay), char(255), char(0), &
+               ',', word(x0 - 1), word(y0 - 1), word(sw), word(sh), char(0), char(8)
+        else
+          sub = frames(x0:x1, y0:y1, f)
+          write(u, iostat=ios) '!', char(249), char(4), char(4), word(delay), word(0), &
+               ',', word(x0 - 1), word(y0 - 1), word(sw), word(sh), char(0), char(8)
+        end if
         if (ios == 0) call pack_lzw(sub, packed, length)
         deallocate(sub)
       else
@@ -99,6 +118,120 @@ contains
     close(u, iostat=err)
     if (err == 0) st = status_ok()
   end subroutine write_gif
+
+  !> Quantize a 24-bit RGB animation into a single flicker-free 255-color palette
+  !> (reserving index 255 for transparent delta frames) and write both a crisp
+  !> area-averaged preview GIF and a full-resolution GIF.
+  subroutine write_rgb_gif_pair(preview_path, full_path, rgb_frames, w, h, nframes, delay, st, preview_div)
+    character(len=*), intent(in) :: preview_path, full_path
+    integer, intent(in) :: w, h, nframes, delay
+    integer, intent(in) :: rgb_frames(3, w, h, nframes)
+    type(status_t), intent(out) :: st
+    integer, intent(in), optional :: preview_div
+    integer, parameter :: BINS = 32**3
+    integer :: div_p, pw, ph, t, x, y, k, chosen, v(3), c(3), sx, sy, s_step, x0, y0
+    integer :: palette(3, 0:255)
+    integer, allocatable :: hist(:), centers(:, :), dist(:), cache(:)
+    real(sp), allocatable :: weight(:)
+    character, allocatable :: full(:, :, :), small(:, :, :)
+
+    st = status_ok()
+    div_p = 2
+    if (present(preview_div)) div_p = max(1, min(4, preview_div))
+    if (w < div_p .or. h < div_p .or. nframes < 1) then
+      st = status_fail(STAT_INVALID_ARG, 'write_rgb_gif_pair: invalid dimensions'); return
+    end if
+
+    allocate(hist(BINS), centers(3, BINS), dist(BINS), weight(BINS))
+    hist = 0; centers = 0
+    s_step = max(1, nframes / 8)
+    do t = 1, nframes
+      if (mod(t - 1, s_step) /= 0 .and. t /= nframes) cycle
+      do y = 1, h, 2
+        do x = 1, w, 2
+          v = max(0, min(255, rgb_frames(:, x, y, t)))
+          k = 1 + (v(1) / 8) + 32 * (v(2) / 8) + 1024 * (v(3) / 8)
+          hist(k) = hist(k) + 1
+          centers(:, k) = centers(:, k) + v
+        end do
+      end do
+    end do
+    do k = 1, BINS
+      if (hist(k) > 0) centers(:, k) = (centers(:, k) + hist(k) / 2) / hist(k)
+    end do
+    dist = 3 * 255**2 + 1
+    weight = sqrt(real(hist, sp))
+    palette = 0
+    palette(:, 0) = [4, 7, 14]
+    do k = 1, 254
+      dist = min(dist, (centers(1, :) - palette(1, k - 1))**2 + &
+                       (centers(2, :) - palette(2, k - 1))**2 + &
+                       (centers(3, :) - palette(3, k - 1))**2)
+      chosen = maxloc(real(dist, sp) * weight, dim=1)
+      palette(:, k) = centers(:, chosen)
+    end do
+    palette(:, 255) = 0
+    deallocate(hist, centers, dist, weight)
+
+    pw = w / div_p; ph = h / div_p
+    allocate(full(w, h, nframes), small(pw, ph, nframes), cache(0:64**3 - 1))
+    cache = -1
+    do t = 1, nframes
+      do y = 1, h
+        do x = 1, w
+          full(x, y, t) = rgb_quant_idx255(rgb_frames(:, x, y, t), palette, cache)
+        end do
+      end do
+      do y = 1, ph
+        y0 = (y - 1) * div_p
+        do x = 1, pw
+          x0 = (x - 1) * div_p
+          c = 0
+          do sy = 1, div_p
+            do sx = 1, div_p
+              c = c + rgb_frames(:, x0 + sx, y0 + sy, t)
+            end do
+          end do
+          c = (c + (div_p * div_p) / 2) / (div_p * div_p)
+          small(x, y, t) = rgb_quant_idx255(c, palette, cache)
+        end do
+      end do
+    end do
+    deallocate(cache)
+
+    if (len_trim(preview_path) > 0) then
+      call write_gif(trim(preview_path), small, palette, delay, st, delta=.true., trans_delta=.true.)
+      if (.not. status_is_ok(st)) then
+        deallocate(full, small); return
+      end if
+    end if
+    if (len_trim(full_path) > 0) then
+      call write_gif(trim(full_path), full, palette, delay, st, delta=.true., trans_delta=.true.)
+    end if
+    deallocate(full, small)
+  end subroutine write_rgb_gif_pair
+
+  function rgb_quant_idx255(rgb, palette, cache) result(px)
+    integer, intent(in) :: rgb(3), palette(3, 0:255)
+    integer, intent(inout) :: cache(0:)
+    character :: px
+    integer :: key, c(3), k, best_k, d, best_d
+    c = max(0, min(255, rgb)) / 4
+    key = c(1) + 64 * c(2) + 4096 * c(3)
+    if (cache(key) < 0) then
+      c = 4 * c + 2
+      best_k = 0
+      best_d = huge(1)
+      do k = 0, 254
+        d = (palette(1, k) - c(1))**2 + (palette(2, k) - c(2))**2 + (palette(3, k) - c(3))**2
+        if (d < best_d) then
+          best_d = d; best_k = k
+        end if
+      end do
+      cache(key) = best_k
+    end if
+    px = char(cache(key))
+  end function rgb_quant_idx255
 
   pure subroutine dirty_bounds(prev_f, curr_f, w, h, x0, x1, y0, y1)
     integer, intent(in) :: w, h

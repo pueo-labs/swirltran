@@ -64,17 +64,17 @@ indices/variables and prints the exact `swirltran info` recovery command.
 - **Separate compute vs. export status:** `diff --contract v1` reports `"compute_ok"` independently of `"artifact":{"requested", "path", "produced", "error"}`. Pre-existing files are never overwritten unless `--force` is passed.
 - **Exit codes:** `0` = success, `1` = read/malformed input error, `2` = usage or invalid selection, `3` = metadata incompatibility refusal (override explicitly with `--index-space`), `4` = numerical tolerance exceeded (`--tol` or `mask_mismatch > 0`), `5` = artifact write refused (destination exists without `--force`) or write I/O failure.
 
-## 0b. Geophysical lab (Waves 56, 71, 75)
+## 0b. Geophysical lab (Waves 56, 71, 75, 81, 82)
 
 ```sh
 swirltran regrid scenarios/grib2_sample.grib2 --var TMP --out out/regrid --shape 16x8 --method conservative --json
 swirltran clim scenarios/grib2_sample.grib2 zonal --var TMP --json
-swirltran verify gfs_t850.grib2 ec_t850.grib2 --json
+swirltran verify gfs_f00_60.grib2 gfs_f00.grib2 --all-frames --figure skill_card.png --json
 swirltran ensemble gfs_t850.grib2 ec_t850.grib2 --out out/ensemble --json
 swirltran doctor --json
 ```
 
-All four commands (`regrid`, `clim`, `verify`, `ensemble`) accept scene packs, NetCDF-3, GRIB2 (up to `4096x4096`), VTK, NumPy `.npy`, CSV, and ESRI `.asc` directly, and support `--json` output. `clim` modes are `zonal`, `meridional`, `anomaly`, and `trend`. `verify` prints cos(lat) ACC, RMSE, and bias, and asks for `--regrid` when the grids differ. `ensemble` accepts two to eight inputs that share a grid and writes a mean and spread pack. Output directories use forward slashes.
+All four commands (`regrid`, `clim`, `verify`, `ensemble`) accept scene packs, NetCDF-3, GRIB2 (Templates `3.0` and `3.30` up to `4096x4096`), VTK, NumPy `.npy`, CSV, and ESRI `.asc` directly, and support `--json` output. `clim` modes are `zonal`, `meridional`, `anomaly`, and `trend`. `verify` prints cos(lat) ACC, RMSE, and bias, supports `--all-frames` across multi-lead forecast files plus `--figure` / `--screenshot` for a pure-Fortran dual-panel verification scorecard PNG (`ACC(t)` with WMO `0.60` useful-skill line + `RMSE(t)` and `Bias(t)`), and asks for `--regrid` when the grids differ. `ensemble` accepts two to eight inputs that share a grid and writes a mean and spread pack. Output directories use forward slashes.
 
 ## 0c. BYOD Interactive Data Explorer, 3D VTK, Helmholtz/POD & Search (Waves 47-55)
 
@@ -231,18 +231,21 @@ fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
 
 ### Zero-Dependency Pure-Fortran Native Ingest (`swirltran open` & `swirltran import`)
 
-`swirltran` natively parses **GRIB2** (`.grib2`/`.grb2`/`.grib` or `"GRIB"` edition-2 magic bytes, including extensionless `gfs.t00z.pgrb2.0p25.f000` files: Template 3.0 regular lat-lon grids with scanning modes and automatic `0..360` -> `[-180, +179.75]` global longitude alignment, multi-step forecast stacking with Gregorian `valid_utc`, WMO Code Table 1.4 provenance including ML forecast/analysis codes `10`/`11` for ECMWF AIFS, Templates 5.0 simple, 5.2 complex, 5.3 complex with order-1/2 spatial differencing used by NOAA GFS, 5.42 CCSDS 121.0-B-3 / AEC including 0-bit constant fields used by ECMWF IFS/AIFS, and Section 6 bitmaps), **NetCDF-3** (`CDF-1`/`CDF-2`/`CDF-5`), **Legacy VTK** (`STRUCTURED_POINTS`/`STRUCTURED_GRID`), **raw binary streams** (`--raw`), **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`), and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python, ecCodes, libaec, or C dependencies:
+`swirltran` natively parses **GRIB2** (`.grib2`/`.grb2`/`.grib` or `"GRIB"` edition-2 magic bytes, including extensionless `gfs.t00z.pgrb2.0p25.f000` files: Template `3.0` regular lat-lon grids with scanning modes and automatic `0..360` -> `[-180, +179.75]` global longitude alignment, Template `3.30` Lambert Conformal regional grids used by NOAA HRRR 3 km CONUS / NAM with Snyder spherical bounding boxes and `REFC`/`REFD` dBZ radar reflectivity metadata, multi-step forecast stacking with Gregorian `valid_utc`, WMO Code Table 1.4 provenance including ML forecast/analysis codes `10`/`11` for ECMWF AIFS, Templates `5.0` simple, `5.2` complex, `5.3` complex with order-1/2 spatial differencing used by NOAA GFS/HRRR, `5.42` CCSDS 121.0-B-3 / AEC including 0-bit constant fields used by ECMWF IFS/AIFS, and Section 6 bitmaps), **NetCDF-3** (`CDF-1`/`CDF-2`/`CDF-5`), **Legacy VTK** (`STRUCTURED_POINTS`/`STRUCTURED_GRID`), **raw binary streams** (`--raw`), **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`), and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python, ecCodes, libaec, or C dependencies:
 
 ```sh
 # Fetch compact multi-variable operational GRIB2 slices via HTTP Byte-Range (optional Python stdlib hub, zero API key)
 python tools/swirltran_fetch.py fetch noaa-gfs-grib2 --vars 10u,10v,tcdc,2t --step 0 --out data/gfs_atmo.grib2
+python tools/swirltran_fetch.py fetch noaa-gfs-grib2 --vars u250,v250,u850,v850 --step 0 --out data/gfs_upper.grib2
+python tools/swirltran_fetch.py fetch noaa-hrrr-grib2 --vars refc,2t,10u,10v --step 0 --out data/hrrr_conus.grib2
 python tools/swirltran_fetch.py fetch ecmwf-ifs-grib2 --vars 10u,10v,2t,msl --step 0 --out data/ifs_atmo.grib2
 python tools/swirltran_fetch.py fetch ecmwf-aifs-grib2 --vars 10u,10v,2t,msl --step 6 --out data/aifs_atmo.grib2
 
-# Inspect, compare, verify, or render live global wind ribbons & temperature straight from GRIB2 in pure Fortran
-swirltran info scenarios/grib2_sample.grib2 --contract v1
+# Inspect, compare, verify, or run prognostic global forecasts straight from GRIB2 in pure Fortran
+swirltran info data/hrrr_conus.grib2 --contract v1
 swirltran diff data/gfs_atmo.grib2 data/ifs_atmo.grib2 --var TMP --contract v1
-swirltran earth data/gfs_atmo.grib2        # auto-detects UGRD/VGRD/TMP/TCDC -> 3D wind ribbons & C temperature
+swirltran earth data/gfs_atmo.grib2                             # auto-detects UGRD/VGRD/TMP/TCDC -> 3D wind ribbons & C temp
+swirltran earth --data data/gfs_upper.grib2 --prognostic baroclinic  # 2-layer baroclinic SWE initialized from real 250/850 hPa winds
 swirltran explore scenarios/grib2_sample.grib2 --var TMP
 swirltran open my_field.nc --theme thermal
 swirltran open my_simulation.npy --theme thermal

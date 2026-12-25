@@ -6,9 +6,13 @@
 
 Open a preview for the full-size GIF. The 1152 x 720 globe loops use the bundled Open-Meteo sample and the NOAA Katrina track with modeled winds. The default Earth scene without data is synthetic. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
 
-| Real global weather · `earth scenarios/global_weather_sample` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
+| Real global weather · `earth scenarios/global_weather_sample` | 2-Layer Baroclinic Cyclogenesis · `earth --prognostic baroclinic` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
+|---|---|---|
+| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![2-layer coupled baroclinic spherical shallow-water fronts rotating on 3D globe](media/swirltran-earth-baroclinic-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-baroclinic.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+
+| 2nd-Order 3D MUSCL-CT MHD Blast · `mhdblast3d` | 3D Compressible Euler Shock-Sphere · `blast3d` |
 |---|---|
-| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![Expanding and rotating 3D Flux-CT MHD magnetic blast shock and current sheets](media/swirltran-mhd3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-mhd3d.gif) | [![Expanding and rotating 3D Euler Sedov-Taylor volumetric Schlieren cutaway](media/swirltran-euler3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-euler3d.gif) |
 
 | Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
 |---|---|---|
@@ -85,6 +89,18 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 | 2-Layer Baroclinic Cyclogenesis (`swirltran earth --prognostic baroclinic`) | SwirlMark 6-Tier Ladder Card (`swirltran swirlmark`) |
 |---|---|
 | ![swirltran 2-layer baroclinic spherical shallow-water cyclogenesis and warm/cold fronts](media/swirltran-earth-baroclinic.png) | ![swirltran SwirlMark performance benchmark card](media/swirltran-bench-card.png) |
+
+| 2nd-Order 3D MUSCL-CT MHD Blast (`swirltran mhdblast3d`) | Real GFS 250/850 hPa Baroclinic Earth (`swirltran earth --data gfs.grib2 --prognostic baroclinic`) |
+|---|---|
+| ![swirltran 3D Flux-CT MHD spherical magnetic blast shock and current filaments](media/swirltran-mhd3d.png) | ![swirltran 2-layer prognostic baroclinic SWE initialized from live NOAA GFS 250/850 hPa GRIB2](media/swirltran-earth-baroclinic-grib2.png) |
+
+| Multi-Lead NWP Verification Scorecard (`swirltran verify --all-frames --figure`) | 11-Point SIMD Roofline Scorecard (`swirltran bench archetypes --screenshot`) |
+|---|---|
+| [![swirltran pure-Fortran dual-panel NWP forecast verification scorecard showing ACC, RMSE, and Bias](media/swirltran-verify-skill.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-verify-skill.png) | [![swirltran 11-point pure-Fortran SIMD roofline scorecard with empirical f32 and f64 compute ceilings](media/swirltran-roofline.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-roofline.png) |
+
+| Live NOAA HRRR 3 km CONUS Radar (`explore hrrr.grib2 --var REFC --figure`) |
+|---|
+| [![Live NOAA HRRR 3 km CONUS composite radar reflectivity decoded and plotted in pure Fortran](media/swirltran-hrrr-radar.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-hrrr-radar.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 

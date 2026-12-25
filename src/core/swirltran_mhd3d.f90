@@ -762,38 +762,60 @@ contains
     real(dp), intent(in) :: prim(nx, ny, nz, 8), dx, dy, dz
     real(dp), intent(inout) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k, im, ip, jm, jp, km, kp
+    integer :: i, j, k, jm, jp, km, kp
     real(dp) :: inv2dx, inv2dy, inv2dz
 
     inv2dx = 0.5_dp / dx; inv2dy = 0.5_dp / dy; inv2dz = 0.5_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, im, ip, jm, jp, km, kp)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jm, jp, km, kp)
         jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
         km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        jx(1, j, k) = (prim(1, jp, k, 8) - prim(1, jm, k, 8)) * inv2dy - &
+                      (prim(1, j, kp, 7) - prim(1, j, km, 7)) * inv2dz
+        jy(1, j, k) = (prim(1, j, kp, 6) - prim(1, j, km, 6)) * inv2dz - &
+                      (prim(2, j, k, 8) - prim(nx, j, k, 8)) * inv2dx
+        jz(1, j, k) = (prim(2, j, k, 7) - prim(nx, j, k, 7)) * inv2dx - &
+                      (prim(1, jp, k, 6) - prim(1, jm, k, 6)) * inv2dy
+        do i = 2, nx - 1
           jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
                         (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
           jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
-                        (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
-          jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                        (prim(i + 1, j, k, 8) - prim(i - 1, j, k, 8)) * inv2dx
+          jz(i, j, k) = (prim(i + 1, j, k, 7) - prim(i - 1, j, k, 7)) * inv2dx - &
                         (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
         end do
+        jx(nx, j, k) = (prim(nx, jp, k, 8) - prim(nx, jm, k, 8)) * inv2dy - &
+                       (prim(nx, j, kp, 7) - prim(nx, j, km, 7)) * inv2dz
+        jy(nx, j, k) = (prim(nx, j, kp, 6) - prim(nx, j, km, 6)) * inv2dz - &
+                       (prim(1, j, k, 8) - prim(nx - 1, j, k, 8)) * inv2dx
+        jz(nx, j, k) = (prim(1, j, k, 7) - prim(nx - 1, j, k, 7)) * inv2dx - &
+                       (prim(nx, jp, k, 6) - prim(nx, jm, k, 6)) * inv2dy
       end do
     else
       do k = 1, nz
         km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
         do j = 1, ny
           jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
-          do i = 1, nx
-            im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+          jx(1, j, k) = (prim(1, jp, k, 8) - prim(1, jm, k, 8)) * inv2dy - &
+                        (prim(1, j, kp, 7) - prim(1, j, km, 7)) * inv2dz
+          jy(1, j, k) = (prim(1, j, kp, 6) - prim(1, j, km, 6)) * inv2dz - &
+                        (prim(2, j, k, 8) - prim(nx, j, k, 8)) * inv2dx
+          jz(1, j, k) = (prim(2, j, k, 7) - prim(nx, j, k, 7)) * inv2dx - &
+                        (prim(1, jp, k, 6) - prim(1, jm, k, 6)) * inv2dy
+          do i = 2, nx - 1
             jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
                           (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
             jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
-                          (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
-            jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                          (prim(i + 1, j, k, 8) - prim(i - 1, j, k, 8)) * inv2dx
+            jz(i, j, k) = (prim(i + 1, j, k, 7) - prim(i - 1, j, k, 7)) * inv2dx - &
                           (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
           end do
+          jx(nx, j, k) = (prim(nx, jp, k, 8) - prim(nx, jm, k, 8)) * inv2dy - &
+                         (prim(nx, j, kp, 7) - prim(nx, j, km, 7)) * inv2dz
+          jy(nx, j, k) = (prim(nx, j, kp, 6) - prim(nx, j, km, 6)) * inv2dz - &
+                         (prim(1, j, k, 8) - prim(nx - 1, j, k, 8)) * inv2dx
+          jz(nx, j, k) = (prim(1, j, k, 7) - prim(nx - 1, j, k, 7)) * inv2dx - &
+                         (prim(nx, jp, k, 6) - prim(nx, jm, k, 6)) * inv2dy
         end do
       end do
     end if
@@ -805,39 +827,57 @@ contains
     real(dp), intent(in) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz), eta
     real(dp), intent(inout) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k, ip, jp, kp
+    integer :: i, j, k, jp, kp
+    real(dp) :: q_eta
+    logical :: has_eta
 
+    has_eta = (eta > 0.0_dp)
+    q_eta = 0.25_dp * eta
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, ip, jp, kp)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jp, kp)
         jp = merge(1, j + 1, j == ny); kp = merge(1, k + 1, k == nz)
-        do i = 1, nx
-          ip = merge(1, i + 1, i == nx)
-          ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
-          ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+        do i = 1, nx - 1
+          ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(i + 1, j, k, 6))
+          ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(i + 1, j, k, 6))
           ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
-          if (eta > 0.0_dp) then
-            ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
-            ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
-            ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
-          end if
         end do
+        ez(nx, j, k) = 0.25_dp * (-fx(nx, j, k, 7) - fx(nx, jp, k, 7) + fy(nx, j, k, 6) + fy(1, j, k, 6))
+        ey(nx, j, k) = 0.25_dp * (fx(nx, j, k, 8) + fx(nx, j, kp, 8) - fz(nx, j, k, 6) - fz(1, j, k, 6))
+        ex(nx, j, k) = 0.25_dp * (-fy(nx, j, k, 8) - fy(nx, j, kp, 8) + fz(nx, j, k, 7) + fz(nx, jp, k, 7))
+        if (has_eta) then
+          do i = 1, nx - 1
+            ex(i, j, k) = ex(i, j, k) + q_eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+            ey(i, j, k) = ey(i, j, k) + q_eta * (jy(i, j, k) + jy(i + 1, j, k) + jy(i, j, kp) + jy(i + 1, j, kp))
+            ez(i, j, k) = ez(i, j, k) + q_eta * (jz(i, j, k) + jz(i + 1, j, k) + jz(i, jp, k) + jz(i + 1, jp, k))
+          end do
+          ex(nx, j, k) = ex(nx, j, k) + q_eta * (jx(nx, j, k) + jx(nx, jp, k) + jx(nx, j, kp) + jx(nx, jp, kp))
+          ey(nx, j, k) = ey(nx, j, k) + q_eta * (jy(nx, j, k) + jy(1, j, k) + jy(nx, j, kp) + jy(1, j, kp))
+          ez(nx, j, k) = ez(nx, j, k) + q_eta * (jz(nx, j, k) + jz(1, j, k) + jz(nx, jp, k) + jz(1, jp, k))
+        end if
       end do
     else
       do k = 1, nz
         kp = merge(1, k + 1, k == nz)
         do j = 1, ny
           jp = merge(1, j + 1, j == ny)
-          do i = 1, nx
-            ip = merge(1, i + 1, i == nx)
-            ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
-            ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+          do i = 1, nx - 1
+            ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(i + 1, j, k, 6))
+            ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(i + 1, j, k, 6))
             ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
-            if (eta > 0.0_dp) then
-              ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
-              ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
-              ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
-            end if
           end do
+          ez(nx, j, k) = 0.25_dp * (-fx(nx, j, k, 7) - fx(nx, jp, k, 7) + fy(nx, j, k, 6) + fy(1, j, k, 6))
+          ey(nx, j, k) = 0.25_dp * (fx(nx, j, k, 8) + fx(nx, j, kp, 8) - fz(nx, j, k, 6) - fz(1, j, k, 6))
+          ex(nx, j, k) = 0.25_dp * (-fy(nx, j, k, 8) - fy(nx, j, kp, 8) + fz(nx, j, k, 7) + fz(nx, jp, k, 7))
+          if (has_eta) then
+            do i = 1, nx - 1
+              ex(i, j, k) = ex(i, j, k) + q_eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+              ey(i, j, k) = ey(i, j, k) + q_eta * (jy(i, j, k) + jy(i + 1, j, k) + jy(i, j, kp) + jy(i + 1, j, kp))
+              ez(i, j, k) = ez(i, j, k) + q_eta * (jz(i, j, k) + jz(i + 1, j, k) + jz(i, jp, k) + jz(i + 1, jp, k))
+            end do
+            ex(nx, j, k) = ex(nx, j, k) + q_eta * (jx(nx, j, k) + jx(nx, jp, k) + jx(nx, j, kp) + jx(nx, jp, kp))
+            ey(nx, j, k) = ey(nx, j, k) + q_eta * (jy(nx, j, k) + jy(1, j, k) + jy(nx, j, kp) + jy(1, j, kp))
+            ez(nx, j, k) = ez(nx, j, k) + q_eta * (jz(nx, j, k) + jz(1, j, k) + jz(nx, jp, k) + jz(1, jp, k))
+          end if
         end do
       end do
     end if
@@ -852,49 +892,75 @@ contains
     real(dp), intent(in) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     real(dp), intent(in) :: dt, dx, dy, dz
     logical, intent(in) :: stage2, use_dc
-    integer :: i, j, k, im, jm, km
+    integer :: i, j, k, jm, km
     real(dp) :: inv_dx, inv_dy, inv_dz, lbx, lby, lbz
 
     inv_dx = 1.0_dp / dx; inv_dy = 1.0_dp / dy; inv_dz = 1.0_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, im, jm, km, lbx, lby, lbz)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jm, km, lbx, lby, lbz)
         jm = merge(ny, j - 1, j == 1); km = merge(nz, k - 1, k == 1)
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1)
-          lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
-          lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
-          lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
-          if (stage2) then
+        lbx = -(ez(1, j, k) - ez(1, jm, k)) * inv_dy + (ey(1, j, k) - ey(1, j, km)) * inv_dz
+        lby =  (ez(1, j, k) - ez(nx, j, k)) * inv_dx - (ex(1, j, k) - ex(1, j, km)) * inv_dz
+        lbz =  (ex(1, j, k) - ex(1, jm, k)) * inv_dy - (ey(1, j, k) - ey(nx, j, k)) * inv_dx
+        if (stage2) then
+          bx_out(1, j, k) = 0.5_dp * (bx_a(1, j, k) + bx_b(1, j, k) + dt * lbx)
+          by_out(1, j, k) = 0.5_dp * (by_a(1, j, k) + by_b(1, j, k) + dt * lby)
+          bz_out(1, j, k) = 0.5_dp * (bz_a(1, j, k) + bz_b(1, j, k) + dt * lbz)
+          do i = 2, nx
+            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+            lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
             bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
             by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
             bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
-          else
+          end do
+        else
+          bx_out(1, j, k) = bx_a(1, j, k) + dt * lbx
+          by_out(1, j, k) = by_a(1, j, k) + dt * lby
+          bz_out(1, j, k) = bz_a(1, j, k) + dt * lbz
+          do i = 2, nx
+            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+            lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
             bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
             by_out(i, j, k) = by_a(i, j, k) + dt * lby
             bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
-          end if
-        end do
+          end do
+        end if
       end do
     else
       do k = 1, nz
         km = merge(nz, k - 1, k == 1)
         do j = 1, ny
           jm = merge(ny, j - 1, j == 1)
-          do i = 1, nx
-            im = merge(nx, i - 1, i == 1)
-            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
-            lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
-            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
-            if (stage2) then
+          lbx = -(ez(1, j, k) - ez(1, jm, k)) * inv_dy + (ey(1, j, k) - ey(1, j, km)) * inv_dz
+          lby =  (ez(1, j, k) - ez(nx, j, k)) * inv_dx - (ex(1, j, k) - ex(1, j, km)) * inv_dz
+          lbz =  (ex(1, j, k) - ex(1, jm, k)) * inv_dy - (ey(1, j, k) - ey(nx, j, k)) * inv_dx
+          if (stage2) then
+            bx_out(1, j, k) = 0.5_dp * (bx_a(1, j, k) + bx_b(1, j, k) + dt * lbx)
+            by_out(1, j, k) = 0.5_dp * (by_a(1, j, k) + by_b(1, j, k) + dt * lby)
+            bz_out(1, j, k) = 0.5_dp * (bz_a(1, j, k) + bz_b(1, j, k) + dt * lbz)
+            do i = 2, nx
+              lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+              lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+              lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
               bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
               by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
               bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
-            else
+            end do
+          else
+            bx_out(1, j, k) = bx_a(1, j, k) + dt * lbx
+            by_out(1, j, k) = by_a(1, j, k) + dt * lby
+            bz_out(1, j, k) = bz_a(1, j, k) + dt * lbz
+            do i = 2, nx
+              lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+              lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+              lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
               bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
               by_out(i, j, k) = by_a(i, j, k) + dt * lby
               bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
-            end if
-          end do
+            end do
+          end if
         end do
       end do
     end if
@@ -1363,7 +1429,11 @@ contains
     fov = 0.52_dp
     nstep = 84
 
-    do py = 1, h
+    do concurrent (py = 1:h) &
+         local(px, g_t, v_ndc, bg_r, bg_g, bg_b, u_ndc, rd, rlen, tmin, tmax, s, inv_d, t0, t1, d_e, &
+               acc_r, acc_g, acc_b, tr, edge_v, p_e, n_near, dt_s, jitter, prev_cut, t_cur, p_x, p_y, p_z, &
+               in_cut, d_cut, fx, fy, fz, ix, iy, iz, ix1, iy1, iz1, vb, vj, lp_x, lp_y, lp_z, v_lit, &
+               shade, cut_boost, alpha, em_r, em_g, em_b)
       g_t = 1.0_dp - real(py - 1, dp) / real(max(1, h - 1), dp)
       v_ndc = (1.0_dp - 2.0_dp * (real(py, dp) - 0.5_dp) / real(h, dp)) * fov
       ! Deep obsidian cosmic backdrop matching Swirltran dark studio theme.
@@ -1375,6 +1445,15 @@ contains
         rd = fwd + u_ndc * rgt + v_ndc * upv
         rlen = sqrt(max(1.0e-12_dp, sum(rd * rd)))
         rd = rd / rlen
+
+        ! Fast bounding-sphere reject (r^2 = 0.78 > 0.75 covers [-0.5, 0.5]^3) skips ~55% of sky rays.
+        d_e = cam(1) * rd(1) + cam(2) * rd(2) + cam(3) * rd(3)
+        if (d_e * d_e < sum(cam * cam) - 0.78_dp) then
+          rgb(1, px, py) = max(0, min(255, nint(255.0_dp * bg_r / (0.85_dp + 0.75_dp * bg_r))))
+          rgb(2, px, py) = max(0, min(255, nint(255.0_dp * bg_g / (0.85_dp + 0.75_dp * bg_g))))
+          rgb(3, px, py) = max(0, min(255, nint(255.0_dp * bg_b / (0.85_dp + 0.75_dp * bg_b))))
+          cycle
+        end if
 
         ! Slab ray-box intersection against [-0.5, 0.5]^3.
         tmin = 0.0_dp; tmax = 1.0e6_dp

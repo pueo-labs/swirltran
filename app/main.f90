@@ -106,7 +106,8 @@ program swirltran_main
        jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
-  use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, gallery_earth, trigger_all
+  use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, &
+       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
@@ -3259,11 +3260,14 @@ contains
 
     call gallery_earth(.false., cst)
     if (status_is_ok(cst)) call gallery_earth(.true., cst)
+    if (status_is_ok(cst)) call gallery_baroclinic(cst)
+    if (status_is_ok(cst)) call gallery_mhd3d(cst)
+    if (status_is_ok(cst)) call gallery_euler3d(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
       stop 1, quiet=.true.
     end if
-    write(output_unit, '(a)') 'captured 8 full-size GIFs and matching previews in docs/media'
+    write(output_unit, '(a)') 'captured 11 full-size GIFs and crisp previews in docs/media'
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
