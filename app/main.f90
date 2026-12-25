@@ -95,6 +95,9 @@ program swirltran_main
        mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
        mhd_step, mhd_pulse, mhd_stir, mhd_diagnostics, mhd_display_field, &
        mhd_render_rgb, mhd_checksum
+  use swirltran_mhd3d, only: mhd3d_t, mhd3d_diag_t, mhd3d_init, mhd3d_destroy, &
+       mhd3d_init_fluxrope, mhd3d_init_blast, &
+       mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics, mhd3d_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -529,7 +532,8 @@ program swirltran_main
           'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
-          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare', &
+          'mhd3d', 'fluxrope3d', 'mhdblast3d')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -1024,6 +1028,11 @@ program swirltran_main
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(preset_name), trim(solar_path))
       stop 0, quiet=.true.
+    else if (trim(preset_name) == 'mhd3d' .or. trim(preset_name) == 'fluxrope3d' .or. &
+             trim(preset_name) == 'mhdblast3d') then
+      call run_mhd3d_preset(mode, nx, ny, fps, seconds, max_frames, use_sync, show_hud, no_alt, &
+           headless, want_stats, trim(screenshot_path), trim(preset_name))
+      stop 0, quiet=.true.
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
       stop 2, quiet=.true.
@@ -1208,9 +1217,11 @@ contains
          trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d' .or. &
          trim(preset_name) == 'euler3d' .or. trim(preset_name) == 'blast3d' .or. &
          trim(preset_name) == 'sedov3d' .or. trim(preset_name) == 'shock3d' .or. &
-         trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d')
+         trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d' .or. &
+         trim(preset_name) == 'mhd3d' .or. trim(preset_name) == 'fluxrope3d' .or. &
+         trim(preset_name) == 'mhdblast3d')
     if (len_trim(export_vtk_path) > 0 .and. (.not. is_3d_scene)) then
-      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, or blast3d)'
+      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, blast3d, or mhd3d)'
       stop 2, quiet=.true.
     end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, &
@@ -2752,7 +2763,8 @@ contains
           'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
-          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare', &
+          'mhd3d', 'fluxrope3d', 'mhdblast3d')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -5698,6 +5710,150 @@ contains
     deallocate(disp)
     call euler3d_destroy(sim)
   end subroutine run_euler3d_preset
+
+  !> Run Wave 79 2nd-order 3D Flux-CT MHD solver (swirltran mhd3d|fluxrope3d|mhdblast3d).
+  subroutine run_mhd3d_preset(color_mode, w, h, target_fps, dur_sec, nframes_opt, &
+       sync_on, hud_on, skip_alt, is_headless, print_stats, cap_path, p_name)
+    integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, nframes_opt
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    character(len=*), intent(in) :: cap_path, p_name
+    type(mhd3d_t) :: sim
+    type(mhd3d_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(run_summary_t) :: srec
+    type(status_t) :: rst
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :)
+    real(sp), allocatable :: bmag_v(:, :, :)
+    real(dp), allocatable :: bx_v(:, :, :), by_v(:, :, :), bz_v(:, :, :)
+    character(len=200) :: hud
+    integer :: f, nframes, n3d, shot_w, shot_h, steps_done, i, j, k, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1
+    real(dp) :: dt_u, yaw_d
+    logical :: cur_hud
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
+      nframes = 20
+    end if
+    cur_hud = hud_on; steps_done = 0
+    if (w <= 80) then
+      n3d = 16
+    else if (w >= 240) then
+      n3d = 32
+    else
+      n3d = 24
+    end if
+
+    call mhd3d_init(sim, n3d, n3d, n3d, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    if (trim(p_name) == 'mhdblast3d') then
+      call mhd3d_init_blast(sim)
+    else
+      call mhd3d_init_fluxrope(sim, eta=0.015_dp)
+    end if
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, THEME_ICE, rst, &
+           use_sync=sync_on, hysteresis=hysteresis, decay_lambda=decay_lambda, &
+           quant_step=quant_step, display_profile=display_prof)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      if (color_mode /= MODE_PLAIN) call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      allocate(rgb_live(3, w, h))
+    end if
+
+    call system_clock(c_run0, c_rate)
+    plain_stride = max(1, nframes / 8)
+    do f = 1, nframes
+      dt_u = mhd3d_suggest_dt(sim, 0.32_dp)
+      call mhd3d_step(sim, dt_u, .true.)
+      steps_done = steps_done + 1
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. f == nframes .or. mod(f, plain_stride) == 0) then
+            call mhd3d_diagnostics(sim, dg)
+            write(output_unit, '(a,i0,a,es10.3,a,es10.3,a,es10.3)') &
+                 'mhd3d step ', steps_done, ' Emag=', dg%magnetic, &
+                 ' max|J|=', dg%max_abs_j, ' div_rel=', dg%max_div_b_rel
+          end if
+        else
+          yaw_d = 28.0_dp + 1.5_dp * real(f - 1, dp)
+          call mhd3d_render_rgb(sim, rgb_live, w, h, yaw_deg=yaw_d, pitch_deg=22.0_dp, cutaway_in=.true.)
+          call mhd3d_diagnostics(sim, dg)
+          write(hud, '(a,a,a,i0,a,i0,a,es9.2,a,es9.2)') &
+               'MHD3D MUSCL-CT [', trim(p_name), '] ', n3d, '^3  step=', steps_done, &
+               '  divB=', dg%max_div_b_rel, '  max|J|=', dg%max_abs_j
+          call write_modern_rgb_frame(r, rgb_live, output_unit, '3D FLUX-CT MHD', &
+               trim(hud), THEME_ICE, cur_hud, .false., .false., rst)
+        end if
+      end if
+    end do
+    call system_clock(c_run1)
+
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+      if (allocated(rgb_live)) deallocate(rgb_live)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      shot_w = min(1440, max(720, 4 * w))
+      shot_h = min(900, max(450, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call mhd3d_render_rgb(sim, rgb_shot, shot_w, shot_h, yaw_deg=34.0_dp, pitch_deg=24.0_dp, cutaway_in=.true.)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran 3D Flux-CT MHD (2nd-order MUSCL-CT)')
+      deallocate(rgb_shot)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (len_trim(export_vtk_path) > 0) then
+      allocate(bmag_v(n3d, n3d, n3d), bx_v(n3d, n3d, n3d), by_v(n3d, n3d, n3d), bz_v(n3d, n3d, n3d))
+      do k = 1, n3d
+        do j = 1, n3d
+          do i = 1, n3d
+            bx_v(i, j, k) = sim%u(6, i, j, k)
+            by_v(i, j, k) = sim%u(7, i, j, k)
+            bz_v(i, j, k) = sim%u(8, i, j, k)
+            bmag_v(i, j, k) = real(sqrt(bx_v(i,j,k)**2 + by_v(i,j,k)**2 + bz_v(i,j,k)**2), sp)
+          end do
+        end do
+      end do
+      call vtk_write_volume_3d(trim(export_vtk_path), bmag_v, bx_v, by_v, bz_v, n3d, n3d, n3d, rst)
+      deallocate(bmag_v, bx_v, by_v, bz_v)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      call mhd3d_diagnostics(sim, dg)
+      srec%scenario = 'preset_' // trim(p_name)
+      srec%advection = 'mhd3d_muscl_hlle_ct_rk2'
+      srec%pressure = 'flux_ct_divB_0'
+      srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
+      srec%max_div_sf = dg%max_div_b_rel
+      srec%ke = dg%total_energy
+      srec%enstrophy = dg%max_abs_j
+      srec%nu_phys = sim%eta
+      srec%checksum = int(steps_done, i64)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (ieee_is_finite(dg%total_energy) .and. dg%max_div_b_rel < 1.0e-13_dp .and. dg%min_rho > 0.0_dp)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    call mhd3d_destroy(sim)
+  end subroutine run_mhd3d_preset
 
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &

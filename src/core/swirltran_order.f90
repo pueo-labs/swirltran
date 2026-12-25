@@ -652,7 +652,7 @@ contains
       row%linf_err(ir) = linf
       call mhd3d_destroy(sim)
     end do
-    call finalize_row(row, 0.90_dp)
+    call finalize_row(row, 1.55_dp)
   end subroutine run_order_mhd3d
 
   ! 10. 2D D2Q9 LBM Taylor-Green vortex viscous decay rate.
