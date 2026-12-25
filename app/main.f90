@@ -193,7 +193,7 @@ program swirltran_main
   use swirltran_noaa_cli, only: run_buoy_cli, run_solar_cli, run_hurdat2_cli
   use swirltran_bench_cli, only: run_benchmark_cli, run_swirlmark_cli, run_bench_archetypes_cli
   use swirltran_geo_cli, only: run_regrid_cli, run_clim_cli, run_verify_cli, &
-       run_ensemble_cli, run_doctor_cli
+       run_verify_order_cli, run_ensemble_cli, run_doctor_cli
   implicit none
 
   type(tui_palette_state_t) :: solo_pstate
@@ -223,7 +223,8 @@ program swirltran_main
   logical :: show_help, show_version, show_list, show_palette, want_stats, force_plain
   logical :: use_sync, show_hud, hud_set, no_alt, capture_readme, headless, ok
   logical :: run_bench, bench_sweep, run_swirlmark, swirlmark_compare_cpu, swirlmark_no_compare, run_quad, run_earth, cinema_mode
-  logical :: run_doctor, swirlmark_all, bench_steps_set
+  logical :: run_doctor, swirlmark_all, bench_steps_set, run_verify_order
+  character(len=32) :: verify_order_family
   integer :: n_ens
   character(len=16) :: earth_proj_arg, earth_layer_arg, earth_disaster_arg, quad_mode_arg
   character(len=24) :: earth_prog_arg
@@ -281,6 +282,8 @@ program swirltran_main
   run_doctor = .false.
   swirlmark_all = .false.
   bench_steps_set = .false.
+  run_verify_order = .false.
+  verify_order_family = 'all'
   n_ens = 0
   regrid_path = ''
   clim_path = ''
@@ -664,6 +667,11 @@ program swirltran_main
 
   if (len_trim(clim_path) > 0) then
     call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field)
+    stop 0, quiet=.true.
+  end if
+
+  if (run_verify_order) then
+    call run_verify_order_cli(trim(verify_order_family), json_out)
     stop 0, quiet=.true.
   end if
 
@@ -2797,14 +2805,31 @@ contains
       call get_command_argument(arg_i, clim_mode_arg)
       clim_mode_arg = to_lower_str(trim(clim_mode_arg))
     case ('verify')
-      if (arg_i + 1 >= argc) then
-        write(error_unit, '(a)') 'verify requires two scene packs: swirltran verify <forecast> <obs>'
+      if (arg_i >= argc) then
+        write(error_unit, '(a)') 'verify requires "order [family]" or two scene packs: swirltran verify <forecast> <obs>'
         parsed_ok = .false.; return
       end if
       arg_i = arg_i + 1
-      call get_command_argument(arg_i, verify_path_a)
-      arg_i = arg_i + 1
-      call get_command_argument(arg_i, verify_path_b)
+      call get_command_argument(arg_i, nxt)
+      if (to_lower_str(trim(nxt)) == 'order') then
+        run_verify_order = .true.
+        verify_order_family = 'all'
+        if (arg_i < argc) then
+          call get_command_argument(arg_i + 1, nxt)
+          if (len_trim(nxt) > 0 .and. nxt(1:1) /= '-') then
+            arg_i = arg_i + 1
+            verify_order_family = to_lower_str(trim(nxt))
+          end if
+        end if
+      else
+        if (arg_i >= argc) then
+          write(error_unit, '(a)') 'verify requires two scene packs: swirltran verify <forecast> <obs>'
+          parsed_ok = .false.; return
+        end if
+        verify_path_a = trim(nxt)
+        arg_i = arg_i + 1
+        call get_command_argument(arg_i, verify_path_b)
+      end if
     case ('ensemble')
       n_ens = 0
       do while (arg_i < argc .and. n_ens < 8)

@@ -11,11 +11,13 @@ module swirltran_geo_cli
        geolab_zonal_mean, geolab_meridional_mean, geolab_temporal_anomaly, &
        geolab_ols_trend, geolab_verify_scores, geolab_ensemble, &
        doctor_report_t, doctor_fill
+  use swirltran_order, only: ORDER_NUM_FAMILIES, order_row_t, order_run_family, order_run_all
   use swirltran_tty, only: tty_query_size
   implicit none
   private
 
-  public :: run_regrid_cli, run_clim_cli, run_verify_cli, run_ensemble_cli, run_doctor_cli
+  public :: run_regrid_cli, run_clim_cli, run_verify_cli, run_verify_order_cli, &
+       run_ensemble_cli, run_doctor_cli
 
 contains
 
@@ -245,6 +247,69 @@ contains
     call scene_destroy(a)
     call scene_destroy(b)
   end subroutine run_verify_cli
+
+  !> Run registered smooth observed-order convergence checks across solver families
+  !> (issue #120: swirltran verify order [<family|all>] [--json]).
+  subroutine run_verify_order_cli(family, json_out)
+    character(len=*), intent(in) :: family
+    logical, intent(in) :: json_out
+    type(order_row_t) :: rows(ORDER_NUM_FAMILIES)
+    type(status_t) :: st
+    integer :: n_rows, k, n_pass, nr
+    character(len=24) :: s_l1, s_li, s_rat, s_ord
+
+    if (len_trim(family) == 0 .or. trim(family) == 'all') then
+      call order_run_all(rows, n_rows, st)
+    else
+      call order_run_family(trim(family), rows(1), st)
+      n_rows = 1
+    end if
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message)
+      stop 2, quiet=.true.
+    end if
+
+    n_pass = 0
+    do k = 1, n_rows
+      if (rows(k)%passed) n_pass = n_pass + 1
+    end do
+
+    if (json_out) then
+      write(output_unit, '(a)', advance='no') '['
+      do k = 1, n_rows
+        nr = rows(k)%n_res
+        write(s_l1, '(g0.6)') rows(k)%l1_err(nr)
+        write(s_li, '(g0.6)') rows(k)%linf_err(nr)
+        write(s_rat, '(g0.6)') rows(k)%ratio_last
+        write(s_ord, '(f0.3)') rows(k)%obs_order
+        if (k > 1) write(output_unit, '(a)', advance='no') ','
+        write(output_unit, '(a,a,a,a,a,i0,a,a,a,a,a,a,a,a,a,a,a)', advance='no') &
+             '{"family":"', trim(rows(k)%family), '","case":"', trim(rows(k)%test_case), &
+             '","fine_n":', rows(k)%res(nr), ',"l1_fine":', trim(s_l1), &
+             ',"linf_fine":', trim(s_li), ',"ratio":', trim(s_rat), &
+             ',"order":', trim(s_ord), ',"passed":', merge('true ', 'false', rows(k)%passed), '}'
+      end do
+      write(output_unit, '(a)') ']'
+    else
+      write(output_unit, '(a)') '================================================================================'
+      write(output_unit, '(a)') 'SWIRLTRAN OBSERVED-ORDER VERIFICATION TABLE'
+      write(output_unit, '(a)') &
+           'family          case                             fine_N  L1_fine    Linf_fine  ratio   p     status'
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      do k = 1, n_rows
+        nr = rows(k)%n_res
+        write(output_unit, '(a15,1x,a32,1x,i6,2x,es9.2,2x,es9.2,2x,f5.3,2x,f5.2,2x,a)') &
+             rows(k)%family(1:15), rows(k)%test_case(1:32), rows(k)%res(nr), &
+             rows(k)%l1_err(nr), rows(k)%linf_err(nr), rows(k)%ratio_last, &
+             rows(k)%obs_order, merge('PASS', 'FAIL', rows(k)%passed)
+      end do
+      write(output_unit, '(a)') '--------------------------------------------------------------------------------'
+      write(output_unit, '(a,i0,a,i0,a)') &
+           'observed-order coverage: ', n_pass, '/', n_rows, ' families PASS'
+      write(output_unit, '(a)') '================================================================================'
+    end if
+    if (n_pass < n_rows) stop 1, quiet=.true.
+  end subroutine run_verify_order_cli
 
   subroutine run_ensemble_cli(paths, npath, out_dir, field_idx)
     character(len=*), intent(in) :: paths(:), out_dir
