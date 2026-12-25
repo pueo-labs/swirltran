@@ -1720,8 +1720,9 @@ contains
     if (.not. status_is_ok(st)) return
 
     ! WMO Code Table 1.4 (Section 1 octet 21: Type of Processed Data)
+    ! 0-5, 8 = analysis/forecast/ensemble; 10-11 = ML forecast/analysis (e.g. ECMWF AIFS).
     select case (msgs(sel_idx(1))%data_type)
-    case (0, 1, 2, 3, 4, 5, 8)
+    case (0, 1, 2, 3, 4, 5, 8, 10, 11)
       spk%scene_kind = 'modeled'
     case (6, 7)
       spk%scene_kind = 'observed'

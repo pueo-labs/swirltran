@@ -668,12 +668,12 @@ program swirltran_main
       stop 2, quiet=.true.
     end if
     call run_regrid_cli(trim(regrid_path), trim(out_dir), raw_nx, raw_ny, &
-         trim(regrid_method_arg), replay_field, make_data_cli_cfg())
+         trim(regrid_method_arg), replay_field, make_data_cli_cfg(), json_out)
     stop 0, quiet=.true.
   end if
 
   if (len_trim(clim_path) > 0) then
-    call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field, make_data_cli_cfg())
+    call run_clim_cli(trim(clim_path), trim(clim_mode_arg), replay_field, make_data_cli_cfg(), json_out)
     stop 0, quiet=.true.
   end if
 
@@ -684,7 +684,7 @@ program swirltran_main
 
   if (len_trim(verify_path_a) > 0) then
     call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
-         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg())
+         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg(), json_out)
     stop 0, quiet=.true.
   end if
 
@@ -693,7 +693,7 @@ program swirltran_main
       write(error_unit, '(a)') 'ensemble requires --out DIR'
       stop 2, quiet=.true.
     end if
-    call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field, make_data_cli_cfg())
+    call run_ensemble_cli(ens_path, n_ens, trim(out_dir), replay_field, make_data_cli_cfg(), json_out)
     stop 0, quiet=.true.
   end if
 
@@ -7603,15 +7603,69 @@ contains
             else
               data_title = trim(data_path)
             end if
-            if (spk%nfields >= 4 .and. &
-                trim(to_lower_str(spk%field_names(1))) == 'u_ms' .and. &
-                trim(to_lower_str(spk%field_names(2))) == 'v_ms' .and. &
-                trim(to_lower_str(spk%field_names(3))) == 'clouds' .and. &
-                trim(to_lower_str(spk%field_names(4))) == 'temp_c') then
-              if (spk%nt > 1) then
-                block
-                  character(len=32), allocatable :: t_arr(:)
-                  integer :: ti
+            block
+              integer :: fi, iu, iv, icl, itmp, ti, ii, jj, n_ok_t
+              character(len=32) :: fn_l, fu_l
+              character(len=32), allocatable :: t_arr(:)
+              real(sp), allocatable :: cl_buf(:, :, :), t_buf(:, :, :)
+              real(dp) :: t_sum
+              logical :: is_kelvin
+
+              iu = 0; iv = 0; icl = 0; itmp = 0
+              do fi = 1, spk%nfields
+                fn_l = trim(to_lower_str(spk%field_names(fi)))
+                if (iu == 0 .and. (fn_l == 'u_ms' .or. fn_l == 'ugrd' .or. fn_l == '10u' .or. &
+                    fn_l == 'u10' .or. fn_l == 'u' .or. index(fn_l, 'ugrd_') == 1)) iu = fi
+                if (iv == 0 .and. (fn_l == 'v_ms' .or. fn_l == 'vgrd' .or. fn_l == '10v' .or. &
+                    fn_l == 'v10' .or. fn_l == 'v' .or. index(fn_l, 'vgrd_') == 1)) iv = fi
+                if (icl == 0 .and. (fn_l == 'clouds' .or. fn_l == 'tcdc' .or. fn_l == 'tcc' .or. &
+                    fn_l == 'cloud' .or. index(fn_l, 'tcdc_') == 1)) icl = fi
+                if (itmp == 0 .and. (fn_l == 'temp_c' .or. fn_l == 'tmp' .or. fn_l == '2t' .or. &
+                    fn_l == 't2m' .or. fn_l == 't' .or. fn_l == 'temp' .or. &
+                    index(fn_l, 'tmp_') == 1)) itmp = fi
+              end do
+
+              if (iu > 0 .and. iv > 0) then
+                allocate(cl_buf(spk%nx, spk%ny, spk%nt), t_buf(spk%nx, spk%ny, spk%nt))
+                if (icl > 0) then
+                  cl_buf = spk%data(:, :, icl, :)
+                else
+                  cl_buf = 0.0_sp
+                end if
+                if (itmp > 0) then
+                  t_buf = spk%data(:, :, itmp, :)
+                  fu_l = trim(to_lower_str(spk%field_units(itmp)))
+                  is_kelvin = (fu_l == 'k' .or. fu_l == 'kelvin')
+                  if (.not. is_kelvin) then
+                    t_sum = 0.0_dp; n_ok_t = 0
+                    do jj = 1, spk%ny
+                      do ii = 1, spk%nx
+                        if (ieee_is_finite(t_buf(ii, jj, 1)) .and. &
+                            abs(t_buf(ii, jj, 1) - spk%nodata_value) > 1.0e-3_sp) then
+                          t_sum = t_sum + real(t_buf(ii, jj, 1), dp)
+                          n_ok_t = n_ok_t + 1
+                        end if
+                      end do
+                    end do
+                    if (n_ok_t > 0 .and. t_sum / real(n_ok_t, dp) > 150.0_dp) is_kelvin = .true.
+                  end if
+                  if (is_kelvin) then
+                    do ti = 1, spk%nt
+                      do jj = 1, spk%ny
+                        do ii = 1, spk%nx
+                          if (ieee_is_finite(t_buf(ii, jj, ti)) .and. &
+                              abs(t_buf(ii, jj, ti) - spk%nodata_value) > 1.0e-3_sp) then
+                            t_buf(ii, jj, ti) = t_buf(ii, jj, ti) - 273.15_sp
+                          end if
+                        end do
+                      end do
+                    end do
+                  end if
+                else
+                  t_buf = 15.0_sp
+                end if
+
+                if (spk%nt > 1) then
                   allocate(t_arr(spk%nt))
                   do ti = 1, spk%nt
                     if (eprov%loaded .and. ti <= eprov%n_times) then
@@ -7620,39 +7674,40 @@ contains
                       write(t_arr(ti), '(a,i0)') 'FRAME-', ti
                     end if
                   end do
-                  call earth_attach_atmosphere_series(sim, spk%data(:, :, 1, :), spk%data(:, :, 2, :), &
-                       spk%data(:, :, 3, :), spk%data(:, :, 4, :), t_arr, trim(data_title), rst, &
+                  call earth_attach_atmosphere_series(sim, spk%data(:, :, iu, :), spk%data(:, :, iv, :), &
+                       cl_buf, t_buf, t_arr, trim(data_title), rst, &
                        nodata=spk%nodata_value, south_to_north=.true.)
                   deallocate(t_arr)
-                end block
+                else
+                  call earth_attach_atmosphere(sim, spk%data(:, :, iu, 1), spk%data(:, :, iv, 1), &
+                       cl_buf(:, :, 1), t_buf(:, :, 1), trim(data_title), rst, &
+                       nodata=spk%nodata_value, south_to_north=.true.)
+                end if
+                deallocate(cl_buf, t_buf)
+                if (status_is_ok(rst)) then
+                  select case (trim(l_low))
+                  case ('clouds', 'ir', 'cloud'); sim%layer = EARTH_LAYER_CLOUDS
+                  case ('temp', 'temperature', 't2m'); sim%layer = EARTH_LAYER_TEMP
+                  case ('vort', 'vorticity', 'zeta'); sim%layer = EARTH_LAYER_VORT
+                  case default; sim%layer = EARTH_LAYER_WIND
+                  end select
+                  if (eprov%loaded .and. eprov%n_times > 0) then
+                    if (sim%atmo_nt > 1) then
+                      write(data_details, '(a,i0,a,a)') 'Live global atmosphere (', sim%atmo_nt, &
+                           'h loop)  start ', scene_sanitize_ascii(eprov%valid_utc(1))
+                    else
+                      data_details = 'Live global wind, clouds & temp  valid ' // &
+                           scene_sanitize_ascii(eprov%valid_utc(1))
+                    end if
+                  else
+                    data_details = 'Live global atmosphere (u, v, clouds, temp)'
+                  end if
+                end if
               else
-                call earth_attach_atmosphere(sim, spk%data(:, :, 1, 1), spk%data(:, :, 2, 1), &
-                     spk%data(:, :, 3, 1), spk%data(:, :, 4, 1), trim(data_title), rst, &
+                call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
                      nodata=spk%nodata_value, south_to_north=.true.)
               end if
-              if (status_is_ok(rst)) then
-                select case (trim(l_low))
-                case ('clouds', 'ir', 'cloud'); sim%layer = EARTH_LAYER_CLOUDS
-                case ('temp', 'temperature', 't2m'); sim%layer = EARTH_LAYER_TEMP
-                case ('vort', 'vorticity', 'zeta'); sim%layer = EARTH_LAYER_VORT
-                case default; sim%layer = EARTH_LAYER_WIND
-                end select
-                if (eprov%loaded .and. eprov%n_times > 0) then
-                  if (sim%atmo_nt > 1) then
-                    write(data_details, '(a,i0,a,a)') 'Live global atmosphere (', sim%atmo_nt, &
-                         'h loop)  start ', scene_sanitize_ascii(eprov%valid_utc(1))
-                  else
-                    data_details = 'Live global wind, clouds & 2m temp  valid ' // &
-                         scene_sanitize_ascii(eprov%valid_utc(1))
-                  end if
-                else
-                  data_details = 'Live global atmosphere (u, v, clouds, 2m temp)'
-                end if
-              end if
-            else
-              call earth_attach_grid(sim, spk%data(:, :, 1, 1), trim(data_title), rst, &
-                   nodata=spk%nodata_value, south_to_north=.true.)
-            end if
+            end block
           end if
           call scene_destroy(spk)
         end if
@@ -8113,7 +8168,13 @@ contains
       if (sim%atmo_nt > 1 .and. len_trim(sim%atmo_cur_utc) > 0) then
         subtitle = trim(data_details) // ' ~ ' // trim(sim%atmo_cur_utc)
       end if
-      legend = 'Open-Meteo Global ~ CC BY 4.0'
+      if (index(to_lower_str(sim%ext_label), 'open-meteo') > 0) then
+        legend = 'Open-Meteo Global ~ CC BY 4.0'
+      else if (len_trim(sim%ext_label) > 0) then
+        legend = trim(sim%ext_label)
+      else
+        legend = 'swirltran ~ global atmosphere'
+      end if
       if (sim%has_events) legend = trim(earth_events_subtitle(sim))
       call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
            trim(subtitle), trim(legend), st)
