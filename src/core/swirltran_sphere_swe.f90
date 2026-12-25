@@ -746,10 +746,65 @@ contains
   end function sphere_swe_preset_name
 
   !> Apply precomputed 5-smooth zonal FFT polar filter to one 2D field in place.
+  !> Pairs symmetric southern/northern rows (j, ny+1-j) with identical real
+  !> weights into a single complex FFT: F(a + i*b) = F(a) + i*F(b), exact!
   pure subroutine apply_zonal_polar_filter(plan, fld, w_filt, need_filt, nx, ny, buf, wrk)
     type(fft_plan_t), intent(in) :: plan
     integer, intent(in) :: nx, ny
     real(dp), intent(inout) :: fld(nx, ny)
+    real(dp), intent(in) :: w_filt(nx, ny)
+    logical, intent(in) :: need_filt(ny)
+    complex(dp), intent(inout) :: buf(nx), wrk(nx)
+    integer :: i, j, j2
+    logical :: done_row(ny), pair_ok
+
+    done_row = .false.
+    do j = 1, ny
+      if (.not. need_filt(j) .or. done_row(j)) cycle
+      j2 = ny + 1 - j
+      pair_ok = (j2 > j)
+      if (pair_ok) pair_ok = (need_filt(j2) .and. (.not. done_row(j2)))
+      if (pair_ok) then
+        pair_ok = (maxval(abs(w_filt(:, j) - w_filt(:, j2))) <= 1.0e-15_dp)
+      end if
+      if (pair_ok) then
+        do i = 1, nx
+          buf(i) = cmplx(fld(i, j), fld(i, j2), kind=dp)
+        end do
+        call fft_exec_1d(plan, buf, wrk, .false.)
+        do i = 1, nx
+          buf(i) = buf(i) * w_filt(i, j)
+        end do
+        call fft_exec_1d(plan, buf, wrk, .true.)
+        do i = 1, nx
+          fld(i, j)  = real(buf(i), dp)
+          fld(i, j2) = aimag(buf(i))
+        end do
+        done_row(j)  = .true.
+        done_row(j2) = .true.
+      else
+        do i = 1, nx
+          buf(i) = cmplx(fld(i, j), 0.0_dp, kind=dp)
+        end do
+        call fft_exec_1d(plan, buf, wrk, .false.)
+        do i = 1, nx
+          buf(i) = buf(i) * w_filt(i, j)
+        end do
+        call fft_exec_1d(plan, buf, wrk, .true.)
+        do i = 1, nx
+          fld(i, j) = real(buf(i), dp)
+        end do
+        done_row(j) = .true.
+      end if
+    end do
+  end subroutine apply_zonal_polar_filter
+
+  !> Apply precomputed 5-smooth zonal FFT polar filter to TWO real 2D fields sharing
+  !> the same real conjugate-symmetric weights in one complex FFT per latitude row.
+  pure subroutine apply_zonal_polar_filter_pair(plan, fld_a, fld_b, w_filt, need_filt, nx, ny, buf, wrk)
+    type(fft_plan_t), intent(in) :: plan
+    integer, intent(in) :: nx, ny
+    real(dp), intent(inout) :: fld_a(nx, ny), fld_b(nx, ny)
     real(dp), intent(in) :: w_filt(nx, ny)
     logical, intent(in) :: need_filt(ny)
     complex(dp), intent(inout) :: buf(nx), wrk(nx)
@@ -758,7 +813,7 @@ contains
     do j = 1, ny
       if (.not. need_filt(j)) cycle
       do i = 1, nx
-        buf(i) = cmplx(fld(i, j), 0.0_dp, kind=dp)
+        buf(i) = cmplx(fld_a(i, j), fld_b(i, j), kind=dp)
       end do
       call fft_exec_1d(plan, buf, wrk, .false.)
       do i = 1, nx
@@ -766,10 +821,11 @@ contains
       end do
       call fft_exec_1d(plan, buf, wrk, .true.)
       do i = 1, nx
-        fld(i, j) = real(buf(i), dp)
+        fld_a(i, j) = real(buf(i), dp)
+        fld_b(i, j) = aimag(buf(i))
       end do
     end do
-  end subroutine apply_zonal_polar_filter
+  end subroutine apply_zonal_polar_filter_pair
 
   !> Compute dimensionless discrete spherical Laplacian L(f) on a cell-centered field
   !> preserving global area-weighted integral sum(dmu_c * L(f)) = 0 to machine precision.
@@ -777,59 +833,18 @@ contains
     type(sphere_swe_t), intent(in) :: sim
     real(dp), intent(in) :: f_in(sim%nlon, sim%nlat)
     real(dp), intent(out) :: f_out(sim%nlon, sim%nlat)
-    integer :: i, j, im, ip, nx, ny
-    real(dp) :: fn, fs, fl
-
-    nx = sim%nlon; ny = sim%nlat
-    do j = 1, ny
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        fl = sim%cos_c(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
-        if (j < ny) then
-          fn = sim%cos_v(j) * (f_in(i, j + 1) - f_in(i, j))
-        else
-          fn = 0.0_dp
-        end if
-        if (j > 1) then
-          fs = sim%cos_v(j - 1) * (f_in(i, j) - f_in(i, j - 1))
-        else
-          fs = 0.0_dp
-        end if
-        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, sim%cos_c(j))
-      end do
-    end do
+    call sphere_laplacian_c2(sim%nlon, sim%nlat, sim%cos_c, sim%cos_v, f_in, f_out)
   end subroutine sphere_laplacian_c
 
   pure subroutine sphere_laplacian_v(sim, f_in, f_out)
     type(sphere_swe_t), intent(in) :: sim
     real(dp), intent(in) :: f_in(sim%nlon, sim%nlat - 1)
     real(dp), intent(out) :: f_out(sim%nlon, sim%nlat - 1)
-    integer :: i, j, im, ip, nx, nyv
-    real(dp) :: fn, fs, fl
-
-    nx = sim%nlon; nyv = sim%nlat - 1
-    do j = 1, nyv
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        fl = sim%cos_v(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
-        if (j < nyv) then
-          fn = sim%cos_c(j + 1) * (f_in(i, j + 1) - f_in(i, j))
-        else
-          fn = 0.0_dp
-        end if
-        if (j > 1) then
-          fs = sim%cos_c(j) * (f_in(i, j) - f_in(i, j - 1))
-        else
-          fs = 0.0_dp
-        end if
-        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, sim%cos_v(j))
-      end do
-    end do
+    call sphere_laplacian_v2(sim%nlon, sim%nlat, sim%cos_c, sim%cos_v, f_in, f_out)
   end subroutine sphere_laplacian_v
 
   !> Exact Sadourny (1975) energy-conserving spherical C-grid RHS tendencies.
+  !> Vectorized unit-stride interior i-loops with periodic endpoints peeled.
   pure subroutine sphere_swe_rhs(sim, h_in, u_in, v_in, dhdt, dudt, dvdt, dt_scale)
     type(sphere_swe_t), intent(inout) :: sim
     real(dp), intent(in) :: h_in(sim%nlon, sim%nlat), u_in(sim%nlon, sim%nlat)
@@ -837,98 +852,162 @@ contains
     real(dp), intent(out) :: dhdt(sim%nlon, sim%nlat), dudt(sim%nlon, sim%nlat)
     real(dp), intent(out) :: dvdt(sim%nlon, sim%nlat - 1)
     real(dp), intent(in) :: dt_scale
-    integer :: i, j, im, ip, nx, ny
-    real(dp) :: inv_a, inv_dlon, inv_dlat, hq, zeta, ke_c, v_s, v_n, cor_u, cor_v, hd_rate
+    integer :: i, j, nx, ny
+    real(dp) :: inv_a, inv_dlon, inv_dlat, inv_a_dlat, hd_rate
+    real(dp) :: inv_a_dlon_cos, inv_a_dmu, inv_a_cosv, cvs, cvn, q_cos, cv_j
+    real(dp) :: cc_j, cc_jp, f_vj, hq, zeta, ke_c, cor_u, cor_v
 
     nx = sim%nlon; ny = sim%nlat
     inv_a = 1.0_dp / SPHERE_RADIUS_M
     inv_dlon = 1.0_dp / sim%dlon
     inv_dlat = 1.0_dp / sim%dlat_eff
+    inv_a_dlat = inv_a * inv_dlat
 
     ! 1. Mass fluxes U (east faces) and V = h*v*cos(phi) (north faces, V=0 at poles).
     do j = 1, ny
-      do i = 1, nx
-        ip = merge(1, i + 1, i == nx)
-        sim%uflux(i, j) = 0.5_dp * (h_in(i, j) + h_in(ip, j)) * u_in(i, j)
+      do i = 1, nx - 1
+        sim%uflux(i, j) = 0.5_dp * (h_in(i, j) + h_in(i + 1, j)) * u_in(i, j)
       end do
+      sim%uflux(nx, j) = 0.5_dp * (h_in(nx, j) + h_in(1, j)) * u_in(nx, j)
     end do
     do j = 1, ny - 1
+      cv_j = 0.5_dp * sim%cos_v(j)
       do i = 1, nx
-        sim%vflux(i, j) = 0.5_dp * (h_in(i, j) + h_in(i, j + 1)) * v_in(i, j) * sim%cos_v(j)
+        sim%vflux(i, j) = cv_j * (h_in(i, j) + h_in(i, j + 1)) * v_in(i, j)
       end do
     end do
 
     ! 2. Exact flux-form continuity (global mass conserved to machine precision) & Bernoulli Phi.
-    do j = 1, ny
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        v_s = 0.0_dp; v_n = 0.0_dp
-        if (j > 1)  v_s = sim%vflux(i, j - 1)
-        if (j < ny) v_n = sim%vflux(i, j)
-        dhdt(i, j) = -(sim%uflux(i, j) - sim%uflux(im, j)) * (inv_a * inv_dlon / sim%cos_c(j)) &
-                     -(v_n - v_s) * (inv_a / sim%dmu_c(j))
+    ! South pole row j = 1 (v_s = 0).
+    inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(1)
+    inv_a_dmu = inv_a / sim%dmu_c(1)
+    cvn = 0.25_dp * sim%cos_v(1) / sim%cos_c(1)
+    dhdt(1, 1) = -(sim%uflux(1, 1) - sim%uflux(nx, 1)) * inv_a_dlon_cos - sim%vflux(1, 1) * inv_a_dmu
+    ke_c = 0.25_dp * (u_in(nx, 1) * u_in(nx, 1) + u_in(1, 1) * u_in(1, 1)) + cvn * (v_in(1, 1) * v_in(1, 1))
+    sim%phi(1, 1) = SPHERE_GRAV * (h_in(1, 1) + sim%hs(1, 1)) + ke_c
+    do i = 2, nx
+      dhdt(i, 1) = -(sim%uflux(i, 1) - sim%uflux(i - 1, 1)) * inv_a_dlon_cos - sim%vflux(i, 1) * inv_a_dmu
+      ke_c = 0.25_dp * (u_in(i - 1, 1) * u_in(i - 1, 1) + u_in(i, 1) * u_in(i, 1)) + cvn * (v_in(i, 1) * v_in(i, 1))
+      sim%phi(i, 1) = SPHERE_GRAV * (h_in(i, 1) + sim%hs(i, 1)) + ke_c
+    end do
 
-        ke_c = 0.25_dp * (u_in(im, j) * u_in(im, j) + u_in(i, j) * u_in(i, j))
-        if (j > 1)  ke_c = ke_c + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (v_in(i, j - 1)**2)
-        if (j < ny) ke_c = ke_c + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (v_in(i, j)**2)
+    ! Interior latitude rows j = 2 .. ny - 1.
+    do j = 2, ny - 1
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(j)
+      inv_a_dmu = inv_a / sim%dmu_c(j)
+      cvs = 0.25_dp * sim%cos_v(j - 1) / sim%cos_c(j)
+      cvn = 0.25_dp * sim%cos_v(j) / sim%cos_c(j)
+      dhdt(1, j) = -(sim%uflux(1, j) - sim%uflux(nx, j)) * inv_a_dlon_cos - &
+                   (sim%vflux(1, j) - sim%vflux(1, j - 1)) * inv_a_dmu
+      ke_c = 0.25_dp * (u_in(nx, j) * u_in(nx, j) + u_in(1, j) * u_in(1, j)) + &
+             cvs * (v_in(1, j - 1) * v_in(1, j - 1)) + cvn * (v_in(1, j) * v_in(1, j))
+      sim%phi(1, j) = SPHERE_GRAV * (h_in(1, j) + sim%hs(1, j)) + ke_c
+      do i = 2, nx
+        dhdt(i, j) = -(sim%uflux(i, j) - sim%uflux(i - 1, j)) * inv_a_dlon_cos - &
+                     (sim%vflux(i, j) - sim%vflux(i, j - 1)) * inv_a_dmu
+        ke_c = 0.25_dp * (u_in(i - 1, j) * u_in(i - 1, j) + u_in(i, j) * u_in(i, j)) + &
+               cvs * (v_in(i, j - 1) * v_in(i, j - 1)) + cvn * (v_in(i, j) * v_in(i, j))
         sim%phi(i, j) = SPHERE_GRAV * (h_in(i, j) + sim%hs(i, j)) + ke_c
       end do
     end do
 
+    ! North pole row j = ny (v_n = 0).
+    inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(ny)
+    inv_a_dmu = inv_a / sim%dmu_c(ny)
+    cvs = 0.25_dp * sim%cos_v(ny - 1) / sim%cos_c(ny)
+    dhdt(1, ny) = -(sim%uflux(1, ny) - sim%uflux(nx, ny)) * inv_a_dlon_cos + sim%vflux(1, ny - 1) * inv_a_dmu
+    ke_c = 0.25_dp * (u_in(nx, ny) * u_in(nx, ny) + u_in(1, ny) * u_in(1, ny)) + &
+           cvs * (v_in(1, ny - 1) * v_in(1, ny - 1))
+    sim%phi(1, ny) = SPHERE_GRAV * (h_in(1, ny) + sim%hs(1, ny)) + ke_c
+    do i = 2, nx
+      dhdt(i, ny) = -(sim%uflux(i, ny) - sim%uflux(i - 1, ny)) * inv_a_dlon_cos + sim%vflux(i, ny - 1) * inv_a_dmu
+      ke_c = 0.25_dp * (u_in(i - 1, ny) * u_in(i - 1, ny) + u_in(i, ny) * u_in(i, ny)) + &
+             cvs * (v_in(i, ny - 1) * v_in(i, ny - 1))
+      sim%phi(i, ny) = SPHERE_GRAV * (h_in(i, ny) + sim%hs(i, ny)) + ke_c
+    end do
+
     ! 3. Ertel potential vorticity q = (f + zeta) / h_q at interior corners (i+1/2, j+1/2).
     do j = 1, ny - 1
-      do i = 1, nx
-        ip = merge(1, i + 1, i == nx)
-        zeta = (inv_a / sim%cos_v(j)) * &
-             ((v_in(ip, j) - v_in(i, j)) * inv_dlon - &
-              (u_in(i, j + 1) * sim%cos_c(j + 1) - u_in(i, j) * sim%cos_c(j)) * inv_dlat)
+      inv_a_cosv = inv_a / sim%cos_v(j)
+      cc_j  = sim%cos_c(j) * inv_dlat
+      cc_jp = sim%cos_c(j + 1) * inv_dlat
+      f_vj  = sim%f_v(j)
+      do i = 1, nx - 1
+        zeta = inv_a_cosv * ((v_in(i + 1, j) - v_in(i, j)) * inv_dlon - &
+                             (u_in(i, j + 1) * cc_jp - u_in(i, j) * cc_j))
         sim%zeta_q(i, j) = zeta
-        hq = 0.25_dp * (h_in(i, j) + h_in(ip, j) + h_in(i, j + 1) + h_in(ip, j + 1))
-        sim%qv(i, j) = (sim%f_v(j) + zeta) / max(H_MIN_SAFE, hq)
+        hq = 0.25_dp * (h_in(i, j) + h_in(i + 1, j) + h_in(i, j + 1) + h_in(i + 1, j + 1))
+        sim%qv(i, j) = (f_vj + zeta) / max(H_MIN_SAFE, hq)
       end do
+      zeta = inv_a_cosv * ((v_in(1, j) - v_in(nx, j)) * inv_dlon - &
+                           (u_in(nx, j + 1) * cc_jp - u_in(nx, j) * cc_j))
+      sim%zeta_q(nx, j) = zeta
+      hq = 0.25_dp * (h_in(nx, j) + h_in(1, j) + h_in(nx, j + 1) + h_in(1, j + 1))
+      sim%qv(nx, j) = (f_vj + zeta) / max(H_MIN_SAFE, hq)
     end do
 
     ! 4. Energy-conserving Sadourny (1975) zonal & meridional momentum tendencies.
-    do j = 1, ny
-      do i = 1, nx
-        ip = merge(1, i + 1, i == nx)
-        cor_u = 0.0_dp
-        if (j < ny) cor_u = cor_u + sim%qv(i, j) * (sim%vflux(i, j) + sim%vflux(ip, j))
-        if (j > 1)  cor_u = cor_u + sim%qv(i, j - 1) * (sim%vflux(i, j - 1) + sim%vflux(ip, j - 1))
-        dudt(i, j) = 0.25_dp * cor_u / sim%cos_c(j) - &
-                     (sim%phi(ip, j) - sim%phi(i, j)) * (inv_a * inv_dlon / sim%cos_c(j))
-      end do
+    q_cos = 0.25_dp / sim%cos_c(1)
+    inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(1)
+    do i = 1, nx - 1
+      cor_u = sim%qv(i, 1) * (sim%vflux(i, 1) + sim%vflux(i + 1, 1))
+      dudt(i, 1) = q_cos * cor_u - (sim%phi(i + 1, 1) - sim%phi(i, 1)) * inv_a_dlon_cos
     end do
+    cor_u = sim%qv(nx, 1) * (sim%vflux(nx, 1) + sim%vflux(1, 1))
+    dudt(nx, 1) = q_cos * cor_u - (sim%phi(1, 1) - sim%phi(nx, 1)) * inv_a_dlon_cos
+
+    do j = 2, ny - 1
+      q_cos = 0.25_dp / sim%cos_c(j)
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(j)
+      do i = 1, nx - 1
+        cor_u = sim%qv(i, j)     * (sim%vflux(i, j)     + sim%vflux(i + 1, j)) + &
+                sim%qv(i, j - 1) * (sim%vflux(i, j - 1) + sim%vflux(i + 1, j - 1))
+        dudt(i, j) = q_cos * cor_u - (sim%phi(i + 1, j) - sim%phi(i, j)) * inv_a_dlon_cos
+      end do
+      cor_u = sim%qv(nx, j)     * (sim%vflux(nx, j)     + sim%vflux(1, j)) + &
+              sim%qv(nx, j - 1) * (sim%vflux(nx, j - 1) + sim%vflux(1, j - 1))
+      dudt(nx, j) = q_cos * cor_u - (sim%phi(1, j) - sim%phi(nx, j)) * inv_a_dlon_cos
+    end do
+
+    q_cos = 0.25_dp / sim%cos_c(ny)
+    inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(ny)
+    do i = 1, nx - 1
+      cor_u = sim%qv(i, ny - 1) * (sim%vflux(i, ny - 1) + sim%vflux(i + 1, ny - 1))
+      dudt(i, ny) = q_cos * cor_u - (sim%phi(i + 1, ny) - sim%phi(i, ny)) * inv_a_dlon_cos
+    end do
+    cor_u = sim%qv(nx, ny - 1) * (sim%vflux(nx, ny - 1) + sim%vflux(1, ny - 1))
+    dudt(nx, ny) = q_cos * cor_u - (sim%phi(1, ny) - sim%phi(nx, ny)) * inv_a_dlon_cos
+
     do j = 1, ny - 1
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        cor_v = sim%qv(i, j) * (sim%uflux(i, j) + sim%uflux(i, j + 1)) + &
-                sim%qv(im, j) * (sim%uflux(im, j) + sim%uflux(im, j + 1))
-        dvdt(i, j) = -0.25_dp * cor_v - (sim%phi(i, j + 1) - sim%phi(i, j)) * (inv_a * inv_dlat)
+      cor_v = sim%qv(1, j)  * (sim%uflux(1, j)  + sim%uflux(1, j + 1)) + &
+              sim%qv(nx, j) * (sim%uflux(nx, j) + sim%uflux(nx, j + 1))
+      dvdt(1, j) = -0.25_dp * cor_v - (sim%phi(1, j + 1) - sim%phi(1, j)) * inv_a_dlat
+      do i = 2, nx
+        cor_v = sim%qv(i, j)     * (sim%uflux(i, j)     + sim%uflux(i, j + 1)) + &
+                sim%qv(i - 1, j) * (sim%uflux(i - 1, j) + sim%uflux(i - 1, j + 1))
+        dvdt(i, j) = -0.25_dp * cor_v - (sim%phi(i, j + 1) - sim%phi(i, j)) * inv_a_dlat
       end do
     end do
 
     ! 5. Optional scale-selective 4th-order spherical hyperdiffusion (-nu4 * lap^2).
     if (sim%hyperdiff_coef > 0.0_dp .and. dt_scale > 0.0_dp) then
       hd_rate = sim%hyperdiff_coef / max(1.0e-12_dp, dt_scale)
-      call sphere_laplacian_c(sim, h_in, sim%lap_h)
-      call sphere_laplacian_c(sim, sim%lap_h, sim%lap2_h)
+      call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, h_in, sim%lap_h)
+      call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_h, sim%lap2_h)
       dhdt = dhdt - hd_rate * sim%lap2_h
 
-      call sphere_laplacian_c(sim, u_in, sim%lap_u)
-      call sphere_laplacian_c(sim, sim%lap_u, sim%lap2_u)
+      call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, u_in, sim%lap_u)
+      call sphere_laplacian_c2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_u, sim%lap2_u)
       dudt = dudt - hd_rate * sim%lap2_u
 
-      call sphere_laplacian_v(sim, v_in, sim%lap_v)
-      call sphere_laplacian_v(sim, sim%lap_v, sim%lap2_v)
+      call sphere_laplacian_v2(nx, ny, sim%cos_c, sim%cos_v, v_in, sim%lap_v)
+      call sphere_laplacian_v2(nx, ny, sim%cos_c, sim%cos_v, sim%lap_v, sim%lap2_v)
       dvdt = dvdt - hd_rate * sim%lap2_v
     end if
 
-    ! 6. 5-smooth zonal FFT polar filter on high-latitude tendencies (m=0 untouched).
+    ! 6. 5-smooth zonal FFT polar filter (paired complex packing halves FFT calls).
     if (sim%use_polar_filter) then
-      call apply_zonal_polar_filter(sim%fft_lon, dhdt, sim%w_filt_c, sim%need_filt_c, &
-           nx, ny, sim%fft_buf, sim%fft_wrk)
-      call apply_zonal_polar_filter(sim%fft_lon, dudt, sim%w_filt_c, sim%need_filt_c, &
+      call apply_zonal_polar_filter_pair(sim%fft_lon, dhdt, dudt, sim%w_filt_c, sim%need_filt_c, &
            nx, ny, sim%fft_buf, sim%fft_wrk)
       call apply_zonal_polar_filter(sim%fft_lon, dvdt, sim%w_filt_v, sim%need_filt_v, &
            nx, ny - 1, sim%fft_buf, sim%fft_wrk)
@@ -1584,48 +1663,102 @@ contains
     w = max(-lim, min(lim, real(v, dp)))
   end function wind_or_calm
 
+  !> Vectorized branch-free spherical Laplacian on cell centers (cos_c cancels in zonal term).
   pure subroutine sphere_laplacian_c2(nx, ny, cos_c, cos_v, f_in, f_out)
     integer, intent(in) :: nx, ny
     real(dp), intent(in) :: cos_c(ny), cos_v(ny - 1), f_in(nx, ny)
     real(dp), intent(out) :: f_out(nx, ny)
-    integer :: i, j, im, ip
-    real(dp) :: fn, fs, fl
+    integer :: i, j
+    real(dp) :: inv_cc, cn, cs, cd
 
-    do j = 1, ny
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        fl = cos_c(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
-        fn = 0.0_dp; fs = 0.0_dp
-        if (j < ny) fn = cos_v(j) * (f_in(i, j + 1) - f_in(i, j))
-        if (j > 1)  fs = cos_v(j - 1) * (f_in(i, j) - f_in(i, j - 1))
-        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, cos_c(j))
-      end do
+    ! South pole row j = 1 (cs = 0).
+    inv_cc = 1.0_dp / max(1.0e-12_dp, cos_c(1))
+    cn = cos_v(1) * inv_cc
+    cd = -(2.0_dp + cn)
+    f_out(1, 1)  = f_in(nx, 1) + f_in(2, 1) + cd * f_in(1, 1) + cn * f_in(1, 2)
+    do i = 2, nx - 1
+      f_out(i, 1) = f_in(i - 1, 1) + f_in(i + 1, 1) + cd * f_in(i, 1) + cn * f_in(i, 2)
     end do
+    f_out(nx, 1) = f_in(nx - 1, 1) + f_in(1, 1) + cd * f_in(nx, 1) + cn * f_in(nx, 2)
+
+    ! Interior rows j = 2 .. ny - 1.
+    do j = 2, ny - 1
+      inv_cc = 1.0_dp / max(1.0e-12_dp, cos_c(j))
+      cn = cos_v(j) * inv_cc
+      cs = cos_v(j - 1) * inv_cc
+      cd = -(2.0_dp + cn + cs)
+      f_out(1, j) = f_in(nx, j) + f_in(2, j) + cd * f_in(1, j) + cn * f_in(1, j + 1) + cs * f_in(1, j - 1)
+      do i = 2, nx - 1
+        f_out(i, j) = f_in(i - 1, j) + f_in(i + 1, j) + cd * f_in(i, j) + &
+                      cn * f_in(i, j + 1) + cs * f_in(i, j - 1)
+      end do
+      f_out(nx, j) = f_in(nx - 1, j) + f_in(1, j) + cd * f_in(nx, j) + &
+                     cn * f_in(nx, j + 1) + cs * f_in(nx, j - 1)
+    end do
+
+    ! North pole row j = ny (cn = 0).
+    inv_cc = 1.0_dp / max(1.0e-12_dp, cos_c(ny))
+    cs = cos_v(ny - 1) * inv_cc
+    cd = -(2.0_dp + cs)
+    f_out(1, ny)  = f_in(nx, ny) + f_in(2, ny) + cd * f_in(1, ny) + cs * f_in(1, ny - 1)
+    do i = 2, nx - 1
+      f_out(i, ny) = f_in(i - 1, ny) + f_in(i + 1, ny) + cd * f_in(i, ny) + cs * f_in(i, ny - 1)
+    end do
+    f_out(nx, ny) = f_in(nx - 1, ny) + f_in(1, ny) + cd * f_in(nx, ny) + cs * f_in(nx, ny - 1)
   end subroutine sphere_laplacian_c2
 
   pure subroutine sphere_laplacian_v2(nx, ny, cos_c, cos_v, f_in, f_out)
     integer, intent(in) :: nx, ny
     real(dp), intent(in) :: cos_c(ny), cos_v(ny - 1), f_in(nx, ny - 1)
     real(dp), intent(out) :: f_out(nx, ny - 1)
-    integer :: i, j, im, ip, nyv
-    real(dp) :: fn, fs, fl
+    integer :: i, j, nyv
+    real(dp) :: inv_cv, cn, cs, cd
 
     nyv = ny - 1
-    do j = 1, nyv
-      do i = 1, nx
-        im = merge(nx, i - 1, i == 1)
-        ip = merge(1, i + 1, i == nx)
-        fl = cos_v(j) * (f_in(ip, j) - 2.0_dp * f_in(i, j) + f_in(im, j))
-        fn = 0.0_dp; fs = 0.0_dp
-        if (j < nyv) fn = cos_c(j + 1) * (f_in(i, j + 1) - f_in(i, j))
-        if (j > 1)   fs = cos_c(j) * (f_in(i, j) - f_in(i, j - 1))
-        f_out(i, j) = (fl + fn - fs) / max(1.0e-12_dp, cos_v(j))
+    if (nyv == 1) then
+      f_out(1, 1) = f_in(nx, 1) - 2.0_dp * f_in(1, 1) + f_in(2, 1)
+      do i = 2, nx - 1
+        f_out(i, 1) = f_in(i - 1, 1) - 2.0_dp * f_in(i, 1) + f_in(i + 1, 1)
       end do
+      f_out(nx, 1) = f_in(nx - 1, 1) - 2.0_dp * f_in(nx, 1) + f_in(1, 1)
+      return
+    end if
+
+    inv_cv = 1.0_dp / max(1.0e-12_dp, cos_v(1))
+    cn = cos_c(2) * inv_cv
+    cd = -(2.0_dp + cn)
+    f_out(1, 1) = f_in(nx, 1) + f_in(2, 1) + cd * f_in(1, 1) + cn * f_in(1, 2)
+    do i = 2, nx - 1
+      f_out(i, 1) = f_in(i - 1, 1) + f_in(i + 1, 1) + cd * f_in(i, 1) + cn * f_in(i, 2)
     end do
+    f_out(nx, 1) = f_in(nx - 1, 1) + f_in(1, 1) + cd * f_in(nx, 1) + cn * f_in(nx, 2)
+
+    do j = 2, nyv - 1
+      inv_cv = 1.0_dp / max(1.0e-12_dp, cos_v(j))
+      cn = cos_c(j + 1) * inv_cv
+      cs = cos_c(j) * inv_cv
+      cd = -(2.0_dp + cn + cs)
+      f_out(1, j) = f_in(nx, j) + f_in(2, j) + cd * f_in(1, j) + cn * f_in(1, j + 1) + cs * f_in(1, j - 1)
+      do i = 2, nx - 1
+        f_out(i, j) = f_in(i - 1, j) + f_in(i + 1, j) + cd * f_in(i, j) + &
+                      cn * f_in(i, j + 1) + cs * f_in(i, j - 1)
+      end do
+      f_out(nx, j) = f_in(nx - 1, j) + f_in(1, j) + cd * f_in(nx, j) + &
+                     cn * f_in(nx, j + 1) + cs * f_in(nx, j - 1)
+    end do
+
+    inv_cv = 1.0_dp / max(1.0e-12_dp, cos_v(nyv))
+    cs = cos_c(nyv) * inv_cv
+    cd = -(2.0_dp + cs)
+    f_out(1, nyv) = f_in(nx, nyv) + f_in(2, nyv) + cd * f_in(1, nyv) + cs * f_in(1, nyv - 1)
+    do i = 2, nx - 1
+      f_out(i, nyv) = f_in(i - 1, nyv) + f_in(i + 1, nyv) + cd * f_in(i, nyv) + cs * f_in(i, nyv - 1)
+    end do
+    f_out(nx, nyv) = f_in(nx - 1, nyv) + f_in(1, nyv) + cd * f_in(nx, nyv) + cs * f_in(nx, nyv - 1)
   end subroutine sphere_laplacian_v2
 
   !> Exact Sadourny (1975) energy-conserving 2-layer coupled spherical C-grid RHS.
+  !> Vectorized unit-stride interior loops + paired complex polar FFTs.
   pure subroutine sphere_swe2_rhs(sim, h_in, u_in, v_in, dhdt, dudt, dvdt, dt_scale)
     type(sphere_swe2_t), intent(inout) :: sim
     real(dp), intent(in) :: h_in(sim%nlon, sim%nlat, 2), u_in(sim%nlon, sim%nlat, 2)
@@ -1633,78 +1766,147 @@ contains
     real(dp), intent(out) :: dhdt(sim%nlon, sim%nlat, 2), dudt(sim%nlon, sim%nlat, 2)
     real(dp), intent(out) :: dvdt(sim%nlon, sim%nlat - 1, 2)
     real(dp), intent(in) :: dt_scale
-    integer :: i, j, im, ip, nx, ny, l
-    real(dp) :: inv_a, inv_dlon, inv_dlat, hq, zeta, ke_c, v_s, v_n, cor_u, cor_v, hd_rate, gam
+    integer :: i, j, nx, ny, l
+    real(dp) :: inv_a, inv_dlon, inv_dlat, inv_a_dlat, hd_rate, gam, g_h1
+    real(dp) :: inv_a_dlon_cos, inv_a_dmu, inv_a_cosv, cvs, cvn, q_cos, cv_j
+    real(dp) :: cc_j, cc_jp, f_vj, hq, zeta, ke_c, cor_u, cor_v
 
     nx = sim%nlon; ny = sim%nlat
     inv_a = 1.0_dp / SPHERE_RADIUS_M
     inv_dlon = 1.0_dp / sim%dlon
     inv_dlat = 1.0_dp / sim%dlat_eff
+    inv_a_dlat = inv_a * inv_dlat
     gam = sim%rho_ratio
 
     do l = 1, 2
       do j = 1, ny
-        do i = 1, nx
-          ip = merge(1, i + 1, i == nx)
-          sim%uflux(i, j, l) = 0.5_dp * (h_in(i, j, l) + h_in(ip, j, l)) * u_in(i, j, l)
+        do i = 1, nx - 1
+          sim%uflux(i, j, l) = 0.5_dp * (h_in(i, j, l) + h_in(i + 1, j, l)) * u_in(i, j, l)
         end do
+        sim%uflux(nx, j, l) = 0.5_dp * (h_in(nx, j, l) + h_in(1, j, l)) * u_in(nx, j, l)
       end do
       do j = 1, ny - 1
+        cv_j = 0.5_dp * sim%cos_v(j)
         do i = 1, nx
-          sim%vflux(i, j, l) = 0.5_dp * (h_in(i, j, l) + h_in(i, j + 1, l)) * v_in(i, j, l) * sim%cos_v(j)
+          sim%vflux(i, j, l) = cv_j * (h_in(i, j, l) + h_in(i, j + 1, l)) * v_in(i, j, l)
         end do
       end do
     end do
 
     do l = 1, 2
-      do j = 1, ny
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1)
-          v_s = 0.0_dp; v_n = 0.0_dp
-          if (j > 1)  v_s = sim%vflux(i, j - 1, l)
-          if (j < ny) v_n = sim%vflux(i, j, l)
-          dhdt(i, j, l) = -(sim%uflux(i, j, l) - sim%uflux(im, j, l)) * (inv_a * inv_dlon / sim%cos_c(j)) &
-                          -(v_n - v_s) * (inv_a / sim%dmu_c(j))
+      g_h1 = merge(1.0_dp, gam, l == 1)
 
-          ke_c = 0.25_dp * (u_in(im, j, l)**2 + u_in(i, j, l)**2)
-          if (j > 1)  ke_c = ke_c + 0.25_dp * (sim%cos_v(j - 1) / sim%cos_c(j)) * (v_in(i, j - 1, l)**2)
-          if (j < ny) ke_c = ke_c + 0.25_dp * (sim%cos_v(j) / sim%cos_c(j)) * (v_in(i, j, l)**2)
-          if (l == 1) then
-            sim%phi(i, j, 1) = SPHERE_GRAV * (h_in(i, j, 1) + h_in(i, j, 2) + sim%hs(i, j)) + ke_c
-          else
-            sim%phi(i, j, 2) = SPHERE_GRAV * (gam * h_in(i, j, 1) + h_in(i, j, 2) + sim%hs(i, j)) + ke_c
-          end if
+      ! Continuity & Bernoulli potential: j = 1 (south pole).
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(1)
+      inv_a_dmu = inv_a / sim%dmu_c(1)
+      cvn = 0.25_dp * sim%cos_v(1) / sim%cos_c(1)
+      dhdt(1, 1, l) = -(sim%uflux(1, 1, l) - sim%uflux(nx, 1, l)) * inv_a_dlon_cos - sim%vflux(1, 1, l) * inv_a_dmu
+      ke_c = 0.25_dp * (u_in(nx, 1, l) * u_in(nx, 1, l) + u_in(1, 1, l) * u_in(1, 1, l)) + &
+             cvn * (v_in(1, 1, l) * v_in(1, 1, l))
+      sim%phi(1, 1, l) = SPHERE_GRAV * (g_h1 * h_in(1, 1, 1) + h_in(1, 1, 2) + sim%hs(1, 1)) + ke_c
+      do i = 2, nx
+        dhdt(i, 1, l) = -(sim%uflux(i, 1, l) - sim%uflux(i - 1, 1, l)) * inv_a_dlon_cos - &
+                        sim%vflux(i, 1, l) * inv_a_dmu
+        ke_c = 0.25_dp * (u_in(i - 1, 1, l) * u_in(i - 1, 1, l) + u_in(i, 1, l) * u_in(i, 1, l)) + &
+               cvn * (v_in(i, 1, l) * v_in(i, 1, l))
+        sim%phi(i, 1, l) = SPHERE_GRAV * (g_h1 * h_in(i, 1, 1) + h_in(i, 1, 2) + sim%hs(i, 1)) + ke_c
+      end do
+
+      ! Interior rows j = 2 .. ny - 1.
+      do j = 2, ny - 1
+        inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(j)
+        inv_a_dmu = inv_a / sim%dmu_c(j)
+        cvs = 0.25_dp * sim%cos_v(j - 1) / sim%cos_c(j)
+        cvn = 0.25_dp * sim%cos_v(j) / sim%cos_c(j)
+        dhdt(1, j, l) = -(sim%uflux(1, j, l) - sim%uflux(nx, j, l)) * inv_a_dlon_cos - &
+                        (sim%vflux(1, j, l) - sim%vflux(1, j - 1, l)) * inv_a_dmu
+        ke_c = 0.25_dp * (u_in(nx, j, l) * u_in(nx, j, l) + u_in(1, j, l) * u_in(1, j, l)) + &
+               cvs * (v_in(1, j - 1, l) * v_in(1, j - 1, l)) + cvn * (v_in(1, j, l) * v_in(1, j, l))
+        sim%phi(1, j, l) = SPHERE_GRAV * (g_h1 * h_in(1, j, 1) + h_in(1, j, 2) + sim%hs(1, j)) + ke_c
+        do i = 2, nx
+          dhdt(i, j, l) = -(sim%uflux(i, j, l) - sim%uflux(i - 1, j, l)) * inv_a_dlon_cos - &
+                          (sim%vflux(i, j, l) - sim%vflux(i, j - 1, l)) * inv_a_dmu
+          ke_c = 0.25_dp * (u_in(i - 1, j, l) * u_in(i - 1, j, l) + u_in(i, j, l) * u_in(i, j, l)) + &
+                 cvs * (v_in(i, j - 1, l) * v_in(i, j - 1, l)) + cvn * (v_in(i, j, l) * v_in(i, j, l))
+          sim%phi(i, j, l) = SPHERE_GRAV * (g_h1 * h_in(i, j, 1) + h_in(i, j, 2) + sim%hs(i, j)) + ke_c
         end do
       end do
+
+      ! North pole row j = ny.
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(ny)
+      inv_a_dmu = inv_a / sim%dmu_c(ny)
+      cvs = 0.25_dp * sim%cos_v(ny - 1) / sim%cos_c(ny)
+      dhdt(1, ny, l) = -(sim%uflux(1, ny, l) - sim%uflux(nx, ny, l)) * inv_a_dlon_cos + &
+                       sim%vflux(1, ny - 1, l) * inv_a_dmu
+      ke_c = 0.25_dp * (u_in(nx, ny, l) * u_in(nx, ny, l) + u_in(1, ny, l) * u_in(1, ny, l)) + &
+             cvs * (v_in(1, ny - 1, l) * v_in(1, ny - 1, l))
+      sim%phi(1, ny, l) = SPHERE_GRAV * (g_h1 * h_in(1, ny, 1) + h_in(1, ny, 2) + sim%hs(1, ny)) + ke_c
+      do i = 2, nx
+        dhdt(i, ny, l) = -(sim%uflux(i, ny, l) - sim%uflux(i - 1, ny, l)) * inv_a_dlon_cos + &
+                         sim%vflux(i, ny - 1, l) * inv_a_dmu
+        ke_c = 0.25_dp * (u_in(i - 1, ny, l) * u_in(i - 1, ny, l) + u_in(i, ny, l) * u_in(i, ny, l)) + &
+               cvs * (v_in(i, ny - 1, l) * v_in(i, ny - 1, l))
+        sim%phi(i, ny, l) = SPHERE_GRAV * (g_h1 * h_in(i, ny, 1) + h_in(i, ny, 2) + sim%hs(i, ny)) + ke_c
+      end do
+
+      ! Ertel PV at vorticity corners.
+      do j = 1, ny - 1
+        inv_a_cosv = inv_a / sim%cos_v(j)
+        cc_j  = sim%cos_c(j) * inv_dlat
+        cc_jp = sim%cos_c(j + 1) * inv_dlat
+        f_vj  = sim%f_v(j)
+        do i = 1, nx - 1
+          zeta = inv_a_cosv * ((v_in(i + 1, j, l) - v_in(i, j, l)) * inv_dlon - &
+                               (u_in(i, j + 1, l) * cc_jp - u_in(i, j, l) * cc_j))
+          hq = 0.25_dp * (h_in(i, j, l) + h_in(i + 1, j, l) + h_in(i, j + 1, l) + h_in(i + 1, j + 1, l))
+          sim%qv(i, j, l) = (f_vj + zeta) / max(H_MIN_SAFE, hq)
+        end do
+        zeta = inv_a_cosv * ((v_in(1, j, l) - v_in(nx, j, l)) * inv_dlon - &
+                             (u_in(nx, j + 1, l) * cc_jp - u_in(nx, j, l) * cc_j))
+        hq = 0.25_dp * (h_in(nx, j, l) + h_in(1, j, l) + h_in(nx, j + 1, l) + h_in(1, j + 1, l))
+        sim%qv(nx, j, l) = (f_vj + zeta) / max(H_MIN_SAFE, hq)
+      end do
+
+      ! Momentum tendencies dudt & dvdt.
+      q_cos = 0.25_dp / sim%cos_c(1)
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(1)
+      do i = 1, nx - 1
+        cor_u = sim%qv(i, 1, l) * (sim%vflux(i, 1, l) + sim%vflux(i + 1, 1, l))
+        dudt(i, 1, l) = q_cos * cor_u - (sim%phi(i + 1, 1, l) - sim%phi(i, 1, l)) * inv_a_dlon_cos
+      end do
+      cor_u = sim%qv(nx, 1, l) * (sim%vflux(nx, 1, l) + sim%vflux(1, 1, l))
+      dudt(nx, 1, l) = q_cos * cor_u - (sim%phi(1, 1, l) - sim%phi(nx, 1, l)) * inv_a_dlon_cos
+
+      do j = 2, ny - 1
+        q_cos = 0.25_dp / sim%cos_c(j)
+        inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(j)
+        do i = 1, nx - 1
+          cor_u = sim%qv(i, j, l)     * (sim%vflux(i, j, l)     + sim%vflux(i + 1, j, l)) + &
+                  sim%qv(i, j - 1, l) * (sim%vflux(i, j - 1, l) + sim%vflux(i + 1, j - 1, l))
+          dudt(i, j, l) = q_cos * cor_u - (sim%phi(i + 1, j, l) - sim%phi(i, j, l)) * inv_a_dlon_cos
+        end do
+        cor_u = sim%qv(nx, j, l)     * (sim%vflux(nx, j, l)     + sim%vflux(1, j, l)) + &
+                sim%qv(nx, j - 1, l) * (sim%vflux(nx, j - 1, l) + sim%vflux(1, j - 1, l))
+        dudt(nx, j, l) = q_cos * cor_u - (sim%phi(1, j, l) - sim%phi(nx, j, l)) * inv_a_dlon_cos
+      end do
+
+      q_cos = 0.25_dp / sim%cos_c(ny)
+      inv_a_dlon_cos = inv_a * inv_dlon / sim%cos_c(ny)
+      do i = 1, nx - 1
+        cor_u = sim%qv(i, ny - 1, l) * (sim%vflux(i, ny - 1, l) + sim%vflux(i + 1, ny - 1, l))
+        dudt(i, ny, l) = q_cos * cor_u - (sim%phi(i + 1, ny, l) - sim%phi(i, ny, l)) * inv_a_dlon_cos
+      end do
+      cor_u = sim%qv(nx, ny - 1, l) * (sim%vflux(nx, ny - 1, l) + sim%vflux(1, ny - 1, l))
+      dudt(nx, ny, l) = q_cos * cor_u - (sim%phi(1, ny, l) - sim%phi(nx, ny, l)) * inv_a_dlon_cos
 
       do j = 1, ny - 1
-        do i = 1, nx
-          ip = merge(1, i + 1, i == nx)
-          zeta = (inv_a / sim%cos_v(j)) * &
-               ((v_in(ip, j, l) - v_in(i, j, l)) * inv_dlon - &
-                (u_in(i, j + 1, l) * sim%cos_c(j + 1) - u_in(i, j, l) * sim%cos_c(j)) * inv_dlat)
-          hq = 0.25_dp * (h_in(i, j, l) + h_in(ip, j, l) + h_in(i, j + 1, l) + h_in(ip, j + 1, l))
-          sim%qv(i, j, l) = (sim%f_v(j) + zeta) / max(H_MIN_SAFE, hq)
-        end do
-      end do
-
-      do j = 1, ny
-        do i = 1, nx
-          ip = merge(1, i + 1, i == nx)
-          cor_u = 0.0_dp
-          if (j < ny) cor_u = cor_u + sim%qv(i, j, l) * (sim%vflux(i, j, l) + sim%vflux(ip, j, l))
-          if (j > 1)  cor_u = cor_u + sim%qv(i, j - 1, l) * (sim%vflux(i, j - 1, l) + sim%vflux(ip, j - 1, l))
-          dudt(i, j, l) = 0.25_dp * cor_u / sim%cos_c(j) - &
-                          (sim%phi(ip, j, l) - sim%phi(i, j, l)) * (inv_a * inv_dlon / sim%cos_c(j))
-        end do
-      end do
-
-      do j = 1, ny - 1
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1)
-          cor_v = sim%qv(i, j, l) * (sim%uflux(i, j, l) + sim%uflux(i, j + 1, l)) + &
-                  sim%qv(im, j, l) * (sim%uflux(im, j, l) + sim%uflux(im, j + 1, l))
-          dvdt(i, j, l) = -0.25_dp * cor_v - (sim%phi(i, j + 1, l) - sim%phi(i, j, l)) * (inv_a * inv_dlat)
+        cor_v = sim%qv(1, j, l)  * (sim%uflux(1, j, l)  + sim%uflux(1, j + 1, l)) + &
+                sim%qv(nx, j, l) * (sim%uflux(nx, j, l) + sim%uflux(nx, j + 1, l))
+        dvdt(1, j, l) = -0.25_dp * cor_v - (sim%phi(1, j + 1, l) - sim%phi(1, j, l)) * inv_a_dlat
+        do i = 2, nx
+          cor_v = sim%qv(i, j, l)     * (sim%uflux(i, j, l)     + sim%uflux(i, j + 1, l)) + &
+                  sim%qv(i - 1, j, l) * (sim%uflux(i - 1, j, l) + sim%uflux(i - 1, j + 1, l))
+          dvdt(i, j, l) = -0.25_dp * cor_v - (sim%phi(i, j + 1, l) - sim%phi(i, j, l)) * inv_a_dlat
         end do
       end do
 
@@ -1724,14 +1926,16 @@ contains
       end if
 
       if (sim%use_polar_filter) then
-        call apply_zonal_polar_filter(sim%fft_lon, dhdt(:, :, l), sim%w_filt_c, sim%need_filt_c, &
-             nx, ny, sim%fft_buf, sim%fft_wrk)
-        call apply_zonal_polar_filter(sim%fft_lon, dudt(:, :, l), sim%w_filt_c, sim%need_filt_c, &
-             nx, ny, sim%fft_buf, sim%fft_wrk)
-        call apply_zonal_polar_filter(sim%fft_lon, dvdt(:, :, l), sim%w_filt_v, sim%need_filt_v, &
-             nx, ny - 1, sim%fft_buf, sim%fft_wrk)
+        call apply_zonal_polar_filter_pair(sim%fft_lon, dhdt(:, :, l), dudt(:, :, l), &
+             sim%w_filt_c, sim%need_filt_c, nx, ny, sim%fft_buf, sim%fft_wrk)
       end if
     end do
+
+    ! Pair both layers of dvdt into a single complex FFT sweep (exact 2x reduction).
+    if (sim%use_polar_filter) then
+      call apply_zonal_polar_filter_pair(sim%fft_lon, dvdt(:, :, 1), dvdt(:, :, 2), &
+           sim%w_filt_v, sim%need_filt_v, nx, ny - 1, sim%fft_buf, sim%fft_wrk)
+    end if
   end subroutine sphere_swe2_rhs
 
   pure subroutine sphere_swe2_step_rk4(sim, dt_sec)
