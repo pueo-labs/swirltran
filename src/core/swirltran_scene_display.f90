@@ -55,6 +55,15 @@ module swirltran_scene_display
     real(dp) :: lon_max = 0.0_dp
     real(dp) :: lat_min = 0.0_dp
     real(dp) :: lat_max = 0.0_dp
+    logical :: has_lcc = .false.
+    real(dp) :: lcc_latin1 = 0.0_dp
+    real(dp) :: lcc_latin2 = 0.0_dp
+    real(dp) :: lcc_lov = 0.0_dp
+    real(dp) :: lcc_la1 = 0.0_dp
+    real(dp) :: lcc_lo1 = 0.0_dp
+    real(dp) :: lcc_dx_m = 0.0_dp
+    real(dp) :: lcc_dy_m = 0.0_dp
+    integer :: lcc_scan_mode = 0
     integer :: n_times = 0
     character(len=32) :: valid_utc(PROV_MAX_FRAMES) = ''
   end type scene_prov_t
@@ -230,6 +239,15 @@ contains
     prov%lon_max = 0.0_dp
     prov%lat_min = 0.0_dp
     prov%lat_max = 0.0_dp
+    prov%has_lcc = .false.
+    prov%lcc_latin1 = 0.0_dp
+    prov%lcc_latin2 = 0.0_dp
+    prov%lcc_lov = 0.0_dp
+    prov%lcc_la1 = 0.0_dp
+    prov%lcc_lo1 = 0.0_dp
+    prov%lcc_dx_m = 0.0_dp
+    prov%lcc_dy_m = 0.0_dp
+    prov%lcc_scan_mode = 0
     prov%n_times = 0
     prov%valid_utc = ''
   end subroutine scene_prov_init_default

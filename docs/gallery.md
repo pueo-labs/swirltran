@@ -6,13 +6,13 @@
 
 Open a preview for the full-size GIF. The 1152 x 720 globe loops use the bundled Open-Meteo sample and the NOAA Katrina track with modeled winds. The default Earth scene without data is synthetic. The field captures interpolate the scalar values at pixel centers before applying the OKLab palette. Their 1024 x 640 display size is independent of solver resolution. Patricia uses NOAA track points with a reconstructed wind field.
 
-| Real global weather · `earth scenarios/global_weather_sample` | 2-Layer Baroclinic Cyclogenesis · `earth --prognostic baroclinic` | Hurricane Katrina (2005) · `earth --storm KATRINA` |
+| Ambient 24-world shop screensaver · `swirltran vibe [earth\|cosmos\|calm]` | Real global weather · `earth scenarios/global_weather_sample` | 2-Layer Baroclinic Cyclogenesis · `earth --prognostic baroclinic` |
 |---|---|---|
-| [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![2-layer coupled baroclinic spherical shallow-water fronts rotating on 3D globe](media/swirltran-earth-baroclinic-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-baroclinic.gif) | [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) |
+| [![Seamless optical cross-dissolve loop of swirltran vibe across Blue Marble Earth, Aurora & VIIRS Night Earth, Equal Earth Ertel PV, and 3D MHD Blast](media/swirltran-vibe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-vibe.gif) | [![Real Open-Meteo global wind, cloud cover, and 2m temperature on a rotating Blue Marble globe](media/swirltran-earth-globe-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-globe.gif) | [![2-layer coupled baroclinic spherical shallow-water fronts rotating on 3D globe](media/swirltran-earth-baroclinic-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-baroclinic.gif) |
 
-| 2nd-Order 3D MUSCL-CT MHD Blast · `mhdblast3d` | 3D Compressible Euler Shock-Sphere · `blast3d` |
-|---|---|
-| [![Expanding and rotating 3D Flux-CT MHD magnetic blast shock and current sheets](media/swirltran-mhd3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-mhd3d.gif) | [![Expanding and rotating 3D Euler Sedov-Taylor volumetric Schlieren cutaway](media/swirltran-euler3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-euler3d.gif) |
+| Hurricane Katrina (2005) · `earth --storm KATRINA` | 2nd-Order 3D MUSCL-CT MHD Blast · `mhdblast3d` | 3D Compressible Euler Shock-Sphere · `blast3d` |
+|---|---|---|
+| [![Real NOAA NHC HURDAT2 Hurricane Katrina 2005 best track and Holland 1980 vortex over the Gulf of Mexico](media/swirltran-earth-disasters-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-disasters.gif) | [![Expanding and rotating 3D Flux-CT MHD magnetic blast shock and current sheets](media/swirltran-mhd3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-mhd3d.gif) | [![Expanding and rotating 3D Euler Sedov-Taylor volumetric Schlieren cutaway](media/swirltran-euler3d-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-euler3d.gif) |
 
 | Amber smoke · `smoke` | Kelvin-Helmholtz · `kh` | Rayleigh-Taylor · `rt` |
 |---|---|---|
@@ -22,7 +22,7 @@ Open a preview for the full-size GIF. The 1152 x 720 globe loops use the bundled
 |---|---|---|
 | [![Drifters following a double gyre](media/swirltran-gyre-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-gyre.gif) | [![Banded jets around the Great Red Spot](media/swirltran-jupiter-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-jupiter.gif) | [![Wind reconstruction along the NOAA best track for Hurricane Patricia](media/swirltran-patricia-preview.gif)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-patricia.gif) |
 
-Run `fpm run --profile release -- --capture-readme` from the checkout to recreate the eleven GIF pairs, six compact APNGs, solver stills and palette sheet. Earth renders use embedded `2880 x 1440` (`0.125 deg`) Natural Earth 1:50m coastlines and lakes (Public Domain / CC0) and `720 x 360` (`0.5 deg`) SRTM15+ V2.7 topography and ocean bathymetry (Tozer et al., 2019, `doi:10.1029/2019EA000658`), with 3D Orthographic Globe, Savric (2018) Equal Earth (`--proj equal-earth`), and Equirectangular World Map projections. This overwrites generated files under `docs/media/`. [Gallery capture](../app/swirltran_gallery.f90) samples the same fields for both sizes. The [GIF89a encoder](../src/core/swirltran_gif.f90) uses a global 256-color table and transparent-delta LZW compression. The [PNG encoder](../src/core/swirltran_png.f90) writes the truecolor stills and APNGs. Use `--verify-png` for PNG and APNG files only.
+Run `fpm run --profile release -- --capture-readme` from the checkout to recreate the twelve GIF pairs, six compact APNGs, solver stills and palette sheet. Earth renders use embedded `2880 x 1440` (`0.125 deg`) Natural Earth 1:50m coastlines and lakes (Public Domain / CC0), `720 x 360` (`0.5 deg`) SRTM15+ V2.7 topography and ocean bathymetry (Tozer et al., 2019, `doi:10.1029/2019EA000658`), NASA Blue Marble Next Generation land surface albedo, and NASA VIIRS Black Marble night lights (US Gov Public Domain), with 3D Orthographic Globe, Savric (2018) Equal Earth (`--proj equal-earth`), and Equirectangular World Map projections. This overwrites generated files under `docs/media/`. [Gallery capture](../app/swirltran_gallery.f90) samples the same fields for both sizes. The [GIF89a encoder](../src/core/swirltran_gif.f90) uses a global 256-color table and transparent-delta LZW compression. The [PNG encoder](../src/core/swirltran_png.f90) writes the truecolor stills and APNGs. Use `--verify-png` for PNG and APNG files only.
 
 ## 2026+ Pure-Fortran TUI Studio (`swirltran play`)
 
@@ -98,9 +98,17 @@ Run `fpm run --profile release -- --capture-readme` from the checkout to recreat
 |---|---|
 | [![swirltran pure-Fortran dual-panel NWP forecast verification scorecard showing ACC, RMSE, and Bias](media/swirltran-verify-skill.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-verify-skill.png) | [![swirltran 11-point pure-Fortran SIMD roofline scorecard with empirical f32 and f64 compute ceilings](media/swirltran-roofline.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-roofline.png) |
 
-| Live NOAA HRRR 3 km CONUS Radar (`explore hrrr.grib2 --var REFC --figure`) |
+| Live NOAA HRRR 3 km CONUS Radar (`explore hrrr.grib2 --var REFC --figure`) | NASA Blue Marble & VIIRS Night Lights (`earth --zoom 1.45 --utc`) |
+|---|---|
+| [![Live NOAA HRRR 3 km CONUS composite radar reflectivity decoded and plotted in pure Fortran with exact Snyder Lambert Conformal Natural Earth 1:50m coastlines](media/swirltran-hrrr-radar.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-hrrr-radar.png) | [![Zoomed NASA Blue Marble globe over Africa, Europe, and India with 0.125-deg Natural Earth coastlines, Open-Meteo winds, and VIIRS Black Marble night lights](media/swirltran-earth-africa.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-africa.png) |
+
+| 2-Layer Baroclinic Ertel PV (`earth --prognostic baroclinic --layer pv --contours`) | Equal Earth Cartography (`earth --proj equal-earth --prognostic baroclinic --contours`) |
+|---|---|
+| [![2-layer baroclinic spherical shallow-water Ertel Potential Vorticity in PVU with geopotential isobars, H/L pressure centers, and colorbar](media/swirltran-earth-pv.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-pv.png) | [![Savric 2018 Equal Earth equal-area map with NASA Blue Marble land albedo, Natural Earth 1:50m coastlines, synoptic isobars, H/L markers, and streamlines](media/swirltran-earth-map.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-map.png) |
+
+| Carrington Aurora & NASA VIIRS Night Lights (`swirltran vibe earth`) |
 |---|
-| [![Live NOAA HRRR 3 km CONUS composite radar reflectivity decoded and plotted in pure Fortran](media/swirltran-hrrr-radar.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-hrrr-radar.png) |
+| [![3D nightside globe showing NASA VIIRS Black Marble European and North American city lights beneath emerald-violet geomagnetic auroral ovals](media/swirltran-earth-aurora.png)](https://raw.githubusercontent.com/pueo-labs/swirltran/main/docs/media/swirltran-earth-aurora.png) |
 
 ## Perceptual OKLab Phosphor Palettes
 

@@ -73,6 +73,12 @@ program check_gfx
        'Kitty payload has valid APC graphics header')
   call expect(index(buf(1:out_len), ESC // '\') > 0, 'Kitty payload terminated with ST')
 
+  call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true., &
+       disp_cols=120, disp_rows=36)
+  call expect(status_is_ok(st) .and. &
+       index(buf(1:out_len), ESC // '_Ga=T,f=100,i=1,p=1,c=120,r=36,q=2,m=') > 0, &
+       'Kitty payload emits c=cols,r=rows terminal cell scaling when requested')
+
   call gfx_build_kitty_png(rgb, 16, 12, buf, out_len, st, use_sync=.true., frame_no=2, image_id=7)
   call expect(status_is_ok(st) .and. out_len > 80, 'Kitty animation frame 2 payload non-empty')
   call expect(index(buf(1:out_len), ESC // '_Ga=f,r=1,X=1,f=100,i=7,q=2,m=') > 0, &

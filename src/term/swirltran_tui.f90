@@ -813,6 +813,7 @@ contains
     write(unit_no, '(a)') '    runup           Shoreline    Audusse 2004 wetting/drying coastal run-up (--terrain .asc)'
     write(unit_no, '(a)') ''
     write(unit_no, '(a)') '  Studio:   play | studio | gallery | --art   (Tab menu, arrows, Space pause, ? help, q quit)'
+    write(unit_no, '(a)') '  Ambient:  vibe [mood] | screensaver         (zen 24-world shop screensaver: all|earth|cosmos|calm)'
     write(unit_no, '(a)') '  Themes:   amber | green | p31 | p39 | thermal | ice | anomaly  (--theme NAME, live: t)'
     write(unit_no, '(a)') '  Optics:   oled | crt | vector | lcd                            (--display PROFILE, live: d)'
     write(unit_no, '(a)') '  Scales:   tiny | retro | small | medium | large | ultra | 720p | 1080p | 1440p | 4k | auto'
@@ -866,7 +867,8 @@ contains
     select case (trim(tlow))
     case ('scenes')
       call write_section_hdr(unit_no, color_mode, acc, 'Live Physics Scenes (run: swirltran <scene>):')
-      write(unit_no, '(a)') '  play / studio           18-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  play / studio           24-scene interactive gallery (auto-hiding HUD, Tab menu)'
+      write(unit_no, '(a)') '  vibe [mood] / screensaver  Full-bleed zen 24-world screensaver (--mood all|earth|cosmos|calm)'
       write(unit_no, '(a)') '  earth / weather / globe 3D Blue Marble Earth, real weather, & --prognostic SWE'
       write(unit_no, '(a)') '  3d / vortex3d / tg3d    3D D3Q19 fluid + Smagorinsky --les / --qcrit / --export-vtk'
       write(unit_no, '(a)') '  euler3d / blast3d       3D compressible Euler HLLC (Sedov blast, shock-sphere, --export-vtk)'
@@ -1011,7 +1013,8 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   18-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  play | studio | --art   24-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  vibe [mood] | screensaver  Zen 24-world ambient screensaver (--mood all|earth|cosmos|calm, g=mood)'
       write(unit_no, '(a)') '  quad | showcase         4-PDE Command Wall (--quad-mode flagship|3d|classic)'
       write(unit_no, '(a)') &
            '  <scene>                 earth, jupiter, 3d, euler3d/blast3d, lava, euler, mhd, gyre, rt, kh,'
@@ -1070,7 +1073,8 @@ contains
     case default
       ! Breathable, 1-screen accessible quickstart grouped by human intent.
       call write_section_hdr(unit_no, color_mode, acc, 'Watch Live (Auto-Hiding Cinema HUD):')
-      write(unit_no, '(a)') '  swirltran play                  18-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran play                  24-scene OLED/CRT studio (Tab = menu, h = HUD)'
+      write(unit_no, '(a)') '  swirltran vibe [earth|cosmos|calm]  Zen 24-world screensaver (cross-dissolves, leave on for hours)'
       write(unit_no, '(a)') '  swirltran earth                 3D spinning Global Weather Viewer (+/- zoom, click=probe)'
       write(unit_no, '(a)') '  swirltran 3d / blast3d          3D D3Q19 vortex/LES & 3D Euler Sedov blast raymarcher'
       write(unit_no, '(a)') '  swirltran quad                  4 live PDEs simultaneously in 24-bit Flagship Command Wall'

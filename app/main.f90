@@ -107,10 +107,10 @@ program swirltran_main
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
   use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, &
-       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
+       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, gallery_vibe, trigger_all
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
-       EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
+       EARTH_LAYER_VORT, EARTH_LAYER_PV, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, MAX_GEO_EVENTS, &
        earth_sim_t, earth_event_t, earth_probe_t, earth_layer_name, earth_proj_name, &
        earth_disaster_name, earth_disaster_from_name, earth_trigger_disaster, &
@@ -131,10 +131,11 @@ program swirltran_main
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
-       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_CAPTION_OFF, &
-       ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
-       scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
-       art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
+       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, VIBE_MOOD_ALL, &
+       ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
+       art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
+       art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
+       vibe_mood_from_name, art_fade_envelope, art_act_seed, activity_reset, activity_update
   use swirltran_scene, only: scene_pack_t, scene_destroy, &
        APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
@@ -239,7 +240,9 @@ program swirltran_main
   real(dp) :: earth_lon_val, earth_lat_val, earth_zoom_val
   character(len=256) :: earth_data_path, earth_events_path
   character(len=:), allocatable :: examples
-  logical :: size_set, seconds_set, interactive_on, art_mode
+  logical :: size_set, seconds_set, interactive_on, art_mode, vibe_mode, act_sec_set
+  integer :: vibe_mood_id
+  character(len=24) :: vibe_mood_arg
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
@@ -397,6 +400,10 @@ program swirltran_main
   seconds_set = .false.
   interactive_on = .false.
   art_mode = .false.
+  vibe_mode = .false.
+  vibe_mood_id = VIBE_MOOD_ALL
+  vibe_mood_arg = 'all'
+  act_sec_set = .false.
   has_query_ij = .false.
   has_query_ll = .false.
   particles_on = .false.
@@ -457,6 +464,16 @@ program swirltran_main
   examples = bundled_examples()
   call parse_cli(ok)
   if (.not. ok) stop 2, quiet=.true.
+  if (vibe_mode) then
+    call vibe_mood_from_name(trim(vibe_mood_arg), vibe_mood_id, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message); stop 2, quiet=.true.
+    end if
+    if (.not. fps_set) fps = 24
+    if (.not. act_sec_set) act_seconds = 42
+    if (.not. hud_set) show_hud = .false.
+    particles_on = .true.
+  end if
   if (eco_mode .and. (.not. fps_set)) fps = 10
 
   mode = detect_color_mode()
@@ -923,7 +940,8 @@ program swirltran_main
          display_prof, gfx_proto, quant_step, hud_set, dither_on, dither_set, &
          afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
          pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
-         save_scene_png, apply_live_theme_decay, apply_live_display_optics)
+         save_scene_png, apply_live_theme_decay, apply_live_display_optics, &
+         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id)
     stop 0, quiet=.true.
   end if
 
@@ -2184,15 +2202,16 @@ contains
       case ('--layer')
         i = i + 1
         if (i > argc) then
-          write(error_unit, '(a)') '--layer requires wind|clouds|temp|vorticity'
+          write(error_unit, '(a)') '--layer requires wind|clouds|temp|vorticity|pv'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, earth_layer_arg)
         run_earth = .true.
         select case (to_lower_str(trim(earth_layer_arg)))
-        case ('wind', 'winds', 'clouds', 'ir', 'cloud', 'temp', 'temperature', 't2m', 'vort', 'vorticity', 'zeta')
+        case ('wind', 'winds', 'clouds', 'ir', 'cloud', 'temp', 'temperature', 't2m', &
+              'vort', 'vorticity', 'zeta', 'pv', 'ertel', 'potential-vorticity')
         case default
-          write(error_unit, '(a)') '--layer requires wind, clouds, temp or vorticity'
+          write(error_unit, '(a)') '--layer requires wind, clouds, temp, vorticity or pv'
           parsed_ok = .false.; return
         end select
       case ('--disaster', '--disasters')
@@ -2267,6 +2286,18 @@ contains
         cinema_h = 2160
       case ('--art', '--studio', '--ui')
         art_mode = .true.
+      case ('--vibe', '--screensaver', '--ambient', '--zen')
+        art_mode = .true.
+        vibe_mode = .true.
+      case ('--mood')
+        i = i + 1
+        if (i > argc) then
+          write(error_unit, '(a)') '--mood requires all|earth|cosmos|calm'
+          parsed_ok = .false.; return
+        end if
+        call get_command_argument(i, vibe_mood_arg)
+        art_mode = .true.
+        vibe_mode = .true.
       case ('--display')
         i = i + 1
         if (i > argc) then
@@ -2275,7 +2306,7 @@ contains
         end if
         call get_command_argument(i, display_arg)
         display_set = .true.
-      case ('--act-sec')
+      case ('--act-sec', '--act-seconds')
         i = i + 1
         if (i > argc) then
           write(error_unit, '(a)') '--act-sec requires seconds per art act (2..300)'
@@ -2287,6 +2318,7 @@ contains
           write(error_unit, '(a)') '--act-sec must be in 2..300'
           parsed_ok = .false.; return
         end if
+        act_sec_set = .true.
       case ('--scale')
         i = i + 1
         if (i > argc) then
@@ -2756,6 +2788,16 @@ contains
     select case (trim(low))
     case ('play', 'studio', 'gallery', 'art', 'ui')
       art_mode = .true.
+    case ('vibe', 'screensaver', 'ambient', 'zen', 'lounge')
+      art_mode = .true.
+      vibe_mode = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0 .and. nxt(1:1) /= '-') then
+          vibe_mood_arg = trim(nxt)
+          arg_i = arg_i + 1
+        end if
+      end if
     case ('menu')
       art_mode = .true.
       studio_menu_init = .true.
@@ -3263,11 +3305,12 @@ contains
     if (status_is_ok(cst)) call gallery_baroclinic(cst)
     if (status_is_ok(cst)) call gallery_mhd3d(cst)
     if (status_is_ok(cst)) call gallery_euler3d(cst)
+    if (status_is_ok(cst)) call gallery_vibe(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
       stop 1, quiet=.true.
     end if
-    write(output_unit, '(a)') 'captured 11 full-size GIFs and crisp previews in docs/media'
+    write(output_unit, '(a)') 'captured 12 full-size GIFs and crisp previews in docs/media'
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
@@ -7727,6 +7770,8 @@ contains
       sim%layer = EARTH_LAYER_TEMP
     case ('vort', 'vorticity', 'zeta')
       sim%layer = EARTH_LAYER_VORT
+    case ('pv', 'ertel', 'potential-vorticity')
+      sim%layer = EARTH_LAYER_PV
     case default
       sim%layer = EARTH_LAYER_WIND
     end select
@@ -7865,6 +7910,7 @@ contains
                   case ('clouds', 'ir', 'cloud'); sim%layer = EARTH_LAYER_CLOUDS
                   case ('temp', 'temperature', 't2m'); sim%layer = EARTH_LAYER_TEMP
                   case ('vort', 'vorticity', 'zeta'); sim%layer = EARTH_LAYER_VORT
+                  case ('pv', 'ertel', 'potential-vorticity'); sim%layer = EARTH_LAYER_PV
                   case default; sim%layer = EARTH_LAYER_WIND
                   end select
                   if (eprov%loaded .and. eprov%n_times > 0) then
@@ -8317,7 +8363,38 @@ contains
     type(palette_lut_t), intent(in) :: lut
     integer, intent(in) :: rgb(:, :, :)
     type(status_t), intent(out) :: st
+    type(palette_lut_t) :: pv_lut
     character(len=160) :: title, subtitle, legend
+    character(len=24) :: cb_lo, cb_hi, cb_ttl
+    logical :: use_cbar
+    integer :: ci
+    real(dp) :: wt, wu
+
+    use_cbar = .false.; cb_lo = ''; cb_hi = ''; cb_ttl = ''
+    pv_lut = lut
+    if (sim%layer == EARTH_LAYER_TEMP) then
+      use_cbar = .true.; cb_lo = '-35 C'; cb_hi = '+35 C'; cb_ttl = '2m Temperature'
+    else if (sim%layer == EARTH_LAYER_VORT) then
+      use_cbar = .true.; cb_lo = '-11'; cb_hi = '+11'; cb_ttl = 'Rel. Vorticity [1e-5/s]'
+    else if (sim%layer == EARTH_LAYER_PV) then
+      use_cbar = .true.; cb_lo = '-9 PVU'; cb_hi = '+9 PVU'; cb_ttl = 'Ertel PV [PVU]'
+      do ci = 0, 255
+        wt = real(ci, dp) / 255.0_dp
+        if (wt < 0.25_dp) then
+          wu = wt / 0.25_dp
+          pv_lut%rgb(:, ci) = [nint(44.0_dp - 16.0_dp * wu), nint(34.0_dp + 108.0_dp * wu), nint(156.0_dp + 76.0_dp * wu)]
+        else if (wt < 0.50_dp) then
+          wu = (wt - 0.25_dp) / 0.25_dp
+          pv_lut%rgb(:, ci) = [nint(28.0_dp + 72.0_dp * wu), nint(142.0_dp + 38.0_dp * wu), nint(232.0_dp - 42.0_dp * wu)]
+        else if (wt < 0.75_dp) then
+          wu = (wt - 0.50_dp) / 0.25_dp
+          pv_lut%rgb(:, ci) = [nint(100.0_dp + 148.0_dp * wu), nint(180.0_dp - 24.0_dp * wu), nint(190.0_dp - 128.0_dp * wu)]
+        else
+          wu = (wt - 0.75_dp) / 0.25_dp
+          pv_lut%rgb(:, ci) = [nint(248.0_dp - 12.0_dp * wu), nint(156.0_dp - 102.0_dp * wu), nint(62.0_dp + 114.0_dp * wu)]
+        end if
+      end do
+    end if
 
     if (sim%layer == EARTH_LAYER_DATA) then
       write(legend, '(a,g0.5,a,g0.5,a)') 'Scale  ', sim%ext_min, '  to  ', sim%ext_max, '   /   Preview only'
@@ -8332,13 +8409,19 @@ contains
       if (sim%use_prog_swe2) then
         title = 'EARTH ~ 2-Layer Baroclinic SWE ~ ' // trim(earth_layer_name(sim%layer))
         subtitle = trim(earth_prognostic_subtitle(sim))
-        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-             trim(subtitle), '2-Layer Phillips C-grid ~ RK4 + 5-smooth polar FFT', st)
+        legend = '2-Layer Phillips C-grid ~ RK4 + 5-smooth polar FFT'
       else
         title = 'EARTH ~ Prognostic Spherical SWE ~ ' // trim(earth_layer_name(sim%layer))
         subtitle = trim(earth_prognostic_subtitle(sim))
+        legend = 'Sadourny C-grid ~ RK4 + 5-smooth polar FFT'
+      end if
+      if (use_cbar) then
         call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-             trim(subtitle), 'Sadourny C-grid ~ RK4 + 5-smooth polar FFT', st)
+             trim(subtitle), trim(legend), st, scale_lut=pv_lut, cbar_lo=trim(cb_lo), &
+             cbar_hi=trim(cb_hi), cbar_title=trim(cb_ttl))
+      else
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), trim(legend), st)
       end if
     else if (sim%has_real_atmo) then
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
@@ -8354,8 +8437,14 @@ contains
         legend = 'swirltran ~ global atmosphere'
       end if
       if (sim%has_events) legend = trim(earth_events_subtitle(sim))
-      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(subtitle), trim(legend), st)
+      if (use_cbar) then
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), trim(legend), st, scale_lut=pv_lut, cbar_lo=trim(cb_lo), &
+             cbar_hi=trim(cb_hi), cbar_title=trim(cb_ttl))
+      else
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), trim(legend), st)
+      end if
     else
       title = 'EARTH ~ ' // trim(earth_proj_name(sim%proj)) // ' ~ ' // trim(earth_layer_name(sim%layer))
       subtitle = 'Global Atmosphere ~ Rossby-Haurwitz R=4 Jets & Coriolis Cyclones'
@@ -8365,8 +8454,14 @@ contains
         write(subtitle, '(a,i0,a,a)') 'Planetary Disasters (', sim%n_disasters, ')  ', &
              trim(earth_disaster_name(sim%disasters(sim%n_disasters)%kind))
       end if
-      call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
-           trim(subtitle), 'swirltran ~ global atmosphere', st)
+      if (use_cbar) then
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), 'swirltran ~ global atmosphere', st, scale_lut=pv_lut, &
+             cbar_lo=trim(cb_lo), cbar_hi=trim(cb_hi), cbar_title=trim(cb_ttl))
+      else
+        call write_earth_showcase_png(path, rgb, size(rgb, 2), size(rgb, 3), trim(title), &
+             trim(subtitle), 'swirltran ~ global atmosphere', st)
+      end if
     end if
   end subroutine save_earth_view
 
@@ -8882,7 +8977,12 @@ contains
 
     if (gfx_proto == GFX_KITTY) then
       fno = merge(gfx_frame_seq, 1, gfx_kitty_anim)
-      call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, frame_no=fno)
+      if (env_found .and. env_cols >= 24 .and. env_rows >= 10) then
+        call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, &
+             frame_no=fno, disp_cols=env_cols, disp_rows=max(8, env_rows - 1))
+      else
+        call gfx_build_kitty_png(rgb, w, h, gbuf, glen, rst, use_sync=sync_on, frame_no=fno)
+      end if
     else if (gfx_proto == GFX_SIXEL) then
       if (gfx_sixel_persist .and. (.not. gfx_sixel_primed)) then
         call gfx_build_sixel_palette_init(gbuf, glen)

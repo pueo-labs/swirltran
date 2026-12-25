@@ -1155,12 +1155,13 @@ contains
   end subroutine sphere_swe_diagnostics
 
   !> Export prognostic C-grid fields to swirltran_earth North-to-South cell centers.
-  pure subroutine sphere_swe_export_earth(sim, u_out, v_out, vort_out, h_anom_out)
+  pure subroutine sphere_swe_export_earth(sim, u_out, v_out, vort_out, h_anom_out, pv_out)
     type(sphere_swe_t), intent(in) :: sim
     real(sp), intent(out) :: u_out(sim%nlon, sim%nlat), v_out(sim%nlon, sim%nlat)
     real(sp), intent(out) :: vort_out(sim%nlon, sim%nlat), h_anom_out(sim%nlon, sim%nlat)
+    real(sp), intent(out), optional :: pv_out(sim%nlon, sim%nlat)
     integer :: i, j, im, ip, je, nx, ny
-    real(dp) :: u_c, v_c, z_s, z_n, z_c, inv_a
+    real(dp) :: u_c, v_c, z_s, z_n, z_c, inv_a, f_c, h_rel
 
     nx = sim%nlon; ny = sim%nlat
     inv_a = 1.0_dp / SPHERE_RADIUS_M
@@ -1202,6 +1203,11 @@ contains
         v_out(i, je) = real(v_c, sp)
         vort_out(i, je) = real(z_c, sp)
         h_anom_out(i, je) = real((sim%h(i, j) + sim%hs(i, j)) - sim%h_ref, sp)
+        if (present(pv_out)) then
+          f_c = 2.0_dp * SPHERE_OMEGA * sin(sim%lat_c(j))
+          h_rel = max(0.25_dp, sim%h(i, j) / max(1000.0_dp, sim%h_ref))
+          pv_out(i, je) = real(((f_c + z_c) / h_rel) / 2.0e-5_dp, sp)
+        end if
       end do
     end do
   end subroutine sphere_swe_export_earth
@@ -2197,15 +2203,15 @@ contains
   !> Export 2-layer baroclinic prognostic fields to swirltran_earth (North-to-South):
   !> winds (jet+cyclone blend), vorticity, baroclinic frontal temperature anomaly [C],
   !> and warm-conveyor-belt cyclone cloud fraction [0..1].
-  pure subroutine sphere_swe2_export_earth(sim, u_out, v_out, vort_out, temp_anom_out, cloud_out, h_out)
+  pure subroutine sphere_swe2_export_earth(sim, u_out, v_out, vort_out, temp_anom_out, cloud_out, h_out, pv_out)
     type(sphere_swe2_t), intent(in) :: sim
     real(sp), intent(out) :: u_out(sim%nlon, sim%nlat), v_out(sim%nlon, sim%nlat)
     real(sp), intent(out) :: vort_out(sim%nlon, sim%nlat), temp_anom_out(sim%nlon, sim%nlat)
     real(sp), intent(out) :: cloud_out(sim%nlon, sim%nlat)
-    real(sp), intent(out), optional :: h_out(sim%nlon, sim%nlat)
+    real(sp), intent(out), optional :: h_out(sim%nlon, sim%nlat), pv_out(sim%nlon, sim%nlat)
     integer :: i, j, im, ip, je, nx, ny
     real(dp) :: u1_c, v1_c, u2_c, v2_c, z_s, z_n, z_c, z1_s, z1_n, z1_c, inv_a
-    real(dp) :: h2_bar, h2_eddy, dh2_dx, dh2_dy, cyc_v, cld
+    real(dp) :: h2_bar, h2_eddy, dh2_dx, dh2_dy, cyc_v, cld, f_c, h1_rel
 
     nx = sim%nlon; ny = sim%nlat
     inv_a = 1.0_dp / SPHERE_RADIUS_M
@@ -2278,6 +2284,11 @@ contains
         temp_anom_out(i, je) = real(max(-24.0_dp, min(24.0_dp, -0.028_dp * h2_eddy)), sp)
         cloud_out(i, je) = real(cld, sp)
         if (present(h_out)) h_out(i, je) = real(sim%h(i, j, 1) + sim%h(i, j, 2) + sim%hs(i, j), sp)
+        if (present(pv_out)) then
+          f_c = 2.0_dp * SPHERE_OMEGA * sin(sim%lat_c(j))
+          h1_rel = max(0.25_dp, sim%h(i, j, 1) / max(1000.0_dp, sim%h1_ref))
+          pv_out(i, je) = real(((f_c + z1_c) / h1_rel) / 2.0e-5_dp, sp)
+        end if
       end do
     end do
   end subroutine sphere_swe2_export_earth
