@@ -228,14 +228,18 @@ What `src/core/swirltran_space.f90` computes in 100% pure Fortran 2018:
 fpm run --profile release -- --solar scenarios/swpc_geomag_sample.txt
 ```
 
-## 6. Universal Local Data (`.nc`, `.vtk`, `.npy`, `.csv`, `--raw`) & Extensible Adapter Hub
+## 6. Universal Local Data (`.grib2`, `.nc`, `.vtk`, `.npy`, `.csv`, `--raw`) & Extensible Adapter Hub
 
 ### Zero-Dependency Pure-Fortran Native Ingest (`swirltran open` & `swirltran import`)
 
-`swirltran` natively parses **NetCDF-3** (`CDF-1`/`CDF-2`/`CDF-5`), **Legacy VTK** (`STRUCTURED_POINTS`/`STRUCTURED_GRID`), **raw binary streams** (`--raw`), **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`), and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python or C dependencies:
+`swirltran` natively parses **GRIB2** (`.grib2`/`.grb2`/`.grib` or `"GRIB"` edition-2 magic bytes, including extensionless `gfs.t00z.pgrb2.0p25.f000` files: Template 3.0 regular lat-lon grids with scanning modes, Templates 5.0 simple, 5.2 complex, 5.3 complex with order-1/2 spatial differencing used by NOAA GFS, 5.42 CCSDS 121.0-B-3 / AEC including 0-bit constant fields used by ECMWF IFS/AIFS, and Section 6 bitmaps), **NetCDF-3** (`CDF-1`/`CDF-2`/`CDF-5`), **Legacy VTK** (`STRUCTURED_POINTS`/`STRUCTURED_GRID`), **raw binary streams** (`--raw`), **NumPy `.npy`** (v1.0/v2.0/v3.0, 2D/3D/4D, little-endian `float32` `<f4` and `float64` `<f8`, both C-order and Fortran-order, automatic `NaN`/`Inf` -> `NODATA`), and **gridded `.csv`/`.tsv`** matrices (with `#` comments, optional column headers, and `NaN`/`NA`/`MM` missing tokens) in **100% pure Fortran 2018** with zero Python, ecCodes, libaec, or C dependencies:
 
 ```sh
-# One-word smart opener: auto-detects .nc, .vtk, .npy, .csv/.tsv, .asc, SWRLPK01 packs, HURDAT2, NDBC, SWPC
+# One-word smart opener: auto-detects .grib2, .nc, .vtk, .npy, .csv/.tsv, .asc, SWRLPK01 packs, HURDAT2, NDBC, SWPC
+swirltran info scenarios/grib2_sample.grib2
+swirltran stats scenarios/grib2_sample.grib2 --var PRMSL
+swirltran explore scenarios/grib2_sample.grib2 --var TMP
+swirltran earth gfs.t00z.pgrb2.0p25.f000 --var PRMSL
 swirltran open my_field.nc --theme thermal
 swirltran open my_simulation.npy --theme thermal
 swirltran open home_weather_grid.csv --theme amber
@@ -243,9 +247,11 @@ swirltran open scenarios/hurdat2_legends.txt --storm PATRICIA
 
 # Create the pack directories first. Choose fresh locations for each import.
 mkdir -p data/my_pack data/home_pack
-swirltran import my_simulation.npy --out data/my_pack
+swirltran import scenarios/grib2_sample.grib2 --out data/my_pack
 swirltran import home_weather_grid.csv --out data/home_pack
 ```
+
+The native GRIB2 reader (`src/core/swirltran_grib2.f90`, Suite #51 `test/check_grib2.f90`) scans message headers by file offset without unpacking unselected messages, keeping memory bounded on multi-hundred-message GFS files. Use `--var NAME` (e.g. `PRMSL`, `TMP`, `UGRD`, `VGRD`, `SST`) or `--level N` (1-based message index) to select a single field. Offline regression coverage uses the 1,965-byte `ecCodes`-encoded 6-message fixture `scenarios/grib2_sample.grib2` plus malformed-input tests (uint32 overflow, NaN reference values, overlong CCSDS fundamental sequences, truncated sections). Against `ecCodes 2.34.1`, the reader decoded live 0.25-degree NOAA GFS `PRMSL` (Template 5.3, 1,038,240 points) and ECMWF IFS `2t` (Template 5.42, 1,038,240 points) with zero mismatches beyond `real32` rounding (`max_diff = 3.125e-3 Pa` and `1.526e-5 K`). JPEG2000 (5.40), PNG (5.41), and non-regular grids remain out of scope.
 
 The native reader accepts one [NumPy array](https://numpy.org/doc/stable/reference/generated/numpy.lib.format.html) per file. Axes are `(y,x)`, `(time,y,x)` or `(time,channel,y,x)`. The header must supply a float dtype, a Boolean `fortran_order` and the shape. Header size is limited to 65,535 bytes. The data length must match exactly. The reader checks this before allocating the scene and reads blocks of up to 4,096 values. Both spatial axes must be 2 to 4,096 cells. Allow at most eight channels, 1,000 frames and 64 million values overall. Values outside the finite `real32` range become missing.
 
