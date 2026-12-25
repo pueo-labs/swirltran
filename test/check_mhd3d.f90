@@ -10,7 +10,7 @@ program check_mhd3d
   use swirltran_mhd3d, only: mhd3d_t, mhd3d_diag_t, mhd3d_init, mhd3d_destroy, &
        mhd3d_set_uniform, mhd3d_init_alfven, mhd3d_init_brio, mhd3d_init_blast, &
        mhd3d_init_fluxrope, mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics, &
-       mhd3d_alfven_exact, mhd3d_render
+       mhd3d_alfven_exact, mhd3d_render, mhd3d_render_rgb
   implicit none
 
   integer :: failures
@@ -161,7 +161,30 @@ contains
          ' meanBx=', mean_bx
     call expect(dg%max_div_b_rel < 1.0e-14_dp, 'alfven div_rel < 1e-14')
     call expect(abs(mean_bx - 1.0_dp) < 1.0e-8_dp, 'alfven mean Bx stays at 1')
-    call expect(rel < 0.12_dp .and. corr > 0.99_dp, 'alfven By rel L2 < 0.12 and correlation > 0.99')
+    call expect(rel < 0.03_dp .and. corr > 0.999_dp, &
+         '2nd-order MUSCL-CT alfven By rel L2 < 0.03 and correlation > 0.999')
+    call mhd3d_destroy(sim)
+
+    ! Negative control: 1st-order Godunov (lim_theta = 0) must have > 3x larger error.
+    call mhd3d_init(sim, 32, 4, 4, 1.0_dp, 0.25_dp, 0.25_dp, 5.0_dp / 3.0_dp, st)
+    call mhd3d_init_alfven(sim)
+    sim%lim_theta = 0.0_dp
+    call advance_to(sim, 0.18_dp, 0.4_dp, .false.)
+    s_err = 0.0_dp; s_ref = 0.0_dp
+    do k = 1, sim%nz
+      do j = 1, sim%ny
+        jm = merge(sim%ny, j - 1, j == 1)
+        do i = 1, sim%nx
+          by_c = 0.5_dp * (sim%byf(i, jm, k) + sim%byf(i, j, k))
+          x = (real(i, dp) - 0.5_dp) * sim%dx
+          call mhd3d_alfven_exact(x, sim%sim_time, sim%lx, by_ex, bz_ex, vy_ex, vz_ex)
+          s_err = s_err + (by_c - by_ex)**2
+          s_ref = s_ref + by_ex**2
+        end do
+      end do
+    end do
+    call expect(sqrt(s_err / max(1.0e-30_dp, s_ref)) > 3.0_dp * rel, &
+         '1st-order lim_theta=0 control has > 3x larger error than 2nd-order MUSCL-CT')
     call mhd3d_destroy(sim)
   end subroutine test_alfven
 
@@ -467,6 +490,12 @@ contains
     write(output_unit, '(a,es10.3,a,es10.3)') '[mhd3d timing] elapsed=', elapsed, ' div_rel=', dg%max_div_b_rel
     call expect(elapsed >= 0.0_dp, 'bench-style elapsed time is non-negative')
     call expect(dg%max_div_b_rel < 1.0e-14_dp, 'timing run div_rel < 1e-14')
+    block
+      integer :: vol_rgb(3, 64, 48)
+      call mhd3d_render_rgb(sim, vol_rgb, 64, 48)
+      call expect(maxval(vol_rgb) > 60 .and. minval(vol_rgb) >= 0 .and. maxval(vol_rgb) <= 255, &
+           'mhd3d_render_rgb produces non-trivial bounded volumetric RGB image')
+    end block
     call mhd3d_destroy(sim)
   end subroutine test_timing
 

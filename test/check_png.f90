@@ -3,7 +3,8 @@ program check_png
   use swirltran_kinds, only: sp, i64
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_palette, only: THEME_AMBER, DISPLAY_CRT
-  use swirltran_gif, only: write_gif, gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
+  use swirltran_gif, only: write_gif, write_rgb_gif_pair, gif_writer_t, gif_begin, &
+       gif_add_field_frame, gif_finish
   use swirltran_rng, only: swirl_demo_field
   use swirltran_png, only: crc32_bytes, adler32_bytes, encode_rgb_png_bytes, write_rgb_png, &
        write_field_png, write_palette_sheet_png, write_cinema_png, &
@@ -353,6 +354,35 @@ contains
     ! Packed 9-bit codes [clear,0,1,2,end] and [clear,2,258,end].
     call expect(all(ichar(bytes(820:827))==[6,0,1,4,16,16,16,0]), 'GIF literal codes and terminator')
     call expect(all(ichar(bytes(847:854))==[5,0,5,8,12,8,0,59]), 'GIF dictionary reference and trailer')
+
+    ! Verify Wave 85 24-bit RGB quantizer + transparent-delta GIF pair.
+    block
+      integer :: rgb_seq(3, 8, 6, 3), f, x, y, sz_p, sz_f
+      character(len=6) :: hdr
+      rgb_seq = 0
+      do f = 1, 3
+        do y = 1, 6
+          do x = 1, 8
+            rgb_seq(:, x, y, f) = [min(255, 25 * x + 15 * f), min(255, 35 * y), 180]
+          end do
+        end do
+      end do
+      call write_rgb_gif_pair('swirltran_test_rgb_prev.gif', 'swirltran_test_rgb_full.gif', &
+           rgb_seq, 8, 6, 3, 8, result, preview_div=2)
+      call expect(status_is_ok(result), 'write_rgb_gif_pair writes transparent-delta GIF pair')
+      if (status_is_ok(result)) then
+        open(newunit=unit, file='swirltran_test_rgb_prev.gif', access='stream', form='unformatted', status='old')
+        inquire(unit=unit, size=sz_p)
+        read(unit, iostat=err) hdr
+        close(unit, status='delete')
+        call expect(err == 0 .and. hdr == 'GIF89a' .and. sz_p > 800, 'RGB preview GIF valid')
+        open(newunit=unit, file='swirltran_test_rgb_full.gif', access='stream', form='unformatted', status='old')
+        inquire(unit=unit, size=sz_f)
+        read(unit, iostat=err) hdr
+        close(unit, status='delete')
+        call expect(err == 0 .and. hdr == 'GIF89a' .and. sz_f > 800, 'RGB full GIF valid')
+      end if
+    end block
   end subroutine check_gif
 
   subroutine expect(ok, what)

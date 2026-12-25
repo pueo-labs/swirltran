@@ -95,6 +95,9 @@ program swirltran_main
        mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
        mhd_step, mhd_pulse, mhd_stir, mhd_diagnostics, mhd_display_field, &
        mhd_render_rgb, mhd_checksum
+  use swirltran_mhd3d, only: mhd3d_t, mhd3d_diag_t, mhd3d_init, mhd3d_destroy, &
+       mhd3d_init_fluxrope, mhd3d_init_blast, &
+       mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics, mhd3d_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -103,7 +106,8 @@ program swirltran_main
        jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
-  use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, gallery_earth, trigger_all
+  use swirltran_gallery, only: gallery_t, gallery_begin, gallery_add, gallery_finish, &
+       gallery_earth, gallery_baroclinic, gallery_mhd3d, gallery_euler3d, trigger_all
   use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
        EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
@@ -112,6 +116,7 @@ program swirltran_main
        earth_disaster_name, earth_disaster_from_name, earth_trigger_disaster, &
        earth_clear_disasters, earth_init, earth_destroy, earth_step, &
        earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
+       earth_attach_upper_air, &
        earth_read_events_nml, earth_attach_events, earth_events_subtitle, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
@@ -529,7 +534,8 @@ program swirltran_main
           'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
-          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare', &
+          'mhd3d', 'fluxrope3d', 'mhdblast3d')
       if (len_trim(preset_name) == 0) preset_name = trim(scfg%mode)
     case default
       if (len_trim(demo_name) == 0) demo_name = trim(scfg%mode)
@@ -684,7 +690,9 @@ program swirltran_main
 
   if (len_trim(verify_path_a) > 0) then
     call run_verify_cli(trim(verify_path_a), trim(verify_path_b), replay_field, &
-         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg(), json_out)
+         len_trim(diff_regrid_method) > 0, trim(diff_regrid_method), make_data_cli_cfg(), &
+         json_out=json_out, all_frames=all_frames_on, &
+         plot_path=trim(merge(figure_path, screenshot_path, len_trim(figure_path) > 0)))
     stop 0, quiet=.true.
   end if
 
@@ -1024,6 +1032,11 @@ program swirltran_main
            interactive_on, hysteresis, decay_lambda, trim(screenshot_path), &
            trim(preset_name), trim(solar_path))
       stop 0, quiet=.true.
+    else if (trim(preset_name) == 'mhd3d' .or. trim(preset_name) == 'fluxrope3d' .or. &
+             trim(preset_name) == 'mhdblast3d') then
+      call run_mhd3d_preset(mode, nx, ny, fps, seconds, max_frames, use_sync, show_hud, no_alt, &
+           headless, want_stats, trim(screenshot_path), trim(preset_name))
+      stop 0, quiet=.true.
     else
       write(error_unit, '(a,a)') 'Unknown --preset: ', scene_sanitize_ascii(preset_name)
       stop 2, quiet=.true.
@@ -1208,9 +1221,11 @@ contains
          trim(preset_name) == 'tg3d' .or. trim(preset_name) == 'taylor3d' .or. &
          trim(preset_name) == 'euler3d' .or. trim(preset_name) == 'blast3d' .or. &
          trim(preset_name) == 'sedov3d' .or. trim(preset_name) == 'shock3d' .or. &
-         trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d')
+         trim(preset_name) == 'bubble3d' .or. trim(preset_name) == 'implosion3d' .or. &
+         trim(preset_name) == 'mhd3d' .or. trim(preset_name) == 'fluxrope3d' .or. &
+         trim(preset_name) == 'mhdblast3d')
     if (len_trim(export_vtk_path) > 0 .and. (.not. is_3d_scene)) then
-      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, or blast3d)'
+      write(error_unit, '(a)') '--export-vtk requires a 3D scene (vortex3d, plume3d, tg3d, euler3d, blast3d, or mhd3d)'
       stop 2, quiet=.true.
     end if
     outputs = [character(len=280) :: screenshot_path, apng_path, gif_path, record_input_path, &
@@ -1272,15 +1287,16 @@ contains
         (.not. (slice_path /= '' .and. (has_slice_x .or. has_slice_y .or. has_probe .or. has_probe_ll))) .and. &
         (.not. (spectrum_path /= '')) .and. &
         (.not. (pod_path /= '')) .and. (.not. (explore_path /= '')) .and. &
+        (.not. (verify_path_a /= '')) .and. &
         (.not. (run_bench .and. trim(solver_arg) == 'archetypes')) .and. &
         (text_only .or. .not. (has_scene .or. run_earth .or. run_quad .or. &
          run_swirlmark .or. replay_dir /= '' .or. show_palette .or. diff_path_a /= ''))) then
-      write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, pod, spectrum, ' // &
-           'slice, palette, earth, quad, swirlmark or bench archetypes'
+      write(error_unit, '(a)') '--screenshot requires a scene, replay, explore, diff, verify, pod, ' // &
+           'spectrum, slice, palette, earth, quad, swirlmark or bench archetypes'
       stop 2, quiet=.true.
     end if
-    if (figure_path /= '' .and. explore_path == '') then
-      write(error_unit, '(a)') '--figure requires explore <path>'
+    if (figure_path /= '' .and. explore_path == '' .and. verify_path_a == '') then
+      write(error_unit, '(a)') '--figure requires explore <path> or verify <fcst> <obs>'
       stop 2, quiet=.true.
     end if
   end subroutine validate_outputs
@@ -2493,7 +2509,7 @@ contains
         if (i > argc) then
           write(error_unit, '(a)') &
                '--preset requires thermal|karman|cyclone|kh|rt|fujiwhara|gyre|jupiter|' // &
-               'shallow-water|tsunami|runup|lava|3d|tg3d|euler|euler3d|blast3d|mhd'
+               'shallow-water|tsunami|runup|lava|3d|tg3d|euler|euler3d|blast3d|mhd|mhd3d|mhdblast3d|fluxrope3d'
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, preset_name)
@@ -2752,7 +2768,8 @@ contains
           'euler3d', 'blast3d', 'sedov3d', 'shock3d', 'bubble3d', 'implosion3d', &
           'euler', 'shock', 'mach', 'schlieren', 'bubble', 'blast', 'riemann', 'sod', &
           'shuosher', 'shu-osher', 'shock-entropy', &
-          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare')
+          'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare', &
+          'mhd3d', 'fluxrope3d', 'mhdblast3d')
       preset_name = trim(low)
     case ('bench', 'benchmark')
       run_bench = .true.
@@ -3243,11 +3260,14 @@ contains
 
     call gallery_earth(.false., cst)
     if (status_is_ok(cst)) call gallery_earth(.true., cst)
+    if (status_is_ok(cst)) call gallery_baroclinic(cst)
+    if (status_is_ok(cst)) call gallery_mhd3d(cst)
+    if (status_is_ok(cst)) call gallery_euler3d(cst)
     if (.not. status_is_ok(cst)) then
       write(error_unit, '(a)') trim(cst%message)
       stop 1, quiet=.true.
     end if
-    write(output_unit, '(a)') 'captured 8 full-size GIFs and matching previews in docs/media'
+    write(output_unit, '(a)') 'captured 11 full-size GIFs and crisp previews in docs/media'
     deallocate(disp)
     call smoke_destroy(sim)
     write(output_unit, '(a)') &
@@ -5699,6 +5719,150 @@ contains
     call euler3d_destroy(sim)
   end subroutine run_euler3d_preset
 
+  !> Run Wave 79 2nd-order 3D Flux-CT MHD solver (swirltran mhd3d|fluxrope3d|mhdblast3d).
+  subroutine run_mhd3d_preset(color_mode, w, h, target_fps, dur_sec, nframes_opt, &
+       sync_on, hud_on, skip_alt, is_headless, print_stats, cap_path, p_name)
+    integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, nframes_opt
+    logical, intent(in) :: sync_on, hud_on, skip_alt, is_headless, print_stats
+    character(len=*), intent(in) :: cap_path, p_name
+    type(mhd3d_t) :: sim
+    type(mhd3d_diag_t) :: dg
+    type(renderer_t) :: r
+    type(tty_state_t) :: tty
+    type(run_summary_t) :: srec
+    type(status_t) :: rst
+    integer, allocatable :: rgb_live(:, :, :), rgb_shot(:, :, :)
+    real(sp), allocatable :: bmag_v(:, :, :)
+    real(dp), allocatable :: bx_v(:, :, :), by_v(:, :, :), bz_v(:, :, :)
+    character(len=200) :: hud
+    integer :: f, nframes, n3d, shot_w, shot_h, steps_done, i, j, k, plain_stride
+    integer(i64) :: c_rate, c_run0, c_run1
+    real(dp) :: dt_u, yaw_d
+    logical :: cur_hud
+
+    nframes = merge(nframes_opt, target_fps * dur_sec, nframes_opt > 0)
+    if ((is_headless .or. len_trim(cap_path) > 0) .and. nframes_opt <= 0 .and. (.not. seconds_set)) then
+      nframes = 20
+    end if
+    cur_hud = hud_on; steps_done = 0
+    if (w <= 80) then
+      n3d = 16
+    else if (w >= 240) then
+      n3d = 32
+    else
+      n3d = 24
+    end if
+
+    call mhd3d_init(sim, n3d, n3d, n3d, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, rst)
+    if (.not. status_is_ok(rst)) then
+      write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+    end if
+    if (trim(p_name) == 'mhdblast3d') then
+      call mhd3d_init_blast(sim)
+    else
+      call mhd3d_init_fluxrope(sim, eta=0.015_dp)
+    end if
+
+    if (.not. is_headless) then
+      call renderer_init(r, w, h, color_mode, THEME_ICE, rst, &
+           use_sync=sync_on, hysteresis=hysteresis, decay_lambda=decay_lambda, &
+           quant_step=quant_step, display_profile=display_prof)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      if (color_mode /= MODE_PLAIN) call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
+      allocate(rgb_live(3, w, h))
+    end if
+
+    call system_clock(c_run0, c_rate)
+    plain_stride = max(1, nframes / 8)
+    do f = 1, nframes
+      dt_u = mhd3d_suggest_dt(sim, 0.32_dp)
+      call mhd3d_step(sim, dt_u, .true.)
+      steps_done = steps_done + 1
+      if (.not. is_headless) then
+        if (color_mode == MODE_PLAIN) then
+          if (f == 1 .or. f == nframes .or. mod(f, plain_stride) == 0) then
+            call mhd3d_diagnostics(sim, dg)
+            write(output_unit, '(a,i0,a,es10.3,a,es10.3,a,es10.3)') &
+                 'mhd3d step ', steps_done, ' Emag=', dg%magnetic, &
+                 ' max|J|=', dg%max_abs_j, ' div_rel=', dg%max_div_b_rel
+          end if
+        else
+          yaw_d = 28.0_dp + 1.5_dp * real(f - 1, dp)
+          call mhd3d_render_rgb(sim, rgb_live, w, h, yaw_deg=yaw_d, pitch_deg=22.0_dp, cutaway_in=.true.)
+          call mhd3d_diagnostics(sim, dg)
+          write(hud, '(a,a,a,i0,a,i0,a,es9.2,a,es9.2)') &
+               'MHD3D MUSCL-CT [', trim(p_name), '] ', n3d, '^3  step=', steps_done, &
+               '  divB=', dg%max_div_b_rel, '  max|J|=', dg%max_abs_j
+          call write_modern_rgb_frame(r, rgb_live, output_unit, '3D FLUX-CT MHD', &
+               trim(hud), THEME_ICE, cur_hud, .false., .false., rst)
+        end if
+      end if
+    end do
+    call system_clock(c_run1)
+
+    if (.not. is_headless) then
+      call tty_restore(tty, output_unit)
+      call renderer_destroy(r)
+      if (allocated(rgb_live)) deallocate(rgb_live)
+    end if
+
+    if (len_trim(cap_path) > 0) then
+      shot_w = min(1440, max(720, 4 * w))
+      shot_h = min(900, max(450, 4 * h))
+      allocate(rgb_shot(3, shot_w, shot_h))
+      call mhd3d_render_rgb(sim, rgb_shot, shot_w, shot_h, yaw_deg=34.0_dp, pitch_deg=24.0_dp, cutaway_in=.true.)
+      call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+           description='swirltran 3D Flux-CT MHD (2nd-order MUSCL-CT)')
+      deallocate(rgb_shot)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
+    end if
+
+    if (len_trim(export_vtk_path) > 0) then
+      allocate(bmag_v(n3d, n3d, n3d), bx_v(n3d, n3d, n3d), by_v(n3d, n3d, n3d), bz_v(n3d, n3d, n3d))
+      do k = 1, n3d
+        do j = 1, n3d
+          do i = 1, n3d
+            bx_v(i, j, k) = sim%u(6, i, j, k)
+            by_v(i, j, k) = sim%u(7, i, j, k)
+            bz_v(i, j, k) = sim%u(8, i, j, k)
+            bmag_v(i, j, k) = real(sqrt(bx_v(i,j,k)**2 + by_v(i,j,k)**2 + bz_v(i,j,k)**2), sp)
+          end do
+        end do
+      end do
+      call vtk_write_volume_3d(trim(export_vtk_path), bmag_v, bx_v, by_v, bz_v, n3d, n3d, n3d, rst)
+      deallocate(bmag_v, bx_v, by_v, bz_v)
+      if (.not. status_is_ok(rst)) then
+        call mhd3d_destroy(sim)
+        write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      end if
+      write(output_unit, '(a,a)') 'saved 3D VTK volume: ', trim(export_vtk_path)
+    end if
+
+    if (is_headless .or. print_stats) then
+      call mhd3d_diagnostics(sim, dg)
+      srec%scenario = 'preset_' // trim(p_name)
+      srec%advection = 'mhd3d_muscl_hlle_ct_rk2'
+      srec%pressure = 'flux_ct_divB_0'
+      srec%nx = n3d; srec%ny = n3d; srec%steps = steps_done
+      srec%max_div_sf = dg%max_div_b_rel
+      srec%ke = dg%total_energy
+      srec%enstrophy = dg%max_abs_j
+      srec%nu_phys = sim%eta
+      srec%checksum = int(steps_done, i64)
+      srec%wall_ms = 1000.0_dp * real(c_run1 - c_run0, dp) / real(c_rate, dp)
+      srec%passed = (ieee_is_finite(dg%total_energy) .and. dg%max_div_b_rel < 1.0e-13_dp .and. dg%min_rho > 0.0_dp)
+      call write_run_summary(output_unit, srec, as_json=json_out)
+    end if
+    call mhd3d_destroy(sim)
+  end subroutine run_mhd3d_preset
+
   !> Run Wave 13 Fujiwhara twin-cyclone merger preset (--preset fujiwhara).
   subroutine run_fujiwhara_preset(color_mode, tid, w, h, target_fps, dur_sec, &
        nframes_opt, sync_on, hud_on, skip_alt, is_headless, print_stats, &
@@ -7604,7 +7768,7 @@ contains
               data_title = trim(data_path)
             end if
             block
-              integer :: fi, iu, iv, icl, itmp, ti, ii, jj, n_ok_t
+              integer :: fi, iu, iv, icl, itmp, iu250, iv250, iu850, iv850, ti, ii, jj, n_ok_t
               character(len=32) :: fn_l, fu_l
               character(len=32), allocatable :: t_arr(:)
               real(sp), allocatable :: cl_buf(:, :, :), t_buf(:, :, :)
@@ -7612,8 +7776,13 @@ contains
               logical :: is_kelvin
 
               iu = 0; iv = 0; icl = 0; itmp = 0
+              iu250 = 0; iv250 = 0; iu850 = 0; iv850 = 0
               do fi = 1, spk%nfields
                 fn_l = trim(to_lower_str(spk%field_names(fi)))
+                if (iu250 == 0 .and. (fn_l == 'ugrd_250hpa' .or. fn_l == 'u250' .or. fn_l == 'u_250hpa')) iu250 = fi
+                if (iv250 == 0 .and. (fn_l == 'vgrd_250hpa' .or. fn_l == 'v250' .or. fn_l == 'v_250hpa')) iv250 = fi
+                if (iu850 == 0 .and. (fn_l == 'ugrd_850hpa' .or. fn_l == 'u850' .or. fn_l == 'u_850hpa')) iu850 = fi
+                if (iv850 == 0 .and. (fn_l == 'vgrd_850hpa' .or. fn_l == 'v850' .or. fn_l == 'v_850hpa')) iv850 = fi
                 if (iu == 0 .and. (fn_l == 'u_ms' .or. fn_l == 'ugrd' .or. fn_l == '10u' .or. &
                     fn_l == 'u10' .or. fn_l == 'u' .or. index(fn_l, 'ugrd_') == 1)) iu = fi
                 if (iv == 0 .and. (fn_l == 'v_ms' .or. fn_l == 'vgrd' .or. fn_l == '10v' .or. &
@@ -7624,6 +7793,10 @@ contains
                     fn_l == 't2m' .or. fn_l == 't' .or. fn_l == 'temp' .or. &
                     index(fn_l, 'tmp_') == 1)) itmp = fi
               end do
+              if (iu250 > 0 .and. iv250 > 0 .and. iu850 > 0 .and. iv850 > 0) then
+                call earth_attach_upper_air(sim, spk%data(:, :, iu250, 1), spk%data(:, :, iv250, 1), &
+                     spk%data(:, :, iu850, 1), spk%data(:, :, iv850, 1), rst, south_to_north=.true.)
+              end if
 
               if (iu > 0 .and. iv > 0) then
                 allocate(cl_buf(spk%nx, spk%ny, spk%nt), t_buf(spk%nx, spk%ny, spk%nt))
@@ -7773,10 +7946,12 @@ contains
         is_w5_arg = (trim(earth_prog_arg) == 'williamson5' .or. trim(earth_prog_arg) == 'w5' .or. &
                      trim(earth_prog_arg) == 'mountain')
         prog_spin_d = 0.0_dp
-        if (is_baro_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
-          prog_spin_d = 15.0_dp
-        else if (is_baro_arg) then
-          prog_spin_d = 10.0_dp
+        if (is_baro_arg .and. (.not. sim%has_upper_air)) then
+          if (is_headless .or. len_trim(cap_path) > 0) then
+            prog_spin_d = 15.0_dp
+          else
+            prog_spin_d = 10.0_dp
+          end if
         else if (is_galew_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
           prog_spin_d = 4.5_dp
         else if (is_w5_arg) then

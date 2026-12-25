@@ -56,6 +56,9 @@ module swirltran_grib2
     integer :: ni = 0, nj = 0
     integer(i64) :: npts = 0_i64
     real(dp) :: la1 = 0.0_dp, lo1 = 0.0_dp, la2 = 0.0_dp, lo2 = 0.0_dp
+    real(dp) :: lad = 0.0_dp, lov = 0.0_dp, latin1 = 0.0_dp, latin2 = 0.0_dp
+    real(dp) :: dx_m = 0.0_dp, dy_m = 0.0_dp
+    integer :: proj_flag = 0
     integer :: scan_mode = 0
     integer :: pdt = -1
     integer :: param_cat = 0, param_num = 0
@@ -347,6 +350,11 @@ contains
         case (6);  short_name = 'CAPE';  units = 'J/kg'
         case (7);  short_name = 'CIN';   units = 'J/kg'
         end select
+      case (16) ! Forecast Radar Imagery (NCEP / HRRR)
+        select case (num)
+        case (195); short_name = 'REFD'; units = 'dBZ'
+        case (196); short_name = 'REFC'; units = 'dBZ'
+        end select
       end select
     else if (disc == 2) then
       if (cat == 0 .and. num == 0) then
@@ -457,6 +465,79 @@ contains
       if (m%lo2 + di >= 359.0_dp) roll = .true.
     end if
   end function is_global_0_360_grid
+
+  !> Spherical Snyder (1987) Lambert Conformal Conic (GDT 3.30) bounding box from
+  !> corners and edge midpoints. Guards degenerate angles and returns ok=.false. if invalid.
+  pure subroutine lambert_bbox_deg(m, lat_lo, lat_hi, lon_lo, lon_hi, ok)
+    type(grib2_msg_t), intent(in) :: m
+    real(dp), intent(out) :: lat_lo, lat_hi, lon_lo, lon_hi
+    logical, intent(out) :: ok
+    real(dp), parameter :: PI = 3.14159265358979323846_dp
+    real(dp), parameter :: D2R = PI / 180.0_dp, R2D = 180.0_dp / PI
+    real(dp), parameter :: R_EARTH = 6371229.0_dp
+    real(dp) :: l1, l2, la1_r, lo1_r, lov_r, n_c, f_c, rho1, dlon1, x0, y0
+    real(dp) :: sgn_i, sgn_j, x, y, rho, lat_p, lon_p, t1, t2, term
+    real(dp) :: ix_s(8), iy_s(8)
+    integer :: k
+
+    ok = .false.
+    lat_lo = 90.0_dp; lat_hi = -90.0_dp
+    lon_lo = 180.0_dp; lon_hi = -180.0_dp
+    if (m%gdt /= 30 .or. m%ni < 2 .or. m%nj < 2) return
+    if (m%dx_m <= 0.0_dp .or. m%dy_m <= 0.0_dp) return
+    if (abs(m%latin1) > 89.5_dp .or. abs(m%latin2) > 89.5_dp .or. abs(m%la1) > 89.5_dp) return
+
+    l1 = m%latin1 * D2R; l2 = m%latin2 * D2R
+    la1_r = m%la1 * D2R; lo1_r = m%lo1 * D2R; lov_r = m%lov * D2R
+    if (abs(l1 - l2) < 1.0e-7_dp) then
+      n_c = sin(l1)
+    else
+      t1 = tan(0.25_dp * PI + 0.5_dp * l1)
+      t2 = tan(0.25_dp * PI + 0.5_dp * l2)
+      if (t1 <= 0.0_dp .or. t2 <= 0.0_dp) return
+      if (abs(log(t2 / t1)) < 1.0e-9_dp) return
+      n_c = log(cos(l1) / cos(l2)) / log(t2 / t1)
+    end if
+    if (abs(n_c) < 1.0e-6_dp) return
+    t1 = tan(0.25_dp * PI + 0.5_dp * l1)
+    t2 = tan(0.25_dp * PI + 0.5_dp * la1_r)
+    if (t1 <= 0.0_dp .or. t2 <= 0.0_dp) return
+    f_c = cos(l1) * (t1 ** n_c) / n_c
+    rho1 = R_EARTH * f_c / (t2 ** n_c)
+    dlon1 = modulo((lo1_r - lov_r) + PI, 2.0_dp * PI) - PI
+    x0 = rho1 * sin(n_c * dlon1)
+    y0 = -rho1 * cos(n_c * dlon1)
+
+    sgn_i = merge(-1.0_dp, 1.0_dp, btest(m%scan_mode, 7))
+    sgn_j = merge(1.0_dp, -1.0_dp, btest(m%scan_mode, 6))
+    ix_s = [0.0_dp, real(m%ni - 1, dp), 0.0_dp, real(m%ni - 1, dp), &
+            0.5_dp * real(m%ni - 1, dp), 0.5_dp * real(m%ni - 1, dp), 0.0_dp, real(m%ni - 1, dp)]
+    iy_s = [0.0_dp, 0.0_dp, real(m%nj - 1, dp), real(m%nj - 1, dp), &
+            0.0_dp, real(m%nj - 1, dp), 0.5_dp * real(m%nj - 1, dp), 0.5_dp * real(m%nj - 1, dp)]
+
+    do k = 1, 8
+      x = x0 + sgn_i * ix_s(k) * m%dx_m
+      y = y0 + sgn_j * iy_s(k) * m%dy_m
+      rho = sqrt(x * x + y * y)
+      if (n_c < 0.0_dp) rho = -rho
+      if (abs(rho) < 1.0e-3_dp) return
+      term = (R_EARTH * f_c) / rho
+      if (term <= 0.0_dp) return
+      lat_p = (2.0_dp * atan(term ** (1.0_dp / n_c)) - 0.5_dp * PI) * R2D
+      if (n_c > 0.0_dp) then
+        lon_p = (lov_r + atan2(x, -y) / n_c) * R2D
+      else
+        lon_p = (lov_r + atan2(-x, y) / n_c) * R2D
+      end if
+      lon_p = modulo(lon_p + 180.0_dp, 360.0_dp) - 180.0_dp
+      if (.not. ieee_is_finite(lat_p) .or. .not. ieee_is_finite(lon_p)) return
+      if (lat_p < lat_lo) lat_lo = lat_p
+      if (lat_p > lat_hi) lat_hi = lat_p
+      if (lon_p < lon_lo) lon_lo = lon_p
+      if (lon_p > lon_hi) lon_hi = lon_p
+    end do
+    ok = (lat_hi > lat_lo .and. lon_hi > lon_lo)
+  end subroutine lambert_bbox_deg
 
   pure function to_upper_ascii(s) result(out)
     character(len=*), intent(in) :: s
@@ -661,6 +742,31 @@ contains
             cur%la2 = real(b_sm32(sbuf, 56), dp) * ang_scale
             cur%lo2 = real(b_sm32(sbuf, 60), dp) * ang_scale
             cur%scan_mode = b_u8(sbuf, 72)
+          else if (cur%gdt == 30) then
+            ! Grid Definition Template 3.30: Lambert Conformal (NOAA HRRR / NAM / RAP)
+            if (sec_len < 81_i64) then
+              close(u, iostat=cios)
+              st = status_fail(STAT_IO_ERROR, 'grib2_read: Template 3.30 shorter than 81 bytes'); return
+            end if
+            u32_a = b_u32(sbuf, 31)
+            u32_b = b_u32(sbuf, 35)
+            if (u32_a < 1_i64 .or. u32_b < 1_i64 .or. &
+                u32_a > int(SCENE_MAX_DIM, i64) .or. u32_b > int(SCENE_MAX_DIM, i64)) then
+              close(u, iostat=cios)
+              st = status_fail(STAT_INVALID_ARG, 'grib2_read: Lambert grid dimensions out of range'); return
+            end if
+            cur%ni = int(u32_a)
+            cur%nj = int(u32_b)
+            cur%la1 = real(b_sm32(sbuf, 39), dp) * 1.0e-6_dp
+            cur%lo1 = real(b_sm32(sbuf, 43), dp) * 1.0e-6_dp
+            cur%lad = real(b_sm32(sbuf, 48), dp) * 1.0e-6_dp
+            cur%lov = real(b_sm32(sbuf, 52), dp) * 1.0e-6_dp
+            cur%dx_m = real(b_u32(sbuf, 56), dp) * 1.0e-3_dp
+            cur%dy_m = real(b_u32(sbuf, 60), dp) * 1.0e-3_dp
+            cur%proj_flag = b_u8(sbuf, 64)
+            cur%scan_mode = b_u8(sbuf, 65)
+            cur%latin1 = real(b_sm32(sbuf, 66), dp) * 1.0e-6_dp
+            cur%latin2 = real(b_sm32(sbuf, 70), dp) * 1.0e-6_dp
           end if
           has_s3 = .true.
 
@@ -1494,8 +1600,9 @@ contains
 
     st = status_ok()
     m = msgs(idx_msg)
-    if (m%gdt /= 0) then
-      st = status_fail(STAT_INVALID_ARG, 'grib2_read: only Grid Definition Template 3.0 (regular lat-lon) is supported'); return
+    if (m%gdt /= 0 .and. m%gdt /= 30) then
+      st = status_fail(STAT_INVALID_ARG, &
+           'grib2_read: unsupported Grid Definition Template (supported: 3.0, 3.30)'); return
     end if
     ni = m%ni; nj = m%nj
     if (ni < 1 .or. nj < 1 .or. ni > SCENE_MAX_DIM .or. nj > SCENE_MAX_DIM) then
@@ -1579,7 +1686,11 @@ contains
     scan_col_major = btest(m%scan_mode, 5)
     scan_alt_row   = btest(m%scan_mode, 4)
     ! scene_pack_t stores j=1 south, j=ny north, and global grids in [-180, +180)
-    flip_y = (.not. scan_pos_j) .or. (m%la1 > m%la2)
+    if (m%gdt == 0) then
+      flip_y = (.not. scan_pos_j) .or. (m%la1 > m%la2)
+    else
+      flip_y = (.not. scan_pos_j)
+    end if
     roll_lon = is_global_0_360_grid(m)
     lon_shift = merge(ni / 2, 0, roll_lon)
 
@@ -1631,11 +1742,11 @@ contains
     integer, intent(in), optional :: msg_index
     type(grib2_msg_t), allocatable :: msgs(:)
     integer, allocatable :: sel_idx(:)
-    integer :: nmsgs, n_sel, nt_sel, nf_sel, i, u, ios, cios, req_idx, nx, ny, f_idx, t_idx, step_h
+    integer :: nmsgs, n_sel, nt_sel, nf_sel, i, u, ios, cios, req_idx, nx, ny, gdt0, f_idx, t_idx, step_h
     character(len=64) :: req_var, cand_full, cand_short, first_key, cur_key
     character(len=64) :: sha_hex
     real(dp) :: lat_lo, lat_hi, lon_lo, lon_hi
-    logical :: stack_time
+    logical :: stack_time, lcc_ok
 
     call scene_prov_init_default(prov)
     call grib2_scan_messages(path, msgs, nmsgs, st)
@@ -1649,25 +1760,30 @@ contains
     allocate(sel_idx(min(nmsgs, max(SCENE_MAX_FIELDS, SCENE_MAX_FRAMES))))
     n_sel = 0
     stack_time = .false.
+    gdt0 = -1
 
     if (req_idx > 0) then
       if (req_idx > nmsgs) then
         st = status_fail(STAT_INVALID_ARG, 'grib2_read: requested message index exceeds message count'); return
       end if
+      if (msgs(req_idx)%gdt /= 0 .and. msgs(req_idx)%gdt /= 30) then
+        st = status_fail(STAT_INVALID_ARG, 'grib2_read: unsupported Grid Definition Template (supported: 3.0, 3.30)'); return
+      end if
       n_sel = 1
       sel_idx(1) = req_idx
     else if (len_trim(req_var) > 0) then
-      ! Collect all matching messages on the first matched grid (multi-step forecast -> nt frames)
+      ! Collect all matching messages on the first matched supported grid (multi-step forecast -> nt frames)
       nx = 0; ny = 0
       do i = 1, nmsgs
+        if (msgs(i)%gdt /= 0 .and. msgs(i)%gdt /= 30) cycle
         cand_short = to_upper_ascii(trim(msgs(i)%short_name))
         cand_full  = to_upper_ascii(trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label))
         if (trim(cand_short) == trim(req_var) .or. trim(cand_full) == trim(req_var)) then
           if (n_sel == 0) then
-            nx = msgs(i)%ni; ny = msgs(i)%nj
+            gdt0 = msgs(i)%gdt; nx = msgs(i)%ni; ny = msgs(i)%nj
             n_sel = 1
             sel_idx(1) = i
-          else if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny .and. &
+          else if (msgs(i)%gdt == gdt0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny .and. &
                    n_sel < SCENE_MAX_FRAMES) then
             n_sel = n_sel + 1
             sel_idx(n_sel) = i
@@ -1679,19 +1795,27 @@ contains
       end if
       if (n_sel > 1) stack_time = .true.
     else
-      ! Default: if all co-gridded messages share one variable+level across steps, stack as nt frames;
-      ! otherwise load up to SCENE_MAX_FIELDS distinct messages as fields.
-      nx = msgs(1)%ni; ny = msgs(1)%nj
-      first_key = to_upper_ascii(trim(msgs(1)%short_name) // '_' // trim(msgs(1)%level_label))
+      ! Default: find first supported grid (Template 3.0 lat-lon or 3.30 Lambert Conformal).
+      nx = 0; ny = 0; first_key = ''
+      do i = 1, nmsgs
+        if (msgs(i)%gdt == 0 .or. msgs(i)%gdt == 30) then
+          gdt0 = msgs(i)%gdt; nx = msgs(i)%ni; ny = msgs(i)%nj
+          first_key = to_upper_ascii(trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label))
+          exit
+        end if
+      end do
+      if (gdt0 < 0) then
+        st = status_fail(STAT_INVALID_ARG, 'grib2_read: no supported grid messages found (Template 3.0 or 3.30)'); return
+      end if
       stack_time = .true.
       do i = 1, nmsgs
-        if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
+        if (msgs(i)%gdt == gdt0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
           cur_key = to_upper_ascii(trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label))
           if (trim(cur_key) /= trim(first_key)) stack_time = .false.
         end if
       end do
       do i = 1, nmsgs
-        if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
+        if (msgs(i)%gdt == gdt0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
           if (n_sel < merge(SCENE_MAX_FRAMES, SCENE_MAX_FIELDS, stack_time)) then
             n_sel = n_sel + 1
             sel_idx(n_sel) = i
@@ -1699,9 +1823,6 @@ contains
         end if
       end do
       if (n_sel <= 1) stack_time = .false.
-      if (n_sel == 0) then
-        st = status_fail(STAT_INVALID_ARG, 'grib2_read: no regular lat-lon (Template 3.0) messages found'); return
-      end if
     end if
 
     nx = msgs(sel_idx(1))%ni
@@ -1773,35 +1894,46 @@ contains
     end if
     close(u, iostat=cios)
 
-    ! Geographic bounding box metadata
-    lat_lo = min(msgs(sel_idx(1))%la1, msgs(sel_idx(1))%la2)
-    lat_hi = max(msgs(sel_idx(1))%la1, msgs(sel_idx(1))%la2)
-    lon_lo = msgs(sel_idx(1))%lo1
-    lon_hi = msgs(sel_idx(1))%lo2
-    if (.not. btest(msgs(sel_idx(1))%scan_mode, 7)) then
-      ! +i scan: handle antimeridian wrap (e.g. ECMWF Lo1=180.0, Lo2=179.75 -> [-180, 179.75])
-      if (lon_lo > lon_hi) lon_lo = lon_lo - 360.0_dp
+    ! Geographic bounding box and CRS metadata
+    if (msgs(sel_idx(1))%gdt == 30) then
+      spk%crs_desc = 'lambert-conformal'
+      call lambert_bbox_deg(msgs(sel_idx(1)), lat_lo, lat_hi, lon_lo, lon_hi, lcc_ok)
+      if (lcc_ok .and. lon_lo >= -180.0_dp .and. lon_hi <= 180.0_dp .and. &
+          lat_lo >= -90.0_dp .and. lat_hi <= 90.0_dp) then
+        prov%has_bbox = .true.
+        prov%lon_min = lon_lo; prov%lon_max = lon_hi
+        prov%lat_min = lat_lo; prov%lat_max = lat_hi
+      end if
     else
-      if (lon_lo < lon_hi) lon_hi = lon_hi - 360.0_dp
-      lon_lo = min(msgs(sel_idx(1))%lo1, lon_hi)
-      lon_hi = max(msgs(sel_idx(1))%lo1, lon_hi)
-    end if
-    if (lon_lo > lon_hi) then
-      block
-        real(dp) :: t_lon
-        t_lon = lon_lo; lon_lo = lon_hi; lon_hi = t_lon
-      end block
-    end if
-    if (is_global_0_360_grid(msgs(sel_idx(1)))) then
-      lon_lo = lon_lo - 180.0_dp
-      lon_hi = lon_hi - 180.0_dp
-    end if
-    if (lon_lo >= -180.0_dp .and. lon_hi <= 180.0_dp .and. lon_hi > lon_lo .and. &
-        lat_lo >= -90.0_dp .and. lat_hi <= 90.0_dp .and. lat_hi > lat_lo) then
-      prov%has_bbox = .true.
-      prov%lon_min = lon_lo; prov%lon_max = lon_hi
-      prov%lat_min = lat_lo; prov%lat_max = lat_hi
-      spk%crs_desc = 'wgs84-latlon'
+      lat_lo = min(msgs(sel_idx(1))%la1, msgs(sel_idx(1))%la2)
+      lat_hi = max(msgs(sel_idx(1))%la1, msgs(sel_idx(1))%la2)
+      lon_lo = msgs(sel_idx(1))%lo1
+      lon_hi = msgs(sel_idx(1))%lo2
+      if (.not. btest(msgs(sel_idx(1))%scan_mode, 7)) then
+        ! +i scan: handle antimeridian wrap (e.g. ECMWF Lo1=180.0, Lo2=179.75 -> [-180, 179.75])
+        if (lon_lo > lon_hi) lon_lo = lon_lo - 360.0_dp
+      else
+        if (lon_lo < lon_hi) lon_hi = lon_hi - 360.0_dp
+        lon_lo = min(msgs(sel_idx(1))%lo1, lon_hi)
+        lon_hi = max(msgs(sel_idx(1))%lo1, lon_hi)
+      end if
+      if (lon_lo > lon_hi) then
+        block
+          real(dp) :: t_lon
+          t_lon = lon_lo; lon_lo = lon_hi; lon_hi = t_lon
+        end block
+      end if
+      if (is_global_0_360_grid(msgs(sel_idx(1)))) then
+        lon_lo = lon_lo - 180.0_dp
+        lon_hi = lon_hi - 180.0_dp
+      end if
+      if (lon_lo >= -180.0_dp .and. lon_hi <= 180.0_dp .and. lon_hi > lon_lo .and. &
+          lat_lo >= -90.0_dp .and. lat_hi <= 90.0_dp .and. lat_hi > lat_lo) then
+        prov%has_bbox = .true.
+        prov%lon_min = lon_lo; prov%lon_max = lon_hi
+        prov%lat_min = lat_lo; prov%lat_max = lat_hi
+        spk%crs_desc = 'wgs84-latlon'
+      end if
     end if
 
     spk%payload_checksum = scene_compute_checksum(spk)

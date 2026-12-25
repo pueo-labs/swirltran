@@ -1568,6 +1568,7 @@ class NasaEonetAdapter(DatasetAdapter):
 
 NWP_GRIB2_ALLOWED_HOSTS = frozenset({
     "noaa-gfs-bdp-pds.s3.amazonaws.com",
+    "noaa-hrrr-bdp-pds.s3.amazonaws.com",
     "nomads.ncep.noaa.gov",
     "data.ecmwf.int",
     "ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
@@ -1584,6 +1585,10 @@ GFS_VAR_SHORTCUTS: Dict[str, Tuple[str, str]] = {
     "prmsl": ("PRMSL", "mean sea level"),
     "tcdc": ("TCDC", "entire atmosphere"),
     "clouds": ("TCDC", "entire atmosphere"),
+    "refc": ("REFC", "entire atmosphere"),
+    "refd": ("REFD", "1000 m above ground"),
+    "gust": ("GUST", "surface"),
+    "cape": ("CAPE", "surface"),
     "t850": ("TMP", "850 mb"),
     "u850": ("UGRD", "850 mb"),
     "v850": ("VGRD", "850 mb"),
@@ -1607,18 +1612,19 @@ ECMWF_PL_SHORTCUTS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def resolve_nwp_cycle(cycle_str: str, lag_hours: int = 6) -> Tuple[str, str]:
-    """Validate YYYYMMDD/HH or compute the latest available synoptic 6h cycle."""
+def resolve_nwp_cycle(cycle_str: str, lag_hours: int = 6, hourly: bool = False) -> Tuple[str, str]:
+    """Validate YYYYMMDD/HH or compute the latest available synoptic (6h) or hourly cycle."""
     raw = (cycle_str or "latest").strip().lower()
     if raw == "latest":
         now = datetime.now(timezone.utc)
         ts = now.timestamp() - lag_hours * 3600
         dt = datetime.fromtimestamp(ts, tz=timezone.utc)
-        hh = (dt.hour // 6) * 6
+        hh = dt.hour if hourly else (dt.hour // 6) * 6
         return dt.strftime("%Y%m%d"), f"{hh:02d}"
     parts = raw.replace("z", "").split("/")
-    if len(parts) != 2 or len(parts[0]) != 8 or not parts[0].isdigit() or parts[1] not in ("00", "06", "12", "18"):
-        raise ValueError(f"Invalid --cycle {cycle_str!r}: expected 'latest' or YYYYMMDD/HH (HH in 00,06,12,18)")
+    valid_hh = tuple(f"{h:02d}" for h in range(24)) if hourly else ("00", "06", "12", "18")
+    if len(parts) != 2 or len(parts[0]) != 8 or not parts[0].isdigit() or parts[1] not in valid_hh:
+        raise ValueError(f"Invalid --cycle {cycle_str!r}: expected 'latest' or YYYYMMDD/HH")
     datetime.strptime(parts[0], "%Y%m%d")
     return parts[0], parts[1]
 
@@ -1821,6 +1827,42 @@ class NoaaGfsGrib2Adapter(DatasetAdapter):
         out_path.write_bytes(payload)
         labels = ",".join(r[2] for r in ranges)
         return f"NOAA GFS {res} {ymd}/{hh}Z f{step:03d} [{labels}] -> {out_path} ({len(payload)} bytes, sha256={sha[:12]})"
+
+
+@register_adapter
+class NoaaHrrrGrib2Adapter(DatasetAdapter):
+    name = "noaa-hrrr-grib2"
+    category = "Operational NWP"
+    summary = "NOAA HRRR 3 km CONUS Lambert Conformal GRIB2 via .idx Byte-Range (zero API key)"
+    homepage = "https://registry.opendata.aws/noaa-hrrr-pds/"
+    scale_note = "Downloads only requested 3 km CONUS fields (~0.5-2 MB) instead of full 140 MB wrfsfcf files"
+    example_cmd = (
+        "python tools/swirltran_fetch.py fetch noaa-hrrr-grib2 "
+        "--vars refc,2t,10u,10v --step 0 --out data/hrrr_conus.grib2"
+    )
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        ymd, hh = resolve_nwp_cycle(getattr(args, "cycle", "latest"), lag_hours=2, hourly=True)
+        step = int(getattr(args, "step", 0) or 0)
+        if not 0 <= step <= 48:
+            raise ValueError(f"HRRR --step must be in 0..48 (got {step})")
+        var_raw = getattr(args, "vars", "") or "refc,2t,10u,10v"
+        var_specs = [v.strip() for v in var_raw.split(",") if v.strip()]
+        base = (
+            f"https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{ymd}/conus/"
+            f"hrrr.t{hh}z.wrfsfcf{step:02d}.grib2"
+        )
+        idx_raw, _ = http_fetch_bytes(base + ".idx", max_bytes=4 * 1024 * 1024)
+        entries = parse_noaa_gfs_idx(idx_raw.decode("utf-8", errors="replace"))
+        ranges = match_gfs_vars(entries, var_specs)
+        payload, sha = fetch_grib2_byte_ranges(base, ranges)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(payload)
+        labels = ",".join(r[2] for r in ranges)
+        return (
+            f"NOAA HRRR 3km CONUS {ymd}/{hh}Z f{step:02d} [{labels}] -> "
+            f"{out_path} ({len(payload)} bytes, sha256={sha[:12]})"
+        )
 
 
 @register_adapter

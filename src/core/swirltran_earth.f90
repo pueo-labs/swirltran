@@ -29,7 +29,7 @@ module swirltran_earth
        sphere_swe_init_from_latlon, sphere_swe_preset_from_name, &
        sphere_swe_preset_name, sphere_swe_step, sphere_swe_export_earth, &
        sphere_swe2_init, sphere_swe2_destroy, sphere_swe2_init_baroclinic, &
-       sphere_swe2_step, sphere_swe2_export_earth
+       sphere_swe2_init_from_two_levels, sphere_swe2_step, sphere_swe2_export_earth
   implicit none
   private
 
@@ -48,7 +48,7 @@ module swirltran_earth
   public :: earth_disaster_name, earth_disaster_from_name
   public :: earth_trigger_disaster, earth_clear_disasters
   public :: earth_init, earth_destroy, earth_step, earth_attach_grid, earth_attach_atmosphere
-  public :: earth_attach_atmosphere_series, earth_set_atmo_pos
+  public :: earth_attach_atmosphere_series, earth_attach_upper_air, earth_set_atmo_pos
   public :: earth_read_events_nml, earth_attach_events, earth_events_subtitle
   public :: earth_step_barotropic, earth_enable_prognostic, earth_prognostic_subtitle
   public :: earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle
@@ -175,6 +175,9 @@ module swirltran_earth
     integer :: layer = EARTH_LAYER_WIND
     logical :: has_ext_data = .false.
     logical :: has_real_atmo = .false.
+    logical :: has_upper_air = .false.
+    integer :: ua_nx = 0, ua_ny = 0
+    real(sp), allocatable :: ua_u250(:, :), ua_v250(:, :), ua_u850(:, :), ua_v850(:, :)
     logical :: use_prog_swe = .false.
     logical :: use_prog_swe2 = .false.
     real(dp) :: prog_dt_s = 7200.0_dp
@@ -1357,6 +1360,12 @@ contains
     sim%n_events = 0
     sim%has_hurdat = .false.
     sim%hd_npts = 0
+    if (allocated(sim%ua_u250)) deallocate(sim%ua_u250)
+    if (allocated(sim%ua_v250)) deallocate(sim%ua_v250)
+    if (allocated(sim%ua_u850)) deallocate(sim%ua_u850)
+    if (allocated(sim%ua_v850)) deallocate(sim%ua_v850)
+    sim%has_upper_air = .false.
+    sim%ua_nx = 0; sim%ua_ny = 0
     call sphere_swe_destroy(sim%prog_swe)
     call sphere_swe2_destroy(sim%prog_swe2)
     sim%use_prog_swe = .false.
@@ -4082,6 +4091,43 @@ contains
     deallocate(su, sv, sz, sh)
   end subroutine sync_prog_swe_to_earth
 
+  !> Attach observed/analyzed 250 hPa and 850 hPa global winds to initialize the
+  !> 2-layer prognostic baroclinic SWE model directly from real upper-air data.
+  subroutine earth_attach_upper_air(sim, u250, v250, u850, v850, st, south_to_north)
+    type(earth_sim_t), intent(inout) :: sim
+    real(sp), intent(in) :: u250(:, :), v250(:, :), u850(:, :), v850(:, :)
+    type(status_t), intent(out) :: st
+    logical, intent(in), optional :: south_to_north
+    integer :: nx, ny, j, js
+    logical :: flip_y
+
+    st = status_ok()
+    nx = size(u250, 1); ny = size(u250, 2)
+    if (nx < 8 .or. ny < 4 .or. size(v250, 1) /= nx .or. size(v250, 2) /= ny .or. &
+        size(u850, 1) /= nx .or. size(u850, 2) /= ny .or. &
+        size(v850, 1) /= nx .or. size(v850, 2) /= ny) then
+      st = status_fail(STAT_INVALID_ARG, 'earth_attach_upper_air: mismatched or undersized wind grids')
+      return
+    end if
+    flip_y = .false.
+    if (present(south_to_north)) flip_y = south_to_north
+
+    if (allocated(sim%ua_u250)) deallocate(sim%ua_u250)
+    if (allocated(sim%ua_v250)) deallocate(sim%ua_v250)
+    if (allocated(sim%ua_u850)) deallocate(sim%ua_u850)
+    if (allocated(sim%ua_v850)) deallocate(sim%ua_v850)
+    allocate(sim%ua_u250(nx, ny), sim%ua_v250(nx, ny), sim%ua_u850(nx, ny), sim%ua_v850(nx, ny))
+    do j = 1, ny
+      js = merge(ny - j + 1, j, flip_y)
+      sim%ua_u250(:, j) = u250(:, js)
+      sim%ua_v250(:, j) = v250(:, js)
+      sim%ua_u850(:, j) = u850(:, js)
+      sim%ua_v850(:, j) = v850(:, js)
+    end do
+    sim%ua_nx = nx; sim%ua_ny = ny
+    sim%has_upper_air = .true.
+  end subroutine earth_attach_upper_air
+
   !> Enable the prognostic spherical shallow-water dynamical core (1-layer or 2-layer baroclinic)
   !> on the globe.
   subroutine earth_enable_prognostic(sim, mode_name, st, pre_days)
@@ -4102,10 +4148,16 @@ contains
     if (pid == SPHERE_PRESET_BAROCLINIC) then
       call sphere_swe2_init(sim%prog_swe2, 96, 48, st)
       if (.not. status_is_ok(st)) return
-      call sphere_swe2_init_baroclinic(sim%prog_swe2)
+      if (sim%has_upper_air) then
+        call sphere_swe2_init_from_two_levels(sim%prog_swe2, sim%ua_u250, sim%ua_v250, &
+             sim%ua_u850, sim%ua_v850, sim%ua_nx, sim%ua_ny)
+        sim%prog_label = 'Real 250/850 hPa Baroclinic'
+      else
+        call sphere_swe2_init_baroclinic(sim%prog_swe2)
+        sim%prog_label = sphere_swe_preset_name(SPHERE_PRESET_BAROCLINIC)
+      end if
       sim%use_prog_swe = .true.
       sim%use_prog_swe2 = .true.
-      sim%prog_label = sphere_swe_preset_name(SPHERE_PRESET_BAROCLINIC)
       sim%prog_dt_s = 7200.0_dp
       if (present(pre_days)) then
         spin_d = max(0.0_dp, min(18.0_dp, pre_days))

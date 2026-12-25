@@ -694,6 +694,33 @@ class Snapshot(unittest.TestCase):
         self.assertTrue(all("aifs-single/0p25/oper/" in u for u, _ in ec_seen))
         self.assertEqual([r[1] for r in ec_seen], ["bytes=0-31", "bytes=32-63", "bytes=64-95", "bytes=96-127"])
 
+        # 2b. NOAA HRRR 3 km CONUS hourly Lambert Conformal adapter via .idx Byte-Range
+        hrrr_idx = "\n".join([
+            "1:0:d=2026122509:REFC:entire atmosphere:anl:",
+            "2:500:d=2026122509:TMP:2 m above ground:anl:",
+            "3:900:d=2026122509:UGRD:10 m above ground:anl:",
+            "4:1300:d=2026122509:VGRD:10 m above ground:anl:",
+        ])
+        hrrr_seen = []
+
+        def fake_hrrr_http(url, headers=None, max_bytes=hub.MAX_DOWNLOAD_BYTES):
+            if url.endswith(".idx"):
+                raw = hrrr_idx.encode()
+                return raw, hashlib.sha256(raw).hexdigest()
+            hrrr_seen.append((url, headers.get("Range") if headers else None))
+            return fake_msg, hashlib.sha256(fake_msg).hexdigest()
+
+        hrrr_out = self.pack.parent / "hrrr_test.grib2"
+        with patch.object(hub, "http_fetch_bytes", fake_hrrr_http):
+            rc = hub.main([
+                "fetch", "noaa-hrrr-grib2", "--cycle", "20261225/09", "--step", "0",
+                "--vars", "refc,2t,10u,10v", "--out", hrrr_out.as_posix(),
+            ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(hrrr_out.read_bytes(), fake_msg * 4)
+        self.assertTrue(all("noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.20261225/conus/" in u for u, _ in hrrr_seen))
+        self.assertEqual([r[1] for r in hrrr_seen], ["bytes=0-499", "bytes=500-899", "bytes=900-1299", "bytes=1300-"])
+
         # 3. Security checks: untrusted host, invalid magic, bad cycle, shell metachars in --vars
         with self.assertRaises(ValueError):
             hub.fetch_grib2_byte_ranges("https://evil.example.com/gfs.grib2", [(0, 31, "x")])

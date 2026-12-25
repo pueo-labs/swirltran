@@ -13,6 +13,7 @@ program check_grib2
   call test_ccsds_branches()
   call test_t53_order1_and_scan_modes()
   call test_multistep_and_global_roll()
+  call test_lambert_conformal_t330()
   call test_security_malformed_inputs()
 
   print '(a)', 'check_grib2: all passed'
@@ -569,5 +570,86 @@ contains
 
     print '(a)', '[GRIB2 Security & Malformed Inputs] PASS'
   end subroutine test_security_malformed_inputs
+
+  !> Verify Grid Definition Template 3.30 (Lambert Conformal, NOAA HRRR CONUS) decode & bbox.
+  subroutine test_lambert_conformal_t330()
+    character(len=*), parameter :: TMP_PATH = 'check_grib2_lcc.grib2'
+    character(len=1) :: buf(256)
+    integer :: n, m_len, i
+    type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
+    type(status_t) :: st
+
+    n = 0
+    ! Sec 0 (16 bytes)
+    buf(n+1:n+4) = ['G','R','I','B']; n = n + 4
+    call append_u16(buf, n, 0)
+    call append_u8(buf, n, 0); call append_u8(buf, n, 2)
+    call append_u32(buf, n, 0_i64); call append_u32(buf, n, 0_i64)
+    ! Sec 1 (21 bytes): center=7 (NCEP/NOAA), 2026-12-25T09Z, data_type=0 (analysis)
+    call append_u32(buf, n, 21_i64); call append_u8(buf, n, 1)
+    call append_u16(buf, n, 7); call append_u16(buf, n, 0)
+    call append_u8(buf, n, 2); call append_u8(buf, n, 0); call append_u8(buf, n, 1)
+    call append_u16(buf, n, 2026); call append_u8(buf, n, 12); call append_u8(buf, n, 25)
+    call append_u8(buf, n, 9); call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+    call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+    ! Sec 3 (81 bytes): Template 3.30 Lambert Conformal (4x3 mini-CONUS, Dx=Dy=500 km, +i,+j scan=64)
+    call append_u32(buf, n, 81_i64); call append_u8(buf, n, 3); call append_u8(buf, n, 0)
+    call append_u32(buf, n, 12_i64); call append_u8(buf, n, 0); call append_u8(buf, n, 0)
+    call append_u16(buf, n, 30) ! GDT 3.30
+    call append_u8(buf, n, 6)   ! Spherical Earth R=6371229m
+    do i = 16, 30; call append_u8(buf, n, 0); end do
+    call append_u32(buf, n, 4_i64); call append_u32(buf, n, 3_i64)   ! Nx=4, Ny=3
+    call append_u32(buf, n, 25000000_i64)   ! La1 = 25.0 N
+    call append_u32(buf, n, 255000000_i64)  ! Lo1 = 255.0 E (-105.0 W)
+    call append_u8(buf, n, 8)               ! res/comp flags
+    call append_u32(buf, n, 38500000_i64)   ! LaD = 38.5 N
+    call append_u32(buf, n, 262500000_i64)  ! LoV = 262.5 E (-97.5 W)
+    call append_u32(buf, n, 500000000_i64)  ! Dx = 500 km (in mm)
+    call append_u32(buf, n, 500000000_i64)  ! Dy = 500 km (in mm)
+    call append_u8(buf, n, 0)               ! projection centre (NH)
+    call append_u8(buf, n, 64)              ! scan_mode = +i, +j (HRRR standard)
+    call append_u32(buf, n, 38500000_i64)   ! Latin1 = 38.5 N
+    call append_u32(buf, n, 38500000_i64)   ! Latin2 = 38.5 N
+    call append_u32(buf, n, 0_i64); call append_u32(buf, n, 0_i64)   ! S pole
+    ! Sec 4 (34 bytes): REFC (cat=16, num=196) entire atmosphere (ltype=10)
+    call append_u32(buf, n, 34_i64); call append_u8(buf, n, 4); call append_u16(buf, n, 0)
+    call append_u16(buf, n, 0); call append_u8(buf, n, 16); call append_u8(buf, n, 196)
+    do i = 12, 17; call append_u8(buf, n, 0); end do
+    call append_u8(buf, n, 1); call append_u32(buf, n, 0_i64)
+    call append_u8(buf, n, 10); call append_u8(buf, n, 0); call append_u32(buf, n, 0_i64)
+    do i = 29, 34; call append_u8(buf, n, 255); end do
+    ! Sec 5 (21 bytes): T5.0 8-bit, n_coded=12
+    call append_u32(buf, n, 21_i64); call append_u8(buf, n, 5)
+    call append_u32(buf, n, 12_i64); call append_u16(buf, n, 0)
+    call append_u32(buf, n, 0_i64); call append_u16(buf, n, 0); call append_u16(buf, n, 0)
+    call append_u8(buf, n, 8); call append_u8(buf, n, 0)
+    ! Sec 6 (6 bytes): no bitmap
+    call append_u32(buf, n, 6_i64); call append_u8(buf, n, 6); call append_u8(buf, n, 255)
+    ! Sec 7 (17 bytes): 12 reflectivity values 5..60 dBZ
+    call append_u32(buf, n, 17_i64); call append_u8(buf, n, 7)
+    do i = 1, 12; call append_u8(buf, n, 5 * i); end do
+    buf(n+1:n+4) = ['7','7','7','7']; n = n + 4
+    m_len = n
+    buf(13) = achar(iand(ishft(m_len, -24), 255))
+    buf(14) = achar(iand(ishft(m_len, -16), 255))
+    buf(15) = achar(iand(ishft(m_len, -8), 255))
+    buf(16) = achar(iand(m_len, 255))
+
+    call write_raw_file(TMP_PATH, buf, n)
+    call grib2_read_to_scene_pack(TMP_PATH, sc, prov, st)
+    call remove_file_quiet(TMP_PATH)
+    call assert_true(status_is_ok(st), 'Template 3.30 Lambert Conformal ok: ' // trim(st%message))
+    call assert_true(sc%nx == 4 .and. sc%ny == 3, 'Lambert grid dims 4x3')
+    call assert_true(trim(sc%crs_desc) == 'lambert-conformal', 'CRS set to lambert-conformal')
+    call assert_true(trim(sc%field_names(1)) == 'REFC' .and. trim(sc%field_units(1)) == 'dBZ', 'REFC dBZ metadata')
+    call assert_true(prov%has_bbox .and. prov%lat_min > 23.0_dp .and. prov%lat_max < 42.0_dp .and. &
+                     prov%lon_min < -104.0_dp .and. prov%lon_max > -92.0_dp, 'Lambert Snyder bbox plausible')
+    ! +i,+j scan (64): j=1 is south (first row = 5,10,15,20), j=3 is north (45,50,55,60)
+    call assert_true(abs(sc%data(1, 1, 1, 1) - 5.0_sp) < 1.0e-5_sp .and. &
+                     abs(sc%data(4, 3, 1, 1) - 60.0_sp) < 1.0e-5_sp, 'Lambert +i,+j data order exact')
+    call scene_destroy(sc)
+    print '(a)', '[GRIB2 Template 3.30 Lambert Conformal (HRRR)] PASS'
+  end subroutine test_lambert_conformal_t330
 
 end program check_grib2

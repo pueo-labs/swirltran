@@ -1,5 +1,5 @@
 name = "swirltran"
-version = "2.3.2"
+version = "2.4.0"
 license = "Apache-2.0"
 author = "pueo-labs"
 homepage = "https://github.com/pueo-labs/swirltran"
@@ -18,9 +18,9 @@ implicit-external = false
 source-form = "free"
 
 [features]
-strict.gfortran.flags = "-std=f2018 -pedantic -Wall -Wextra -Wimplicit-interface"
-strict.flang.flags = "-Wall"
-strict.ifx.flags = "-stand f18 -warn all"
+strict.gfortran.flags = "-std=f2018 -O2 -pedantic -Wall -Wextra -Wimplicit-interface"
+strict.flang.flags = "-O2 -Wall"
+strict.ifx.flags = "-stand f18 -O2 -warn all"
 
 debug_checks.gfortran.flags = "-std=f2018 -g -O0 -Wall -Wextra -fcheck=all -ftrapv -ffpe-trap=invalid,zero,overflow -finit-real=snan"
 release_opt.gfortran.flags = "-std=f2018 -O3"

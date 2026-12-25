@@ -19,7 +19,8 @@ module swirltran_mhd3d
   public :: mhd3d_t, mhd3d_diag_t
   public :: mhd3d_init, mhd3d_destroy, mhd3d_set_uniform
   public :: mhd3d_init_alfven, mhd3d_init_brio, mhd3d_init_blast, mhd3d_init_fluxrope
-  public :: mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics, mhd3d_alfven_exact, mhd3d_render
+  public :: mhd3d_step, mhd3d_suggest_dt, mhd3d_diagnostics, mhd3d_alfven_exact, &
+       mhd3d_render, mhd3d_render_rgb
 
   integer, parameter :: NMIN = 4
   integer, parameter :: NMAX = 48
@@ -41,6 +42,7 @@ module swirltran_mhd3d
     real(dp) :: dz = 1.0_dp
     real(dp) :: gamma = 5.0_dp / 3.0_dp
     real(dp) :: eta = 0.0_dp
+    real(dp) :: lim_theta = 1.2_dp
     real(dp) :: sim_time = 0.0_dp
     integer :: step_count = 0
     integer :: floor_repairs = 0
@@ -553,83 +555,204 @@ contains
     end do
   end subroutine hlle_pencil_dp
 
-  pure subroutine flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
-    integer, intent(in) :: nx, ny, nz, j, k
-    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), gam, inv_gm1
-    real(dp), intent(inout) :: fx(nx, ny, nz, 8)
-    real(dp) :: rR(nx), vxR(nx), vyR(nx), vzR(nx), pR(nx), byR(nx), bzR(nx)
+  !> Compute branch-free generalized minmod half-slope 0.5*s for one unit-stride pencil.
+  pure subroutine slope_half_pencil_dp(n, th, qm, qc, qp, hs)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: th, qm(n), qc(n), qp(n)
+    real(dp), intent(out) :: hs(n)
     integer :: i
+    real(dp) :: a, b, c, sa, sb, sc
 
-    do i = 1, nx - 1
-      rR(i)  = prim(i + 1, j, k, 1); vxR(i) = prim(i + 1, j, k, 2)
-      vyR(i) = prim(i + 1, j, k, 3); vzR(i) = prim(i + 1, j, k, 4)
-      pR(i)  = prim(i + 1, j, k, 5); byR(i) = prim(i + 1, j, k, 7); bzR(i) = prim(i + 1, j, k, 8)
+    if (th <= 0.0_dp) then
+      hs = 0.0_dp
+      return
+    end if
+    do i = 1, n
+      a = th * (qc(i) - qm(i))
+      b = 0.5_dp * (qp(i) - qm(i))
+      c = th * (qp(i) - qc(i))
+      sa = sign(0.5_dp, a); sb = sign(0.5_dp, b); sc = sign(0.5_dp, c)
+      hs(i) = 0.5_dp * (sa + sb) * abs(sa + sc) * min(abs(a), min(abs(b), abs(c)))
     end do
-    rR(nx)  = prim(1, j, k, 1); vxR(nx) = prim(1, j, k, 2)
-    vyR(nx) = prim(1, j, k, 3); vzR(nx) = prim(1, j, k, 4)
-    pR(nx)  = prim(1, j, k, 5); byR(nx) = prim(1, j, k, 7); bzR(nx) = prim(1, j, k, 8)
-    call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 2), prim(:, j, k, 3), prim(:, j, k, 4), &
-         prim(:, j, k, 5), bxf(:, j, k), prim(:, j, k, 7), prim(:, j, k, 8), &
+  end subroutine slope_half_pencil_dp
+
+  pure subroutine flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1, th)
+    integer, intent(in) :: nx, ny, nz, j, k
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), gam, inv_gm1, th
+    real(dp), intent(inout) :: fx(nx, ny, nz, 8)
+    real(dp) :: w(0:nx + 1, 7), s(1:nx + 1, 7)
+    real(dp) :: rL(nx), vxL(nx), vyL(nx), vzL(nx), pL(nx), byL(nx), bzL(nx)
+    real(dp) :: rR(nx), vxR(nx), vyR(nx), vzR(nx), pR(nx), byR(nx), bzR(nx)
+    integer :: i, m
+    real(dp) :: okL, okR
+
+    do i = 1, nx
+      w(i, 1) = prim(i, j, k, 1); w(i, 2) = prim(i, j, k, 2); w(i, 3) = prim(i, j, k, 3)
+      w(i, 4) = prim(i, j, k, 4); w(i, 5) = prim(i, j, k, 5); w(i, 6) = prim(i, j, k, 7)
+      w(i, 7) = prim(i, j, k, 8)
+    end do
+    w(0, :) = w(nx, :)
+    w(nx + 1, :) = w(1, :)
+
+    ! Compute each cell's limited half-slope ONCE (halves minmod work vs per-face).
+    do m = 1, 7
+      call slope_half_pencil_dp(nx, th, w(0:nx-1, m), w(1:nx, m), w(2:nx+1, m), s(1:nx, m))
+    end do
+    s(nx + 1, :) = s(1, :)
+
+    do i = 1, nx
+      okL = merge(1.0_dp, 0.0_dp, (w(i, 1) + s(i, 1)) > RHO_MIN .and. (w(i, 5) + s(i, 5)) > P_MIN)
+      rL(i)  = w(i, 1) + okL * s(i, 1); vxL(i) = w(i, 2) + okL * s(i, 2)
+      vyL(i) = w(i, 3) + okL * s(i, 3); vzL(i) = w(i, 4) + okL * s(i, 4)
+      pL(i)  = w(i, 5) + okL * s(i, 5); byL(i) = w(i, 6) + okL * s(i, 6); bzL(i) = w(i, 7) + okL * s(i, 7)
+
+      okR = merge(1.0_dp, 0.0_dp, (w(i + 1, 1) - s(i + 1, 1)) > RHO_MIN .and. &
+                                  (w(i + 1, 5) - s(i + 1, 5)) > P_MIN)
+      rR(i)  = w(i + 1, 1) - okR * s(i + 1, 1); vxR(i) = w(i + 1, 2) - okR * s(i + 1, 2)
+      vyR(i) = w(i + 1, 3) - okR * s(i + 1, 3); vzR(i) = w(i + 1, 4) - okR * s(i + 1, 4)
+      pR(i)  = w(i + 1, 5) - okR * s(i + 1, 5); byR(i) = w(i + 1, 6) - okR * s(i + 1, 6)
+      bzR(i) = w(i + 1, 7) - okR * s(i + 1, 7)
+    end do
+
+    call hlle_pencil_dp(rL, vxL, vyL, vzL, pL, bxf(:, j, k), byL, bzL, &
          rR, vxR, vyR, vzR, pR, byR, bzR, nx, gam, inv_gm1, &
          fx(:, j, k, 1), fx(:, j, k, 2), fx(:, j, k, 3), fx(:, j, k, 4), &
          fx(:, j, k, 5), fx(:, j, k, 7), fx(:, j, k, 8))
     fx(:, j, k, 6) = 0.0_dp
   end subroutine flux_x_row
 
-  pure subroutine map_flux(prim, bxf, byf, bzf, fx, fy, fz, nx, ny, nz, gam, use_dc)
+  !> Rolling 2-row L1 slope buffer across one z-plane (computes each cell's Y-slope ONCE).
+  pure subroutine flux_y_plane(prim, byf, fy, nx, ny, nz, k, gam, inv_gm1, th)
+    integer, intent(in) :: nx, ny, nz, k
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), byf(nx, ny, nz), gam, inv_gm1, th
+    real(dp), intent(inout) :: fy(nx, ny, nz, 8)
+    real(dp) :: s1(nx, 7), sc(nx, 7), sn(nx, 7)
+    real(dp) :: rL(nx), vnL(nx), vtL(nx), v3L(nx), pL(nx), btL(nx), b3L(nx)
+    real(dp) :: rR(nx), vnR(nx), vtR(nx), v3R(nx), pR(nx), btR(nx), b3R(nx)
+    integer, parameter :: MAP(7) = [1, 3, 2, 4, 5, 6, 8]
+    integer :: i, j, jp, jpp, m, idx
+    real(dp) :: okL, okR
+
+    do m = 1, 7
+      idx = MAP(m)
+      call slope_half_pencil_dp(nx, th, prim(:, ny, k, idx), prim(:, 1, k, idx), prim(:, 2, k, idx), s1(:, m))
+    end do
+    sc = s1
+    do j = 1, ny
+      jp = merge(1, j + 1, j == ny)
+      if (jp == 1) then
+        sn = s1
+      else
+        jpp = merge(1, jp + 1, jp == ny)
+        do m = 1, 7
+          idx = MAP(m)
+          call slope_half_pencil_dp(nx, th, prim(:, j, k, idx), prim(:, jp, k, idx), prim(:, jpp, k, idx), sn(:, m))
+        end do
+      end if
+      do i = 1, nx
+        okL = merge(1.0_dp, 0.0_dp, (prim(i, j, k, 1) + sc(i, 1)) > RHO_MIN .and. &
+                                    (prim(i, j, k, 5) + sc(i, 5)) > P_MIN)
+        rL(i)  = prim(i, j, k, 1) + okL * sc(i, 1); vnL(i) = prim(i, j, k, 3) + okL * sc(i, 2)
+        vtL(i) = prim(i, j, k, 2) + okL * sc(i, 3); v3L(i) = prim(i, j, k, 4) + okL * sc(i, 4)
+        pL(i)  = prim(i, j, k, 5) + okL * sc(i, 5); btL(i) = prim(i, j, k, 6) + okL * sc(i, 6)
+        b3L(i) = prim(i, j, k, 8) + okL * sc(i, 7)
+
+        okR = merge(1.0_dp, 0.0_dp, (prim(i, jp, k, 1) - sn(i, 1)) > RHO_MIN .and. &
+                                    (prim(i, jp, k, 5) - sn(i, 5)) > P_MIN)
+        rR(i)  = prim(i, jp, k, 1) - okR * sn(i, 1); vnR(i) = prim(i, jp, k, 3) - okR * sn(i, 2)
+        vtR(i) = prim(i, jp, k, 2) - okR * sn(i, 3); v3R(i) = prim(i, jp, k, 4) - okR * sn(i, 4)
+        pR(i)  = prim(i, jp, k, 5) - okR * sn(i, 5); btR(i) = prim(i, jp, k, 6) - okR * sn(i, 6)
+        b3R(i) = prim(i, jp, k, 8) - okR * sn(i, 7)
+      end do
+      call hlle_pencil_dp(rL, vnL, vtL, v3L, pL, byf(:, j, k), btL, b3L, &
+           rR, vnR, vtR, v3R, pR, btR, b3R, nx, gam, inv_gm1, &
+           fy(:, j, k, 1), fy(:, j, k, 3), fy(:, j, k, 2), fy(:, j, k, 4), &
+           fy(:, j, k, 5), fy(:, j, k, 6), fy(:, j, k, 8))
+      fy(:, j, k, 7) = 0.0_dp
+      sc = sn
+    end do
+  end subroutine flux_y_plane
+
+  !> Rolling 2-row L1 slope buffer along z for row j (computes each cell's Z-slope ONCE).
+  pure subroutine flux_z_slab(prim, bzf, fz, nx, ny, nz, j, gam, inv_gm1, th)
+    integer, intent(in) :: nx, ny, nz, j
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), bzf(nx, ny, nz), gam, inv_gm1, th
+    real(dp), intent(inout) :: fz(nx, ny, nz, 8)
+    real(dp) :: s1(nx, 7), sc(nx, 7), sn(nx, 7)
+    real(dp) :: rL(nx), vnL(nx), vtL(nx), v3L(nx), pL(nx), btL(nx), b3L(nx)
+    real(dp) :: rR(nx), vnR(nx), vtR(nx), v3R(nx), pR(nx), btR(nx), b3R(nx)
+    integer, parameter :: MAP(7) = [1, 4, 2, 3, 5, 6, 7]
+    integer :: i, k, kp, kpp, m, idx
+    real(dp) :: okL, okR
+
+    do m = 1, 7
+      idx = MAP(m)
+      call slope_half_pencil_dp(nx, th, prim(:, j, nz, idx), prim(:, j, 1, idx), prim(:, j, 2, idx), s1(:, m))
+    end do
+    sc = s1
+    do k = 1, nz
+      kp = merge(1, k + 1, k == nz)
+      if (kp == 1) then
+        sn = s1
+      else
+        kpp = merge(1, kp + 1, kp == nz)
+        do m = 1, 7
+          idx = MAP(m)
+          call slope_half_pencil_dp(nx, th, prim(:, j, k, idx), prim(:, j, kp, idx), prim(:, j, kpp, idx), sn(:, m))
+        end do
+      end if
+      do i = 1, nx
+        okL = merge(1.0_dp, 0.0_dp, (prim(i, j, k, 1) + sc(i, 1)) > RHO_MIN .and. &
+                                    (prim(i, j, k, 5) + sc(i, 5)) > P_MIN)
+        rL(i)  = prim(i, j, k, 1) + okL * sc(i, 1); vnL(i) = prim(i, j, k, 4) + okL * sc(i, 2)
+        vtL(i) = prim(i, j, k, 2) + okL * sc(i, 3); v3L(i) = prim(i, j, k, 3) + okL * sc(i, 4)
+        pL(i)  = prim(i, j, k, 5) + okL * sc(i, 5); btL(i) = prim(i, j, k, 6) + okL * sc(i, 6)
+        b3L(i) = prim(i, j, k, 7) + okL * sc(i, 7)
+
+        okR = merge(1.0_dp, 0.0_dp, (prim(i, j, kp, 1) - sn(i, 1)) > RHO_MIN .and. &
+                                    (prim(i, j, kp, 5) - sn(i, 5)) > P_MIN)
+        rR(i)  = prim(i, j, kp, 1) - okR * sn(i, 1); vnR(i) = prim(i, j, kp, 4) - okR * sn(i, 2)
+        vtR(i) = prim(i, j, kp, 2) - okR * sn(i, 3); v3R(i) = prim(i, j, kp, 3) - okR * sn(i, 4)
+        pR(i)  = prim(i, j, kp, 5) - okR * sn(i, 5); btR(i) = prim(i, j, kp, 6) - okR * sn(i, 6)
+        b3R(i) = prim(i, j, kp, 7) - okR * sn(i, 7)
+      end do
+      call hlle_pencil_dp(rL, vnL, vtL, v3L, pL, bzf(:, j, k), btL, b3L, &
+           rR, vnR, vtR, v3R, pR, btR, b3R, nx, gam, inv_gm1, &
+           fz(:, j, k, 1), fz(:, j, k, 4), fz(:, j, k, 2), fz(:, j, k, 3), &
+           fz(:, j, k, 5), fz(:, j, k, 6), fz(:, j, k, 7))
+      fz(:, j, k, 8) = 0.0_dp
+      sc = sn
+    end do
+  end subroutine flux_z_slab
+
+  pure subroutine map_flux(prim, bxf, byf, bzf, fx, fy, fz, nx, ny, nz, gam, th, use_dc)
     integer, intent(in) :: nx, ny, nz
-    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), byf(nx, ny, nz), bzf(nx, ny, nz), gam
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), byf(nx, ny, nz), bzf(nx, ny, nz), gam, th
     real(dp), intent(inout) :: fx(nx, ny, nz, 8), fy(nx, ny, nz, 8), fz(nx, ny, nz, 8)
     logical, intent(in) :: use_dc
-    integer :: j, k, jp, kp
+    integer :: j, k
     real(dp) :: inv_gm1
 
     inv_gm1 = 1.0_dp / (gam - 1.0_dp)
     if (use_dc) then
       do concurrent (k = 1:nz, j = 1:ny)
-        call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
+        call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1, th)
       end do
-      do concurrent (k = 1:nz, j = 1:ny) local(jp)
-        jp = merge(1, j + 1, j == ny)
-        call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 3), prim(:, j, k, 2), prim(:, j, k, 4), &
-             prim(:, j, k, 5), byf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 8), &
-             prim(:, jp, k, 1), prim(:, jp, k, 3), prim(:, jp, k, 2), prim(:, jp, k, 4), &
-             prim(:, jp, k, 5), prim(:, jp, k, 6), prim(:, jp, k, 8), nx, gam, inv_gm1, &
-             fy(:, j, k, 1), fy(:, j, k, 3), fy(:, j, k, 2), fy(:, j, k, 4), &
-             fy(:, j, k, 5), fy(:, j, k, 6), fy(:, j, k, 8))
-        fy(:, j, k, 7) = 0.0_dp
+      do concurrent (k = 1:nz)
+        call flux_y_plane(prim, byf, fy, nx, ny, nz, k, gam, inv_gm1, th)
       end do
-      do concurrent (k = 1:nz, j = 1:ny) local(kp)
-        kp = merge(1, k + 1, k == nz)
-        call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 4), prim(:, j, k, 2), prim(:, j, k, 3), &
-             prim(:, j, k, 5), bzf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 7), &
-             prim(:, j, kp, 1), prim(:, j, kp, 4), prim(:, j, kp, 2), prim(:, j, kp, 3), &
-             prim(:, j, kp, 5), prim(:, j, kp, 6), prim(:, j, kp, 7), nx, gam, inv_gm1, &
-             fz(:, j, k, 1), fz(:, j, k, 4), fz(:, j, k, 2), fz(:, j, k, 3), &
-             fz(:, j, k, 5), fz(:, j, k, 6), fz(:, j, k, 7))
-        fz(:, j, k, 8) = 0.0_dp
+      do concurrent (j = 1:ny)
+        call flux_z_slab(prim, bzf, fz, nx, ny, nz, j, gam, inv_gm1, th)
       end do
     else
       do k = 1, nz
-        kp = merge(1, k + 1, k == nz)
         do j = 1, ny
-          jp = merge(1, j + 1, j == ny)
-          call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
-          call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 3), prim(:, j, k, 2), prim(:, j, k, 4), &
-               prim(:, j, k, 5), byf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 8), &
-               prim(:, jp, k, 1), prim(:, jp, k, 3), prim(:, jp, k, 2), prim(:, jp, k, 4), &
-               prim(:, jp, k, 5), prim(:, jp, k, 6), prim(:, jp, k, 8), nx, gam, inv_gm1, &
-               fy(:, j, k, 1), fy(:, j, k, 3), fy(:, j, k, 2), fy(:, j, k, 4), &
-               fy(:, j, k, 5), fy(:, j, k, 6), fy(:, j, k, 8))
-          fy(:, j, k, 7) = 0.0_dp
-          call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 4), prim(:, j, k, 2), prim(:, j, k, 3), &
-               prim(:, j, k, 5), bzf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 7), &
-               prim(:, j, kp, 1), prim(:, j, kp, 4), prim(:, j, kp, 2), prim(:, j, kp, 3), &
-               prim(:, j, kp, 5), prim(:, j, kp, 6), prim(:, j, kp, 7), nx, gam, inv_gm1, &
-               fz(:, j, k, 1), fz(:, j, k, 4), fz(:, j, k, 2), fz(:, j, k, 3), &
-               fz(:, j, k, 5), fz(:, j, k, 6), fz(:, j, k, 7))
-          fz(:, j, k, 8) = 0.0_dp
+          call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1, th)
         end do
+        call flux_y_plane(prim, byf, fy, nx, ny, nz, k, gam, inv_gm1, th)
+      end do
+      do j = 1, ny
+        call flux_z_slab(prim, bzf, fz, nx, ny, nz, j, gam, inv_gm1, th)
       end do
     end if
   end subroutine map_flux
@@ -639,38 +762,60 @@ contains
     real(dp), intent(in) :: prim(nx, ny, nz, 8), dx, dy, dz
     real(dp), intent(inout) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k, im, ip, jm, jp, km, kp
+    integer :: i, j, k, jm, jp, km, kp
     real(dp) :: inv2dx, inv2dy, inv2dz
 
     inv2dx = 0.5_dp / dx; inv2dy = 0.5_dp / dy; inv2dz = 0.5_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, im, ip, jm, jp, km, kp)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jm, jp, km, kp)
         jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
         km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        jx(1, j, k) = (prim(1, jp, k, 8) - prim(1, jm, k, 8)) * inv2dy - &
+                      (prim(1, j, kp, 7) - prim(1, j, km, 7)) * inv2dz
+        jy(1, j, k) = (prim(1, j, kp, 6) - prim(1, j, km, 6)) * inv2dz - &
+                      (prim(2, j, k, 8) - prim(nx, j, k, 8)) * inv2dx
+        jz(1, j, k) = (prim(2, j, k, 7) - prim(nx, j, k, 7)) * inv2dx - &
+                      (prim(1, jp, k, 6) - prim(1, jm, k, 6)) * inv2dy
+        do i = 2, nx - 1
           jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
                         (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
           jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
-                        (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
-          jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                        (prim(i + 1, j, k, 8) - prim(i - 1, j, k, 8)) * inv2dx
+          jz(i, j, k) = (prim(i + 1, j, k, 7) - prim(i - 1, j, k, 7)) * inv2dx - &
                         (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
         end do
+        jx(nx, j, k) = (prim(nx, jp, k, 8) - prim(nx, jm, k, 8)) * inv2dy - &
+                       (prim(nx, j, kp, 7) - prim(nx, j, km, 7)) * inv2dz
+        jy(nx, j, k) = (prim(nx, j, kp, 6) - prim(nx, j, km, 6)) * inv2dz - &
+                       (prim(1, j, k, 8) - prim(nx - 1, j, k, 8)) * inv2dx
+        jz(nx, j, k) = (prim(1, j, k, 7) - prim(nx - 1, j, k, 7)) * inv2dx - &
+                       (prim(nx, jp, k, 6) - prim(nx, jm, k, 6)) * inv2dy
       end do
     else
       do k = 1, nz
         km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
         do j = 1, ny
           jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
-          do i = 1, nx
-            im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+          jx(1, j, k) = (prim(1, jp, k, 8) - prim(1, jm, k, 8)) * inv2dy - &
+                        (prim(1, j, kp, 7) - prim(1, j, km, 7)) * inv2dz
+          jy(1, j, k) = (prim(1, j, kp, 6) - prim(1, j, km, 6)) * inv2dz - &
+                        (prim(2, j, k, 8) - prim(nx, j, k, 8)) * inv2dx
+          jz(1, j, k) = (prim(2, j, k, 7) - prim(nx, j, k, 7)) * inv2dx - &
+                        (prim(1, jp, k, 6) - prim(1, jm, k, 6)) * inv2dy
+          do i = 2, nx - 1
             jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
                           (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
             jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
-                          (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
-            jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                          (prim(i + 1, j, k, 8) - prim(i - 1, j, k, 8)) * inv2dx
+            jz(i, j, k) = (prim(i + 1, j, k, 7) - prim(i - 1, j, k, 7)) * inv2dx - &
                           (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
           end do
+          jx(nx, j, k) = (prim(nx, jp, k, 8) - prim(nx, jm, k, 8)) * inv2dy - &
+                         (prim(nx, j, kp, 7) - prim(nx, j, km, 7)) * inv2dz
+          jy(nx, j, k) = (prim(nx, j, kp, 6) - prim(nx, j, km, 6)) * inv2dz - &
+                         (prim(1, j, k, 8) - prim(nx - 1, j, k, 8)) * inv2dx
+          jz(nx, j, k) = (prim(1, j, k, 7) - prim(nx - 1, j, k, 7)) * inv2dx - &
+                         (prim(nx, jp, k, 6) - prim(nx, jm, k, 6)) * inv2dy
         end do
       end do
     end if
@@ -682,39 +827,57 @@ contains
     real(dp), intent(in) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz), eta
     real(dp), intent(inout) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k, ip, jp, kp
+    integer :: i, j, k, jp, kp
+    real(dp) :: q_eta
+    logical :: has_eta
 
+    has_eta = (eta > 0.0_dp)
+    q_eta = 0.25_dp * eta
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, ip, jp, kp)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jp, kp)
         jp = merge(1, j + 1, j == ny); kp = merge(1, k + 1, k == nz)
-        do i = 1, nx
-          ip = merge(1, i + 1, i == nx)
-          ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
-          ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+        do i = 1, nx - 1
+          ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(i + 1, j, k, 6))
+          ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(i + 1, j, k, 6))
           ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
-          if (eta > 0.0_dp) then
-            ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
-            ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
-            ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
-          end if
         end do
+        ez(nx, j, k) = 0.25_dp * (-fx(nx, j, k, 7) - fx(nx, jp, k, 7) + fy(nx, j, k, 6) + fy(1, j, k, 6))
+        ey(nx, j, k) = 0.25_dp * (fx(nx, j, k, 8) + fx(nx, j, kp, 8) - fz(nx, j, k, 6) - fz(1, j, k, 6))
+        ex(nx, j, k) = 0.25_dp * (-fy(nx, j, k, 8) - fy(nx, j, kp, 8) + fz(nx, j, k, 7) + fz(nx, jp, k, 7))
+        if (has_eta) then
+          do i = 1, nx - 1
+            ex(i, j, k) = ex(i, j, k) + q_eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+            ey(i, j, k) = ey(i, j, k) + q_eta * (jy(i, j, k) + jy(i + 1, j, k) + jy(i, j, kp) + jy(i + 1, j, kp))
+            ez(i, j, k) = ez(i, j, k) + q_eta * (jz(i, j, k) + jz(i + 1, j, k) + jz(i, jp, k) + jz(i + 1, jp, k))
+          end do
+          ex(nx, j, k) = ex(nx, j, k) + q_eta * (jx(nx, j, k) + jx(nx, jp, k) + jx(nx, j, kp) + jx(nx, jp, kp))
+          ey(nx, j, k) = ey(nx, j, k) + q_eta * (jy(nx, j, k) + jy(1, j, k) + jy(nx, j, kp) + jy(1, j, kp))
+          ez(nx, j, k) = ez(nx, j, k) + q_eta * (jz(nx, j, k) + jz(1, j, k) + jz(nx, jp, k) + jz(1, jp, k))
+        end if
       end do
     else
       do k = 1, nz
         kp = merge(1, k + 1, k == nz)
         do j = 1, ny
           jp = merge(1, j + 1, j == ny)
-          do i = 1, nx
-            ip = merge(1, i + 1, i == nx)
-            ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
-            ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+          do i = 1, nx - 1
+            ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(i + 1, j, k, 6))
+            ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(i + 1, j, k, 6))
             ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
-            if (eta > 0.0_dp) then
-              ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
-              ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
-              ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
-            end if
           end do
+          ez(nx, j, k) = 0.25_dp * (-fx(nx, j, k, 7) - fx(nx, jp, k, 7) + fy(nx, j, k, 6) + fy(1, j, k, 6))
+          ey(nx, j, k) = 0.25_dp * (fx(nx, j, k, 8) + fx(nx, j, kp, 8) - fz(nx, j, k, 6) - fz(1, j, k, 6))
+          ex(nx, j, k) = 0.25_dp * (-fy(nx, j, k, 8) - fy(nx, j, kp, 8) + fz(nx, j, k, 7) + fz(nx, jp, k, 7))
+          if (has_eta) then
+            do i = 1, nx - 1
+              ex(i, j, k) = ex(i, j, k) + q_eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+              ey(i, j, k) = ey(i, j, k) + q_eta * (jy(i, j, k) + jy(i + 1, j, k) + jy(i, j, kp) + jy(i + 1, j, kp))
+              ez(i, j, k) = ez(i, j, k) + q_eta * (jz(i, j, k) + jz(i + 1, j, k) + jz(i, jp, k) + jz(i + 1, jp, k))
+            end do
+            ex(nx, j, k) = ex(nx, j, k) + q_eta * (jx(nx, j, k) + jx(nx, jp, k) + jx(nx, j, kp) + jx(nx, jp, kp))
+            ey(nx, j, k) = ey(nx, j, k) + q_eta * (jy(nx, j, k) + jy(1, j, k) + jy(nx, j, kp) + jy(1, j, kp))
+            ez(nx, j, k) = ez(nx, j, k) + q_eta * (jz(nx, j, k) + jz(1, j, k) + jz(nx, jp, k) + jz(1, jp, k))
+          end if
         end do
       end do
     end if
@@ -729,49 +892,75 @@ contains
     real(dp), intent(in) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     real(dp), intent(in) :: dt, dx, dy, dz
     logical, intent(in) :: stage2, use_dc
-    integer :: i, j, k, im, jm, km
+    integer :: i, j, k, jm, km
     real(dp) :: inv_dx, inv_dy, inv_dz, lbx, lby, lbz
 
     inv_dx = 1.0_dp / dx; inv_dy = 1.0_dp / dy; inv_dz = 1.0_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny) local(i, im, jm, km, lbx, lby, lbz)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, jm, km, lbx, lby, lbz)
         jm = merge(ny, j - 1, j == 1); km = merge(nz, k - 1, k == 1)
-        do i = 1, nx
-          im = merge(nx, i - 1, i == 1)
-          lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
-          lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
-          lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
-          if (stage2) then
+        lbx = -(ez(1, j, k) - ez(1, jm, k)) * inv_dy + (ey(1, j, k) - ey(1, j, km)) * inv_dz
+        lby =  (ez(1, j, k) - ez(nx, j, k)) * inv_dx - (ex(1, j, k) - ex(1, j, km)) * inv_dz
+        lbz =  (ex(1, j, k) - ex(1, jm, k)) * inv_dy - (ey(1, j, k) - ey(nx, j, k)) * inv_dx
+        if (stage2) then
+          bx_out(1, j, k) = 0.5_dp * (bx_a(1, j, k) + bx_b(1, j, k) + dt * lbx)
+          by_out(1, j, k) = 0.5_dp * (by_a(1, j, k) + by_b(1, j, k) + dt * lby)
+          bz_out(1, j, k) = 0.5_dp * (bz_a(1, j, k) + bz_b(1, j, k) + dt * lbz)
+          do i = 2, nx
+            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+            lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
             bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
             by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
             bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
-          else
+          end do
+        else
+          bx_out(1, j, k) = bx_a(1, j, k) + dt * lbx
+          by_out(1, j, k) = by_a(1, j, k) + dt * lby
+          bz_out(1, j, k) = bz_a(1, j, k) + dt * lbz
+          do i = 2, nx
+            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+            lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
             bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
             by_out(i, j, k) = by_a(i, j, k) + dt * lby
             bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
-          end if
-        end do
+          end do
+        end if
       end do
     else
       do k = 1, nz
         km = merge(nz, k - 1, k == 1)
         do j = 1, ny
           jm = merge(ny, j - 1, j == 1)
-          do i = 1, nx
-            im = merge(nx, i - 1, i == 1)
-            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
-            lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
-            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
-            if (stage2) then
+          lbx = -(ez(1, j, k) - ez(1, jm, k)) * inv_dy + (ey(1, j, k) - ey(1, j, km)) * inv_dz
+          lby =  (ez(1, j, k) - ez(nx, j, k)) * inv_dx - (ex(1, j, k) - ex(1, j, km)) * inv_dz
+          lbz =  (ex(1, j, k) - ex(1, jm, k)) * inv_dy - (ey(1, j, k) - ey(nx, j, k)) * inv_dx
+          if (stage2) then
+            bx_out(1, j, k) = 0.5_dp * (bx_a(1, j, k) + bx_b(1, j, k) + dt * lbx)
+            by_out(1, j, k) = 0.5_dp * (by_a(1, j, k) + by_b(1, j, k) + dt * lby)
+            bz_out(1, j, k) = 0.5_dp * (bz_a(1, j, k) + bz_b(1, j, k) + dt * lbz)
+            do i = 2, nx
+              lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+              lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+              lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
               bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
               by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
               bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
-            else
+            end do
+          else
+            bx_out(1, j, k) = bx_a(1, j, k) + dt * lbx
+            by_out(1, j, k) = by_a(1, j, k) + dt * lby
+            bz_out(1, j, k) = bz_a(1, j, k) + dt * lbz
+            do i = 2, nx
+              lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+              lby =  (ez(i, j, k) - ez(i - 1, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+              lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(i - 1, j, k)) * inv_dx
               bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
               by_out(i, j, k) = by_a(i, j, k) + dt * lby
               bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
-            end if
-          end do
+            end do
+          end if
         end do
       end do
     end if
@@ -915,10 +1104,12 @@ contains
     dz = sim%dz
     if (stage2) then
       call map_prim(sim%u1, sim%bxf1, sim%byf1, sim%bzf1, sim%prim, nx, ny, nz, gam, use_dc)
-      call map_flux(sim%prim, sim%bxf1, sim%byf1, sim%bzf1, sim%fx, sim%fy, sim%fz, nx, ny, nz, gam, use_dc)
+      call map_flux(sim%prim, sim%bxf1, sim%byf1, sim%bzf1, sim%fx, sim%fy, sim%fz, &
+           nx, ny, nz, gam, sim%lim_theta, use_dc)
     else
       call map_prim(sim%u0, sim%bxf0, sim%byf0, sim%bzf0, sim%prim, nx, ny, nz, gam, use_dc)
-      call map_flux(sim%prim, sim%bxf0, sim%byf0, sim%bzf0, sim%fx, sim%fy, sim%fz, nx, ny, nz, gam, use_dc)
+      call map_flux(sim%prim, sim%bxf0, sim%byf0, sim%bzf0, sim%fx, sim%fy, sim%fz, &
+           nx, ny, nz, gam, sim%lim_theta, use_dc)
     end if
     if (eta > 0.0_dp) then
       call map_current(sim%prim, sim%jx, sim%jy, sim%jz, nx, ny, nz, dx, dy, dz, use_dc)
@@ -1155,5 +1346,218 @@ contains
       end do
     end do
   end subroutine mhd3d_render
+
+  !> 3D Beer-Lambert volumetric raymarcher of magnetic compression |B| (sapphire-cyan)
+  !> and incandescent current density |J| (amber-gold-white) with optional octant cutaway.
+  subroutine mhd3d_render_rgb(sim, rgb, w, h, yaw_deg, pitch_deg, zoom_in, cutaway_in)
+    type(mhd3d_t), intent(in) :: sim
+    integer, intent(in) :: w, h
+    integer, intent(out) :: rgb(3, w, h)
+    real(dp), intent(in), optional :: yaw_deg, pitch_deg, zoom_in
+    logical, intent(in), optional :: cutaway_in
+
+    real(dp), allocatable :: vol_b(:, :, :), vol_j(:, :, :)
+    integer :: nx, ny, nz, i, j, k, im, ip, jm, jp, km, kp, px, py, s, nstep
+    real(dp) :: yaw, pitch, zoom, cy, sy, cp, sp_a, asp, fov, bmin, bmax, bspan, jmax
+    real(dp) :: bx, by, bz, bx_p, by_p, bz_p, bx_m, by_m, bz_m, jxv, jyv, jzv
+    real(dp) :: cam(3), fwd(3), rgt(3), upv(3), rd(3), rlen, u_ndc, v_ndc
+    real(dp) :: tmin, tmax, t0, t1, inv_d, t_cur, dt_s, p_x, p_y, p_z, jitter
+    real(dp) :: fx, fy, fz, vb, vj, tr, acc_r, acc_g, acc_b, alpha, em_r, em_g, em_b
+    real(dp) :: bg_r, bg_g, bg_b, edge_v, d_e, d_cut, cut_boost, shade, v_lit, g_t
+    real(dp) :: lp_x, lp_y, lp_z, p_e(3), b_hi
+    integer :: ix, iy, iz, ix1, iy1, iz1, n_near
+    logical :: cutaway, in_cut, prev_cut
+
+    rgb = 0
+    if (.not. grid_ready(sim) .or. w < 2 .or. h < 2) return
+    nx = sim%nx; ny = sim%ny; nz = sim%nz
+
+    yaw = 36.0_dp * PI_DP / 180.0_dp
+    if (present(yaw_deg)) yaw = yaw_deg * PI_DP / 180.0_dp
+    pitch = 24.0_dp * PI_DP / 180.0_dp
+    if (present(pitch_deg)) pitch = pitch_deg * PI_DP / 180.0_dp
+    zoom = 1.98_dp
+    if (present(zoom_in)) zoom = max(1.15_dp, min(4.0_dp, zoom_in))
+    cutaway = .true.
+    if (present(cutaway_in)) cutaway = cutaway_in
+
+    allocate(vol_b(nx, ny, nz), vol_j(nx, ny, nz))
+    bmin = huge(1.0_dp); bmax = 1.0e-12_dp; jmax = 1.0e-12_dp
+    do k = 1, nz
+      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+      do j = 1, ny
+        jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, i, j, k, bx, by, bz)
+          vol_b(i, j, k) = sqrt(bx * bx + by * by + bz * bz)
+          if (vol_b(i, j, k) < bmin) bmin = vol_b(i, j, k)
+          if (vol_b(i, j, k) > bmax) bmax = vol_b(i, j, k)
+
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, ip, j, k, bx_p, by_p, bz_p)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, im, j, k, bx_m, by_m, bz_m)
+          jyv = (bz_p - bz_m) / (2.0_dp * sim%dx)
+          jzv = (by_p - by_m) / (2.0_dp * sim%dx)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, i, jp, k, bx_p, by_p, bz_p)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, i, jm, k, bx_m, by_m, bz_m)
+          jxv = (bz_p - bz_m) / (2.0_dp * sim%dy)
+          jzv = jzv - (bx_p - bx_m) / (2.0_dp * sim%dy)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, i, j, kp, bx_p, by_p, bz_p)
+          call cell_face_b(sim%bxf, sim%byf, sim%bzf, nx, ny, nz, i, j, km, bx_m, by_m, bz_m)
+          jxv = jxv - (by_p - by_m) / (2.0_dp * sim%dz)
+          jyv = jyv + (bx_p - bx_m) / (2.0_dp * sim%dz)
+          vol_j(i, j, k) = sqrt(jxv * jxv + jyv * jyv + jzv * jzv)
+          if (vol_j(i, j, k) > jmax) jmax = vol_j(i, j, k)
+        end do
+      end do
+    end do
+    ! Normalize |B| relative to ambient corner level so uniform guide fields stay transparent.
+    b_hi = 0.25_dp * (vol_b(1, 1, 1) + vol_b(nx, 1, 1) + vol_b(1, ny, 1) + vol_b(1, 1, nz))
+    bspan = max(1.0e-12_dp, bmax - min(bmin, b_hi))
+    vol_b = max(0.0_dp, min(1.0_dp, abs(vol_b - b_hi) / bspan))
+    vol_j = max(0.0_dp, min(1.0_dp, vol_j / jmax))
+
+    cy = cos(yaw); sy = sin(yaw)
+    cp = cos(pitch); sp_a = sin(pitch)
+    cam = [zoom * cp * cy, zoom * cp * sy, zoom * sp_a]
+    fwd = -cam / sqrt(sum(cam * cam))
+    rgt = [-sy, cy, 0.0_dp]
+    upv = [fwd(2) * rgt(3) - fwd(3) * rgt(2), &
+           fwd(3) * rgt(1) - fwd(1) * rgt(3), &
+           fwd(1) * rgt(2) - fwd(2) * rgt(1)]
+    asp = real(w, dp) / real(h, dp)
+    fov = 0.52_dp
+    nstep = 84
+
+    do concurrent (py = 1:h) &
+         local(px, g_t, v_ndc, bg_r, bg_g, bg_b, u_ndc, rd, rlen, tmin, tmax, s, inv_d, t0, t1, d_e, &
+               acc_r, acc_g, acc_b, tr, edge_v, p_e, n_near, dt_s, jitter, prev_cut, t_cur, p_x, p_y, p_z, &
+               in_cut, d_cut, fx, fy, fz, ix, iy, iz, ix1, iy1, iz1, vb, vj, lp_x, lp_y, lp_z, v_lit, &
+               shade, cut_boost, alpha, em_r, em_g, em_b)
+      g_t = 1.0_dp - real(py - 1, dp) / real(max(1, h - 1), dp)
+      v_ndc = (1.0_dp - 2.0_dp * (real(py, dp) - 0.5_dp) / real(h, dp)) * fov
+      ! Deep obsidian cosmic backdrop matching Swirltran dark studio theme.
+      bg_r = 0.014_dp + 0.012_dp * g_t
+      bg_g = 0.022_dp + 0.018_dp * g_t
+      bg_b = 0.044_dp + 0.032_dp * g_t
+      do px = 1, w
+        u_ndc = (2.0_dp * (real(px, dp) - 0.5_dp) / real(w, dp) - 1.0_dp) * asp * fov
+        rd = fwd + u_ndc * rgt + v_ndc * upv
+        rlen = sqrt(max(1.0e-12_dp, sum(rd * rd)))
+        rd = rd / rlen
+
+        ! Fast bounding-sphere reject (r^2 = 0.78 > 0.75 covers [-0.5, 0.5]^3) skips ~55% of sky rays.
+        d_e = cam(1) * rd(1) + cam(2) * rd(2) + cam(3) * rd(3)
+        if (d_e * d_e < sum(cam * cam) - 0.78_dp) then
+          rgb(1, px, py) = max(0, min(255, nint(255.0_dp * bg_r / (0.85_dp + 0.75_dp * bg_r))))
+          rgb(2, px, py) = max(0, min(255, nint(255.0_dp * bg_g / (0.85_dp + 0.75_dp * bg_g))))
+          rgb(3, px, py) = max(0, min(255, nint(255.0_dp * bg_b / (0.85_dp + 0.75_dp * bg_b))))
+          cycle
+        end if
+
+        ! Slab ray-box intersection against [-0.5, 0.5]^3.
+        tmin = 0.0_dp; tmax = 1.0e6_dp
+        do s = 1, 3
+          if (abs(rd(s)) < 1.0e-9_dp) then
+            if (cam(s) < -0.5_dp .or. cam(s) > 0.5_dp) tmax = -1.0_dp
+          else
+            inv_d = 1.0_dp / rd(s)
+            t0 = (-0.5_dp - cam(s)) * inv_d
+            t1 = ( 0.5_dp - cam(s)) * inv_d
+            if (t0 > t1) then
+              d_e = t0; t0 = t1; t1 = d_e
+            end if
+            if (t0 > tmin) tmin = t0
+            if (t1 < tmax) tmax = t1
+          end if
+        end do
+
+        acc_r = 0.0_dp; acc_g = 0.0_dp; acc_b = 0.0_dp; tr = 1.0_dp
+        edge_v = 0.0_dp
+        if (tmax > tmin + 1.0e-5_dp) then
+          ! Crisp thin wireframe edges evaluated cleanly at front and back box hits.
+          p_e = cam + tmin * rd + 0.5_dp
+          n_near = merge(1, 0, min(p_e(1), 1.0_dp - p_e(1)) < 0.0055_dp) + &
+                   merge(1, 0, min(p_e(2), 1.0_dp - p_e(2)) < 0.0055_dp) + &
+                   merge(1, 0, min(p_e(3), 1.0_dp - p_e(3)) < 0.0055_dp)
+          if (n_near >= 2) edge_v = 0.45_dp
+          p_e = cam + tmax * rd + 0.5_dp
+          n_near = merge(1, 0, min(p_e(1), 1.0_dp - p_e(1)) < 0.0055_dp) + &
+                   merge(1, 0, min(p_e(2), 1.0_dp - p_e(2)) < 0.0055_dp) + &
+                   merge(1, 0, min(p_e(3), 1.0_dp - p_e(3)) < 0.0055_dp)
+          if (n_near >= 2) edge_v = max(edge_v, 0.22_dp)
+
+          dt_s = (tmax - tmin) / real(nstep, dp)
+          jitter = 0.5_dp
+          prev_cut = .false.
+          do s = 0, nstep - 1
+            if (tr < 0.02_dp) exit
+            t_cur = tmin + (real(s, dp) + jitter) * dt_s
+            p_x = cam(1) + t_cur * rd(1) + 0.5_dp
+            p_y = cam(2) + t_cur * rd(2) + 0.5_dp
+            p_z = cam(3) + t_cur * rd(3) + 0.5_dp
+            in_cut = (cutaway .and. p_x > 0.50_dp .and. p_y > 0.50_dp .and. p_z > 0.50_dp)
+            if (in_cut) then
+              prev_cut = .true.
+              cycle
+            end if
+            d_cut = merge(1.0_dp, 0.0_dp, prev_cut)
+            prev_cut = .false.
+
+            fx = max(0.0_dp, min(real(nx - 1, dp), p_x * real(nx - 1, dp)))
+            fy = max(0.0_dp, min(real(ny - 1, dp), p_y * real(ny - 1, dp)))
+            fz = max(0.0_dp, min(real(nz - 1, dp), p_z * real(nz - 1, dp)))
+            ix = min(nx - 1, int(fx) + 1); ix1 = ix + 1; fx = fx - real(ix - 1, dp)
+            iy = min(ny - 1, int(fy) + 1); iy1 = iy + 1; fy = fy - real(iy - 1, dp)
+            iz = min(nz - 1, int(fz) + 1); iz1 = iz + 1; fz = fz - real(iz - 1, dp)
+
+            vb = (1.0_dp - fx) * ((1.0_dp - fy) * ((1.0_dp - fz) * vol_b(ix, iy, iz) + fz * vol_b(ix, iy, iz1)) + &
+                                  fy * ((1.0_dp - fz) * vol_b(ix, iy1, iz) + fz * vol_b(ix, iy1, iz1))) + &
+                 fx * ((1.0_dp - fy) * ((1.0_dp - fz) * vol_b(ix1, iy, iz) + fz * vol_b(ix1, iy, iz1)) + &
+                       fy * ((1.0_dp - fz) * vol_b(ix1, iy1, iz) + fz * vol_b(ix1, iy1, iz1)))
+            vj = (1.0_dp - fx) * ((1.0_dp - fy) * ((1.0_dp - fz) * vol_j(ix, iy, iz) + fz * vol_j(ix, iy, iz1)) + &
+                                  fy * ((1.0_dp - fz) * vol_j(ix, iy1, iz) + fz * vol_j(ix, iy1, iz1))) + &
+                 fx * ((1.0_dp - fy) * ((1.0_dp - fz) * vol_j(ix1, iy, iz) + fz * vol_j(ix1, iy, iz1)) + &
+                       fy * ((1.0_dp - fz) * vol_j(ix1, iy1, iz) + fz * vol_j(ix1, iy1, iz1)))
+
+            if (vb < 0.06_dp .and. vj < 0.08_dp .and. d_cut < 0.5_dp) cycle
+
+            ! Single-tap directional self-shadowing along key light (0.5, 0.4, 0.75).
+            lp_x = max(0.0_dp, min(1.0_dp, p_x + 0.07_dp))
+            lp_y = max(0.0_dp, min(1.0_dp, p_y + 0.05_dp))
+            lp_z = max(0.0_dp, min(1.0_dp, p_z + 0.10_dp))
+            v_lit = vol_b(min(nx, max(1, nint(lp_x * real(nx - 1, dp)) + 1)), &
+                          min(ny, max(1, nint(lp_y * real(ny - 1, dp)) + 1)), &
+                          min(nz, max(1, nint(lp_z * real(nz - 1, dp)) + 1)))
+            shade = 0.50_dp + 0.70_dp * exp(-2.0_dp * v_lit)
+
+            ! Cutaway cross-section face reveals crisp interior magnetic & current structure.
+            cut_boost = d_cut * (0.45_dp * vb + 0.85_dp * vj)
+            alpha = 1.0_dp - exp(-(4.2_dp * vb * vb + 10.5_dp * vj * vj * vj) * dt_s - 0.55_dp * cut_boost)
+            ! Saturated cobalt-cyan magnetic envelope + molten solar-amber/white current sheets.
+            em_r = (0.04_dp * vb + 1.95_dp * vj * vj + 0.60_dp * vj * vj * vj) * shade + 0.70_dp * d_cut * vj
+            em_g = (0.56_dp * vb + 0.92_dp * vj * vj + 0.45_dp * vj * vj * vj) * shade + 0.45_dp * d_cut * (vb + vj)
+            em_b = (1.35_dp * vb + 0.12_dp * vj * vj + 0.35_dp * vj * vj * vj) * shade + 0.65_dp * d_cut * vb
+            acc_r = acc_r + tr * alpha * em_r
+            acc_g = acc_g + tr * alpha * em_g
+            acc_b = acc_b + tr * alpha * em_b
+            tr = tr * (1.0_dp - alpha)
+          end do
+        end if
+
+        acc_r = acc_r + tr * (bg_r + edge_v * 0.22_dp)
+        acc_g = acc_g + tr * (bg_g + edge_v * 0.48_dp)
+        acc_b = acc_b + tr * (bg_b + edge_v * 0.78_dp)
+        ! Smooth filmic highlight compression preserving deep blacks.
+        acc_r = acc_r / (0.85_dp + 0.75_dp * acc_r)
+        acc_g = acc_g / (0.85_dp + 0.75_dp * acc_g)
+        acc_b = acc_b / (0.85_dp + 0.75_dp * acc_b)
+        rgb(1, px, py) = max(0, min(255, nint(255.0_dp * max(0.0_dp, min(1.0_dp, acc_r)))))
+        rgb(2, px, py) = max(0, min(255, nint(255.0_dp * max(0.0_dp, min(1.0_dp, acc_g)))))
+        rgb(3, px, py) = max(0, min(255, nint(255.0_dp * max(0.0_dp, min(1.0_dp, acc_b)))))
+      end do
+    end do
+    deallocate(vol_b, vol_j)
+  end subroutine mhd3d_render_rgb
 
 end module swirltran_mhd3d

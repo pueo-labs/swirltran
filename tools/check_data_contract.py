@@ -326,6 +326,17 @@ class DataLabContractV1Test(unittest.TestCase):
         self.assertAlmostEqual(vj["acc"], 1.0, places=5)
         self.assertAlmostEqual(vj["rmse"], 0.0, places=5)
 
+        # Multi-lead verification (--all-frames) + dual-panel skill scorecard PNG (--figure)
+        v_png = (self.work / "verify_skill.png").as_posix()
+        rc, vj_all, _ = self._run_json(
+            "verify", grib, grib, "--var", "TMP", "--all-frames", "--json", "--figure", v_png
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(vj_all["n_frames"], 1)
+        self.assertEqual(len(vj_all["frames"]), 1)
+        self.assertAlmostEqual(vj_all["mean_acc"], 1.0, places=5)
+        self.assertEqual(run_cli("--verify-png", v_png).returncode, 0)
+
         pc = run_cli("clim", grib, "zonal", "--var", "TMP")
         self.assertEqual(pc.returncode, 0, pc.stderr)
         self.assertIn("clim zonal TMP", pc.stdout)

@@ -8,7 +8,8 @@ program check_plot
   use swirltran_png, only: verify_png_file
   use swirltran_scene_display, only: scene_prov_t, scene_prov_init_default
   use swirltran_analysis, only: pod_result_t, compute_snapshot_pod, pod_destroy
-  use swirltran_plot, only: plot_field_figure_png, plot_spectrum_png, plot_line_png, plot_pod_png
+  use swirltran_plot, only: plot_field_figure_png, plot_spectrum_png, plot_line_png, &
+       plot_pod_png, plot_verify_skill_png
   use swirltran_viz, only: swirl_save_figure_png
   implicit none
 
@@ -16,6 +17,7 @@ program check_plot
   integer :: failures, i, j, t, vw, vh, vfr
   real(sp) :: fld(24, 16), stack(16, 12, 6), prof(32)
   real(dp) :: fld_dp(20, 14), e_k(16)
+  real(dp) :: v_acc(6), v_rmse(6), v_bias(6)
   type(scene_prov_t) :: prov
   type(pod_result_t) :: pod
   type(status_t) :: st
@@ -112,7 +114,20 @@ program check_plot
   call expect(status_is_ok(st) .and. vw == 1080 .and. vh == 680, 'swirl_save_figure_png (dp) CRC-valid')
   call remove_file('build_test_viz_fig_dp.png')
 
-  ! 6. Reject path traversal & invalid sizes cleanly.
+  ! 6. NWP multi-lead forecast verification scorecard PNG (ACC + RMSE/Bias).
+  v_acc  = [0.99_dp, 0.94_dp, 0.85_dp, 0.72_dp, 0.58_dp, 0.44_dp]
+  v_rmse = [0.60_dp, 1.35_dp, 2.20_dp, 3.10_dp, 4.05_dp, 4.90_dp]
+  v_bias = [0.05_dp, -0.12_dp, -0.25_dp, 0.18_dp, 0.35_dp, -0.40_dp]
+  call plot_verify_skill_png('build_test_verify_skill.png', 'TMP_2m (GFS vs IFS)', 'K', &
+       v_acc, v_rmse, v_bias, 6, st)
+  call expect(status_is_ok(st), 'plot_verify_skill_png writes dual-panel skill scorecard')
+  call verify_png_file('build_test_verify_skill.png', vw, vh, vfr, st)
+  call expect(status_is_ok(st) .and. vw == 1040 .and. vh == 580, 'verify skill PNG verified 1040x580')
+  call remove_file('build_test_verify_skill.png')
+  call plot_verify_skill_png('../evil_verify.png', 'bad', 'K', v_acc, v_rmse, v_bias, 6, st)
+  call expect(.not. status_is_ok(st), 'plot_verify_skill_png rejects .. traversal')
+
+  ! 7. Reject path traversal & invalid sizes cleanly.
   call plot_spectrum_png('../evil_spec.png', 'bad', e_k, 16, -1.0_dp, st)
   call expect(.not. status_is_ok(st), 'plot_spectrum_png rejects .. traversal')
   call plot_line_png('build_test_plot_bad.png', 'bad', prof(1:1), 1, NODATA, st)

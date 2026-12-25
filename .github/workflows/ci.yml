@@ -122,6 +122,15 @@ jobs:
           fpm run --profile release -- --verify-png docs/media/swirltran-earth-baroclinic.png
           fpm run --profile release -- --verify-png docs/media/swirltran-3d.png
           fpm run --profile release -- --verify-png docs/media/swirltran-euler3d.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-mhd3d.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-earth-baroclinic-grib2.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-verify-skill.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-roofline.png
+          fpm run --profile release -- --verify-png docs/media/swirltran-hrrr-radar.png
+          fpm run --profile release -- mhdblast3d --headless --size 64x48 --frames 4 --screenshot /tmp/mhd3d.png --export-vtk /tmp/mhd3d.vtk
+          fpm run --profile release -- --verify-png /tmp/mhd3d.png
+          fpm run --profile release -- info /tmp/mhd3d.vtk
+          rm -f /tmp/mhd3d.png /tmp/mhd3d.vtk
           fpm run --profile release -- blast3d --headless --size 64x48 --frames 4 --screenshot /tmp/blast3d.png --export-vtk /tmp/blast3d.vtk
           fpm run --profile release -- --verify-png /tmp/blast3d.png
           fpm run --profile release -- info /tmp/blast3d.vtk
@@ -226,7 +235,7 @@ jobs:
         run: |
           mkdir -p docs/media
           fpm run --profile release -- --capture-readme
-          for scene in earth-globe earth-disasters smoke kh rt gyre jupiter patricia; do
+          for scene in earth-globe earth-disasters earth-baroclinic mhd3d euler3d smoke kh rt gyre jupiter patricia; do
             for suffix in -preview ''; do
               gif="docs/media/swirltran-$scene$suffix.gif"
               test "$(head -c 6 "$gif")" = GIF89a
