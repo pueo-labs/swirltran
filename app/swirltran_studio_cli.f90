@@ -16,8 +16,7 @@ module swirltran_studio_cli
        palette_default_afterglow_ms, display_profile_from_name, &
        display_profile_name, tonemap_optical
   use swirltran_png, only: is_safe_png_path, write_rgb_png, write_field_png, write_palette_sheet_png, &
-       write_studio_tui_png, &
-       write_earth_showcase_png, &
+       write_studio_tui_png, write_earth_showcase_png, png_overlay_vibe_plaque, &
        apng_writer_t, apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish
   use swirltran_gif, only: gif_writer_t, gif_begin, gif_add_field_frame, gif_finish
   use swirltran_grid, only: BC_WALL, kinetic_energy_dp, enstrophy_dp
@@ -93,6 +92,10 @@ module swirltran_studio_cli
        mhd_render_rgb, mhd_checksum
   use swirltran_mhd3d, only: mhd3d_t, mhd3d_init, mhd3d_destroy, mhd3d_init_blast, &
        mhd3d_step, mhd3d_suggest_dt, mhd3d_render_rgb
+  use swirltran_grayscott, only: gs_sim_t, gs_init, gs_destroy, gs_step, gs_pulse, &
+       gs_stir, gs_display_field, gs_render_rgb
+  use swirltran_blackhole, only: bh_sim_t, bh_init, bh_step, bh_orbit, bh_pulse, &
+       bh_render_scalar, bh_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -125,7 +128,8 @@ module swirltran_studio_cli
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
        ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
        ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
-       ART_ACT_RUNUP, ART_ACT_EARTH_STORM, VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
+       ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
+       VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -179,7 +183,7 @@ module swirltran_studio_cli
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
   use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_scalar_to_rgb_scaled, &
-       flowviz_upscale_rgb, flowviz_lic, &
+       flowviz_upscale_rgb, flowviz_apply_bloom_aces, flowviz_apply_trail, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, next_snapshot_path, &
@@ -293,6 +297,8 @@ contains
     type(euler3d_sim_t) :: s_eu3d
     type(mhd3d_t) :: s_mhd3d
     type(shore_sim_t) :: s_shore
+    type(gs_sim_t) :: s_gs
+    type(bh_sim_t) :: s_bh
     type(hurdat_archive_t) :: s_harc
     type(scene_pack_t) :: s_wpack
     type(particle_cloud_t) :: pc
@@ -302,6 +308,7 @@ contains
     type(rt_diag_t) :: dg_rt
     type(swe_diag_t) :: dg_swe
     type(renderer_t) :: r
+    type(palette_lut_t) :: snap_lut
     type(tty_state_t) :: tty
     type(tty_event_t) :: ev
     type(tui_palette_state_t) :: pstate
@@ -325,7 +332,7 @@ contains
     integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act, vibe_seed
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
     real(dp) :: mhd3d_yaw, mhd3d_pitch, dt_mhd3d
-    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
+    real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac, plq_a, blm_str, blm_thr
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
     logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade, got_px, is_hd_px
@@ -789,6 +796,16 @@ contains
             call earth_step(s_baro)
           end do
         end if
+      case (ART_ACT_GRAYSCOTT)
+        call gs_init(s_gs, min(192, max(96, w)), min(120, max(64, h)), seed_act, rst)
+        if (status_is_ok(rst)) then
+          call gs_step(s_gs, merge(18, 950, is_headless .and. len_trim(cap_path) == 0))
+        end if
+      case (ART_ACT_BLACKHOLE)
+        call bh_init(s_bh, seed_act)
+        do ws = 1, max(1, min(w_steps, 4))
+          call bh_step(s_bh)
+        end do
       end select
 
       if (.not. status_is_ok(rst)) then
@@ -900,6 +917,10 @@ contains
                     s_baro%cam_lat_deg = max(-85.0_dp, min(85.0_dp, s_baro%cam_lat_deg - real(vy, dp) * 3.0_dp))
                   case (ART_ACT_RUNUP)
                     call shore_stir(s_shore, gx, gy, merge(1.5_sp, -1.5_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_GRAYSCOTT)
+                    call gs_stir(s_gs, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
+                  case (ART_ACT_BLACKHOLE)
+                    call bh_orbit(s_bh, 0.08_sp * vx, -0.04_sp * vy)
                   case (ART_ACT_EULER3D)
                     call euler3d_orbit(s_eu3d, 0.16_sp * vx, 0.12_sp * vy)
                   case (ART_ACT_MHD3D)
@@ -1137,6 +1158,14 @@ contains
                 call shore_inject_wave(s_shore)
                 toast_msg = 'coastal swell pulsed'
                 toast_frames = 35
+              case (ART_ACT_GRAYSCOTT)
+                call gs_pulse(s_gs)
+                toast_msg = 'coral bud seeded'
+                toast_frames = 35
+              case (ART_ACT_BLACKHOLE)
+                call bh_pulse(s_bh)
+                toast_msg = 'accretion flare pulsed'
+                toast_frames = 35
               case (ART_ACT_EULER3D)
                 call euler3d_pulse(s_eu3d)
                 toast_msg = '3d shock blast pulsed'
@@ -1171,7 +1200,9 @@ contains
                       act%solver_kind == ART_ACT_MHD3D .or. &
                       act%solver_kind == ART_ACT_EARTH_AURORA .or. &
                       act%solver_kind == ART_ACT_RUNUP .or. &
-                      act%solver_kind == ART_ACT_EARTH_STORM)
+                      act%solver_kind == ART_ACT_EARTH_STORM .or. &
+                      act%solver_kind == ART_ACT_GRAYSCOTT .or. &
+                      act%solver_kind == ART_ACT_BLACKHOLE)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -1289,6 +1320,17 @@ contains
             call shore_step(s_shore, 0.35_dp)
           end if
           if (need_scalar) call shore_display_field(s_shore, disp)
+        case (ART_ACT_GRAYSCOTT)
+          if ((.not. paused) .or. single_step) call gs_step(s_gs, merge(2, 6, is_headless))
+          if (need_scalar) then
+            do concurrent (lj = 1:h, li = 1:w)
+              disp(li, lj) = max(0.0_sp, min(1.0_sp, s_gs%v(min(s_gs%nx, max(1, (li * s_gs%nx) / max(1, w))), &
+                                                            min(s_gs%ny, max(1, (lj * s_gs%ny) / max(1, h)))) * 2.6_sp))
+            end do
+          end if
+        case (ART_ACT_BLACKHOLE)
+          if ((.not. paused) .or. single_step) call bh_step(s_bh)
+          if (need_scalar) call bh_render_scalar(s_bh, disp, w, h)
         case (ART_ACT_EULER3D)
           if ((.not. paused) .or. single_step) then
             call euler3d_step(s_eu3d, 0.012_dp)
@@ -1319,6 +1361,8 @@ contains
           case (ART_ACT_VORTEX3D); call fluid3d_pulse(s_3d)
           case (ART_ACT_MHD);      call mhd_pulse(s_mhd)
           case (ART_ACT_RUNUP);    call shore_inject_wave(s_shore)
+          case (ART_ACT_GRAYSCOTT); call gs_pulse(s_gs)
+          case (ART_ACT_BLACKHOLE); call bh_pulse(s_bh)
           end select
         end if
 
@@ -1372,6 +1416,10 @@ contains
               call earth_render_rgb(s_baro, r%plut, display_prof, rgb_shot, shot_w, shot_h, 1.0_dp)
             case (ART_ACT_RUNUP)
               call shore_render_rgb(s_shore, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_GRAYSCOTT)
+              call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_BLACKHOLE)
+              call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_EULER3D)
               call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_MHD3D)
@@ -1508,6 +1556,19 @@ contains
                   end if
                 case (ART_ACT_RUNUP)
                   call shore_render_rgb(s_shore, display_prof, rgb_act, px_w, px_h)
+                case (ART_ACT_GRAYSCOTT)
+                  call gs_render_rgb(s_gs, display_prof, rgb_act, px_w, px_h)
+                case (ART_ACT_BLACKHOLE)
+                  if (px_w > 540 .or. px_h > 324) then
+                    rw_3d = min(540, px_w)
+                    rh_3d = max(120, min(324, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call bh_render_rgb(s_bh, display_prof, rgb_mid, rw_3d, rh_3d)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call bh_render_rgb(s_bh, display_prof, rgb_act, px_w, px_h)
+                  end if
                 case (ART_ACT_EULER3D)
                   if (px_w > 576 .or. px_h > 360) then
                     rw_3d = min(576, px_w)
@@ -1577,11 +1638,45 @@ contains
                 end if
                 deallocate(rgb_sim)
               end if
+              if (is_hd_px .and. (display_prof == DISPLAY_OLED .or. display_prof == DISPLAY_CRT)) then
+                select case (act%solver_kind)
+                case (ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_MHD3D, ART_ACT_EULER3D, &
+                      ART_ACT_LAVA, ART_ACT_GRAYSCOTT, ART_ACT_MHD, ART_ACT_VORTEX3D)
+                  blm_thr = 0.50_sp; blm_str = 0.56_sp
+                case (ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM)
+                  blm_thr = 0.68_sp; blm_str = 0.28_sp
+                case default
+                  blm_thr = 0.58_sp; blm_str = 0.36_sp
+                end select
+                call flowviz_apply_bloom_aces(rgb_act, px_w, px_h, threshold=blm_thr, &
+                     strength=blm_str, vignette=0.14_sp)
+              end if
               if (in_xfade) then
                 xf_u = real(f_act, sp) / real(max(1, xfade_n), sp)
                 xf_u = xf_u * xf_u * (3.0_sp - 2.0_sp * xf_u)
                 rgb_act = max(0, min(255, nint((1.0_sp - xf_u) * real(prev_rgb, sp) + &
                           xf_u * real(rgb_act, sp))))
+              end if
+              if (vibe_mode .and. is_hd_px) then
+                ! Whisper-quiet frosted-glass museum plaque for the first ~3.5 s of each world,
+                ! then dissolves smoothly to 0% alpha into pure borderless art (h brings it back).
+                plq_a = 0.0_sp
+                if (f_act >= 10 .and. f_act <= 116) then
+                  if (f_act < 26) then
+                    plq_a = real(f_act - 10, sp) / 16.0_sp
+                  else if (f_act <= 88) then
+                    plq_a = 1.0_sp
+                  else
+                    plq_a = real(116 - f_act, sp) / 28.0_sp
+                  end if
+                  plq_a = plq_a * plq_a * (3.0_sp - 2.0_sp * plq_a)
+                else if (hud_awake > 0) then
+                  plq_a = min(1.0_sp, real(hud_awake, sp) / 24.0_sp)
+                end if
+                if (plq_a > 0.02_sp) then
+                  call png_overlay_vibe_plaque(rgb_act, px_w, px_h, trim(act%label), &
+                       trim(act%equation), plq_a)
+                end if
               end if
               if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
                 call write_rgb_gfx_frame(rgb_act, px_w, px_h, color_mode, r%use_sync, rst, output_unit)
@@ -1617,6 +1712,45 @@ contains
         has_prev_rgb = .true.
       end if
 
+      if (len_trim(cap_path) > 0 .and. act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+        shot_w = min(1600, max(960, 4 * w))
+        shot_h = min(960, max(540, 4 * h))
+        call palette_init(snap_lut, cur_tid, rst)
+        allocate(rgb_shot(3, shot_w, shot_h))
+        select case (act%solver_kind)
+        case (ART_ACT_LAVA)
+          call lava_render_rgb(s_lava, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_VORTEX3D)
+          call fluid3d_render_rgb(s_3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h, eye_lift)
+        case (ART_ACT_MHD)
+          call mhd_render_rgb(s_mhd, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
+              ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM)
+          call earth_render_rgb(s_baro, snap_lut, display_prof, rgb_shot, shot_w, shot_h, 1.0_dp)
+        case (ART_ACT_RUNUP)
+          call shore_render_rgb(s_shore, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_GRAYSCOTT)
+          call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_BLACKHOLE)
+          call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_EULER3D)
+          call euler3d_render_rgb(s_eu3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_MHD3D)
+          call mhd3d_render_rgb(s_mhd3d, rgb_shot, shot_w, shot_h, yaw_deg=mhd3d_yaw, &
+               pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+        case default
+          call euler_render_rgb(s_euler, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
+        end select
+        call flowviz_apply_bloom_aces(rgb_shot, shot_w, shot_h, threshold=0.52_sp, &
+             strength=0.50_sp, vignette=0.14_sp)
+        call png_overlay_vibe_plaque(rgb_shot, shot_w, shot_h, trim(act%label), &
+             trim(act%equation), 0.92_sp)
+        call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
+             description='swirltran studio: ' // trim(act%label))
+        deallocate(rgb_shot)
+        if (.not. status_is_ok(rst)) act_err = rst
+      end if
+
       select case (act%solver_kind)
       case (ART_ACT_SMOKE);              call smoke_destroy(s_smoke)
       case (ART_ACT_KH);                 call kh_destroy(s_kh)
@@ -1636,6 +1770,8 @@ contains
       case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
             ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM); call earth_destroy(s_baro)
       case (ART_ACT_RUNUP);              call shore_destroy(s_shore)
+      case (ART_ACT_GRAYSCOTT);          call gs_destroy(s_gs)
+      case (ART_ACT_BLACKHOLE)
       case (ART_ACT_EULER3D);            call euler3d_destroy(s_eu3d)
       case (ART_ACT_MHD3D);              call mhd3d_destroy(s_mhd3d)
       end select
@@ -1647,11 +1783,13 @@ contains
       call renderer_destroy(r)
     end if
     if (len_trim(cap_path) > 0) then
-      call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
-      if (.not. status_is_ok(rst)) then
-        if (do_apng) call apng_finish(aw, fst)
-        call particles_destroy(pc)
-        deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+      if (.not. act_is_rgb .or. contours_on .or. shade_on .or. lic_on) then
+        call save_scene_png(trim(cap_path), disp_raw, w, h, cur_tid, 'swirltran studio', rst)
+        if (.not. status_is_ok(rst)) then
+          if (do_apng) call apng_finish(aw, fst)
+          call particles_destroy(pc)
+          deallocate(disp, disp_raw); write(error_unit, '(a)') trim(rst%message); stop 1, quiet=.true.
+        end if
       end if
       write(output_unit, '(a,a)') 'saved screenshot: ', trim(cap_path)
     end if

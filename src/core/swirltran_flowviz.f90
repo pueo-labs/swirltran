@@ -18,6 +18,7 @@ module swirltran_flowviz
   private
 
   public :: flowviz_scalar_to_rgb, flowviz_scalar_to_rgb_scaled, flowviz_upscale_rgb
+  public :: flowviz_apply_bloom_aces, flowviz_apply_trail
   public :: flowviz_lic, flowviz_blend_lic_rgb
   public :: flowviz_overlay_contours
   public :: flowviz_shade_heightfield
@@ -145,6 +146,139 @@ contains
       end do
     end do
   end subroutine flowviz_upscale_rgb
+
+  !> Fast pure-Fortran HDR optical bloom (1/4-res 2-pass separable Gaussian glow)
+  !> combined with Narkowicz (2015) ACES filmic tonemapping and subtle lens vignette.
+  !> Makes bright highlights (VIIRS city lights, auroras, plasma shocks, photon rings)
+  !> radiate soft cinema light without clipping saturated colors to flat white.
+  pure subroutine flowviz_apply_bloom_aces(rgb, w, h, threshold, strength, vignette)
+    integer, intent(in) :: w, h
+    integer, intent(inout) :: rgb(3, w, h)
+    real(sp), intent(in), optional :: threshold, strength, vignette
+    real(sp), allocatable :: b0(:, :, :), b1(:, :, :)
+    integer :: bw, bh, x, y, bx, by, x0, y0, x1, y1, pass, c
+    integer :: xm2, xm1, xp1, xp2, ym2, ym1, yp1, yp2
+    real(sp) :: thr, str, vig, r_f, g_f, b_f, lum, excess, inv_span
+    real(sp) :: gx, gy, fx, fy, w00, w10, w01, w11, dx, dy, v_fac, val, mapped
+
+    if (w < 16 .or. h < 16) return
+    thr = 0.56_sp
+    if (present(threshold)) then
+      if (ieee_is_finite(threshold)) thr = max(0.05_sp, min(0.95_sp, threshold))
+    end if
+    str = 0.42_sp
+    if (present(strength)) then
+      if (ieee_is_finite(strength)) str = max(0.0_sp, min(1.5_sp, strength))
+    end if
+    vig = 0.14_sp
+    if (present(vignette)) then
+      if (ieee_is_finite(vignette)) vig = max(0.0_sp, min(0.5_sp, vignette))
+    end if
+    if (str < 1.0e-4_sp .and. vig < 1.0e-4_sp) return
+
+    bw = max(8, w / 4)
+    bh = max(8, h / 4)
+    allocate(b0(3, bw, bh), b1(3, bw, bh))
+    inv_span = 1.0_sp / max(0.05_sp, 1.0_sp - thr)
+
+    ! 1. Box-downsample + soft-knee bright-pass extraction into 1/4-res HDR glow buffer.
+    do concurrent (by = 1:bh, bx = 1:bw) local(x0, y0, x1, y1, r_f, g_f, b_f, lum, excess)
+      x0 = max(1, min(w, (bx - 1) * w / bw + 1))
+      y0 = max(1, min(h, (by - 1) * h / bh + 1))
+      x1 = max(1, min(w, x0 + max(1, w / (2 * bw))))
+      y1 = max(1, min(h, y0 + max(1, h / (2 * bh))))
+      r_f = 0.25_sp * real(rgb(1, x0, y0) + rgb(1, x1, y0) + rgb(1, x0, y1) + rgb(1, x1, y1), sp) / 255.0_sp
+      g_f = 0.25_sp * real(rgb(2, x0, y0) + rgb(2, x1, y0) + rgb(2, x0, y1) + rgb(2, x1, y1), sp) / 255.0_sp
+      b_f = 0.25_sp * real(rgb(3, x0, y0) + rgb(3, x1, y0) + rgb(3, x0, y1) + rgb(3, x1, y1), sp) / 255.0_sp
+      lum = max(0.2126_sp * r_f + 0.7152_sp * g_f + 0.0722_sp * b_f, max(r_f, max(g_f, b_f)) * 0.85_sp)
+      if (lum > thr) then
+        excess = (lum - thr) * inv_span
+        excess = excess * excess / (0.35_sp + excess)
+        b0(1, bx, by) = r_f * excess
+        b0(2, bx, by) = g_f * excess
+        b0(3, bx, by) = b_f * excess
+      else
+        b0(:, bx, by) = 0.0_sp
+      end if
+    end do
+
+    ! 2. Two separable 5-tap Gaussian blur passes [1, 4, 6, 4, 1] / 16 (wide organic halo).
+    do pass = 1, 2
+      do concurrent (by = 1:bh, bx = 1:bw) local(xm2, xm1, xp1, xp2, c)
+        xm2 = max(1, bx - 2); xm1 = max(1, bx - 1)
+        xp1 = min(bw, bx + 1); xp2 = min(bw, bx + 2)
+        do c = 1, 3
+          b1(c, bx, by) = 0.0625_sp * (b0(c, xm2, by) + 4.0_sp * b0(c, xm1, by) + &
+               6.0_sp * b0(c, bx, by) + 4.0_sp * b0(c, xp1, by) + b0(c, xp2, by))
+        end do
+      end do
+      do concurrent (by = 1:bh, bx = 1:bw) local(ym2, ym1, yp1, yp2, c)
+        ym2 = max(1, by - 2); ym1 = max(1, by - 1)
+        yp1 = min(bh, by + 1); yp2 = min(bh, by + 2)
+        do c = 1, 3
+          b0(c, bx, by) = 0.0625_sp * (b1(c, bx, ym2) + 4.0_sp * b1(c, bx, ym1) + &
+               6.0_sp * b1(c, bx, by) + 4.0_sp * b1(c, bx, yp1) + b1(c, bx, yp2))
+        end do
+      end do
+    end do
+
+    ! 3. Bilinearly composite HDR glow + subtle vignette + smooth ACES highlight roll-off.
+    do concurrent (y = 1:h, x = 1:w) local(gx, gy, x0, x1, y0, y1, fx, fy, &
+         w00, w10, w01, w11, dx, dy, v_fac, c, val, mapped)
+      gx = min(real(bw, sp), max(1.0_sp, (real(x, sp) - 0.5_sp) * real(bw, sp) / real(w, sp) + 0.5_sp))
+      gy = min(real(bh, sp), max(1.0_sp, (real(y, sp) - 0.5_sp) * real(bh, sp) / real(h, sp) + 0.5_sp))
+      x0 = max(1, min(bw - 1, int(gx))); x1 = min(bw, x0 + 1)
+      y0 = max(1, min(bh - 1, int(gy))); y1 = min(bh, y0 + 1)
+      fx = max(0.0_sp, min(1.0_sp, gx - real(x0, sp)))
+      fy = max(0.0_sp, min(1.0_sp, gy - real(y0, sp)))
+      w00 = (1.0_sp - fx) * (1.0_sp - fy); w10 = fx * (1.0_sp - fy)
+      w01 = (1.0_sp - fx) * fy;            w11 = fx * fy
+
+      dx = 2.0_sp * (real(x, sp) - 0.5_sp) / real(w, sp) - 1.0_sp
+      dy = 2.0_sp * (real(y, sp) - 0.5_sp) / real(h, sp) - 1.0_sp
+      v_fac = max(0.55_sp, 1.0_sp - vig * 0.5_sp * (dx * dx + dy * dy))
+
+      do c = 1, 3
+        val = (real(rgb(c, x, y), sp) / 255.0_sp + str * ( &
+             w00 * b0(c, x0, y0) + w10 * b0(c, x1, y0) + &
+             w01 * b0(c, x0, y1) + w11 * b0(c, x1, y1))) * v_fac
+        if (val > 0.72_sp) then
+          ! Filmic highlight roll-off (Narkowicz ACES normalized at shoulder) preserves hue saturation.
+          mapped = (val * (2.51_sp * val + 0.03_sp)) / (val * (2.43_sp * val + 0.59_sp) + 0.14_sp)
+          val = 0.35_sp * min(1.0_sp, val) + 0.65_sp * min(1.0_sp, mapped)
+        end if
+        rgb(c, x, y) = max(0, min(255, nint(val * 255.0_sp)))
+      end do
+    end do
+
+    deallocate(b0, b1)
+  end subroutine flowviz_apply_bloom_aces
+
+  !> HD RGB phosphor persistence trail: retains decaying luminous ribbons without smearing dark pixels.
+  pure subroutine flowviz_apply_trail(rgb, trail_rgb, w, h, decay)
+    integer, intent(in) :: w, h
+    integer, intent(inout) :: rgb(3, w, h), trail_rgb(3, w, h)
+    real(sp), intent(in) :: decay
+    integer :: x, y, c, dec_v
+    real(sp) :: lam
+
+    lam = 0.0_sp
+    if (ieee_is_finite(decay)) lam = max(0.0_sp, min(0.95_sp, decay))
+    if (lam < 1.0e-3_sp) then
+      trail_rgb = rgb
+      return
+    end if
+
+    do concurrent (y = 1:h, x = 1:w) local(c, dec_v)
+      do c = 1, 3
+        dec_v = int(real(trail_rgb(c, x, y), sp) * lam)
+        if (dec_v > rgb(c, x, y)) then
+          rgb(c, x, y) = min(255, rgb(c, x, y) + ((dec_v - rgb(c, x, y)) * 3) / 4)
+        end if
+        trail_rgb(c, x, y) = max(rgb(c, x, y), dec_v)
+      end do
+    end do
+  end subroutine flowviz_apply_trail
 
   !> Bilinearly sample a 2D real(sp) field at continuous cell coordinates (px, py).
   pure real(sp) function sample_bilin_sp(a, nx, ny, px, py, periodic) result(val)

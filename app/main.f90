@@ -487,8 +487,8 @@ program swirltran_main
     mode = MODE_PLAIN
   end select
   if (force_plain) mode = MODE_PLAIN
-  if (((vibe_mode .or. run_earth) .and. (.not. gfx_set) .and. (.not. headless) .and. &
-       mode /= MODE_PLAIN) .or. trim(gfx_arg) == 'auto') then
+  if (((vibe_mode .or. run_earth .or. (art_mode .and. studio_locked .and. studio_start_act >= 25)) .and. &
+       (.not. gfx_set) .and. (.not. headless) .and. mode /= MODE_PLAIN) .or. trim(gfx_arg) == 'auto') then
     gfx_proto = gfx_detect_protocol()
     if (gfx_proto == GFX_HALF .and. (.not. headless) .and. mode /= MODE_PLAIN .and. &
         (vibe_mode .or. art_mode .or. run_earth)) then
@@ -2821,6 +2821,11 @@ contains
           'mhd', 'plasma', 'orszag', 'reconnection', 'harris', 'briowu', 'brio-wu', 'alfven', 'flare', &
           'mhd3d', 'fluxrope3d', 'mhdblast3d')
       preset_name = trim(low)
+    case ('coral', 'grayscott', 'gray-scott', 'morphogenesis', 'reef', &
+          'blackhole', 'gargantua', 'schwarzschild', 'bh')
+      art_mode = .true.
+      studio_locked = .true.
+      studio_start_act = art_find_act_by_slug(trim(low))
     case ('bench', 'benchmark')
       run_bench = .true.
       if (arg_i < argc) then

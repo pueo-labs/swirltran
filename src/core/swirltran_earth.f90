@@ -2109,18 +2109,19 @@ contains
           end if
           shade = (0.24_dp + 0.88_dp * sun_day) * (0.78_dp + 0.24_dp * sqrt(max(0.0_dp, z))) * hill_s
 
-          ! Natural Blue Marble Earth base + Blinn-Phong ocean sun glint BEFORE cloud occlusion.
-          out_c(1) = min(255, nint(real(base_rgb(1), dp) * shade + 18.0_dp * twi * (0.4_dp + 0.6_dp * z)))
-          out_c(2) = min(255, nint(real(base_rgb(2), dp) * shade +  8.0_dp * twi * (0.4_dp + 0.6_dp * z)))
+          ! Natural Blue Marble Earth base + wind-roughened ocean specular sun glint + Mie twilight.
+          out_c(1) = min(255, nint(real(base_rgb(1), dp) * shade + 30.0_dp * twi * (0.35_dp + 0.65_dp * z)))
+          out_c(2) = min(255, nint(real(base_rgb(2), dp) * shade + 13.0_dp * twi * (0.35_dp + 0.65_dp * z)))
           out_c(3) = min(255, nint(real(base_rgb(3), dp) * shade +  4.0_dp * (1.0_dp - sun_day)))
 
-          if (sim%layer /= EARTH_LAYER_DATA .and. (.not. on_land) .and. sun_dot > 0.05_dp .and. z > 0.12_dp) then
+          if (sim%layer /= EARTH_LAYER_DATA .and. (.not. on_land) .and. sun_dot > 0.04_dp .and. z > 0.10_dp) then
             ndoth = max(0.0_dp, ex * half_ux + ey * half_uy + ez * half_uz)
-            glint = (ndoth**48) * smoothstep_dp(0.05_dp, 0.30_dp, sun_dot)
+            ! Wind-roughened satellite ocean glint: calm seas shine sharp; windy seas scatter broadly.
+            glint = (ndoth ** max(14.0_dp, 72.0_dp - 46.0_dp * wf)) * smoothstep_dp(0.04_dp, 0.28_dp, sun_dot)
             if (glint > 1.0e-4_dp) then
-              out_c(1) = min(255, out_c(1) + nint(96.0_dp * glint))
-              out_c(2) = min(255, out_c(2) + nint(104.0_dp * glint))
-              out_c(3) = min(255, out_c(3) + nint(114.0_dp * glint))
+              out_c(1) = min(255, out_c(1) + nint((138.0_dp + 24.0_dp * twi) * glint))
+              out_c(2) = min(255, out_c(2) + nint((132.0_dp + 12.0_dp * twi) * glint))
+              out_c(3) = min(255, out_c(3) + nint(124.0_dp * glint))
             end if
           end if
 
@@ -2136,14 +2137,14 @@ contains
               cl_v = max(0.0_dp, min(1.0_dp, cl_v * (0.72_dp + 0.56_dp * &
                      fbm3_dp(ex * 16.0_dp + 2.3_dp, ey * 16.0_dp - 1.1_dp, ez * 16.0_dp + 0.9_dp, 3))))
             end if
-            if (cl_sh > 0.24_dp) then
-              out_c = nint(real(out_c, dp) * (1.0_dp - 0.16_dp * (cl_sh - 0.24_dp) * sun_day))
+            if (cl_sh > 0.20_dp) then
+              out_c = nint(real(out_c, dp) * (1.0_dp - 0.28_dp * (cl_sh - 0.20_dp) * sun_day))
             end if
             cl_a = min(0.58_dp, 0.56_dp * smoothstep_dp(0.22_dp, 0.88_dp, cl_v))
             if (cl_a > 0.01_dp) then
               gl_val = (0.30_dp + 0.72_dp * sun_day) * (0.85_dp + 0.15_dp * sqrt(max(0.0_dp, z)))
-              out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + (242.0_dp * gl_val + 24.0_dp * twi) * cl_a))
-              out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + (246.0_dp * gl_val + 12.0_dp * twi) * cl_a))
+              out_c(1) = min(255, nint(out_c(1) * (1.0_dp - cl_a) + (242.0_dp * gl_val + 38.0_dp * twi) * cl_a))
+              out_c(2) = min(255, nint(out_c(2) * (1.0_dp - cl_a) + (246.0_dp * gl_val + 18.0_dp * twi) * cl_a))
               out_c(3) = min(255, nint(out_c(3) * (1.0_dp - cl_a) + (252.0_dp * gl_val) * cl_a))
             end if
             jet_a = 0.14_dp * smoothstep_dp(0.58_dp, 0.96_dp, wf)

@@ -443,15 +443,16 @@ contains
     integer, intent(out) :: out_len
     type(status_t), intent(out) :: st
     logical, intent(in), optional :: use_sync, emit_palette
-    integer, parameter :: N_COL = 232, N_ADAPT = 192, N_BINS = 4096
+    integer, parameter :: N_COL = 232, N_ADAPT = 128, N_BINS = 4096
     integer, allocatable :: qidx(:, :)
     integer(int8), allocatable :: band_masks(:, :)
     integer :: bin_cnt(0:N_BINS - 1), bin_sr(0:N_BINS - 1), bin_sg(0:N_BINS - 1), bin_sb(0:N_BINS - 1)
     integer :: bin_reg(0:N_BINS - 1), active_bins(N_BINS), pal_rgb(3, 0:N_COL - 1)
     integer :: reg_map(0:N_COL - 1), col_slot(0:N_COL - 1), active_cols(N_COL)
+    integer :: slot_xmin(N_COL), slot_xmax(N_COL)
     logical :: picked(0:N_BINS - 1)
     integer :: x, y, by, dy, yy, r, g, b, ir, ig, ib, idx, c, reg_id, n_reg, mask, prev_m, run_len
-    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m
+    integer :: cap, pos, rv, gv, bv, d_off, lum, n_active, slot, bit_m, step_h, xs, xe
     integer :: b_idx, n_nonempty, k, best_k, best_b, best_score, sc, dr, dg, db, d2, best_d2
     logical :: do_sync, do_pal
 
@@ -470,10 +471,11 @@ contains
     allocate(qidx(w, h), band_masks(w, N_COL))
 
     if (do_pal) then
-      ! Fast 4-bit RGB histogram -> exact per-bin centroid palette (up to 192 vivid colors).
+      ! Fast 4-bit RGB histogram (2x subsampled on HD frames) -> exact centroid palette (128 colors).
+      step_h = merge(2, 1, w * h > 160000)
       bin_cnt = 0; bin_sr = 0; bin_sg = 0; bin_sb = 0
-      do y = 1, h
-        do x = 1, w
+      do y = 1, h, step_h
+        do x = 1, w, step_h
           r = max(0, min(255, rgb(1, x, y)))
           g = max(0, min(255, rgb(2, x, y)))
           b = max(0, min(255, rgb(3, x, y)))
@@ -541,13 +543,38 @@ contains
           picked(best_b) = .true.
           n_reg = n_reg + 1
         end do
-        ! Map remaining populated bins to their nearest selected palette centroid.
-        do k = 1, n_nonempty
-          b_idx = active_bins(k)
+        ! Map all 4096 4-bit bins to their nearest selected palette centroid (handles step_h=2 & dither).
+        do b_idx = 0, N_BINS - 1
           if (bin_reg(b_idx) >= 0) cycle
-          r = bin_sr(b_idx) / bin_cnt(b_idx)
-          g = bin_sg(b_idx) / bin_cnt(b_idx)
-          b = bin_sb(b_idx) / bin_cnt(b_idx)
+          if (bin_cnt(b_idx) > 0) then
+            r = bin_sr(b_idx) / bin_cnt(b_idx)
+            g = bin_sg(b_idx) / bin_cnt(b_idx)
+            b = bin_sb(b_idx) / bin_cnt(b_idx)
+          else
+            r = shiftr(b_idx, 8) * 16 + 8
+            g = iand(shiftr(b_idx, 4), 15) * 16 + 8
+            b = iand(b_idx, 15) * 16 + 8
+          end if
+          best_d2 = huge(1)
+          best_k = 0
+          do c = 0, n_reg - 1
+            dr = r - pal_rgb(1, c); dg = g - pal_rgb(2, c); db = b - pal_rgb(3, c)
+            d2 = 2 * dr * dr + 4 * dg * dg + 3 * db * db
+            if (d2 < best_d2) then
+              best_d2 = d2; best_k = c
+            end if
+          end do
+          bin_reg(b_idx) = best_k
+        end do
+      end if
+
+      ! Ensure any unvisited bin (when n_nonempty <= N_ADAPT with step_h=2) maps cleanly too.
+      if (n_nonempty <= N_ADAPT) then
+        do b_idx = 0, N_BINS - 1
+          if (bin_reg(b_idx) >= 0) cycle
+          r = shiftr(b_idx, 8) * 16 + 8
+          g = iand(shiftr(b_idx, 4), 15) * 16 + 8
+          b = iand(b_idx, 15) * 16 + 8
           best_d2 = huge(1)
           best_k = 0
           do c = 0, n_reg - 1
@@ -562,21 +589,13 @@ contains
       end if
 
       ! Quantize every pixel in O(1) with subtle +/-5 Bayer micro-dither for silky gradients.
-      do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, b_idx, reg_id)
+      do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, b_idx)
         d_off = nint(bayer4_dither(x, y) * 10.0_sp)
         r = max(0, min(255, rgb(1, x, y) + d_off))
         g = max(0, min(255, rgb(2, x, y) + d_off))
         b = max(0, min(255, rgb(3, x, y) + d_off))
         b_idx = ior(ior(shiftl(shiftr(r, 4), 8), shiftl(shiftr(g, 4), 4)), shiftr(b, 4))
-        reg_id = bin_reg(b_idx)
-        if (reg_id < 0) then
-          r = max(0, min(255, rgb(1, x, y)))
-          g = max(0, min(255, rgb(2, x, y)))
-          b = max(0, min(255, rgb(3, x, y)))
-          b_idx = ior(ior(shiftl(shiftr(r, 4), 8), shiftl(shiftr(g, 4), 4)), shiftr(b, 4))
-          reg_id = max(0, bin_reg(b_idx))
-        end if
-        qidx(x, y) = reg_id
+        qidx(x, y) = bin_reg(b_idx)
       end do
     else
       do concurrent (y = 1:h, x = 1:w) local(d_off, r, g, b, lum, ir, ig, ib, idx)
@@ -625,8 +644,9 @@ contains
       end do
     end if
 
-    ! Emit 6-row Sixel bands via 1-pass unit-stride mask accumulation + !count RLE.
+    ! Emit 6-row Sixel bands via bounded-span [xmin..xmax] mask accumulation + !count RLE.
     col_slot = 0
+    band_masks = 0_int8
     do by = 1, h, 6
       if (pos > cap - 32) exit
       n_active = 0
@@ -642,7 +662,11 @@ contains
             slot = n_active
             col_slot(c) = slot
             active_cols(slot) = c
-            band_masks(1:w, slot) = 0_int8
+            slot_xmin(slot) = x
+            slot_xmax(slot) = x
+          else
+            if (x < slot_xmin(slot)) slot_xmin(slot) = x
+            if (x > slot_xmax(slot)) slot_xmax(slot) = x
           end if
           band_masks(x, slot) = ior(band_masks(x, slot), int(bit_m, int8))
         end do
@@ -650,23 +674,25 @@ contains
 
       do slot = 1, n_active
         c = active_cols(slot)
-        if (pos > cap - 32) exit
-        if (slot > 1) call put_s(buf, pos, '$')
-        call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
-        prev_m = -1; run_len = 0
-        do x = 1, w
-          mask = int(band_masks(x, slot))
-          if (mask == prev_m) then
-            run_len = run_len + 1
-          else
-            if (run_len > 0) call emit_sixel_run(buf, pos, prev_m, run_len)
-            prev_m = mask; run_len = 1
-          end if
-        end do
-        if (run_len > 0 .and. prev_m /= 0) call emit_sixel_run(buf, pos, prev_m, run_len)
-      end do
-      do slot = 1, n_active
-        col_slot(active_cols(slot)) = 0
+        xs = slot_xmin(slot); xe = slot_xmax(slot)
+        if (pos <= cap - 32) then
+          if (slot > 1) call put_s(buf, pos, '$')
+          call put_s(buf, pos, '#'); call put_u(buf, pos, reg_map(c))
+          if (xs > 1) call emit_sixel_run(buf, pos, 0, xs - 1)
+          prev_m = -1; run_len = 0
+          do x = xs, xe
+            mask = int(band_masks(x, slot))
+            if (mask == prev_m) then
+              run_len = run_len + 1
+            else
+              if (run_len > 0) call emit_sixel_run(buf, pos, prev_m, run_len)
+              prev_m = mask; run_len = 1
+            end if
+          end do
+          if (run_len > 0 .and. prev_m /= 0) call emit_sixel_run(buf, pos, prev_m, run_len)
+        end if
+        band_masks(xs:xe, slot) = 0_int8
+        col_slot(c) = 0
       end do
       if (by + 6 <= h .and. pos <= cap - 32) call put_s(buf, pos, '-')
     end do

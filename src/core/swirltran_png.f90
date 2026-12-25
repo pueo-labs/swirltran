@@ -21,7 +21,7 @@ module swirltran_png
   public :: encode_rgb_png_bytes
   public :: write_rgb_png, write_field_png, write_palette_sheet_png, write_studio_tui_png
   public :: write_cinema_png, write_bench_card_png, write_quad_showcase_png, &
-            write_quad_rgb_showcase_png, write_earth_showcase_png
+            write_quad_rgb_showcase_png, write_earth_showcase_png, png_overlay_vibe_plaque
   public :: is_safe_png_path
   public :: apng_begin, apng_add_field_frame, apng_add_rgb_frame, apng_finish, verify_png_file
   public :: blend_pixel, draw_sdf_rrect, draw_rrect_shadow, draw_glow_dot, draw_sdf_line
@@ -2232,6 +2232,78 @@ contains
     call write_rgb_png(path, img, w, h, st, trim(title) // ' | ' // trim(subtitle) // ' | ' // trim(footer_txt))
     deallocate(img)
   end subroutine write_earth_showcase_png
+
+  !> Composite a whisper-quiet frosted-glass museum plaque onto RGB(3, w, h) in the
+  !> bottom-left corner with smooth opacity alpha in [0, 1] (for vibe/screensaver intros).
+  subroutine png_overlay_vibe_plaque(rgb, w, h, title, subtitle, alpha)
+    integer, intent(in) :: w, h
+    integer, intent(inout) :: rgb(3, w, h)
+    character(len=*), intent(in) :: title, subtitle
+    real(sp), intent(in) :: alpha
+    real(sp) :: a, sc, pad, fs1, fs2, tw, card_w, card_h, x0, y0, adv_x
+    integer :: x1, x2, y1, y2, ix, iy, c
+    integer :: acc_hi(3), glow_c(3), mid(3), txt_hi(3), txt_dim(3), card_c(3)
+    integer, allocatable :: patch(:, :, :)
+
+    if (w < 160 .or. h < 96) return
+    if (alpha /= alpha) return
+    a = max(0.0_sp, min(1.0_sp, alpha))
+    if (a <= 0.01_sp) return
+
+    sc = max(0.62_sp, min(1.35_sp, real(h, sp) / 720.0_sp))
+    pad = 20.0_sp * sc
+    fs1 = 13.0_sp * sc
+    fs2 = 9.0_sp * sc
+    tw = max(measure_sdf_text(trim(title), fs1), measure_sdf_text(trim(subtitle), fs2))
+    card_w = min(real(w, sp) - 2.0_sp * pad, tw + 50.0_sp * sc)
+    card_h = 50.0_sp * sc
+    x0 = pad
+    y0 = real(h, sp) - pad - card_h
+
+    x1 = max(1, floor(x0 - 16.0_sp * sc))
+    y1 = max(1, floor(y0 - 12.0_sp * sc))
+    x2 = min(w, ceiling(x0 + card_w + 16.0_sp * sc))
+    y2 = min(h, ceiling(y0 + card_h + 16.0_sp * sc))
+    if (x2 <= x1 + 8 .or. y2 <= y1 + 8) return
+
+    acc_hi  = [148, 232, 255]
+    glow_c  = [ 62, 168, 244]
+    mid     = [122, 166, 218]
+    txt_hi  = [244, 248, 255]
+    txt_dim = [178, 198, 224]
+    card_c  = [  8,  12,  22]
+
+    allocate(patch(3, x2 - x1 + 1, y2 - y1 + 1))
+    patch = rgb(:, x1:x2, y1:y2)
+    call draw_rrect_shadow(patch, x2 - x1 + 1, y2 - y1 + 1, &
+         x0 - real(x1 - 1, sp), y0 - real(y1 - 1, sp) + 4.0_sp * sc, card_w, card_h, &
+         11.0_sp * sc, 14.0_sp * sc, 0.42_sp)
+    call draw_sdf_rrect(patch, x2 - x1 + 1, y2 - y1 + 1, &
+         x0 - real(x1 - 1, sp), y0 - real(y1 - 1, sp), card_w, card_h, &
+         11.0_sp * sc, card_c, 0.72_sp, mid, 0.40_sp)
+    call draw_glow_dot(patch, x2 - x1 + 1, y2 - y1 + 1, &
+         x0 - real(x1 - 1, sp) + 18.0_sp * sc, y0 - real(y1 - 1, sp) + 18.0_sp * sc, &
+         3.4_sp * sc, 9.5_sp * sc, acc_hi, glow_c)
+    call draw_sdf_text(patch, x2 - x1 + 1, y2 - y1 + 1, &
+         x0 - real(x1 - 1, sp) + 32.0_sp * sc, y0 - real(y1 - 1, sp) + 10.0_sp * sc, &
+         fs1, 0.084_sp, trim(title), txt_hi, adv_x)
+    call draw_sdf_text(patch, x2 - x1 + 1, y2 - y1 + 1, &
+         x0 - real(x1 - 1, sp) + 32.0_sp * sc, y0 - real(y1 - 1, sp) + 31.0_sp * sc, &
+         fs2, 0.068_sp, trim(subtitle), txt_dim, adv_x)
+
+    if (a >= 0.995_sp) then
+      rgb(:, x1:x2, y1:y2) = patch
+    else
+      do concurrent (iy = y1:y2, ix = x1:x2) local(c)
+        do c = 1, 3
+          rgb(c, ix, iy) = max(0, min(255, nint( &
+               (1.0_sp - a) * real(rgb(c, ix, iy), sp) + &
+               a * real(patch(c, ix - x1 + 1, iy - y1 + 1), sp))))
+        end do
+      end do
+    end if
+    deallocate(patch)
+  end subroutine png_overlay_vibe_plaque
 
   subroutine draw_quad_panel(img, img_w, img_h, x0, y0, pw, ph, fld, nx, ny, theme_id, lbl, eq, st)
     integer, intent(in) :: img_w, img_h, x0, y0, pw, ph, nx, ny, theme_id
