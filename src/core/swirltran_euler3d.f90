@@ -508,17 +508,6 @@ contains
     call euler3d_update_vis(sim)
   end subroutine euler3d_pulse
 
-  pure real(dp) function minmod3_dp(a, b, c) result(m)
-    real(dp), intent(in) :: a, b, c
-    if (a > 0.0_dp .and. b > 0.0_dp .and. c > 0.0_dp) then
-      m = min(a, min(b, c))
-    else if (a < 0.0_dp .and. b < 0.0_dp .and. c < 0.0_dp) then
-      m = max(a, max(b, c))
-    else
-      m = 0.0_dp
-    end if
-  end function minmod3_dp
-
   !> Exact 3D Toro (1994) HLLC approximate Riemann solver (double precision).
   pure subroutine hllc3d_flux_dp(rL, unL, ut1L, ut2L, pL, rR, unR, ut1R, ut2R, pR, gam, &
        fr, fmn, fmt1, fmt2, fe)
@@ -587,7 +576,555 @@ contains
     end if
   end subroutine hllc3d_flux_dp
 
+  !> Branch-free 0/1-weighted real64 MUSCL slopes on one k-plane (SIMD-vectorized).
+  pure subroutine euler3d_slopes_plane_dp(density, wu, wv, ww, wp, &
+       sxr, sxu, sxv, sxw, sxp, syr, syu, syv, syw, syp, szr, szu, szv, szw, szp, &
+       nx, ny, nz, k, bc_x, bc_y, bc_z, th)
+    integer, intent(in) :: nx, ny, nz, k, bc_x, bc_y, bc_z
+    real(dp), intent(in) :: th
+    real(dp), intent(in) :: density(nx, ny, nz), wu(nx, ny, nz), wv(nx, ny, nz)
+    real(dp), intent(in) :: ww(nx, ny, nz), wp(nx, ny, nz)
+    real(dp), intent(inout) :: sxr(nx, ny, nz), sxu(nx, ny, nz), sxv(nx, ny, nz)
+    real(dp), intent(inout) :: sxw(nx, ny, nz), sxp(nx, ny, nz)
+    real(dp), intent(inout) :: syr(nx, ny, nz), syu(nx, ny, nz), syv(nx, ny, nz)
+    real(dp), intent(inout) :: syw(nx, ny, nz), syp(nx, ny, nz)
+    real(dp), intent(inout) :: szr(nx, ny, nz), szu(nx, ny, nz), szv(nx, ny, nz)
+    real(dp), intent(inout) :: szw(nx, ny, nz), szp(nx, ny, nz)
+    integer :: i, j, im, ip, jm, jp, km, kp
+    real(dp) :: a, b, c, sa, sb, sc
+
+    if (bc_z == EULER3D_BC_PERIODIC) then
+      km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+    else
+      km = max(1, k - 1); kp = min(nz, k + 1)
+    end if
+    do j = 1, ny
+      if (bc_y == EULER3D_BC_PERIODIC) then
+        jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+      else
+        jm = max(1, j - 1); jp = min(ny, j + 1)
+      end if
+      ! Interior i = 2..nx-1: contiguous unit-stride SIMD vectorization
+      do i = 2, nx - 1
+        a = th * (density(i, j, k) - density(i - 1, j, k))
+        b = 0.5_dp * (density(i + 1, j, k) - density(i - 1, j, k))
+        c = th * (density(i + 1, j, k) - density(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxr(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wu(i, j, k) - wu(i - 1, j, k))
+        b = 0.5_dp * (wu(i + 1, j, k) - wu(i - 1, j, k))
+        c = th * (wu(i + 1, j, k) - wu(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxu(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wv(i, j, k) - wv(i - 1, j, k))
+        b = 0.5_dp * (wv(i + 1, j, k) - wv(i - 1, j, k))
+        c = th * (wv(i + 1, j, k) - wv(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxv(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (ww(i, j, k) - ww(i - 1, j, k))
+        b = 0.5_dp * (ww(i + 1, j, k) - ww(i - 1, j, k))
+        c = th * (ww(i + 1, j, k) - ww(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxw(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wp(i, j, k) - wp(i - 1, j, k))
+        b = 0.5_dp * (wp(i + 1, j, k) - wp(i - 1, j, k))
+        c = th * (wp(i + 1, j, k) - wp(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxp(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+      end do
+      ! X-slope endpoints i = 1 and i = nx
+      do i = 1, nx, max(1, nx - 1)
+        if (bc_x == EULER3D_BC_PERIODIC) then
+          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+        else
+          im = max(1, i - 1); ip = min(nx, i + 1)
+        end if
+        a = th * (density(i, j, k) - density(im, j, k))
+        b = 0.5_dp * (density(ip, j, k) - density(im, j, k))
+        c = th * (density(ip, j, k) - density(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxr(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+        a = th * (wu(i, j, k) - wu(im, j, k))
+        b = 0.5_dp * (wu(ip, j, k) - wu(im, j, k))
+        c = th * (wu(ip, j, k) - wu(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxu(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+        a = th * (wv(i, j, k) - wv(im, j, k))
+        b = 0.5_dp * (wv(ip, j, k) - wv(im, j, k))
+        c = th * (wv(ip, j, k) - wv(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxv(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+        a = th * (ww(i, j, k) - ww(im, j, k))
+        b = 0.5_dp * (ww(ip, j, k) - ww(im, j, k))
+        c = th * (ww(ip, j, k) - ww(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxw(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+        a = th * (wp(i, j, k) - wp(im, j, k))
+        b = 0.5_dp * (wp(ip, j, k) - wp(im, j, k))
+        c = th * (wp(ip, j, k) - wp(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        sxp(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+      end do
+
+      ! Y and Z slopes along full unit-stride i = 1..nx
+      do i = 1, nx
+        a = th * (density(i, j, k) - density(i, jm, k))
+        b = 0.5_dp * (density(i, jp, k) - density(i, jm, k))
+        c = th * (density(i, jp, k) - density(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        syr(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wu(i, j, k) - wu(i, jm, k))
+        b = 0.5_dp * (wu(i, jp, k) - wu(i, jm, k))
+        c = th * (wu(i, jp, k) - wu(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        syu(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wv(i, j, k) - wv(i, jm, k))
+        b = 0.5_dp * (wv(i, jp, k) - wv(i, jm, k))
+        c = th * (wv(i, jp, k) - wv(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        syv(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (ww(i, j, k) - ww(i, jm, k))
+        b = 0.5_dp * (ww(i, jp, k) - ww(i, jm, k))
+        c = th * (ww(i, jp, k) - ww(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        syw(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wp(i, j, k) - wp(i, jm, k))
+        b = 0.5_dp * (wp(i, jp, k) - wp(i, jm, k))
+        c = th * (wp(i, jp, k) - wp(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        syp(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (density(i, j, k) - density(i, j, km))
+        b = 0.5_dp * (density(i, j, kp) - density(i, j, km))
+        c = th * (density(i, j, kp) - density(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        szr(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wu(i, j, k) - wu(i, j, km))
+        b = 0.5_dp * (wu(i, j, kp) - wu(i, j, km))
+        c = th * (wu(i, j, kp) - wu(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        szu(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wv(i, j, k) - wv(i, j, km))
+        b = 0.5_dp * (wv(i, j, kp) - wv(i, j, km))
+        c = th * (wv(i, j, kp) - wv(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        szv(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (ww(i, j, k) - ww(i, j, km))
+        b = 0.5_dp * (ww(i, j, kp) - ww(i, j, km))
+        c = th * (ww(i, j, kp) - ww(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        szw(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+
+        a = th * (wp(i, j, k) - wp(i, j, km))
+        b = 0.5_dp * (wp(i, j, kp) - wp(i, j, km))
+        c = th * (wp(i, j, kp) - wp(i, j, k))
+        sa = sign(1.0_dp, a + 0.0_dp); sb = sign(1.0_dp, b + 0.0_dp); sc = sign(1.0_dp, c + 0.0_dp)
+        szp(i, j, k) = 0.25_dp * (sa + sb) * (sa + sc) * sa * min(abs(a), min(abs(b), abs(c)))
+      end do
+    end do
+  end subroutine euler3d_slopes_plane_dp
+
+  !> Branch-free 0/1-weighted real64 X-sweep on one k-plane (thread-private stack pencils).
+  pure subroutine euler3d_x_plane_dp(density, wu, wv, ww, wp, sxr, sxu, sxv, sxw, sxp, &
+       dr, dmx, dmy, dmz, den, nx, ny, nz, k, bc_x, gamma, inv_gm1, inv_dx)
+    integer, intent(in) :: nx, ny, nz, k, bc_x
+    real(dp), intent(in) :: gamma, inv_gm1, inv_dx
+    real(dp), intent(in) :: density(nx, ny, nz), wu(nx, ny, nz), wv(nx, ny, nz)
+    real(dp), intent(in) :: ww(nx, ny, nz), wp(nx, ny, nz)
+    real(dp), intent(in) :: sxr(nx, ny, nz), sxu(nx, ny, nz), sxv(nx, ny, nz)
+    real(dp), intent(in) :: sxw(nx, ny, nz), sxp(nx, ny, nz)
+    real(dp), intent(inout) :: dr(nx, ny, nz), dmx(nx, ny, nz), dmy(nx, ny, nz)
+    real(dp), intent(inout) :: dmz(nx, ny, nz), den(nx, ny, nz)
+    real(dp) :: fx1(0:nx), fx2(0:nx), fx3(0:nx), fx4(0:nx), fx5(0:nx)
+    real(dp) :: rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, okL, bL, okR, bR
+    real(dp) :: rLs, rRs, pLs, pRs, cL, cR, sL, sR
+    real(dp) :: ddL, ddR, denom, denom_s, w_den, sM
+    real(dp) :: wtL, wtR, wtM, wL_s, wR_s
+    real(dp) :: rK, uK, vK, wK, pK, dK, sK, sK_raw, inv_rK, eK
+    real(dp) :: fk1, fk2, fk3, fk4, fk5, sK_m, cSK, eSK
+    integer :: i, j
+
+    do j = 1, ny
+      do i = 1, nx - 1
+        rL = density(i, j, k) + 0.5_dp * sxr(i, j, k)
+        pL = wp(i, j, k) + 0.5_dp * sxp(i, j, k)
+        okL = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rL + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pL + 0.0_dp))
+        bL = 1.0_dp - okL
+        rL = okL * rL + bL * density(i, j, k)
+        uL = okL * (wu(i, j, k) + 0.5_dp * sxu(i, j, k)) + bL * wu(i, j, k)
+        vL = okL * (wv(i, j, k) + 0.5_dp * sxv(i, j, k)) + bL * wv(i, j, k)
+        wL = okL * (ww(i, j, k) + 0.5_dp * sxw(i, j, k)) + bL * ww(i, j, k)
+        pL = okL * pL + bL * wp(i, j, k)
+
+        rR = density(i + 1, j, k) - 0.5_dp * sxr(i + 1, j, k)
+        pR = wp(i + 1, j, k) - 0.5_dp * sxp(i + 1, j, k)
+        okR = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rR + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pR + 0.0_dp))
+        bR = 1.0_dp - okR
+        rR = okR * rR + bR * density(i + 1, j, k)
+        uR = okR * (wu(i + 1, j, k) - 0.5_dp * sxu(i + 1, j, k)) + bR * wu(i + 1, j, k)
+        vR = okR * (wv(i + 1, j, k) - 0.5_dp * sxv(i + 1, j, k)) + bR * wv(i + 1, j, k)
+        wR = okR * (ww(i + 1, j, k) - 0.5_dp * sxw(i + 1, j, k)) + bR * ww(i + 1, j, k)
+        pR = okR * pR + bR * wp(i + 1, j, k)
+
+        rLs = max(1.0e-12_dp, rL); rRs = max(1.0e-12_dp, rR)
+        pLs = max(1.0e-12_dp, pL); pRs = max(1.0e-12_dp, pR)
+        cL = sqrt(gamma * pLs / rLs); cR = sqrt(gamma * pRs / rRs)
+        sL = min(uL - cL, uR - cR); sR = max(uL + cL, uR + cR)
+        ddL = min(-1.0e-12_dp, sL - uL); ddR = max(1.0e-12_dp, sR - uR)
+        denom = rLs * ddL - rRs * ddR
+        denom_s = sign(max(1.0e-15_dp, abs(denom)), denom)
+        w_den = 0.5_dp - sign(0.5_dp, 1.0e-15_dp - abs(denom) + 0.0_dp)
+        sM = w_den * ((pRs - pLs + rLs * uL * ddL - rRs * uR * ddR) / denom_s) + &
+             (1.0_dp - w_den) * (0.5_dp * (uL + uR))
+        wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+        wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+        wtM = 0.5_dp + sign(0.5_dp, sM + 0.0_dp)
+        wL_s = wtL + (1.0_dp - wtL - wtR) * wtM
+        wR_s = 1.0_dp - wL_s
+        rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL + wR_s * uR
+        vK = wL_s * vL  + wR_s * vR;  wK = wL_s * wL + wR_s * wR
+        pK = wL_s * pLs + wR_s * pRs; dK = wL_s * ddL + wR_s * ddR
+        sK_raw = wL_s * sL + wR_s * sR
+        sK = wL_s * min(0.0_dp, sL) + wR_s * max(0.0_dp, sR)
+        inv_rK = 1.0_dp / rK
+        eK = pK * inv_gm1 + 0.5_dp * rK * (uK * uK + vK * vK + wK * wK)
+        fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+        sK_m = sign(max(1.0e-15_dp, abs(sK_raw - sM)), sK_raw - sM)
+        cSK = rK * dK / sK_m
+        eSK = eK * inv_rK + (sM - uK) * (sM + pK * inv_rK / dK)
+        fx1(i) = fk1 + sK * (cSK - rK)
+        fx2(i) = fk2 + sK * (cSK * sM - fk1)
+        fx3(i) = fk3 + sK * (cSK * vK - rK * vK)
+        fx4(i) = fk4 + sK * (cSK * wK - rK * wK)
+        fx5(i) = fk5 + sK * (cSK * eSK - eK)
+      end do
+
+      if (bc_x == EULER3D_BC_PERIODIC) then
+        rL = density(nx, j, k) + 0.5_dp * sxr(nx, j, k)
+        uL = wu(nx, j, k) + 0.5_dp * sxu(nx, j, k); vL = wv(nx, j, k) + 0.5_dp * sxv(nx, j, k)
+        wL = ww(nx, j, k) + 0.5_dp * sxw(nx, j, k); pL = wp(nx, j, k) + 0.5_dp * sxp(nx, j, k)
+        if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
+          rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k)
+          wL = ww(nx, j, k); pL = wp(nx, j, k)
+        end if
+        rR = density(1, j, k) - 0.5_dp * sxr(1, j, k)
+        uR = wu(1, j, k) - 0.5_dp * sxu(1, j, k); vR = wv(1, j, k) - 0.5_dp * sxv(1, j, k)
+        wR = ww(1, j, k) - 0.5_dp * sxw(1, j, k); pR = wp(1, j, k) - 0.5_dp * sxp(1, j, k)
+        if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
+          rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k)
+          wR = ww(1, j, k); pR = wp(1, j, k)
+        end if
+        call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, gamma, &
+             fx1(nx), fx2(nx), fx3(nx), fx4(nx), fx5(nx))
+        fx1(0) = fx1(nx); fx2(0) = fx2(nx); fx3(0) = fx3(nx); fx4(0) = fx4(nx); fx5(0) = fx5(nx)
+      else
+        rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k); wR = ww(1, j, k); pR = wp(1, j, k)
+        rL = rR; vL = vR; wL = wR; pL = pR; uL = merge(-uR, uR, bc_x == EULER3D_BC_WALL)
+        call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, gamma, &
+             fx1(0), fx2(0), fx3(0), fx4(0), fx5(0))
+        rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k); wL = ww(nx, j, k); pL = wp(nx, j, k)
+        rR = rL; vR = vL; wR = wL; pR = pL; uR = merge(-uL, uL, bc_x == EULER3D_BC_WALL)
+        call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, gamma, &
+             fx1(nx), fx2(nx), fx3(nx), fx4(nx), fx5(nx))
+      end if
+
+      do i = 1, nx
+        dr(i, j, k)  = inv_dx * (fx1(i - 1) - fx1(i))
+        dmx(i, j, k) = inv_dx * (fx2(i - 1) - fx2(i))
+        dmy(i, j, k) = inv_dx * (fx3(i - 1) - fx3(i))
+        dmz(i, j, k) = inv_dx * (fx4(i - 1) - fx4(i))
+        den(i, j, k) = inv_dx * (fx5(i - 1) - fx5(i))
+      end do
+    end do
+  end subroutine euler3d_x_plane_dp
+
+  !> Branch-free 0/1-weighted real64 Y-sweep on one k-plane.
+  pure subroutine euler3d_y_plane_dp(density, wu, wv, ww, wp, syr, syu, syv, syw, syp, &
+       dr, dmx, dmy, dmz, den, nx, ny, nz, k, bc_y, gamma, inv_gm1, inv_dy)
+    integer, intent(in) :: nx, ny, nz, k, bc_y
+    real(dp), intent(in) :: gamma, inv_gm1, inv_dy
+    real(dp), intent(in) :: density(nx, ny, nz), wu(nx, ny, nz), wv(nx, ny, nz)
+    real(dp), intent(in) :: ww(nx, ny, nz), wp(nx, ny, nz)
+    real(dp), intent(in) :: syr(nx, ny, nz), syu(nx, ny, nz), syv(nx, ny, nz)
+    real(dp), intent(in) :: syw(nx, ny, nz), syp(nx, ny, nz)
+    real(dp), intent(inout) :: dr(nx, ny, nz), dmx(nx, ny, nz), dmy(nx, ny, nz)
+    real(dp), intent(inout) :: dmz(nx, ny, nz), den(nx, ny, nz)
+    real(dp) :: rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, okL, bL, okR, bR
+    real(dp) :: rLs, rRs, pLs, pRs, cL, cR, sL, sR
+    real(dp) :: ddL, ddR, denom, denom_s, w_den, sM
+    real(dp) :: wtL, wtR, wtM, wL_s, wR_s
+    real(dp) :: rK, uK, vK, wK, pK, dK, sK, sK_raw, inv_rK, eK
+    real(dp) :: fk1, fk2, fk3, fk4, fk5, sK_m, cSK, eSK, f1, f2, f3, f4, f5
+    integer :: i, j
+
+    if (bc_y /= EULER3D_BC_PERIODIC) then
+      do i = 1, nx
+        rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k); wR = ww(i, 1, k); pR = wp(i, 1, k)
+        rL = rR; uL = uR; wL = wR; pL = pR; vL = merge(-vR, vR, bc_y == EULER3D_BC_WALL)
+        call hllc3d_flux_dp(rL, vL, uL, wL, pL, rR, vR, uR, wR, pR, gamma, f1, f3, f2, f4, f5)
+        dr(i, 1, k)  = dr(i, 1, k)  + inv_dy * f1
+        dmx(i, 1, k) = dmx(i, 1, k) + inv_dy * f2
+        dmy(i, 1, k) = dmy(i, 1, k) + inv_dy * f3
+        dmz(i, 1, k) = dmz(i, 1, k) + inv_dy * f4
+        den(i, 1, k) = den(i, 1, k) + inv_dy * f5
+      end do
+    end if
+    do j = 1, ny - 1
+      do i = 1, nx
+        rL = density(i, j, k) + 0.5_dp * syr(i, j, k)
+        pL = wp(i, j, k) + 0.5_dp * syp(i, j, k)
+        okL = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rL + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pL + 0.0_dp))
+        bL = 1.0_dp - okL
+        rL = okL * rL + bL * density(i, j, k)
+        uL = okL * (wu(i, j, k) + 0.5_dp * syu(i, j, k)) + bL * wu(i, j, k)
+        vL = okL * (wv(i, j, k) + 0.5_dp * syv(i, j, k)) + bL * wv(i, j, k)
+        wL = okL * (ww(i, j, k) + 0.5_dp * syw(i, j, k)) + bL * ww(i, j, k)
+        pL = okL * pL + bL * wp(i, j, k)
+
+        rR = density(i, j + 1, k) - 0.5_dp * syr(i, j + 1, k)
+        pR = wp(i, j + 1, k) - 0.5_dp * syp(i, j + 1, k)
+        okR = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rR + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pR + 0.0_dp))
+        bR = 1.0_dp - okR
+        rR = okR * rR + bR * density(i, j + 1, k)
+        uR = okR * (wu(i, j + 1, k) - 0.5_dp * syu(i, j + 1, k)) + bR * wu(i, j + 1, k)
+        vR = okR * (wv(i, j + 1, k) - 0.5_dp * syv(i, j + 1, k)) + bR * wv(i, j + 1, k)
+        wR = okR * (ww(i, j + 1, k) - 0.5_dp * syw(i, j + 1, k)) + bR * ww(i, j + 1, k)
+        pR = okR * pR + bR * wp(i, j + 1, k)
+
+        rLs = max(1.0e-12_dp, rL); rRs = max(1.0e-12_dp, rR)
+        pLs = max(1.0e-12_dp, pL); pRs = max(1.0e-12_dp, pR)
+        cL = sqrt(gamma * pLs / rLs); cR = sqrt(gamma * pRs / rRs)
+        sL = min(vL - cL, vR - cR); sR = max(vL + cL, vR + cR)
+        ddL = min(-1.0e-12_dp, sL - vL); ddR = max(1.0e-12_dp, sR - vR)
+        denom = rLs * ddL - rRs * ddR
+        denom_s = sign(max(1.0e-15_dp, abs(denom)), denom)
+        w_den = 0.5_dp - sign(0.5_dp, 1.0e-15_dp - abs(denom) + 0.0_dp)
+        sM = w_den * ((pRs - pLs + rLs * vL * ddL - rRs * vR * ddR) / denom_s) + &
+             (1.0_dp - w_den) * (0.5_dp * (vL + vR))
+        wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+        wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+        wtM = 0.5_dp + sign(0.5_dp, sM + 0.0_dp)
+        wL_s = wtL + (1.0_dp - wtL - wtR) * wtM
+        wR_s = 1.0_dp - wL_s
+        rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL + wR_s * uR
+        vK = wL_s * vL  + wR_s * vR;  wK = wL_s * wL + wR_s * wR
+        pK = wL_s * pLs + wR_s * pRs; dK = wL_s * ddL + wR_s * ddR
+        sK_raw = wL_s * sL + wR_s * sR
+        sK = wL_s * min(0.0_dp, sL) + wR_s * max(0.0_dp, sR)
+        inv_rK = 1.0_dp / rK
+        eK = pK * inv_gm1 + 0.5_dp * rK * (vK * vK + uK * uK + wK * wK)
+        fk1 = rK * vK; fk3 = fk1 * vK + pK; fk2 = fk1 * uK; fk4 = fk1 * wK; fk5 = (eK + pK) * vK
+        sK_m = sign(max(1.0e-15_dp, abs(sK_raw - sM)), sK_raw - sM)
+        cSK = rK * dK / sK_m
+        eSK = eK * inv_rK + (sM - vK) * (sM + pK * inv_rK / dK)
+        f1 = fk1 + sK * (cSK - rK)
+        f2 = fk2 + sK * (cSK * uK - rK * uK)
+        f3 = fk3 + sK * (cSK * sM - fk1)
+        f4 = fk4 + sK * (cSK * wK - rK * wK)
+        f5 = fk5 + sK * (cSK * eSK - eK)
+
+        dr(i, j, k)      = dr(i, j, k)      - inv_dy * f1
+        dmx(i, j, k)     = dmx(i, j, k)     - inv_dy * f2
+        dmy(i, j, k)     = dmy(i, j, k)     - inv_dy * f3
+        dmz(i, j, k)     = dmz(i, j, k)     - inv_dy * f4
+        den(i, j, k)     = den(i, j, k)     - inv_dy * f5
+        dr(i, j + 1, k)  = dr(i, j + 1, k)  + inv_dy * f1
+        dmx(i, j + 1, k) = dmx(i, j + 1, k) + inv_dy * f2
+        dmy(i, j + 1, k) = dmy(i, j + 1, k) + inv_dy * f3
+        dmz(i, j + 1, k) = dmz(i, j + 1, k) + inv_dy * f4
+        den(i, j + 1, k) = den(i, j + 1, k) + inv_dy * f5
+      end do
+    end do
+    do i = 1, nx
+      if (bc_y == EULER3D_BC_PERIODIC) then
+        rL = density(i, ny, k) + 0.5_dp * syr(i, ny, k)
+        uL = wu(i, ny, k) + 0.5_dp * syu(i, ny, k); vL = wv(i, ny, k) + 0.5_dp * syv(i, ny, k)
+        wL = ww(i, ny, k) + 0.5_dp * syw(i, ny, k); pL = wp(i, ny, k) + 0.5_dp * syp(i, ny, k)
+        if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
+          rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k)
+          wL = ww(i, ny, k); pL = wp(i, ny, k)
+        end if
+        rR = density(i, 1, k) - 0.5_dp * syr(i, 1, k)
+        uR = wu(i, 1, k) - 0.5_dp * syu(i, 1, k); vR = wv(i, 1, k) - 0.5_dp * syv(i, 1, k)
+        wR = ww(i, 1, k) - 0.5_dp * syw(i, 1, k); pR = wp(i, 1, k) - 0.5_dp * syp(i, 1, k)
+        if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
+          rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k)
+          wR = ww(i, 1, k); pR = wp(i, 1, k)
+        end if
+      else
+        rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k); wL = ww(i, ny, k); pL = wp(i, ny, k)
+        rR = rL; uR = uL; wR = wL; pR = pL; vR = merge(-vL, vL, bc_y == EULER3D_BC_WALL)
+      end if
+      call hllc3d_flux_dp(rL, vL, uL, wL, pL, rR, vR, uR, wR, pR, gamma, f1, f3, f2, f4, f5)
+      dr(i, ny, k)  = dr(i, ny, k)  - inv_dy * f1
+      dmx(i, ny, k) = dmx(i, ny, k) - inv_dy * f2
+      dmy(i, ny, k) = dmy(i, ny, k) - inv_dy * f3
+      dmz(i, ny, k) = dmz(i, ny, k) - inv_dy * f4
+      den(i, ny, k) = den(i, ny, k) - inv_dy * f5
+      if (bc_y == EULER3D_BC_PERIODIC) then
+        dr(i, 1, k)  = dr(i, 1, k)  + inv_dy * f1
+        dmx(i, 1, k) = dmx(i, 1, k) + inv_dy * f2
+        dmy(i, 1, k) = dmy(i, 1, k) + inv_dy * f3
+        dmz(i, 1, k) = dmz(i, 1, k) + inv_dy * f4
+        den(i, 1, k) = den(i, 1, k) + inv_dy * f5
+      end if
+    end do
+  end subroutine euler3d_y_plane_dp
+
+  !> Branch-free 0/1-weighted real64 Z-sweep on one j-row (preserves ascending k order).
+  pure subroutine euler3d_z_row_dp(density, wu, wv, ww, wp, szr, szu, szv, szw, szp, &
+       dr, dmx, dmy, dmz, den, nx, ny, nz, j, bc_z, gamma, inv_gm1, inv_dz)
+    integer, intent(in) :: nx, ny, nz, j, bc_z
+    real(dp), intent(in) :: gamma, inv_gm1, inv_dz
+    real(dp), intent(in) :: density(nx, ny, nz), wu(nx, ny, nz), wv(nx, ny, nz)
+    real(dp), intent(in) :: ww(nx, ny, nz), wp(nx, ny, nz)
+    real(dp), intent(in) :: szr(nx, ny, nz), szu(nx, ny, nz), szv(nx, ny, nz)
+    real(dp), intent(in) :: szw(nx, ny, nz), szp(nx, ny, nz)
+    real(dp), intent(inout) :: dr(nx, ny, nz), dmx(nx, ny, nz), dmy(nx, ny, nz)
+    real(dp), intent(inout) :: dmz(nx, ny, nz), den(nx, ny, nz)
+    real(dp) :: rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, okL, bL, okR, bR
+    real(dp) :: rLs, rRs, pLs, pRs, cL, cR, sL, sR
+    real(dp) :: ddL, ddR, denom, denom_s, w_den, sM
+    real(dp) :: wtL, wtR, wtM, wL_s, wR_s
+    real(dp) :: rK, uK, vK, wK, pK, dK, sK, sK_raw, inv_rK, eK
+    real(dp) :: fk1, fk2, fk3, fk4, fk5, sK_m, cSK, eSK, f1, f2, f3, f4, f5
+    integer :: i, k
+
+    if (bc_z /= EULER3D_BC_PERIODIC) then
+      do i = 1, nx
+        rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1); wR = ww(i, j, 1); pR = wp(i, j, 1)
+        rL = rR; uL = uR; vL = vR; pL = pR; wL = merge(-wR, wR, bc_z == EULER3D_BC_WALL)
+        call hllc3d_flux_dp(rL, wL, uL, vL, pL, rR, wR, uR, vR, pR, gamma, f1, f4, f2, f3, f5)
+        dr(i, j, 1)  = dr(i, j, 1)  + inv_dz * f1
+        dmx(i, j, 1) = dmx(i, j, 1) + inv_dz * f2
+        dmy(i, j, 1) = dmy(i, j, 1) + inv_dz * f3
+        dmz(i, j, 1) = dmz(i, j, 1) + inv_dz * f4
+        den(i, j, 1) = den(i, j, 1) + inv_dz * f5
+      end do
+    end if
+    do k = 1, nz - 1
+      do i = 1, nx
+        rL = density(i, j, k) + 0.5_dp * szr(i, j, k)
+        pL = wp(i, j, k) + 0.5_dp * szp(i, j, k)
+        okL = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rL + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pL + 0.0_dp))
+        bL = 1.0_dp - okL
+        rL = okL * rL + bL * density(i, j, k)
+        uL = okL * (wu(i, j, k) + 0.5_dp * szu(i, j, k)) + bL * wu(i, j, k)
+        vL = okL * (wv(i, j, k) + 0.5_dp * szv(i, j, k)) + bL * wv(i, j, k)
+        wL = okL * (ww(i, j, k) + 0.5_dp * szw(i, j, k)) + bL * ww(i, j, k)
+        pL = okL * pL + bL * wp(i, j, k)
+
+        rR = density(i, j, k + 1) - 0.5_dp * szr(i, j, k + 1)
+        pR = wp(i, j, k + 1) - 0.5_dp * szp(i, j, k + 1)
+        okR = (0.5_dp - sign(0.5_dp, RHO_MIN_D - rR + 0.0_dp)) * &
+              (0.5_dp - sign(0.5_dp, P_MIN_D   - pR + 0.0_dp))
+        bR = 1.0_dp - okR
+        rR = okR * rR + bR * density(i, j, k + 1)
+        uR = okR * (wu(i, j, k + 1) - 0.5_dp * szu(i, j, k + 1)) + bR * wu(i, j, k + 1)
+        vR = okR * (wv(i, j, k + 1) - 0.5_dp * szv(i, j, k + 1)) + bR * wv(i, j, k + 1)
+        wR = okR * (ww(i, j, k + 1) - 0.5_dp * szw(i, j, k + 1)) + bR * ww(i, j, k + 1)
+        pR = okR * pR + bR * wp(i, j, k + 1)
+
+        rLs = max(1.0e-12_dp, rL); rRs = max(1.0e-12_dp, rR)
+        pLs = max(1.0e-12_dp, pL); pRs = max(1.0e-12_dp, pR)
+        cL = sqrt(gamma * pLs / rLs); cR = sqrt(gamma * pRs / rRs)
+        sL = min(wL - cL, wR - cR); sR = max(wL + cL, wR + cR)
+        ddL = min(-1.0e-12_dp, sL - wL); ddR = max(1.0e-12_dp, sR - wR)
+        denom = rLs * ddL - rRs * ddR
+        denom_s = sign(max(1.0e-15_dp, abs(denom)), denom)
+        w_den = 0.5_dp - sign(0.5_dp, 1.0e-15_dp - abs(denom) + 0.0_dp)
+        sM = w_den * ((pRs - pLs + rLs * wL * ddL - rRs * wR * ddR) / denom_s) + &
+             (1.0_dp - w_den) * (0.5_dp * (wL + wR))
+        wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+        wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+        wtM = 0.5_dp + sign(0.5_dp, sM + 0.0_dp)
+        wL_s = wtL + (1.0_dp - wtL - wtR) * wtM
+        wR_s = 1.0_dp - wL_s
+        rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL + wR_s * uR
+        vK = wL_s * vL  + wR_s * vR;  wK = wL_s * wL + wR_s * wR
+        pK = wL_s * pLs + wR_s * pRs; dK = wL_s * ddL + wR_s * ddR
+        sK_raw = wL_s * sL + wR_s * sR
+        sK = wL_s * min(0.0_dp, sL) + wR_s * max(0.0_dp, sR)
+        inv_rK = 1.0_dp / rK
+        eK = pK * inv_gm1 + 0.5_dp * rK * (wK * wK + uK * uK + vK * vK)
+        fk1 = rK * wK; fk4 = fk1 * wK + pK; fk2 = fk1 * uK; fk3 = fk1 * vK; fk5 = (eK + pK) * wK
+        sK_m = sign(max(1.0e-15_dp, abs(sK_raw - sM)), sK_raw - sM)
+        cSK = rK * dK / sK_m
+        eSK = eK * inv_rK + (sM - wK) * (sM + pK * inv_rK / dK)
+        f1 = fk1 + sK * (cSK - rK)
+        f2 = fk2 + sK * (cSK * uK - rK * uK)
+        f3 = fk3 + sK * (cSK * vK - rK * vK)
+        f4 = fk4 + sK * (cSK * sM - fk1)
+        f5 = fk5 + sK * (cSK * eSK - eK)
+
+        dr(i, j, k)      = dr(i, j, k)      - inv_dz * f1
+        dmx(i, j, k)     = dmx(i, j, k)     - inv_dz * f2
+        dmy(i, j, k)     = dmy(i, j, k)     - inv_dz * f3
+        dmz(i, j, k)     = dmz(i, j, k)     - inv_dz * f4
+        den(i, j, k)     = den(i, j, k)     - inv_dz * f5
+        dr(i, j, k + 1)  = dr(i, j, k + 1)  + inv_dz * f1
+        dmx(i, j, k + 1) = dmx(i, j, k + 1) + inv_dz * f2
+        dmy(i, j, k + 1) = dmy(i, j, k + 1) + inv_dz * f3
+        dmz(i, j, k + 1) = dmz(i, j, k + 1) + inv_dz * f4
+        den(i, j, k + 1) = den(i, j, k + 1) + inv_dz * f5
+      end do
+    end do
+    do i = 1, nx
+      if (bc_z == EULER3D_BC_PERIODIC) then
+        rL = density(i, j, nz) + 0.5_dp * szr(i, j, nz)
+        uL = wu(i, j, nz) + 0.5_dp * szu(i, j, nz); vL = wv(i, j, nz) + 0.5_dp * szv(i, j, nz)
+        wL = ww(i, j, nz) + 0.5_dp * szw(i, j, nz); pL = wp(i, j, nz) + 0.5_dp * szp(i, j, nz)
+        if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
+          rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz)
+          wL = ww(i, j, nz); pL = wp(i, j, nz)
+        end if
+        rR = density(i, j, 1) - 0.5_dp * szr(i, j, 1)
+        uR = wu(i, j, 1) - 0.5_dp * szu(i, j, 1); vR = wv(i, j, 1) - 0.5_dp * szv(i, j, 1)
+        wR = ww(i, j, 1) - 0.5_dp * szw(i, j, 1); pR = wp(i, j, 1) - 0.5_dp * szp(i, j, 1)
+        if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
+          rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1)
+          wR = ww(i, j, 1); pR = wp(i, j, 1)
+        end if
+      else
+        rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz); wL = ww(i, j, nz); pL = wp(i, j, nz)
+        rR = rL; uR = uL; vR = vL; pR = pL; wR = merge(-wL, wL, bc_z == EULER3D_BC_WALL)
+      end if
+      call hllc3d_flux_dp(rL, wL, uL, vL, pL, rR, wR, uR, vR, pR, gamma, f1, f4, f2, f3, f5)
+      dr(i, j, nz)  = dr(i, j, nz)  - inv_dz * f1
+      dmx(i, j, nz) = dmx(i, j, nz) - inv_dz * f2
+      dmy(i, j, nz) = dmy(i, j, nz) - inv_dz * f3
+      dmz(i, j, nz) = dmz(i, j, nz) - inv_dz * f4
+      den(i, j, nz) = den(i, j, nz) - inv_dz * f5
+      if (bc_z == EULER3D_BC_PERIODIC) then
+        dr(i, j, 1)  = dr(i, j, 1)  + inv_dz * f1
+        dmx(i, j, 1) = dmx(i, j, 1) + inv_dz * f2
+        dmy(i, j, 1) = dmy(i, j, 1) + inv_dz * f3
+        dmz(i, j, 1) = dmz(i, j, 1) + inv_dz * f4
+        den(i, j, 1) = den(i, j, 1) + inv_dz * f5
+      end if
+    end do
+  end subroutine euler3d_z_row_dp
+
   !> Evaluate 3D finite-volume MUSCL-HLLC divergence RHS (zero heap allocations).
+  !> Uses unit-stride branch-free 0/1-weighted interior pencils so GCC 16 and
+  !> LLVM Flang 22 auto-vectorize the real64 interactive solver while preserving
+  !> exact conservation, octahedral symmetry, and serial-vs-host bit-identity.
   pure subroutine euler3d_rhs(sim, rho_a, mx_a, my_a, mz_a, en_a, dr, dmx, dmy, dmz, den)
     type(euler3d_sim_t), intent(inout) :: sim
     real(dp), intent(in) :: rho_a(sim%nx, sim%ny, sim%nz), mx_a(sim%nx, sim%ny, sim%nz)
@@ -596,13 +1133,12 @@ contains
     real(dp), intent(out) :: dr(sim%nx, sim%ny, sim%nz), dmx(sim%nx, sim%ny, sim%nz)
     real(dp), intent(out) :: dmy(sim%nx, sim%ny, sim%nz), dmz(sim%nx, sim%ny, sim%nz)
     real(dp), intent(out) :: den(sim%nx, sim%ny, sim%nz)
-    integer :: i, j, k, nx, ny, nz, im, ip, jm, jp, km, kp
-    real(dp) :: gm1, th, rc, uc, vc, wc, pc, inv_dx, inv_dy, inv_dz
-    real(dp) :: rL, uL, vL, wL, pL, rR, uR, vR, wR, pR
-    real(dp) :: f1, f2, f3, f4, f5
+    integer :: i, j, k, nx, ny, nz
+    real(dp) :: gm1, inv_gm1, th, rc, uc, vc, wc, pc, inv_dx, inv_dy, inv_dz
 
     nx = sim%nx; ny = sim%ny; nz = sim%nz
     gm1 = sim%gamma - 1.0_dp
+    inv_gm1 = 1.0_dp / gm1
     th = sim%lim_theta
     inv_dx = 1.0_dp / sim%dx
     inv_dy = 1.0_dp / sim%dy
@@ -614,7 +1150,6 @@ contains
          sxp => sim%sxp, syr => sim%syr, syu => sim%syu, syv => sim%syv, &
          syw => sim%syw, syp => sim%syp, szr => sim%szr, szu => sim%szu, &
          szv => sim%szv, szw => sim%szw, szp => sim%szp, gamma => sim%gamma)
-    ! 1. Conserved -> primitive variables.
     do concurrent (k = 1:nz) local(i,j,rc,uc,vc,wc,pc)
       do j = 1, ny
         do i = 1, nx
@@ -625,313 +1160,29 @@ contains
           pc = max(P_MIN_D, gm1 * (en_a(i, j, k) - 0.5_dp * rc * (uc * uc + vc * vc + wc * wc)))
           density(i, j, k) = rc; wu(i, j, k) = uc; wv(i, j, k) = vc
           ww(i, j, k) = wc; wp(i, j, k) = pc
-          dr(i, j, k) = 0.0_dp; dmx(i, j, k) = 0.0_dp; dmy(i, j, k) = 0.0_dp
-          dmz(i, j, k) = 0.0_dp; den(i, j, k) = 0.0_dp
         end do
       end do
     end do
 
-    ! 2. MUSCL generalized-minmod limited slopes along X, Y, Z.
-    do concurrent (k = 1:nz) local(i,j,im,ip,jm,jp,km,kp)
-      if (bc_z == EULER3D_BC_PERIODIC) then
-        km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
-      else
-        km = max(1, k - 1); kp = min(nz, k + 1)
-      end if
-      do j = 1, ny
-        if (bc_y == EULER3D_BC_PERIODIC) then
-          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
-        else
-          jm = max(1, j - 1); jp = min(ny, j + 1)
-        end if
-        do i = 1, nx
-          if (bc_x == EULER3D_BC_PERIODIC) then
-            im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
-          else
-            im = max(1, i - 1); ip = min(nx, i + 1)
-          end if
-
-          sxr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(im, j, k)), &
-               0.5_dp * (density(ip, j, k) - density(im, j, k)), th * (density(ip, j, k) - density(i, j, k)))
-          sxu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(im, j, k)), &
-               0.5_dp * (wu(ip, j, k) - wu(im, j, k)), th * (wu(ip, j, k) - wu(i, j, k)))
-          sxv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(im, j, k)), &
-               0.5_dp * (wv(ip, j, k) - wv(im, j, k)), th * (wv(ip, j, k) - wv(i, j, k)))
-          sxw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(im, j, k)), &
-               0.5_dp * (ww(ip, j, k) - ww(im, j, k)), th * (ww(ip, j, k) - ww(i, j, k)))
-          sxp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(im, j, k)), &
-               0.5_dp * (wp(ip, j, k) - wp(im, j, k)), th * (wp(ip, j, k) - wp(i, j, k)))
-
-          syr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(i, jm, k)), &
-               0.5_dp * (density(i, jp, k) - density(i, jm, k)), th * (density(i, jp, k) - density(i, j, k)))
-          syu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(i, jm, k)), &
-               0.5_dp * (wu(i, jp, k) - wu(i, jm, k)), th * (wu(i, jp, k) - wu(i, j, k)))
-          syv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(i, jm, k)), &
-               0.5_dp * (wv(i, jp, k) - wv(i, jm, k)), th * (wv(i, jp, k) - wv(i, j, k)))
-          syw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(i, jm, k)), &
-               0.5_dp * (ww(i, jp, k) - ww(i, jm, k)), th * (ww(i, jp, k) - ww(i, j, k)))
-          syp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(i, jm, k)), &
-               0.5_dp * (wp(i, jp, k) - wp(i, jm, k)), th * (wp(i, jp, k) - wp(i, j, k)))
-
-          szr(i, j, k) = minmod3_dp(th * (density(i, j, k) - density(i, j, km)), &
-               0.5_dp * (density(i, j, kp) - density(i, j, km)), th * (density(i, j, kp) - density(i, j, k)))
-          szu(i, j, k) = minmod3_dp(th * (wu(i, j, k) - wu(i, j, km)), &
-               0.5_dp * (wu(i, j, kp) - wu(i, j, km)), th * (wu(i, j, kp) - wu(i, j, k)))
-          szv(i, j, k) = minmod3_dp(th * (wv(i, j, k) - wv(i, j, km)), &
-               0.5_dp * (wv(i, j, kp) - wv(i, j, km)), th * (wv(i, j, kp) - wv(i, j, k)))
-          szw(i, j, k) = minmod3_dp(th * (ww(i, j, k) - ww(i, j, km)), &
-               0.5_dp * (ww(i, j, kp) - ww(i, j, km)), th * (ww(i, j, kp) - ww(i, j, k)))
-          szp(i, j, k) = minmod3_dp(th * (wp(i, j, k) - wp(i, j, km)), &
-               0.5_dp * (wp(i, j, kp) - wp(i, j, km)), th * (wp(i, j, kp) - wp(i, j, k)))
-        end do
-      end do
+    do concurrent (k = 1:nz)
+      call euler3d_slopes_plane_dp(density, wu, wv, ww, wp, &
+           sxr, sxu, sxv, sxw, sxp, syr, syu, syv, syw, syp, szr, szu, szv, szw, szp, &
+           nx, ny, nz, k, bc_x, bc_y, bc_z, th)
     end do
 
-    ! Each X and Y sweep owns a full k plane. Adjacent faces share
-    ! cells and must remain ordered inside their plane.
-    ! 3. X-direction HLLC face fluxes (exact flux conservation across shared interior faces).
-    do concurrent (k = 1:nz) local(i,j,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
-      do j = 1, ny
-        do i = merge(1,0,bc_x == EULER3D_BC_PERIODIC), nx
-          if (i == 0) then
-            rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k)
-            wR = ww(1, j, k); pR = wp(1, j, k)
-            rL = rR; vL = vR; wL = wR; pL = pR
-            uL = merge(-uR, uR, bc_x == EULER3D_BC_WALL)
-          else if (i == nx) then
-            if (bc_x == EULER3D_BC_PERIODIC) then
-              rL = density(nx, j, k) + 0.5_dp * sxr(nx, j, k)
-              uL = wu(nx, j, k) + 0.5_dp * sxu(nx, j, k)
-              vL = wv(nx, j, k) + 0.5_dp * sxv(nx, j, k)
-              wL = ww(nx, j, k) + 0.5_dp * sxw(nx, j, k)
-              pL = wp(nx, j, k) + 0.5_dp * sxp(nx, j, k)
-              if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k)
-                wL = ww(nx, j, k); pL = wp(nx, j, k)
-              end if
-              rR = density(1, j, k) - 0.5_dp * sxr(1, j, k)
-              uR = wu(1, j, k) - 0.5_dp * sxu(1, j, k)
-              vR = wv(1, j, k) - 0.5_dp * sxv(1, j, k)
-              wR = ww(1, j, k) - 0.5_dp * sxw(1, j, k)
-              pR = wp(1, j, k) - 0.5_dp * sxp(1, j, k)
-              if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = density(1, j, k); uR = wu(1, j, k); vR = wv(1, j, k)
-                wR = ww(1, j, k); pR = wp(1, j, k)
-              end if
-            else
-              rL = density(nx, j, k); uL = wu(nx, j, k); vL = wv(nx, j, k)
-              wL = ww(nx, j, k); pL = wp(nx, j, k)
-              rR = rL; vR = vL; wR = wL; pR = pL
-              uR = merge(-uL, uL, bc_x == EULER3D_BC_WALL)
-            end if
-          else
-            rL = density(i, j, k) + 0.5_dp * sxr(i, j, k)
-            uL = wu(i, j, k) + 0.5_dp * sxu(i, j, k)
-            vL = wv(i, j, k) + 0.5_dp * sxv(i, j, k)
-            wL = ww(i, j, k) + 0.5_dp * sxw(i, j, k)
-            pL = wp(i, j, k) + 0.5_dp * sxp(i, j, k)
-            if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
-              wL = ww(i, j, k); pL = wp(i, j, k)
-            end if
-            rR = density(i + 1, j, k) - 0.5_dp * sxr(i + 1, j, k)
-            uR = wu(i + 1, j, k) - 0.5_dp * sxu(i + 1, j, k)
-            vR = wv(i + 1, j, k) - 0.5_dp * sxv(i + 1, j, k)
-            wR = ww(i + 1, j, k) - 0.5_dp * sxw(i + 1, j, k)
-            pR = wp(i + 1, j, k) - 0.5_dp * sxp(i + 1, j, k)
-            if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = density(i + 1, j, k); uR = wu(i + 1, j, k); vR = wv(i + 1, j, k)
-              wR = ww(i + 1, j, k); pR = wp(i + 1, j, k)
-            end if
-          end if
-
-          call hllc3d_flux_dp(rL, uL, vL, wL, pL, rR, uR, vR, wR, pR, gamma, f1, f2, f3, f4, f5)
-          if (i >= 1) then
-            dr(i, j, k)  = dr(i, j, k)  - inv_dx * f1
-            dmx(i, j, k) = dmx(i, j, k) - inv_dx * f2
-            dmy(i, j, k) = dmy(i, j, k) - inv_dx * f3
-            dmz(i, j, k) = dmz(i, j, k) - inv_dx * f4
-            den(i, j, k) = den(i, j, k) - inv_dx * f5
-          end if
-          if (i < nx) then
-            dr(i + 1, j, k)  = dr(i + 1, j, k)  + inv_dx * f1
-            dmx(i + 1, j, k) = dmx(i + 1, j, k) + inv_dx * f2
-            dmy(i + 1, j, k) = dmy(i + 1, j, k) + inv_dx * f3
-            dmz(i + 1, j, k) = dmz(i + 1, j, k) + inv_dx * f4
-            den(i + 1, j, k) = den(i + 1, j, k) + inv_dx * f5
-          else if (bc_x == EULER3D_BC_PERIODIC) then
-            dr(1, j, k)  = dr(1, j, k)  + inv_dx * f1
-            dmx(1, j, k) = dmx(1, j, k) + inv_dx * f2
-            dmy(1, j, k) = dmy(1, j, k) + inv_dx * f3
-            dmz(1, j, k) = dmz(1, j, k) + inv_dx * f4
-            den(1, j, k) = den(1, j, k) + inv_dx * f5
-          end if
-        end do
-      end do
+    do concurrent (k = 1:nz)
+      call euler3d_x_plane_dp(density, wu, wv, ww, wp, sxr, sxu, sxv, sxw, sxp, &
+           dr, dmx, dmy, dmz, den, nx, ny, nz, k, bc_x, gamma, inv_gm1, inv_dx)
     end do
 
-    ! 4. Y-direction HLLC face fluxes.
-    do concurrent (k = 1:nz) local(i,j,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
-      do j = merge(1,0,bc_y == EULER3D_BC_PERIODIC), ny
-        do i = 1, nx
-          if (j == 0) then
-            rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k)
-            wR = ww(i, 1, k); pR = wp(i, 1, k)
-            rL = rR; uL = uR; wL = wR; pL = pR
-            vL = merge(-vR, vR, bc_y == EULER3D_BC_WALL)
-          else if (j == ny) then
-            if (bc_y == EULER3D_BC_PERIODIC) then
-              rL = density(i, ny, k) + 0.5_dp * syr(i, ny, k)
-              uL = wu(i, ny, k) + 0.5_dp * syu(i, ny, k)
-              vL = wv(i, ny, k) + 0.5_dp * syv(i, ny, k)
-              wL = ww(i, ny, k) + 0.5_dp * syw(i, ny, k)
-              pL = wp(i, ny, k) + 0.5_dp * syp(i, ny, k)
-              if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k)
-                wL = ww(i, ny, k); pL = wp(i, ny, k)
-              end if
-              rR = density(i, 1, k) - 0.5_dp * syr(i, 1, k)
-              uR = wu(i, 1, k) - 0.5_dp * syu(i, 1, k)
-              vR = wv(i, 1, k) - 0.5_dp * syv(i, 1, k)
-              wR = ww(i, 1, k) - 0.5_dp * syw(i, 1, k)
-              pR = wp(i, 1, k) - 0.5_dp * syp(i, 1, k)
-              if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = density(i, 1, k); uR = wu(i, 1, k); vR = wv(i, 1, k)
-                wR = ww(i, 1, k); pR = wp(i, 1, k)
-              end if
-            else
-              rL = density(i, ny, k); uL = wu(i, ny, k); vL = wv(i, ny, k)
-              wL = ww(i, ny, k); pL = wp(i, ny, k)
-              rR = rL; uR = uL; wR = wL; pR = pL
-              vR = merge(-vL, vL, bc_y == EULER3D_BC_WALL)
-            end if
-          else
-            rL = density(i, j, k) + 0.5_dp * syr(i, j, k)
-            uL = wu(i, j, k) + 0.5_dp * syu(i, j, k)
-            vL = wv(i, j, k) + 0.5_dp * syv(i, j, k)
-            wL = ww(i, j, k) + 0.5_dp * syw(i, j, k)
-            pL = wp(i, j, k) + 0.5_dp * syp(i, j, k)
-            if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
-              wL = ww(i, j, k); pL = wp(i, j, k)
-            end if
-            rR = density(i, j + 1, k) - 0.5_dp * syr(i, j + 1, k)
-            uR = wu(i, j + 1, k) - 0.5_dp * syu(i, j + 1, k)
-            vR = wv(i, j + 1, k) - 0.5_dp * syv(i, j + 1, k)
-            wR = ww(i, j + 1, k) - 0.5_dp * syw(i, j + 1, k)
-            pR = wp(i, j + 1, k) - 0.5_dp * syp(i, j + 1, k)
-            if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = density(i, j + 1, k); uR = wu(i, j + 1, k); vR = wv(i, j + 1, k)
-              wR = ww(i, j + 1, k); pR = wp(i, j + 1, k)
-            end if
-          end if
-
-          call hllc3d_flux_dp(rL, vL, uL, wL, pL, rR, vR, uR, wR, pR, gamma, f1, f3, f2, f4, f5)
-          if (j >= 1) then
-            dr(i, j, k)  = dr(i, j, k)  - inv_dy * f1
-            dmx(i, j, k) = dmx(i, j, k) - inv_dy * f2
-            dmy(i, j, k) = dmy(i, j, k) - inv_dy * f3
-            dmz(i, j, k) = dmz(i, j, k) - inv_dy * f4
-            den(i, j, k) = den(i, j, k) - inv_dy * f5
-          end if
-          if (j < ny) then
-            dr(i, j + 1, k)  = dr(i, j + 1, k)  + inv_dy * f1
-            dmx(i, j + 1, k) = dmx(i, j + 1, k) + inv_dy * f2
-            dmy(i, j + 1, k) = dmy(i, j + 1, k) + inv_dy * f3
-            dmz(i, j + 1, k) = dmz(i, j + 1, k) + inv_dy * f4
-            den(i, j + 1, k) = den(i, j + 1, k) + inv_dy * f5
-          else if (bc_y == EULER3D_BC_PERIODIC) then
-            dr(i, 1, k)  = dr(i, 1, k)  + inv_dy * f1
-            dmx(i, 1, k) = dmx(i, 1, k) + inv_dy * f2
-            dmy(i, 1, k) = dmy(i, 1, k) + inv_dy * f3
-            dmz(i, 1, k) = dmz(i, 1, k) + inv_dy * f4
-            den(i, 1, k) = den(i, 1, k) + inv_dy * f5
-          end if
-        end do
-      end do
+    do concurrent (k = 1:nz)
+      call euler3d_y_plane_dp(density, wu, wv, ww, wp, syr, syu, syv, syw, syp, &
+           dr, dmx, dmy, dmz, den, nx, ny, nz, k, bc_y, gamma, inv_gm1, inv_dy)
     end do
 
-    ! 5. Z-direction HLLC face fluxes.
-    ! A row owns all its Z faces, including the periodic wrap. Keep the
-    ! k order within each row to preserve the original accumulation order.
-    do concurrent (j = 1:ny) local(i,k,rL,uL,vL,wL,pL,rR,uR,vR,wR,pR,f1,f2,f3,f4,f5)
-      do k = merge(1,0,bc_z == EULER3D_BC_PERIODIC), nz
-        do i = 1, nx
-          if (k == 0) then
-            rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1)
-            wR = ww(i, j, 1); pR = wp(i, j, 1)
-            rL = rR; uL = uR; vL = vR; pL = pR
-            wL = merge(-wR, wR, bc_z == EULER3D_BC_WALL)
-          else if (k == nz) then
-            if (bc_z == EULER3D_BC_PERIODIC) then
-              rL = density(i, j, nz) + 0.5_dp * szr(i, j, nz)
-              uL = wu(i, j, nz) + 0.5_dp * szu(i, j, nz)
-              vL = wv(i, j, nz) + 0.5_dp * szv(i, j, nz)
-              wL = ww(i, j, nz) + 0.5_dp * szw(i, j, nz)
-              pL = wp(i, j, nz) + 0.5_dp * szp(i, j, nz)
-              if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-                rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz)
-                wL = ww(i, j, nz); pL = wp(i, j, nz)
-              end if
-              rR = density(i, j, 1) - 0.5_dp * szr(i, j, 1)
-              uR = wu(i, j, 1) - 0.5_dp * szu(i, j, 1)
-              vR = wv(i, j, 1) - 0.5_dp * szv(i, j, 1)
-              wR = ww(i, j, 1) - 0.5_dp * szw(i, j, 1)
-              pR = wp(i, j, 1) - 0.5_dp * szp(i, j, 1)
-              if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-                rR = density(i, j, 1); uR = wu(i, j, 1); vR = wv(i, j, 1)
-                wR = ww(i, j, 1); pR = wp(i, j, 1)
-              end if
-            else
-              rL = density(i, j, nz); uL = wu(i, j, nz); vL = wv(i, j, nz)
-              wL = ww(i, j, nz); pL = wp(i, j, nz)
-              rR = rL; uR = uL; vR = vL; pR = pL
-              wR = merge(-wL, wL, bc_z == EULER3D_BC_WALL)
-            end if
-          else
-            rL = density(i, j, k) + 0.5_dp * szr(i, j, k)
-            uL = wu(i, j, k) + 0.5_dp * szu(i, j, k)
-            vL = wv(i, j, k) + 0.5_dp * szv(i, j, k)
-            wL = ww(i, j, k) + 0.5_dp * szw(i, j, k)
-            pL = wp(i, j, k) + 0.5_dp * szp(i, j, k)
-            if (rL <= RHO_MIN_D .or. pL <= P_MIN_D) then
-              rL = density(i, j, k); uL = wu(i, j, k); vL = wv(i, j, k)
-              wL = ww(i, j, k); pL = wp(i, j, k)
-            end if
-            rR = density(i, j, k + 1) - 0.5_dp * szr(i, j, k + 1)
-            uR = wu(i, j, k + 1) - 0.5_dp * szu(i, j, k + 1)
-            vR = wv(i, j, k + 1) - 0.5_dp * szv(i, j, k + 1)
-            wR = ww(i, j, k + 1) - 0.5_dp * szw(i, j, k + 1)
-            pR = wp(i, j, k + 1) - 0.5_dp * szp(i, j, k + 1)
-            if (rR <= RHO_MIN_D .or. pR <= P_MIN_D) then
-              rR = density(i, j, k + 1); uR = wu(i, j, k + 1); vR = wv(i, j, k + 1)
-              wR = ww(i, j, k + 1); pR = wp(i, j, k + 1)
-            end if
-          end if
-
-          call hllc3d_flux_dp(rL, wL, uL, vL, pL, rR, wR, uR, vR, pR, gamma, f1, f4, f2, f3, f5)
-          if (k >= 1) then
-            dr(i, j, k)  = dr(i, j, k)  - inv_dz * f1
-            dmx(i, j, k) = dmx(i, j, k) - inv_dz * f2
-            dmy(i, j, k) = dmy(i, j, k) - inv_dz * f3
-            dmz(i, j, k) = dmz(i, j, k) - inv_dz * f4
-            den(i, j, k) = den(i, j, k) - inv_dz * f5
-          end if
-          if (k < nz) then
-            dr(i, j, k + 1)  = dr(i, j, k + 1)  + inv_dz * f1
-            dmx(i, j, k + 1) = dmx(i, j, k + 1) + inv_dz * f2
-            dmy(i, j, k + 1) = dmy(i, j, k + 1) + inv_dz * f3
-            dmz(i, j, k + 1) = dmz(i, j, k + 1) + inv_dz * f4
-            den(i, j, k + 1) = den(i, j, k + 1) + inv_dz * f5
-          else if (bc_z == EULER3D_BC_PERIODIC) then
-            dr(i, j, 1)  = dr(i, j, 1)  + inv_dz * f1
-            dmx(i, j, 1) = dmx(i, j, 1) + inv_dz * f2
-            dmy(i, j, 1) = dmy(i, j, 1) + inv_dz * f3
-            dmz(i, j, 1) = dmz(i, j, 1) + inv_dz * f4
-            den(i, j, 1) = den(i, j, 1) + inv_dz * f5
-          end if
-        end do
-      end do
+    do concurrent (j = 1:ny)
+      call euler3d_z_row_dp(density, wu, wv, ww, wp, szr, szu, szv, szw, szp, &
+           dr, dmx, dmy, dmz, den, nx, ny, nz, j, bc_z, gamma, inv_gm1, inv_dz)
     end do
     end associate
   end subroutine euler3d_rhs
@@ -2048,10 +2299,10 @@ contains
     real(sp) :: p1(nx), p2(nx), p3(nx), p4(nx), p5(nx)
     real(sp) :: rl_r, ul_r, vl_r, wl_r, pl_r, rr_r, ur_r, vr_r, wr_r, pr_r
     real(sp) :: okL, bL, okR, bR, rLs, rRs, pLs, pRs, cL, cR, sL, sR
-    real(sp) :: eL, eR, fl1, fl2, fl3, fl4, fl5, fr1, fr2, fr3, fr4, fr5
-    real(sp) :: dL, dR, denom, denom_s, w_den, sM, sL_m, sR_m, cSL, cSR, eSL, eSR
-    real(sp) :: fsl1, fsl2, fsl3, fsl4, fsl5, fsr1, fsr2, fsr3, fsr4, fsr5
-    real(sp) :: wtL, wtR, wtS, wtM, wtSL, wtSR
+    real(sp) :: dL, dR, denom, denom_s, w_den, sM
+    real(sp) :: wtL, wtR, wtM, wL_s, wR_s
+    real(sp) :: rK, uK, vK, wK, pK, dK, sK, sK_raw, eK
+    real(sp) :: fk1, fk2, fk3, fk4, fk5, sK_m, cSK, eSK
     real(sp) :: dd1, dd2, dd3, dd4, dd5, rc, mxc, myc, mzc, enc, ke
     integer :: i, j, k, jp, kp, jl, kl
 
@@ -2118,101 +2369,71 @@ contains
         pR(nx) = okR * pr_r + bR * w(1, 5, j, k)
 
         if (use_dc) then
-          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,eL,eR, &
-               fl1,fl2,fl3,fl4,fl5,fr1,fr2,fr3,fr4,fr5,dL,dR,denom,denom_s,w_den,sM, &
-               sL_m,sR_m,cSL,cSR,eSL,eSR,fsl1,fsl2,fsl3,fsl4,fsl5,fsr1,fsr2,fsr3,fsr4,fsr5, &
-               wtL,wtR,wtS,wtM,wtSL,wtSR)
+          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,dL,dR,denom,denom_s,w_den,sM, &
+               wtL,wtR,wtM,wL_s,wR_s,rK,uK,vK,wK,pK,dK,sK,sK_raw,eK,fk1,fk2,fk3,fk4,fk5,sK_m,cSK,eSK)
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f2(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f3(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f4(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f2(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f3(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f4(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         else
           do i = 1, nx
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f2(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f3(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f4(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f2(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f3(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f4(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         end if
         du(1, 1, j, k) = f1(nx) - f1(1)
@@ -2264,101 +2485,71 @@ contains
           pR(i) = okR * pr_r + bR * w(i, 5, jp, k)
         end do
         if (use_dc) then
-          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,eL,eR, &
-               fl1,fl2,fl3,fl4,fl5,fr1,fr2,fr3,fr4,fr5,dL,dR,denom,denom_s,w_den,sM, &
-               sL_m,sR_m,cSL,cSR,eSL,eSR,fsl1,fsl2,fsl3,fsl4,fsl5,fsr1,fsr2,fsr3,fsr4,fsr5, &
-               wtL,wtR,wtS,wtM,wtSL,wtSR)
+          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,dL,dR,denom,denom_s,w_den,sM, &
+               wtL,wtR,wtM,wL_s,wR_s,rK,uK,vK,wK,pK,dK,sK,sK_raw,eK,fk1,fk2,fk3,fk4,fk5,sK_m,cSK,eSK)
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f3(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f2(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f4(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f3(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f2(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f4(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         else
           do i = 1, nx
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f3(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f2(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f4(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f3(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f2(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f4(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         end if
         if (j > 0) then
@@ -2408,101 +2599,71 @@ contains
           pR(i) = okR * pr_r + bR * w(i, 5, j, kp)
         end do
         if (use_dc) then
-          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,eL,eR, &
-               fl1,fl2,fl3,fl4,fl5,fr1,fr2,fr3,fr4,fr5,dL,dR,denom,denom_s,w_den,sM, &
-               sL_m,sR_m,cSL,cSR,eSL,eSR,fsl1,fsl2,fsl3,fsl4,fsl5,fsr1,fsr2,fsr3,fsr4,fsr5, &
-               wtL,wtR,wtS,wtM,wtSL,wtSR)
+          do concurrent (i = 1:nx) local(rLs,rRs,pLs,pRs,cL,cR,sL,sR,dL,dR,denom,denom_s,w_den,sM, &
+               wtL,wtR,wtM,wL_s,wR_s,rK,uK,vK,wK,pK,dK,sK,sK_raw,eK,fk1,fk2,fk3,fk4,fk5,sK_m,cSK,eSK)
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f4(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f2(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f3(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f4(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f2(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f3(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         else
           do i = 1, nx
             rLs = max(RMIN, rL(i)); rRs = max(RMIN, rR(i))
             pLs = max(PMIN, pL(i)); pRs = max(PMIN, pR(i))
             cL = sqrt(gam * pLs / rLs); cR = sqrt(gam * pRs / rRs)
-            sL = min(uL(i) - cL, uR(i) - cR)
-            sR = max(uL(i) + cL, uR(i) + cR)
-            eL = pLs * inv_gm1 + 0.5_sp * rLs * (uL(i) * uL(i) + vL(i) * vL(i) + wL(i) * wL(i))
-            fl1 = rLs * uL(i); fl2 = fl1 * uL(i) + pLs; fl3 = fl1 * vL(i); fl4 = fl1 * wL(i)
-            fl5 = (eL + pLs) * uL(i)
-            eR = pRs * inv_gm1 + 0.5_sp * rRs * (uR(i) * uR(i) + vR(i) * vR(i) + wR(i) * wR(i))
-            fr1 = rRs * uR(i); fr2 = fr1 * uR(i) + pRs; fr3 = fr1 * vR(i); fr4 = fr1 * wR(i)
-            fr5 = (eR + pRs) * uR(i)
+            sL = min(uL(i) - cL, uR(i) - cR); sR = max(uL(i) + cL, uR(i) + cR)
             dL = min(-RMIN, sL - uL(i)); dR = max(RMIN, sR - uR(i))
             denom = rLs * dL - rRs * dR
             denom_s = sign(max(1.0e-12_sp, abs(denom)), denom)
             w_den = 0.5_sp - sign(0.5_sp, 1.0e-12_sp - abs(denom) + 0.0_sp)
             sM = w_den * ((pRs - pLs + rLs * uL(i) * dL - rRs * uR(i) * dR) / denom_s) + &
                  (1.0_sp - w_den) * (0.5_sp * (uL(i) + uR(i)))
-            sL_m = sign(max(1.0e-12_sp, abs(sL - sM)), sL - sM)
-            cSL = rLs * dL / sL_m
-            eSL = eL / rLs + (sM - uL(i)) * (sM + pLs / (rLs * dL))
-            fsl1 = fl1 + sL * (cSL - rLs)
-            fsl2 = fl2 + sL * (cSL * sM - rLs * uL(i))
-            fsl3 = fl3 + sL * (cSL * vL(i) - rLs * vL(i))
-            fsl4 = fl4 + sL * (cSL * wL(i) - rLs * wL(i))
-            fsl5 = fl5 + sL * (cSL * eSL - eL)
-            sR_m = sign(max(1.0e-12_sp, abs(sR - sM)), sR - sM)
-            cSR = rRs * dR / sR_m
-            eSR = eR / rRs + (sM - uR(i)) * (sM + pRs / (rRs * dR))
-            fsr1 = fr1 + sR * (cSR - rRs)
-            fsr2 = fr2 + sR * (cSR * sM - rRs * uR(i))
-            fsr3 = fr3 + sR * (cSR * vR(i) - rRs * vR(i))
-            fsr4 = fr4 + sR * (cSR * wR(i) - rRs * wR(i))
-            fsr5 = fr5 + sR * (cSR * eSR - eR)
             wtL = 0.5_sp + sign(0.5_sp, sL + 0.0_sp)
             wtR = (1.0_sp - wtL) * (0.5_sp + sign(0.5_sp, -sR + 0.0_sp))
-            wtS = 1.0_sp - wtL - wtR
             wtM = 0.5_sp + sign(0.5_sp, sM + 0.0_sp)
-            wtSL = wtS * wtM
-            wtSR = wtS * (1.0_sp - wtM)
-            f1(i) = wtL * fl1 + wtR * fr1 + wtSL * fsl1 + wtSR * fsr1
-            f4(i) = wtL * fl2 + wtR * fr2 + wtSL * fsl2 + wtSR * fsr2
-            f2(i) = wtL * fl3 + wtR * fr3 + wtSL * fsl3 + wtSR * fsr3
-            f3(i) = wtL * fl4 + wtR * fr4 + wtSL * fsl4 + wtSR * fsr4
-            f5(i) = wtL * fl5 + wtR * fr5 + wtSL * fsl5 + wtSR * fsr5
+            wL_s = wtL + (1.0_sp - wtL - wtR) * wtM
+            wR_s = 1.0_sp - wL_s
+            rK = wL_s * rLs + wR_s * rRs; uK = wL_s * uL(i) + wR_s * uR(i)
+            vK = wL_s * vL(i) + wR_s * vR(i); wK = wL_s * wL(i) + wR_s * wR(i)
+            pK = wL_s * pLs + wR_s * pRs; dK = wL_s * dL + wR_s * dR
+            sK_raw = wL_s * sL + wR_s * sR
+            sK = wL_s * min(0.0_sp, sL) + wR_s * max(0.0_sp, sR)
+            eK = pK * inv_gm1 + 0.5_sp * rK * (uK * uK + vK * vK + wK * wK)
+            fk1 = rK * uK; fk2 = fk1 * uK + pK; fk3 = fk1 * vK; fk4 = fk1 * wK; fk5 = (eK + pK) * uK
+            sK_m = sign(max(1.0e-12_sp, abs(sK_raw - sM)), sK_raw - sM)
+            cSK = rK * dK / sK_m
+            eSK = eK / rK + (sM - uK) * (sM + pK / (rK * dK))
+            f1(i) = fk1 + sK * (cSK - rK)
+            f4(i) = fk2 + sK * (cSK * sM - rK * uK)
+            f2(i) = fk3 + sK * (cSK * vK - rK * vK)
+            f3(i) = fk4 + sK * (cSK * wK - rK * wK)
+            f5(i) = fk5 + sK * (cSK * eSK - eK)
           end do
         end if
         if (k > 0) then
