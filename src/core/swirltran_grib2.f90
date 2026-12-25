@@ -50,6 +50,7 @@ module swirltran_grib2
     integer :: discipline = 0
     integer :: center_id = 0
     integer :: subcenter_id = 0
+    integer :: data_type = 255
     integer :: year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0
     integer :: gdt = -1
     integer :: ni = 0, nj = 0
@@ -316,6 +317,7 @@ contains
         case (19); short_name = 'PTYPE'; units = 'code'
         case (52); short_name = 'TP';    units = 'kg/m^2'
         case (192); short_name = 'CRAIN'; units = 'code'
+        case (193); short_name = 'TP';    units = 'm'
         end select
       case (2) ! Momentum
         select case (num)
@@ -326,6 +328,7 @@ contains
         case (22); short_name = 'GUST';  units = 'm/s'
         case (38); short_name = 'EWSS';  units = 'N/m^2*s'
         case (39); short_name = 'NSSS';  units = 'N/m^2*s'
+        case (62); short_name = 'EWSS';  units = 'N/m^2*s'
         end select
       case (3) ! Mass
         select case (num)
@@ -380,6 +383,80 @@ contains
       write(label, '(a,i0)') 'lev', ltype
     end select
   end subroutine format_level_label
+
+  pure integer function days_in_month_greg(y, m) result(d)
+    integer, intent(in) :: y, m
+    logical :: leap
+    select case (m)
+    case (1, 3, 5, 7, 8, 10, 12); d = 31
+    case (4, 6, 9, 11);           d = 30
+    case (2)
+      leap = (mod(y, 4) == 0 .and. (mod(y, 100) /= 0 .or. mod(y, 400) == 0))
+      d = merge(29, 28, leap)
+    case default
+      d = 30
+    end select
+  end function days_in_month_greg
+
+  !> Compute ISO-8601 valid UTC string from Section 1 reference time + Section 4 forecast step.
+  pure subroutine format_valid_utc(yr0, mo0, dy0, hr0, mi0, sc0, tunit, fstep, out_utc)
+    integer, intent(in) :: yr0, mo0, dy0, hr0, mi0, sc0, tunit, fstep
+    character(len=*), intent(out) :: out_utc
+    integer(i64) :: add_sec, tot_sec, d_add
+    integer :: y, mo, dy, hr, mi, sc, dim_m
+
+    add_sec = 0_i64
+    if (fstep > 0) then
+      select case (tunit)
+      case (0);  add_sec = int(fstep, i64) * 60_i64       ! minutes
+      case (1);  add_sec = int(fstep, i64) * 3600_i64     ! hours
+      case (2);  add_sec = int(fstep, i64) * 86400_i64    ! days
+      case (10); add_sec = int(fstep, i64) * 10800_i64    ! 3 hours
+      case (11); add_sec = int(fstep, i64) * 21600_i64    ! 6 hours
+      case (12); add_sec = int(fstep, i64) * 43200_i64    ! 12 hours
+      case (13); add_sec = int(fstep, i64)                ! seconds
+      case default; add_sec = 0_i64
+      end select
+    end if
+    y = min(9999, max(1, yr0)); mo = min(12, max(1, mo0)); dy = min(31, max(1, dy0))
+    hr = min(23, max(0, hr0)); mi = min(59, max(0, mi0)); sc = min(59, max(0, sc0))
+    if (add_sec > 0_i64 .and. add_sec < 315360000_i64) then
+      tot_sec = int(hr, i64) * 3600_i64 + int(mi, i64) * 60_i64 + int(sc, i64) + add_sec
+      d_add = tot_sec / 86400_i64
+      tot_sec = mod(tot_sec, 86400_i64)
+      hr = int(tot_sec / 3600_i64)
+      mi = int(mod(tot_sec, 3600_i64) / 60_i64)
+      sc = int(mod(tot_sec, 60_i64))
+      do while (d_add > 0_i64 .and. y < 9999)
+        dim_m = days_in_month_greg(y, mo)
+        if (dy + int(d_add) <= dim_m) then
+          dy = dy + int(d_add)
+          d_add = 0_i64
+        else
+          d_add = d_add - int(dim_m - dy + 1, i64)
+          dy = 1
+          mo = mo + 1
+          if (mo > 12) then
+            mo = 1; y = y + 1
+          end if
+        end if
+      end do
+    end if
+    write(out_utc, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
+         y, '-', mo, '-', dy, 'T', hr, ':', mi, ':', sc, 'Z'
+  end subroutine format_valid_utc
+
+  pure logical function is_global_0_360_grid(m) result(roll)
+    type(grib2_msg_t), intent(in) :: m
+    real(dp) :: di
+    roll = .false.
+    if (m%gdt /= 0 .or. m%ni < 4 .or. mod(m%ni, 2) /= 0) return
+    if (btest(m%scan_mode, 7)) return
+    if (abs(m%lo1) < 1.0e-3_dp .and. m%lo2 > 180.0_dp .and. m%lo2 <= 360.0_dp) then
+      di = (m%lo2 - m%lo1) / real(m%ni - 1, dp)
+      if (m%lo2 + di >= 359.0_dp) roll = .true.
+    end if
+  end function is_global_0_360_grid
 
   pure function to_upper_ascii(s) result(out)
     character(len=*), intent(in) :: s
@@ -534,6 +611,7 @@ contains
           cur%hour   = min(99, max(0, b_u8(sbuf, 17)))
           cur%minute = min(99, max(0, b_u8(sbuf, 18)))
           cur%second = min(99, max(0, b_u8(sbuf, 19)))
+          cur%data_type = b_u8(sbuf, 21)
           call lookup_center_name(cur%center_id, cur%center_name)
           write(cur%ref_utc, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
                cur%year, '-', cur%month, '-', cur%day, 'T', &
@@ -1410,9 +1488,9 @@ contains
     character(len=1), allocatable :: payload(:), bmap(:)
     real(sp), allocatable :: coded(:)
     logical, allocatable :: is_miss(:)
-    integer :: ios, ni, nj, b_src, bval, i_scan, j_scan, i_dest, j_dest
+    integer :: ios, ni, nj, b_src, bval, i_scan, j_scan, i_dest, j_dest, lon_shift
     integer(i64) :: npts, k, c_idx, b_need, b_idx
-    logical :: scan_neg_i, scan_pos_j, scan_col_major, scan_alt_row, has_bmap, flip_y
+    logical :: scan_neg_i, scan_pos_j, scan_col_major, scan_alt_row, has_bmap, flip_y, roll_lon
 
     st = status_ok()
     m = msgs(idx_msg)
@@ -1500,8 +1578,10 @@ contains
     scan_pos_j     = btest(m%scan_mode, 6)
     scan_col_major = btest(m%scan_mode, 5)
     scan_alt_row   = btest(m%scan_mode, 4)
-    ! scene_pack_t stores j=1 south, j=ny north
+    ! scene_pack_t stores j=1 south, j=ny north, and global grids in [-180, +180)
     flip_y = (.not. scan_pos_j) .or. (m%la1 > m%la2)
+    roll_lon = is_global_0_360_grid(m)
+    lon_shift = merge(ni / 2, 0, roll_lon)
 
     grid = GRIB2_NODATA
     c_idx = 0_i64
@@ -1516,6 +1596,7 @@ contains
         if (scan_alt_row .and. mod(j_scan, 2) == 0) i_scan = ni - i_scan + 1
       end if
       i_dest = merge(ni - i_scan + 1, i_scan, scan_neg_i)
+      if (roll_lon) i_dest = mod(i_dest - 1 + lon_shift, ni) + 1
       j_dest = merge(nj - j_scan + 1, j_scan, flip_y)
 
       if (has_bmap) then
@@ -1550,10 +1631,11 @@ contains
     integer, intent(in), optional :: msg_index
     type(grib2_msg_t), allocatable :: msgs(:)
     integer, allocatable :: sel_idx(:)
-    integer :: nmsgs, n_sel, i, u, ios, cios, req_idx, nx, ny, f_idx, step_h
-    character(len=64) :: req_var, cand_full, cand_short
+    integer :: nmsgs, n_sel, nt_sel, nf_sel, i, u, ios, cios, req_idx, nx, ny, f_idx, t_idx, step_h
+    character(len=64) :: req_var, cand_full, cand_short, first_key, cur_key
     character(len=64) :: sha_hex
     real(dp) :: lat_lo, lat_hi, lon_lo, lon_hi
+    logical :: stack_time
 
     call scene_prov_init_default(prov)
     call grib2_scan_messages(path, msgs, nmsgs, st)
@@ -1564,8 +1646,9 @@ contains
     req_idx = 0
     if (present(msg_index)) req_idx = msg_index
 
-    allocate(sel_idx(min(nmsgs, SCENE_MAX_FIELDS)))
+    allocate(sel_idx(min(nmsgs, max(SCENE_MAX_FIELDS, SCENE_MAX_FRAMES))))
     n_sel = 0
+    stack_time = .false.
 
     if (req_idx > 0) then
       if (req_idx > nmsgs) then
@@ -1574,31 +1657,48 @@ contains
       n_sel = 1
       sel_idx(1) = req_idx
     else if (len_trim(req_var) > 0) then
+      ! Collect all matching messages on the first matched grid (multi-step forecast -> nt frames)
+      nx = 0; ny = 0
       do i = 1, nmsgs
         cand_short = to_upper_ascii(trim(msgs(i)%short_name))
         cand_full  = to_upper_ascii(trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label))
         if (trim(cand_short) == trim(req_var) .or. trim(cand_full) == trim(req_var)) then
-          if (n_sel < SCENE_MAX_FIELDS) then
+          if (n_sel == 0) then
+            nx = msgs(i)%ni; ny = msgs(i)%nj
+            n_sel = 1
+            sel_idx(1) = i
+          else if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny .and. &
+                   n_sel < SCENE_MAX_FRAMES) then
             n_sel = n_sel + 1
             sel_idx(n_sel) = i
           end if
-          exit
         end if
       end do
       if (n_sel == 0) then
         st = status_fail(STAT_INVALID_ARG, 'grib2_read: variable not found in GRIB2 file: ' // trim(var_name)); return
       end if
+      if (n_sel > 1) stack_time = .true.
     else
-      ! Default: load up to SCENE_MAX_FIELDS messages sharing the first message's grid
+      ! Default: if all co-gridded messages share one variable+level across steps, stack as nt frames;
+      ! otherwise load up to SCENE_MAX_FIELDS distinct messages as fields.
       nx = msgs(1)%ni; ny = msgs(1)%nj
+      first_key = to_upper_ascii(trim(msgs(1)%short_name) // '_' // trim(msgs(1)%level_label))
+      stack_time = .true.
       do i = 1, nmsgs
         if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
-          if (n_sel < SCENE_MAX_FIELDS) then
+          cur_key = to_upper_ascii(trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label))
+          if (trim(cur_key) /= trim(first_key)) stack_time = .false.
+        end if
+      end do
+      do i = 1, nmsgs
+        if (msgs(i)%gdt == 0 .and. msgs(i)%ni == nx .and. msgs(i)%nj == ny) then
+          if (n_sel < merge(SCENE_MAX_FRAMES, SCENE_MAX_FIELDS, stack_time)) then
             n_sel = n_sel + 1
             sel_idx(n_sel) = i
           end if
         end if
       end do
+      if (n_sel <= 1) stack_time = .false.
       if (n_sel == 0) then
         st = status_fail(STAT_INVALID_ARG, 'grib2_read: no regular lat-lon (Template 3.0) messages found'); return
       end if
@@ -1610,10 +1710,25 @@ contains
       st = status_fail(STAT_INVALID_ARG, 'grib2_read: grid dimensions exceed SCENE_MAX_DIM'); return
     end if
 
-    call scene_init(spk, nx, ny, 1, n_sel, st)
+    if (stack_time) then
+      nt_sel = n_sel; nf_sel = 1
+    else
+      nt_sel = 1; nf_sel = n_sel
+    end if
+
+    call scene_init(spk, nx, ny, nt_sel, nf_sel, st)
     if (.not. status_is_ok(st)) return
 
-    spk%scene_kind = 'model'
+    ! WMO Code Table 1.4 (Section 1 octet 21: Type of Processed Data)
+    ! 0-5, 8 = analysis/forecast/ensemble; 10-11 = ML forecast/analysis (e.g. ECMWF AIFS).
+    select case (msgs(sel_idx(1))%data_type)
+    case (0, 1, 2, 3, 4, 5, 8, 10, 11)
+      spk%scene_kind = 'modeled'
+    case (6, 7)
+      spk%scene_kind = 'observed'
+    case default
+      spk%scene_kind = 'unknown'
+    end select
     spk%scene_id = trim(msgs(sel_idx(1))%short_name)
     spk%title = 'GRIB2 ' // trim(msgs(sel_idx(1))%center_name) // ' ' // trim(msgs(sel_idx(1))%short_name)
     spk%nodata_value = GRIB2_NODATA
@@ -1627,21 +1742,35 @@ contains
       st = status_fail(STAT_IO_ERROR, 'grib2_read: cannot reopen file for payload decode'); return
     end if
 
-    do f_idx = 1, n_sel
-      i = sel_idx(f_idx)
-      if (n_sel == 1) then
-        spk%field_names(f_idx) = trim(msgs(i)%short_name)
-      else
-        spk%field_names(f_idx) = trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label)
-      end if
-      spk%field_units(f_idx) = trim(msgs(i)%units)
-      call decode_message_grid(u, msgs, i, spk%data(:, :, f_idx, 1), st)
-      if (.not. status_is_ok(st)) then
-        close(u, iostat=cios)
-        call scene_destroy(spk)
-        return
-      end if
-    end do
+    if (stack_time) then
+      spk%field_names(1) = trim(msgs(sel_idx(1))%short_name)
+      spk%field_units(1) = trim(msgs(sel_idx(1))%units)
+      do t_idx = 1, nt_sel
+        i = sel_idx(t_idx)
+        call decode_message_grid(u, msgs, i, spk%data(:, :, 1, t_idx), st)
+        if (.not. status_is_ok(st)) then
+          close(u, iostat=cios)
+          call scene_destroy(spk)
+          return
+        end if
+      end do
+    else
+      do f_idx = 1, nf_sel
+        i = sel_idx(f_idx)
+        if (nf_sel == 1) then
+          spk%field_names(f_idx) = trim(msgs(i)%short_name)
+        else
+          spk%field_names(f_idx) = trim(msgs(i)%short_name) // '_' // trim(msgs(i)%level_label)
+        end if
+        spk%field_units(f_idx) = trim(msgs(i)%units)
+        call decode_message_grid(u, msgs, i, spk%data(:, :, f_idx, 1), st)
+        if (.not. status_is_ok(st)) then
+          close(u, iostat=cios)
+          call scene_destroy(spk)
+          return
+        end if
+      end do
+    end if
     close(u, iostat=cios)
 
     ! Geographic bounding box metadata
@@ -1663,7 +1792,7 @@ contains
         t_lon = lon_lo; lon_lo = lon_hi; lon_hi = t_lon
       end block
     end if
-    if (lon_lo >= 0.0_dp .and. lon_hi > 180.0_dp .and. lon_hi <= 360.0_dp) then
+    if (is_global_0_360_grid(msgs(sel_idx(1)))) then
       lon_lo = lon_lo - 180.0_dp
       lon_hi = lon_hi - 180.0_dp
     end if
@@ -1672,6 +1801,7 @@ contains
       prov%has_bbox = .true.
       prov%lon_min = lon_lo; prov%lon_max = lon_hi
       prov%lat_min = lat_lo; prov%lat_max = lat_hi
+      spk%crs_desc = 'wgs84-latlon'
     end if
 
     spk%payload_checksum = scene_compute_checksum(spk)
@@ -1685,8 +1815,13 @@ contains
          trim(msgs(sel_idx(1))%short_name), ' +', step_h
     prov%archive_object = trim(path)
     prov%archive_sha256 = sha_hex
-    prov%n_times = 1
-    prov%valid_utc(1) = trim(msgs(sel_idx(1))%ref_utc)
+    prov%n_times = nt_sel
+    do t_idx = 1, nt_sel
+      i = sel_idx(t_idx)
+      call format_valid_utc(msgs(i)%year, msgs(i)%month, msgs(i)%day, &
+           msgs(i)%hour, msgs(i)%minute, msgs(i)%second, &
+           msgs(i)%time_unit, msgs(i)%fcst_time, prov%valid_utc(t_idx))
+    end do
   end subroutine grib2_read_to_scene_pack
 
   ! ---- GRIB2 Inventory Writers (Text & JSON) ----

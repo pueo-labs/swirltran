@@ -29,6 +29,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import math
 import os
@@ -375,14 +376,44 @@ def read_csv_grid_stdlib(path: Path) -> Tuple[int, int, List[float]]:
     return nx, ny, slab
 
 
+def _validate_public_url(url: str, *, require_https: bool = False) -> urllib.parse.SplitResult:
+    """Enforce http(s):// scheme and reject localhost/private/link-local SSRF targets."""
+    origin = urllib.parse.urlsplit(url)
+    allowed = ("https",) if require_https else ("https", "http")
+    if origin.scheme not in allowed or not origin.hostname:
+        raise ValueError(f"Unsupported or disallowed URL scheme: {origin.scheme!r}")
+    host = origin.hostname.lower().rstrip(".")
+    if host in ("localhost", "ip6-localhost") or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError(f"Refusing local host URL: {host!r}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None and (
+        ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast
+    ):
+        raise ValueError(f"Refusing non-public IP URL: {host!r}")
+    return origin
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_public_url(resolved, require_https=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirectHandler()))
+
+
 def http_fetch_bytes(url: str, headers: Optional[Dict[str, str]] = None, *,
                      max_bytes: int = MAX_DOWNLOAD_BYTES) -> Tuple[bytes, str]:
+    origin = _validate_public_url(url, require_https=False)
     req_headers = {"User-Agent": "swirltran-fetch/1.1"}
     if headers:
         req_headers.update(headers)
     token = os.environ.get("HF_TOKEN")
     req = urllib.request.Request(url, headers=req_headers)
-    origin = urllib.parse.urlsplit(url)
     if token and origin.scheme == "https" and origin.netloc.lower() in ("huggingface.co", "huggingface.co:443"):
         req.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(req, timeout=60) as resp:
@@ -1535,6 +1566,314 @@ class NasaEonetAdapter(DatasetAdapter):
         return f"NASA EONET active hazards (n={len(chosen)}) -> {out_path}"
 
 
+NWP_GRIB2_ALLOWED_HOSTS = frozenset({
+    "noaa-gfs-bdp-pds.s3.amazonaws.com",
+    "nomads.ncep.noaa.gov",
+    "data.ecmwf.int",
+    "ecmwf-forecasts.s3.eu-central-1.amazonaws.com",
+})
+
+GFS_VAR_SHORTCUTS: Dict[str, Tuple[str, str]] = {
+    "2t": ("TMP", "2 m above ground"),
+    "tmp2m": ("TMP", "2 m above ground"),
+    "10u": ("UGRD", "10 m above ground"),
+    "u10": ("UGRD", "10 m above ground"),
+    "10v": ("VGRD", "10 m above ground"),
+    "v10": ("VGRD", "10 m above ground"),
+    "msl": ("PRMSL", "mean sea level"),
+    "prmsl": ("PRMSL", "mean sea level"),
+    "tcdc": ("TCDC", "entire atmosphere"),
+    "clouds": ("TCDC", "entire atmosphere"),
+    "t850": ("TMP", "850 mb"),
+    "u850": ("UGRD", "850 mb"),
+    "v850": ("VGRD", "850 mb"),
+    "gh500": ("HGT", "500 mb"),
+    "hgt500": ("HGT", "500 mb"),
+    "u250": ("UGRD", "250 mb"),
+    "v250": ("VGRD", "250 mb"),
+    "q700": ("SPFH", "700 mb"),
+}
+
+ECMWF_PL_SHORTCUTS: Dict[str, Tuple[str, str]] = {
+    "t850": ("t", "850"),
+    "u850": ("u", "850"),
+    "v850": ("v", "850"),
+    "t500": ("t", "500"),
+    "gh500": ("gh", "500"),
+    "z500": ("z", "500"),
+    "u250": ("u", "250"),
+    "v250": ("v", "250"),
+    "q700": ("q", "700"),
+}
+
+
+def resolve_nwp_cycle(cycle_str: str, lag_hours: int = 6) -> Tuple[str, str]:
+    """Validate YYYYMMDD/HH or compute the latest available synoptic 6h cycle."""
+    raw = (cycle_str or "latest").strip().lower()
+    if raw == "latest":
+        now = datetime.now(timezone.utc)
+        ts = now.timestamp() - lag_hours * 3600
+        dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        hh = (dt.hour // 6) * 6
+        return dt.strftime("%Y%m%d"), f"{hh:02d}"
+    parts = raw.replace("z", "").split("/")
+    if len(parts) != 2 or len(parts[0]) != 8 or not parts[0].isdigit() or parts[1] not in ("00", "06", "12", "18"):
+        raise ValueError(f"Invalid --cycle {cycle_str!r}: expected 'latest' or YYYYMMDD/HH (HH in 00,06,12,18)")
+    datetime.strptime(parts[0], "%Y%m%d")
+    return parts[0], parts[1]
+
+
+def parse_noaa_gfs_idx(text: str) -> List[Dict[str, Any]]:
+    """Parse NOAA GFS .idx inventory into byte-range message records."""
+    entries: List[Dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split(":")
+        if len(parts) < 6:
+            continue
+        try:
+            offset = int(parts[1])
+        except ValueError:
+            continue
+        if offset < 0:
+            continue
+        entries.append({
+            "msg": parts[0],
+            "offset": offset,
+            "end": None,
+            "var": parts[3].strip(),
+            "level": parts[4].strip(),
+            "fhr": parts[5].strip(),
+        })
+    for idx in range(len(entries) - 1):
+        nxt = entries[idx + 1]["offset"]
+        if nxt > entries[idx]["offset"]:
+            entries[idx]["end"] = nxt - 1
+    return entries
+
+
+def match_gfs_vars(entries: Sequence[Dict[str, Any]], var_specs: Sequence[str]) -> List[Tuple[int, Optional[int], str]]:
+    """Match requested GFS variable shorthands or VAR:LEVEL pairs against parsed .idx entries."""
+    if not var_specs or len(var_specs) > 16:
+        raise ValueError("Specify between 1 and 16 GRIB2 variables via --vars")
+    ranges: List[Tuple[int, Optional[int], str]] = []
+    seen_offsets: set[int] = set()
+    for raw in var_specs:
+        tok = raw.strip()
+        if not tok or len(tok) > 64 or any(ord(c) < 32 or c in ";|&$`\\" for c in tok):
+            raise ValueError(f"Unsafe GRIB2 variable selector: {raw!r}")
+        low = tok.lower()
+        if low in GFS_VAR_SHORTCUTS:
+            want_var, want_lvl = GFS_VAR_SHORTCUTS[low]
+        elif ":" in tok:
+            v_p, l_p = tok.split(":", 1)
+            want_var, want_lvl = v_p.strip().upper(), l_p.strip()
+        else:
+            want_var, want_lvl = tok.upper(), ""
+        hit = None
+        for ent in entries:
+            if ent["var"].upper() != want_var:
+                continue
+            if want_lvl and ent["level"].lower() != want_lvl.lower():
+                continue
+            hit = ent
+            break
+        if hit is None:
+            raise ValueError(f"GFS .idx has no message matching {tok!r}")
+        if hit["offset"] not in seen_offsets:
+            seen_offsets.add(hit["offset"])
+            ranges.append((hit["offset"], hit["end"], f"{hit['var']}:{hit['level']}"))
+    return ranges
+
+
+def parse_ecmwf_index(text: str) -> List[Dict[str, Any]]:
+    """Parse ECMWF Open Data JSON-lines .index inventory into byte-range records."""
+    entries: List[Dict[str, Any]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            continue
+        off = rec.get("_offset")
+        length = rec.get("_length")
+        if type(off) is not int or type(length) is not int or off < 0 or length <= 0:
+            continue
+        entries.append({
+            "offset": off,
+            "end": off + length - 1,
+            "length": length,
+            "param": str(rec.get("param", "")).strip().lower(),
+            "levtype": str(rec.get("levtype", "")).strip().lower(),
+            "levelist": str(rec.get("levelist", "")).strip().lower(),
+            "step": str(rec.get("step", "")).strip(),
+        })
+    return entries
+
+
+def match_ecmwf_vars(entries: Sequence[Dict[str, Any]], var_specs: Sequence[str]) -> List[Tuple[int, Optional[int], str]]:
+    """Match requested ECMWF variable shorthands (2t, 10u, 10v, msl, t850, gh500, param:level)."""
+    if not var_specs or len(var_specs) > 16:
+        raise ValueError("Specify between 1 and 16 GRIB2 variables via --vars")
+    ranges: List[Tuple[int, Optional[int], str]] = []
+    seen_offsets: set[int] = set()
+    for raw in var_specs:
+        tok = raw.strip().lower()
+        if not tok or len(tok) > 48 or any(ord(c) < 32 or c in ";|&$`\\" for c in tok):
+            raise ValueError(f"Unsafe ECMWF variable selector: {raw!r}")
+        if tok in ECMWF_PL_SHORTCUTS:
+            want_param, want_lvl = ECMWF_PL_SHORTCUTS[tok]
+            want_lt = "pl"
+        elif ":" in tok:
+            want_param, want_lvl = tok.split(":", 1)
+            want_param, want_lvl = want_param.strip(), want_lvl.strip()
+            want_lt = "pl" if want_lvl.isdigit() else want_lvl
+            if not want_lvl.isdigit():
+                want_lvl = ""
+        else:
+            want_param, want_lvl, want_lt = tok, "", "sfc"
+        hit = None
+        for ent in entries:
+            if ent["param"] != want_param:
+                continue
+            if want_lt and ent["levtype"] != want_lt:
+                continue
+            if want_lvl and ent["levelist"] != want_lvl:
+                continue
+            hit = ent
+            break
+        if hit is None:
+            raise ValueError(f"ECMWF .index has no message matching {raw!r}")
+        if hit["offset"] not in seen_offsets:
+            seen_offsets.add(hit["offset"])
+            lbl = f"{hit['param']}:{hit['levelist']}" if hit["levelist"] else hit["param"]
+            ranges.append((hit["offset"], hit["end"], lbl))
+    return ranges
+
+
+def fetch_grib2_byte_ranges(
+    grib_url: str,
+    ranges: Sequence[Tuple[int, Optional[int], str]],
+    *,
+    max_total_bytes: int = 64 * 1024 * 1024,
+) -> Tuple[bytes, str]:
+    """Download selected GRIB2 messages using verified HTTP Byte-Range requests."""
+    parsed = urllib.parse.urlsplit(grib_url)
+    if parsed.scheme != "https" or parsed.hostname not in NWP_GRIB2_ALLOWED_HOSTS:
+        raise ValueError(f"Refusing untrusted GRIB2 host: {parsed.hostname!r}")
+    if not ranges:
+        raise ValueError("No GRIB2 byte ranges selected")
+    chunks: List[bytes] = []
+    total = 0
+    for start, end, label in ranges:
+        if type(start) is not int or start < 0:
+            raise ValueError(f"Invalid GRIB2 byte offset for {label}: {start!r}")
+        if end is not None:
+            if type(end) is not int or end < start:
+                raise ValueError(f"Invalid GRIB2 byte end for {label}: {end!r}")
+            chunk_cap = min(32 * 1024 * 1024, end - start + 1)
+            hdr = {"Range": f"bytes={start}-{end}"}
+        else:
+            chunk_cap = min(32 * 1024 * 1024, max_total_bytes - total)
+            hdr = {"Range": f"bytes={start}-"}
+        if total + chunk_cap > max_total_bytes:
+            raise ValueError(f"Requested GRIB2 selection exceeds {max_total_bytes} byte safety cap")
+        raw, _ = http_fetch_bytes(grib_url, headers=hdr, max_bytes=chunk_cap)
+        if len(raw) < 20 or not raw.startswith(b"GRIB") or not raw.endswith(b"7777"):
+            raise ValueError(f"Byte-range slice for {label} is not a valid GRIB2 message")
+        chunks.append(raw)
+        total += len(raw)
+    payload = b"".join(chunks)
+    return payload, hashlib.sha256(payload).hexdigest()
+
+
+@register_adapter
+class NoaaGfsGrib2Adapter(DatasetAdapter):
+    name = "noaa-gfs-grib2"
+    category = "Operational NWP"
+    summary = "NOAA GFS 0.25-1.0 deg operational GRIB2 via .idx HTTP Byte-Range (zero API key)"
+    homepage = "https://registry.opendata.aws/noaa-gfs-bdp-pds/"
+    scale_note = "Downloads only requested variables (~200-900 KB/field) instead of full 500 MB GFS files"
+    example_cmd = (
+        "python tools/swirltran_fetch.py fetch noaa-gfs-grib2 "
+        "--vars 10u,10v,tcdc,2t --step 0 --out data/gfs_atmo.grib2"
+    )
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        ymd, hh = resolve_nwp_cycle(getattr(args, "cycle", "latest"), lag_hours=5)
+        step = int(getattr(args, "step", 0) or 0)
+        if not 0 <= step <= 240:
+            raise ValueError(f"GFS --step must be in 0..240 (got {step})")
+        res = (getattr(args, "res", "0p25") or "0p25").strip().lower()
+        if res not in ("0p25", "0p50", "1p00"):
+            raise ValueError(f"GFS --res must be 0p25, 0p50, or 1p00 (got {res!r})")
+        var_raw = getattr(args, "vars", "") or "10u,10v,tcdc,2t"
+        var_specs = [v.strip() for v in var_raw.split(",") if v.strip()]
+        base = f"https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{ymd}/{hh}/atmos/gfs.t{hh}z.pgrb2.{res}.f{step:03d}"
+        idx_raw, _ = http_fetch_bytes(base + ".idx", max_bytes=4 * 1024 * 1024)
+        entries = parse_noaa_gfs_idx(idx_raw.decode("utf-8", errors="replace"))
+        ranges = match_gfs_vars(entries, var_specs)
+        payload, sha = fetch_grib2_byte_ranges(base, ranges)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(payload)
+        labels = ",".join(r[2] for r in ranges)
+        return f"NOAA GFS {res} {ymd}/{hh}Z f{step:03d} [{labels}] -> {out_path} ({len(payload)} bytes, sha256={sha[:12]})"
+
+
+@register_adapter
+class EcmwfIfsGrib2Adapter(DatasetAdapter):
+    name = "ecmwf-ifs-grib2"
+    category = "Operational NWP"
+    summary = "ECMWF IFS 0.25 deg operational CCSDS GRIB2 via .index Byte-Range (zero API key)"
+    homepage = "https://www.ecmwf.int/en/forecasts/datasets/open-data"
+    scale_note = "Streams selected CCSDS messages directly into pure-Fortran swirltran earth / diff / verify"
+    example_cmd = (
+        "python tools/swirltran_fetch.py fetch ecmwf-ifs-grib2 "
+        "--vars 10u,10v,2t,msl --step 0 --out data/ifs_atmo.grib2"
+    )
+    model_slug = "ifs"
+
+    def fetch(self, out_path: Path, args: argparse.Namespace) -> str:
+        ymd, hh = resolve_nwp_cycle(getattr(args, "cycle", "latest"), lag_hours=8)
+        step = int(getattr(args, "step", 0) or 0)
+        if not 0 <= step <= 240 or step % 3 != 0:
+            raise ValueError(f"ECMWF --step must be a multiple of 3 in 0..240 (got {step})")
+        var_raw = getattr(args, "vars", "") or "10u,10v,2t,msl"
+        var_specs = [v.strip() for v in var_raw.split(",") if v.strip()]
+        base = (
+            f"https://data.ecmwf.int/forecasts/{ymd}/{hh}z/{self.model_slug}/0p25/oper/"
+            f"{ymd}{hh}0000-{step}h-oper-fc"
+        )
+        idx_raw, _ = http_fetch_bytes(base + ".index", max_bytes=4 * 1024 * 1024)
+        entries = parse_ecmwf_index(idx_raw.decode("utf-8", errors="replace"))
+        ranges = match_ecmwf_vars(entries, var_specs)
+        payload, sha = fetch_grib2_byte_ranges(base + ".grib2", ranges)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(payload)
+        labels = ",".join(r[2] for r in ranges)
+        return (
+            f"ECMWF {self.model_slug.upper()} 0p25 {ymd}/{hh}Z +{step}h [{labels}] -> "
+            f"{out_path} ({len(payload)} bytes, sha256={sha[:12]})"
+        )
+
+
+@register_adapter
+class EcmwfAifsGrib2Adapter(EcmwfIfsGrib2Adapter):
+    name = "ecmwf-aifs-grib2"
+    category = "AI Weather NWP"
+    summary = "ECMWF AIFS-Single 0.25 deg AI-weather CCSDS GRIB2 via .index Byte-Range (zero API key)"
+    homepage = "https://www.ecmwf.int/en/forecasts/datasets/open-data"
+    scale_note = "Compare operational AI weather (AIFS) vs physics NWP (IFS / GFS) directly in swirltran"
+    example_cmd = (
+        "python tools/swirltran_fetch.py fetch ecmwf-aifs-grib2 "
+        "--vars 10u,10v,2t,msl --step 6 --out data/aifs_atmo.grib2"
+    )
+    model_slug = "aifs-single"
+
+
 def load_plugin_adapter(plugin_path: Path) -> Callable[[Path, Path, argparse.Namespace], str]:
     """Load a user-supplied Python adapter file defining convert(src, out_dir, args) -> str."""
     spec = importlib.util.spec_from_file_location("swirltran_user_adapter", plugin_path)
@@ -1636,6 +1975,8 @@ def scan_local_datasets(root: Path) -> List[Dict[str, Any]]:
             fmt = ""
             if ext in (".nc", ".cdf"):
                 fmt = "netcdf3"
+            elif ext in (".grib2", ".grb2", ".grib"):
+                fmt = "grib2"
             elif ext == ".vtk":
                 fmt = "vtk"
             elif ext == ".npy":
@@ -2030,6 +2371,10 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--upper-air", action="store_true", help="Include 250 hPa and 850 hPa winds, MSLP, and 500 hPa height; 850 hPa is written to <out>_baroclinic")
     pf.add_argument("--feed", default="4.5_week", help="USGS earthquake feed (4.5_week|2.5_day|significant_month)")
     pf.add_argument("--min-mag", type=float, default=4.5, help="Minimum earthquake magnitude for usgs-quakes")
+    pf.add_argument("--cycle", default="latest", help="NWP forecast cycle for GRIB2 adapters (latest or YYYYMMDD/HH)")
+    pf.add_argument("--step", type=int, default=0, help="Forecast lead hour for GRIB2 adapters (e.g. 0, 6, 12, 24)")
+    pf.add_argument("--res", default="0p25", help="NOAA GFS grid resolution (0p25|0p50|1p00)")
+    pf.add_argument("--vars", default="", help="Comma-separated GRIB2 variables (e.g. 10u,10v,tcdc,2t or t850,gh500)")
     pf.add_argument("--field", default="", help="Field name hint for SWRLPK01 conversion")
     pf.add_argument("--units", default="1", help="Physical units label")
     pf.add_argument("--sample", type=int, default=0, help="Trajectory sample index")

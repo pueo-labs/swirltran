@@ -625,6 +625,103 @@ class Snapshot(unittest.TestCase):
         self.assertIn("SCOPE y=", e_out)
         self.network.assert_not_called()
 
+    def test_nwp_grib2_byte_range_adapters_and_security(self):
+        # 1. NOAA GFS .idx parsing, matching, and HTTP Range fetch
+        sample_idx = "\n".join([
+            "1:0:d=2026122400:PRMSL:mean sea level:anl:",
+            "2:100:d=2026122400:UGRD:10 m above ground:anl:",
+            "3:260:d=2026122400:VGRD:10 m above ground:anl:",
+            "4:420:d=2026122400:TMP:2 m above ground:anl:",
+            "5:600:d=2026122400:TCDC:entire atmosphere:anl:",
+        ])
+        entries = hub.parse_noaa_gfs_idx(sample_idx)
+        self.assertEqual(len(entries), 5)
+        self.assertEqual(entries[1]["offset"], 100)
+        self.assertEqual(entries[1]["end"], 259)
+        self.assertIsNone(entries[4]["end"])
+
+        ranges = hub.match_gfs_vars(entries, ["10u", "10v", "2t", "tcdc"])
+        self.assertEqual([r[:2] for r in ranges], [(100, 259), (260, 419), (420, 599), (600, None)])
+
+        seen_ranges = []
+        fake_msg = b"GRIB" + b"\x00" * 24 + b"7777"
+
+        def fake_gfs_http(url, headers=None, max_bytes=hub.MAX_DOWNLOAD_BYTES):
+            if url.endswith(".idx"):
+                raw = sample_idx.encode()
+                return raw, hashlib.sha256(raw).hexdigest()
+            seen_ranges.append((url, headers.get("Range") if headers else None))
+            return fake_msg, hashlib.sha256(fake_msg).hexdigest()
+
+        gfs_out = self.pack.parent / "gfs_test.grib2"
+        with patch.object(hub, "http_fetch_bytes", fake_gfs_http):
+            rc = hub.main([
+                "fetch", "noaa-gfs-grib2", "--cycle", "20261224/00", "--step", "0",
+                "--res", "0p25", "--vars", "10u,10v,2t", "--out", gfs_out.as_posix(),
+            ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(gfs_out.read_bytes(), fake_msg * 3)
+        self.assertEqual([r[1] for r in seen_ranges], ["bytes=100-259", "bytes=260-419", "bytes=420-599"])
+
+        # 2. ECMWF IFS & AIFS JSON-lines .index parsing, matching, and Byte-Range fetch
+        sample_ec = "\n".join([
+            json.dumps({"param": "10u", "levtype": "sfc", "step": "6", "_offset": 0, "_length": 32}),
+            json.dumps({"param": "10v", "levtype": "sfc", "step": "6", "_offset": 32, "_length": 32}),
+            json.dumps({"param": "2t", "levtype": "sfc", "step": "6", "_offset": 64, "_length": 32}),
+            json.dumps({"param": "t", "levtype": "pl", "levelist": "850", "step": "6", "_offset": 96, "_length": 32}),
+        ])
+        ec_entries = hub.parse_ecmwf_index(sample_ec)
+        ec_ranges = hub.match_ecmwf_vars(ec_entries, ["10u", "10v", "t850"])
+        self.assertEqual([r[:2] for r in ec_ranges], [(0, 31), (32, 63), (96, 127)])
+
+        ec_seen = []
+
+        def fake_ec_http(url, headers=None, max_bytes=hub.MAX_DOWNLOAD_BYTES):
+            if url.endswith(".index"):
+                raw = sample_ec.encode()
+                return raw, hashlib.sha256(raw).hexdigest()
+            ec_seen.append((url, headers.get("Range") if headers else None))
+            return fake_msg, hashlib.sha256(fake_msg).hexdigest()
+
+        aifs_out = self.pack.parent / "aifs_test.grib2"
+        with patch.object(hub, "http_fetch_bytes", fake_ec_http):
+            rc = hub.main([
+                "fetch", "ecmwf-aifs-grib2", "--cycle", "20261224/00", "--step", "6",
+                "--vars", "10u,10v,2t,t850", "--out", aifs_out.as_posix(),
+            ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(aifs_out.read_bytes(), fake_msg * 4)
+        self.assertTrue(all("aifs-single/0p25/oper/" in u for u, _ in ec_seen))
+        self.assertEqual([r[1] for r in ec_seen], ["bytes=0-31", "bytes=32-63", "bytes=64-95", "bytes=96-127"])
+
+        # 3. Security checks: untrusted host, invalid magic, bad cycle, shell metachars in --vars
+        with self.assertRaises(ValueError):
+            hub.fetch_grib2_byte_ranges("https://evil.example.com/gfs.grib2", [(0, 31, "x")])
+        with self.assertRaises(ValueError):
+            hub.resolve_nwp_cycle("20261224/05")
+        with self.assertRaises(ValueError):
+            hub.match_gfs_vars(entries, ["10u;rm -rf /"])
+        with patch.object(hub, "http_fetch_bytes", lambda url, headers=None, max_bytes=0: (b"<html>404</html>", "0" * 64)):
+            with self.assertRaises(ValueError):
+                hub.fetch_grib2_byte_ranges("https://data.ecmwf.int/forecasts/test.grib2", [(0, 31, "2t")])
+
+        # 4. Scheme and SSRF guard on http_fetch_bytes and HTTPS-only redirect handler
+        for bad_url in (
+            "file:///etc/passwd",
+            "ftp://example.com/a.grib2",
+            "https://127.0.0.1/secret",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://localhost/internal",
+        ):
+            with self.assertRaises(ValueError):
+                hub.http_fetch_bytes(bad_url)
+        rh = hub._HttpsOnlyRedirectHandler()
+        dummy_req = hub.urllib.request.Request("https://data.ecmwf.int/forecasts/test.grib2")
+        for bad_redir in ("http://example.com/downgrade", "http://169.254.169.254/meta", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                rh.redirect_request(dummy_req, None, 302, "Found", {}, bad_redir)
+        self.network.assert_not_called()
+
 
 if __name__ == "__main__":
     EXE = sys.argv.pop(1)

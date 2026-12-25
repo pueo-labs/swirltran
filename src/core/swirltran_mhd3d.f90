@@ -128,9 +128,9 @@ contains
     if (ast == 0) allocate(sim%bxf(nx, ny, nz), sim%byf(nx, ny, nz), sim%bzf(nx, ny, nz), &
          sim%bxf1(nx, ny, nz), sim%byf1(nx, ny, nz), sim%bzf1(nx, ny, nz), &
          sim%bxf0(nx, ny, nz), sim%byf0(nx, ny, nz), sim%bzf0(nx, ny, nz), stat=ast)
-    if (ast == 0) allocate(sim%fx(8, nx, ny, nz), sim%fy(8, nx, ny, nz), sim%fz(8, nx, ny, nz), stat=ast)
+    if (ast == 0) allocate(sim%fx(nx, ny, nz, 8), sim%fy(nx, ny, nz, 8), sim%fz(nx, ny, nz, 8), stat=ast)
     if (ast == 0) allocate(sim%ex(nx, ny, nz), sim%ey(nx, ny, nz), sim%ez(nx, ny, nz), stat=ast)
-    if (ast == 0) allocate(sim%prim(8, nx, ny, nz), stat=ast)
+    if (ast == 0) allocate(sim%prim(nx, ny, nz, 8), stat=ast)
     if (ast == 0) allocate(sim%jx(nx, ny, nz), sim%jy(nx, ny, nz), sim%jz(nx, ny, nz), stat=ast)
     if (ast == 0) allocate(sim%repairs(nx, ny, nz), stat=ast)
     if (ast /= 0) then
@@ -420,438 +420,256 @@ contains
     end do
   end subroutine mhd3d_init_fluxrope
 
-  !> Fast magnetosonic speed. Same formula as hlle_mhd_flux_sp, in real64.
-  !> The 1e-8 floor matches the positivity floor (the sp bench used 1e-5).
-  pure function mhd3d_cf(rho, p, bn, bt, b3, gam) result(cf)
-    real(dp), intent(in) :: rho, p, bn, bt, b3, gam
-    real(dp) :: cf
-    real(dp) :: inv_r, a2, b2, bn2, disc
-    inv_r = 1.0_dp / max(RHO_MIN, rho)
-    a2 = gam * max(P_MIN, p) * inv_r
-    b2 = (bn * bn + bt * bt + b3 * b3) * inv_r
-    bn2 = (bn * bn) * inv_r
-    disc = max(0.0_dp, (a2 + b2) * (a2 + b2) - 4.0_dp * a2 * bn2)
-    cf = sqrt(max(1.0e-10_dp, 0.5_dp * (a2 + b2 + sqrt(disc))))
-  end function mhd3d_cf
-
-  !> HLLE 1D MHD flux. f6 (normal B) is identically 0; CT evolves the normal field.
-  pure subroutine hlle_mhd_flux_dp(rL, vnL, vtL, v3L, pL, bnL, btL, b3L, &
-       rR, vnR, vtR, v3R, pR, bnR, btR, b3R, gam, f1, f2, f3, f4, f5, f6, f7, f8)
-    real(dp), intent(in) :: rL, vnL, vtL, v3L, pL, bnL, btL, b3L
-    real(dp), intent(in) :: rR, vnR, vtR, v3R, pR, bnR, btR, b3R, gam
-    real(dp), intent(out) :: f1, f2, f3, f4, f5, f6, f7, f8
-    real(dp) :: inv_gm1, cfL, cfR, sL, sR, inv_ds, bn
-    real(dp) :: b2L, ptL, eL, vdbL, b2R, ptR, eR, vdbR
-    real(dp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8
-    real(dp) :: fr1, fr2, fr3, fr4, fr5, fr7, fr8
-
-    inv_gm1 = 1.0_dp / (gam - 1.0_dp)
-    bn = 0.5_dp * (bnL + bnR)
-    cfL = mhd3d_cf(rL, pL, bn, btL, b3L, gam)
-    cfR = mhd3d_cf(rR, pR, bn, btR, b3R, gam)
-    sL = min(vnL - cfL, vnR - cfR)
-    sR = max(vnL + cfL, vnR + cfR)
-
-    b2L = bn * bn + btL * btL + b3L * b3L
-    ptL = pL + 0.5_dp * b2L
-    eL = pL * inv_gm1 + 0.5_dp * rL * (vnL * vnL + vtL * vtL + v3L * v3L) + 0.5_dp * b2L
-    vdbL = vnL * bn + vtL * btL + v3L * b3L
-    fl1 = rL * vnL
-    fl2 = rL * vnL * vnL + ptL - bn * bn
-    fl3 = rL * vnL * vtL - bn * btL
-    fl4 = rL * vnL * v3L - bn * b3L
-    fl5 = (eL + ptL) * vnL - bn * vdbL
-    fl7 = vnL * btL - vtL * bn
-    fl8 = vnL * b3L - v3L * bn
-
-    if (sL >= 0.0_dp) then
-      f1 = fl1
-      f2 = fl2
-      f3 = fl3
-      f4 = fl4
-      f5 = fl5
-      f6 = 0.0_dp
-      f7 = fl7
-      f8 = fl8
-      return
-    end if
-
-    b2R = bn * bn + btR * btR + b3R * b3R
-    ptR = pR + 0.5_dp * b2R
-    eR = pR * inv_gm1 + 0.5_dp * rR * (vnR * vnR + vtR * vtR + v3R * v3R) + 0.5_dp * b2R
-    vdbR = vnR * bn + vtR * btR + v3R * b3R
-    fr1 = rR * vnR
-    fr2 = rR * vnR * vnR + ptR - bn * bn
-    fr3 = rR * vnR * vtR - bn * btR
-    fr4 = rR * vnR * v3R - bn * b3R
-    fr5 = (eR + ptR) * vnR - bn * vdbR
-    fr7 = vnR * btR - vtR * bn
-    fr8 = vnR * b3R - v3R * bn
-
-    if (sR <= 0.0_dp) then
-      f1 = fr1
-      f2 = fr2
-      f3 = fr3
-      f4 = fr4
-      f5 = fr5
-      f6 = 0.0_dp
-      f7 = fr7
-      f8 = fr8
-      return
-    end if
-
-    inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
-    f1 = (sR * fl1 - sL * fr1 + sL * sR * (rR - rL)) * inv_ds
-    f2 = (sR * fl2 - sL * fr2 + sL * sR * (rR * vnR - rL * vnL)) * inv_ds
-    f3 = (sR * fl3 - sL * fr3 + sL * sR * (rR * vtR - rL * vtL)) * inv_ds
-    f4 = (sR * fl4 - sL * fr4 + sL * sR * (rR * v3R - rL * v3L)) * inv_ds
-    f5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
-    f6 = 0.0_dp
-    f7 = (sR * fl7 - sL * fr7 + sL * sR * (btR - btL)) * inv_ds
-    f8 = (sR * fl8 - sL * fr8 + sL * sR * (b3R - b3L)) * inv_ds
-  end subroutine hlle_mhd_flux_dp
-
-  pure subroutine prim_cell(u, bxf, byf, bzf, nx, ny, nz, i, j, k, gam, prim)
-    real(dp), intent(in) :: u(:, :, :, :)
-    real(dp), intent(in) :: bxf(:, :, :), byf(:, :, :), bzf(:, :, :)
-    integer, intent(in) :: nx, ny, nz, i, j, k
-    real(dp), intent(in) :: gam
-    real(dp), intent(inout) :: prim(:, :, :, :)
-    integer :: im, jm, km
-    real(dp) :: rho, vx, vy, vz, bx, by, bz, ke, me, p
-    im = merge(nx, i - 1, i == 1)
-    jm = merge(ny, j - 1, j == 1)
-    km = merge(nz, k - 1, k == 1)
-    bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
-    by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
-    bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
-    rho = u(1, i, j, k)
-    if (rho < RHO_MIN) rho = RHO_MIN
-    vx = u(2, i, j, k) / rho
-    vy = u(3, i, j, k) / rho
-    vz = u(4, i, j, k) / rho
-    ke = 0.5_dp * rho * (vx * vx + vy * vy + vz * vz)
-    me = 0.5_dp * (bx * bx + by * by + bz * bz)
-    p = (gam - 1.0_dp) * (u(5, i, j, k) - ke - me)
-    if (p < P_MIN) p = P_MIN
-    prim(1, i, j, k) = rho
-    prim(2, i, j, k) = vx
-    prim(3, i, j, k) = vy
-    prim(4, i, j, k) = vz
-    prim(5, i, j, k) = p
-    prim(6, i, j, k) = bx
-    prim(7, i, j, k) = by
-    prim(8, i, j, k) = bz
-  end subroutine prim_cell
-
-  pure subroutine flux_x_cell(prim, bxf, nx, i, j, k, gam, fx)
-    real(dp), intent(in) :: prim(:, :, :, :), bxf(:, :, :), gam
-    integer, intent(in) :: nx, i, j, k
-    real(dp), intent(inout) :: fx(:, :, :, :)
-    integer :: ip
-    real(dp) :: f1, f2, f3, f4, f5, f6, f7, f8
-    ip = merge(1, i + 1, i == nx)
-    call hlle_mhd_flux_dp(prim(1, i, j, k), prim(2, i, j, k), prim(3, i, j, k), prim(4, i, j, k), &
-         prim(5, i, j, k), bxf(i, j, k), prim(7, i, j, k), prim(8, i, j, k), &
-         prim(1, ip, j, k), prim(2, ip, j, k), prim(3, ip, j, k), prim(4, ip, j, k), &
-         prim(5, ip, j, k), bxf(i, j, k), prim(7, ip, j, k), prim(8, ip, j, k), &
-         gam, f1, f2, f3, f4, f5, f6, f7, f8)
-    fx(1, i, j, k) = f1
-    fx(2, i, j, k) = f2
-    fx(3, i, j, k) = f3
-    fx(4, i, j, k) = f4
-    fx(5, i, j, k) = f5
-    fx(6, i, j, k) = f6
-    fx(7, i, j, k) = f7
-    fx(8, i, j, k) = f8
-  end subroutine flux_x_cell
-
-  pure subroutine flux_y_cell(prim, byf, ny, i, j, k, gam, fy)
-    real(dp), intent(in) :: prim(:, :, :, :), byf(:, :, :), gam
-    integer, intent(in) :: ny, i, j, k
-    real(dp), intent(inout) :: fy(:, :, :, :)
-    integer :: jp
-    real(dp) :: f1, f2, f3, f4, f5, f6, f7, f8
-    jp = merge(1, j + 1, j == ny)
-    ! Normal is +y: vn = vy, vt = vx, v3 = vz, bn = byf, bt = Bx, b3 = Bz.
-    call hlle_mhd_flux_dp(prim(1, i, j, k), prim(3, i, j, k), prim(2, i, j, k), prim(4, i, j, k), &
-         prim(5, i, j, k), byf(i, j, k), prim(6, i, j, k), prim(8, i, j, k), &
-         prim(1, i, jp, k), prim(3, i, jp, k), prim(2, i, jp, k), prim(4, i, jp, k), &
-         prim(5, i, jp, k), byf(i, j, k), prim(6, i, jp, k), prim(8, i, jp, k), &
-         gam, f1, f2, f3, f4, f5, f6, f7, f8)
-    fy(1, i, j, k) = f1
-    fy(2, i, j, k) = f3
-    fy(3, i, j, k) = f2
-    fy(4, i, j, k) = f4
-    fy(5, i, j, k) = f5
-    fy(6, i, j, k) = f7
-    fy(7, i, j, k) = f6
-    fy(8, i, j, k) = f8
-  end subroutine flux_y_cell
-
-  pure subroutine flux_z_cell(prim, bzf, nz, i, j, k, gam, fz)
-    real(dp), intent(in) :: prim(:, :, :, :), bzf(:, :, :), gam
-    integer, intent(in) :: nz, i, j, k
-    real(dp), intent(inout) :: fz(:, :, :, :)
-    integer :: kp
-    real(dp) :: f1, f2, f3, f4, f5, f6, f7, f8
-    kp = merge(1, k + 1, k == nz)
-    ! Normal is +z: vn = vz, vt = vx, v3 = vy, bn = bzf, bt = Bx, b3 = By.
-    call hlle_mhd_flux_dp(prim(1, i, j, k), prim(4, i, j, k), prim(2, i, j, k), prim(3, i, j, k), &
-         prim(5, i, j, k), bzf(i, j, k), prim(6, i, j, k), prim(7, i, j, k), &
-         prim(1, i, j, kp), prim(4, i, j, kp), prim(2, i, j, kp), prim(3, i, j, kp), &
-         prim(5, i, j, kp), bzf(i, j, k), prim(6, i, j, kp), prim(7, i, j, kp), &
-         gam, f1, f2, f3, f4, f5, f6, f7, f8)
-    fz(1, i, j, k) = f1
-    fz(2, i, j, k) = f3
-    fz(3, i, j, k) = f4
-    fz(4, i, j, k) = f2
-    fz(5, i, j, k) = f5
-    fz(6, i, j, k) = f7
-    fz(7, i, j, k) = f8
-    fz(8, i, j, k) = 0.0_dp
-  end subroutine flux_z_cell
-
-  pure subroutine current_cell(prim, nx, ny, nz, i, j, k, dx, dy, dz, jx, jy, jz)
-    real(dp), intent(in) :: prim(:, :, :, :), dx, dy, dz
-    integer, intent(in) :: nx, ny, nz, i, j, k
-    real(dp), intent(inout) :: jx(:, :, :), jy(:, :, :), jz(:, :, :)
-    integer :: im, ip, jm, jp, km, kp
-    im = merge(nx, i - 1, i == 1)
-    ip = merge(1, i + 1, i == nx)
-    jm = merge(ny, j - 1, j == 1)
-    jp = merge(1, j + 1, j == ny)
-    km = merge(nz, k - 1, k == 1)
-    kp = merge(1, k + 1, k == nz)
-    jx(i, j, k) = (prim(8, i, jp, k) - prim(8, i, jm, k)) / (2.0_dp * dy) &
-         - (prim(7, i, j, kp) - prim(7, i, j, km)) / (2.0_dp * dz)
-    jy(i, j, k) = (prim(6, i, j, kp) - prim(6, i, j, km)) / (2.0_dp * dz) &
-         - (prim(8, ip, j, k) - prim(8, im, j, k)) / (2.0_dp * dx)
-    jz(i, j, k) = (prim(7, ip, j, k) - prim(7, im, j, k)) / (2.0_dp * dx) &
-         - (prim(6, i, jp, k) - prim(6, i, jm, k)) / (2.0_dp * dy)
-  end subroutine current_cell
-
-  !> Balsara-Spicer edge EMF. The same edge value is reused by both adjacent faces.
-  !> Resistive addition is eta * J_edge (the sign that dissipates magnetic energy).
-  pure subroutine emf_cell(fx, fy, fz, jx, jy, jz, nx, ny, nz, i, j, k, eta, ex, ey, ez)
-    real(dp), intent(in) :: fx(:, :, :, :), fy(:, :, :, :), fz(:, :, :, :)
-    real(dp), intent(in) :: jx(:, :, :), jy(:, :, :), jz(:, :, :), eta
-    integer, intent(in) :: nx, ny, nz, i, j, k
-    real(dp), intent(inout) :: ex(:, :, :), ey(:, :, :), ez(:, :, :)
-    integer :: ip, jp, kp
-    real(dp) :: jxe, jye, jze
-    ip = merge(1, i + 1, i == nx)
-    jp = merge(1, j + 1, j == ny)
-    kp = merge(1, k + 1, k == nz)
-    ez(i, j, k) = 0.25_dp * (-fx(7, i, j, k) - fx(7, i, jp, k) + fy(6, i, j, k) + fy(6, ip, j, k))
-    ey(i, j, k) = 0.25_dp * (fx(8, i, j, k) + fx(8, i, j, kp) - fz(6, i, j, k) - fz(6, ip, j, k))
-    ex(i, j, k) = 0.25_dp * (-fy(8, i, j, k) - fy(8, i, j, kp) + fz(7, i, j, k) + fz(7, i, jp, k))
-    if (eta > 0.0_dp) then
-      jxe = 0.25_dp * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
-      jye = 0.25_dp * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
-      jze = 0.25_dp * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
-      ex(i, j, k) = ex(i, j, k) + eta * jxe
-      ey(i, j, k) = ey(i, j, k) + eta * jye
-      ez(i, j, k) = ez(i, j, k) + eta * jze
-    end if
-  end subroutine emf_cell
-
-  pure subroutine face_cell(bx_out, by_out, bz_out, bx_a, by_a, bz_a, bx_b, by_b, bz_b, &
-       ex, ey, ez, nx, ny, nz, i, j, k, dt, dx, dy, dz, stage2)
-    real(dp), intent(inout) :: bx_out(:, :, :), by_out(:, :, :), bz_out(:, :, :)
-    real(dp), intent(in) :: bx_a(:, :, :), by_a(:, :, :), bz_a(:, :, :)
-    real(dp), intent(in) :: bx_b(:, :, :), by_b(:, :, :), bz_b(:, :, :)
-    real(dp), intent(in) :: ex(:, :, :), ey(:, :, :), ez(:, :, :)
-    integer, intent(in) :: nx, ny, nz, i, j, k
-    real(dp), intent(in) :: dt, dx, dy, dz
-    logical, intent(in) :: stage2
-    integer :: im, jm, km
-    real(dp) :: lbx, lby, lbz
-    im = merge(nx, i - 1, i == 1)
-    jm = merge(ny, j - 1, j == 1)
-    km = merge(nz, k - 1, k == 1)
-    lbx = -(ez(i, j, k) - ez(i, jm, k)) / dy + (ey(i, j, k) - ey(i, j, km)) / dz
-    lby = (ez(i, j, k) - ez(im, j, k)) / dx - (ex(i, j, k) - ex(i, j, km)) / dz
-    lbz = (ex(i, j, k) - ex(i, jm, k)) / dy - (ey(i, j, k) - ey(im, j, k)) / dx
-    if (stage2) then
-      bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
-      by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
-      bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
-    else
-      bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
-      by_out(i, j, k) = by_a(i, j, k) + dt * lby
-      bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
-    end if
-  end subroutine face_cell
-
-  pure subroutine hydro_cell(u_a, u_b, fx, fy, fz, bxf, byf, bzf, jx, jy, jz, &
-       nx, ny, nz, i, j, k, gam, dt, dx, dy, dz, eta, stage2, u_out, repairs)
-    real(dp), intent(in) :: u_a(:, :, :, :), u_b(:, :, :, :)
-    real(dp), intent(in) :: fx(:, :, :, :), fy(:, :, :, :), fz(:, :, :, :)
-    real(dp), intent(in) :: bxf(:, :, :), byf(:, :, :), bzf(:, :, :)
-    real(dp), intent(in) :: jx(:, :, :), jy(:, :, :), jz(:, :, :)
-    integer, intent(in) :: nx, ny, nz, i, j, k
-    real(dp), intent(in) :: gam, dt, dx, dy, dz, eta
-    logical, intent(in) :: stage2
-    real(dp), intent(inout) :: u_out(:, :, :, :)
-    integer, intent(inout) :: repairs(:, :, :)
-    integer :: im, jm, km, s, nrep
-    real(dp) :: divf, d1, d2, d3, d4, d5, heat
-    real(dp) :: bx, by, bz, ke, me, emin
-    real(dp) :: ua(5), ub(5)
-    im = merge(nx, i - 1, i == 1)
-    jm = merge(ny, j - 1, j == 1)
-    km = merge(nz, k - 1, k == 1)
-    do s = 1, 5
-      ua(s) = u_a(s, i, j, k)
-      ub(s) = u_b(s, i, j, k)
-    end do
-    divf = (fx(1, i, j, k) - fx(1, im, j, k)) / dx + (fy(1, i, j, k) - fy(1, i, jm, k)) / dy &
-         + (fz(1, i, j, k) - fz(1, i, j, km)) / dz
-    if (stage2) then
-      d1 = 0.5_dp * (ua(1) + ub(1) - dt * divf)
-    else
-      d1 = ua(1) - dt * divf
-    end if
-    divf = (fx(2, i, j, k) - fx(2, im, j, k)) / dx + (fy(2, i, j, k) - fy(2, i, jm, k)) / dy &
-         + (fz(2, i, j, k) - fz(2, i, j, km)) / dz
-    if (stage2) then
-      d2 = 0.5_dp * (ua(2) + ub(2) - dt * divf)
-    else
-      d2 = ua(2) - dt * divf
-    end if
-    divf = (fx(3, i, j, k) - fx(3, im, j, k)) / dx + (fy(3, i, j, k) - fy(3, i, jm, k)) / dy &
-         + (fz(3, i, j, k) - fz(3, i, j, km)) / dz
-    if (stage2) then
-      d3 = 0.5_dp * (ua(3) + ub(3) - dt * divf)
-    else
-      d3 = ua(3) - dt * divf
-    end if
-    divf = (fx(4, i, j, k) - fx(4, im, j, k)) / dx + (fy(4, i, j, k) - fy(4, i, jm, k)) / dy &
-         + (fz(4, i, j, k) - fz(4, i, j, km)) / dz
-    if (stage2) then
-      d4 = 0.5_dp * (ua(4) + ub(4) - dt * divf)
-    else
-      d4 = ua(4) - dt * divf
-    end if
-    divf = (fx(5, i, j, k) - fx(5, im, j, k)) / dx + (fy(5, i, j, k) - fy(5, i, jm, k)) / dy &
-         + (fz(5, i, j, k) - fz(5, i, j, km)) / dz
-    if (stage2) then
-      d5 = 0.5_dp * (ua(5) + ub(5) - dt * divf)
-    else
-      d5 = ua(5) - dt * divf
-    end if
-    if (eta > 0.0_dp) then
-      heat = eta * (jx(i, j, k) * jx(i, j, k) + jy(i, j, k) * jy(i, j, k) + jz(i, j, k) * jz(i, j, k)) * dt
-      if (stage2) then
-        d5 = d5 + 0.5_dp * heat
-      else
-        d5 = d5 + heat
-      end if
-    end if
-    bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
-    by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
-    bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
-    nrep = 0
-    if (d1 < RHO_MIN) then
-      d1 = RHO_MIN
-      nrep = 1
-    end if
-    ke = 0.5_dp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
-    me = 0.5_dp * (bx * bx + by * by + bz * bz)
-    emin = ke + me + P_MIN / (gam - 1.0_dp)
-    if (d5 < emin) then
-      d5 = emin
-      nrep = nrep + 1
-    end if
-    u_out(1, i, j, k) = d1
-    u_out(2, i, j, k) = d2
-    u_out(3, i, j, k) = d3
-    u_out(4, i, j, k) = d4
-    u_out(5, i, j, k) = d5
-    u_out(6, i, j, k) = bx
-    u_out(7, i, j, k) = by
-    u_out(8, i, j, k) = bz
-    repairs(i, j, k) = nrep
-  end subroutine hydro_cell
-
+  !> Unit-stride SoA primitives: prim(nx, ny, nz, 1:8) = (rho, vx, vy, vz, p, bx, by, bz).
   pure subroutine map_prim(u, bxf, byf, bzf, prim, nx, ny, nz, gam, use_dc)
-    real(dp), intent(in) :: u(:, :, :, :), bxf(:, :, :), byf(:, :, :), bzf(:, :, :), gam
-    real(dp), intent(inout) :: prim(:, :, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(in) :: u(8, nx, ny, nz), bxf(nx, ny, nz), byf(nx, ny, nz), bzf(nx, ny, nz), gam
+    real(dp), intent(inout) :: prim(nx, ny, nz, 8)
     logical, intent(in) :: use_dc
-    integer :: i, j, k
+    integer :: i, j, k, im, jm, km
+    real(dp) :: gm1, rho, vx, vy, vz, bx, by, bz, ke, me, p
+
+    gm1 = gam - 1.0_dp
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call prim_cell(u, bxf, byf, bzf, nx, ny, nz, i, j, k, gam, prim)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, im, jm, km, rho, vx, vy, vz, bx, by, bz, ke, me, p)
+        jm = merge(ny, j - 1, j == 1)
+        km = merge(nz, k - 1, k == 1)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
+          by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
+          bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
+          rho = max(RHO_MIN, u(1, i, j, k))
+          vx = u(2, i, j, k) / rho
+          vy = u(3, i, j, k) / rho
+          vz = u(4, i, j, k) / rho
+          ke = 0.5_dp * rho * (vx * vx + vy * vy + vz * vz)
+          me = 0.5_dp * (bx * bx + by * by + bz * bz)
+          p = max(P_MIN, gm1 * (u(5, i, j, k) - ke - me))
+          prim(i, j, k, 1) = rho; prim(i, j, k, 2) = vx; prim(i, j, k, 3) = vy; prim(i, j, k, 4) = vz
+          prim(i, j, k, 5) = p;   prim(i, j, k, 6) = bx; prim(i, j, k, 7) = by; prim(i, j, k, 8) = bz
+        end do
       end do
     else
       do k = 1, nz
+        km = merge(nz, k - 1, k == 1)
         do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
           do i = 1, nx
-            call prim_cell(u, bxf, byf, bzf, nx, ny, nz, i, j, k, gam, prim)
+            im = merge(nx, i - 1, i == 1)
+            bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
+            by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
+            bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
+            rho = max(RHO_MIN, u(1, i, j, k))
+            vx = u(2, i, j, k) / rho
+            vy = u(3, i, j, k) / rho
+            vz = u(4, i, j, k) / rho
+            ke = 0.5_dp * rho * (vx * vx + vy * vy + vz * vz)
+            me = 0.5_dp * (bx * bx + by * by + bz * bz)
+            p = max(P_MIN, gm1 * (u(5, i, j, k) - ke - me))
+            prim(i, j, k, 1) = rho; prim(i, j, k, 2) = vx; prim(i, j, k, 3) = vy; prim(i, j, k, 4) = vz
+            prim(i, j, k, 5) = p;   prim(i, j, k, 6) = bx; prim(i, j, k, 7) = by; prim(i, j, k, 8) = bz
           end do
         end do
       end do
     end if
   end subroutine map_prim
 
+  !> Branch-free 0/1-weighted unit-stride HLLE flux on one 1D pencil (X, Y, or Z).
+  pure subroutine hlle_pencil_dp(rL, vnL, vtL, v3L, pL, bn, btL, b3L, &
+       rR, vnR, vtR, v3R, pR, btR, b3R, n, gam, inv_gm1, f1, f2, f3, f4, f5, f7, f8)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: gam, inv_gm1
+    real(dp), intent(in) :: rL(n), vnL(n), vtL(n), v3L(n), pL(n), bn(n), btL(n), b3L(n)
+    real(dp), intent(in) :: rR(n), vnR(n), vtR(n), v3R(n), pR(n), btR(n), b3R(n)
+    real(dp), intent(out) :: f1(n), f2(n), f3(n), f4(n), f5(n), f7(n), f8(n)
+    integer :: i
+    real(dp) :: inv_rL, a2L, b2L_v, bn2L, cfL, inv_rR, a2R, b2R_v, bn2R, cfR
+    real(dp) :: sL, sR, inv_ds, wtL, wtR, wtS
+    real(dp) :: b2L, ptL, eL, vdbL, b2R, ptR, eR, vdbR
+    real(dp) :: fl1, fl2, fl3, fl4, fl5, fl7, fl8
+    real(dp) :: fr1, fr2, fr3, fr4, fr5, fr7, fr8
+    real(dp) :: hs1, hs2, hs3, hs4, hs5, hs7, hs8
+
+    do i = 1, n
+      inv_rL = 1.0_dp / max(RHO_MIN, rL(i))
+      a2L = gam * max(P_MIN, pL(i)) * inv_rL
+      b2L = bn(i) * bn(i) + btL(i) * btL(i) + b3L(i) * b3L(i)
+      b2L_v = b2L * inv_rL; bn2L = bn(i) * bn(i) * inv_rL
+      cfL = sqrt(max(1.0e-10_dp, 0.5_dp * (a2L + b2L_v + &
+            sqrt(max(0.0_dp, (a2L + b2L_v) * (a2L + b2L_v) - 4.0_dp * a2L * bn2L)))))
+
+      inv_rR = 1.0_dp / max(RHO_MIN, rR(i))
+      a2R = gam * max(P_MIN, pR(i)) * inv_rR
+      b2R = bn(i) * bn(i) + btR(i) * btR(i) + b3R(i) * b3R(i)
+      b2R_v = b2R * inv_rR; bn2R = bn(i) * bn(i) * inv_rR
+      cfR = sqrt(max(1.0e-10_dp, 0.5_dp * (a2R + b2R_v + &
+            sqrt(max(0.0_dp, (a2R + b2R_v) * (a2R + b2R_v) - 4.0_dp * a2R * bn2R)))))
+
+      sL = min(vnL(i) - cfL, vnR(i) - cfR)
+      sR = max(vnL(i) + cfL, vnR(i) + cfR)
+
+      ptL = pL(i) + 0.5_dp * b2L
+      eL = pL(i) * inv_gm1 + 0.5_dp * rL(i) * (vnL(i)*vnL(i) + vtL(i)*vtL(i) + v3L(i)*v3L(i)) + 0.5_dp * b2L
+      vdbL = vnL(i) * bn(i) + vtL(i) * btL(i) + v3L(i) * b3L(i)
+      fl1 = rL(i) * vnL(i)
+      fl2 = fl1 * vnL(i) + ptL - bn(i) * bn(i)
+      fl3 = fl1 * vtL(i) - bn(i) * btL(i)
+      fl4 = fl1 * v3L(i) - bn(i) * b3L(i)
+      fl5 = (eL + ptL) * vnL(i) - bn(i) * vdbL
+      fl7 = vnL(i) * btL(i) - vtL(i) * bn(i)
+      fl8 = vnL(i) * b3L(i) - v3L(i) * bn(i)
+
+      ptR = pR(i) + 0.5_dp * b2R
+      eR = pR(i) * inv_gm1 + 0.5_dp * rR(i) * (vnR(i)*vnR(i) + vtR(i)*vtR(i) + v3R(i)*v3R(i)) + 0.5_dp * b2R
+      vdbR = vnR(i) * bn(i) + vtR(i) * btR(i) + v3R(i) * b3R(i)
+      fr1 = rR(i) * vnR(i)
+      fr2 = fr1 * vnR(i) + ptR - bn(i) * bn(i)
+      fr3 = fr1 * vtR(i) - bn(i) * btR(i)
+      fr4 = fr1 * v3R(i) - bn(i) * b3R(i)
+      fr5 = (eR + ptR) * vnR(i) - bn(i) * vdbR
+      fr7 = vnR(i) * btR(i) - vtR(i) * bn(i)
+      fr8 = vnR(i) * b3R(i) - v3R(i) * bn(i)
+
+      inv_ds = 1.0_dp / max(1.0e-12_dp, sR - sL)
+      hs1 = (sR * fl1 - sL * fr1 + sL * sR * (rR(i) - rL(i))) * inv_ds
+      hs2 = (sR * fl2 - sL * fr2 + sL * sR * (fr1 - fl1)) * inv_ds
+      hs3 = (sR * fl3 - sL * fr3 + sL * sR * (rR(i) * vtR(i) - rL(i) * vtL(i))) * inv_ds
+      hs4 = (sR * fl4 - sL * fr4 + sL * sR * (rR(i) * v3R(i) - rL(i) * v3L(i))) * inv_ds
+      hs5 = (sR * fl5 - sL * fr5 + sL * sR * (eR - eL)) * inv_ds
+      hs7 = (sR * fl7 - sL * fr7 + sL * sR * (btR(i) - btL(i))) * inv_ds
+      hs8 = (sR * fl8 - sL * fr8 + sL * sR * (b3R(i) - b3L(i))) * inv_ds
+
+      wtL = 0.5_dp + sign(0.5_dp, sL + 0.0_dp)
+      wtR = (1.0_dp - wtL) * (0.5_dp + sign(0.5_dp, -sR + 0.0_dp))
+      wtS = 1.0_dp - wtL - wtR
+      f1(i) = wtL * fl1 + wtR * fr1 + wtS * hs1
+      f2(i) = wtL * fl2 + wtR * fr2 + wtS * hs2
+      f3(i) = wtL * fl3 + wtR * fr3 + wtS * hs3
+      f4(i) = wtL * fl4 + wtR * fr4 + wtS * hs4
+      f5(i) = wtL * fl5 + wtR * fr5 + wtS * hs5
+      f7(i) = wtL * fl7 + wtR * fr7 + wtS * hs7
+      f8(i) = wtL * fl8 + wtR * fr8 + wtS * hs8
+    end do
+  end subroutine hlle_pencil_dp
+
+  pure subroutine flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
+    integer, intent(in) :: nx, ny, nz, j, k
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), gam, inv_gm1
+    real(dp), intent(inout) :: fx(nx, ny, nz, 8)
+    real(dp) :: rR(nx), vxR(nx), vyR(nx), vzR(nx), pR(nx), byR(nx), bzR(nx)
+    integer :: i
+
+    do i = 1, nx - 1
+      rR(i)  = prim(i + 1, j, k, 1); vxR(i) = prim(i + 1, j, k, 2)
+      vyR(i) = prim(i + 1, j, k, 3); vzR(i) = prim(i + 1, j, k, 4)
+      pR(i)  = prim(i + 1, j, k, 5); byR(i) = prim(i + 1, j, k, 7); bzR(i) = prim(i + 1, j, k, 8)
+    end do
+    rR(nx)  = prim(1, j, k, 1); vxR(nx) = prim(1, j, k, 2)
+    vyR(nx) = prim(1, j, k, 3); vzR(nx) = prim(1, j, k, 4)
+    pR(nx)  = prim(1, j, k, 5); byR(nx) = prim(1, j, k, 7); bzR(nx) = prim(1, j, k, 8)
+    call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 2), prim(:, j, k, 3), prim(:, j, k, 4), &
+         prim(:, j, k, 5), bxf(:, j, k), prim(:, j, k, 7), prim(:, j, k, 8), &
+         rR, vxR, vyR, vzR, pR, byR, bzR, nx, gam, inv_gm1, &
+         fx(:, j, k, 1), fx(:, j, k, 2), fx(:, j, k, 3), fx(:, j, k, 4), &
+         fx(:, j, k, 5), fx(:, j, k, 7), fx(:, j, k, 8))
+    fx(:, j, k, 6) = 0.0_dp
+  end subroutine flux_x_row
+
   pure subroutine map_flux(prim, bxf, byf, bzf, fx, fy, fz, nx, ny, nz, gam, use_dc)
-    real(dp), intent(in) :: prim(:, :, :, :), bxf(:, :, :), byf(:, :, :), bzf(:, :, :), gam
-    real(dp), intent(inout) :: fx(:, :, :, :), fy(:, :, :, :), fz(:, :, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), bxf(nx, ny, nz), byf(nx, ny, nz), bzf(nx, ny, nz), gam
+    real(dp), intent(inout) :: fx(nx, ny, nz, 8), fy(nx, ny, nz, 8), fz(nx, ny, nz, 8)
     logical, intent(in) :: use_dc
-    integer :: i, j, k
+    integer :: j, k, jp, kp
+    real(dp) :: inv_gm1
+
+    inv_gm1 = 1.0_dp / (gam - 1.0_dp)
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call flux_x_cell(prim, bxf, nx, i, j, k, gam, fx)
+      do concurrent (k = 1:nz, j = 1:ny)
+        call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
       end do
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call flux_y_cell(prim, byf, ny, i, j, k, gam, fy)
+      do concurrent (k = 1:nz, j = 1:ny) local(jp)
+        jp = merge(1, j + 1, j == ny)
+        call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 3), prim(:, j, k, 2), prim(:, j, k, 4), &
+             prim(:, j, k, 5), byf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 8), &
+             prim(:, jp, k, 1), prim(:, jp, k, 3), prim(:, jp, k, 2), prim(:, jp, k, 4), &
+             prim(:, jp, k, 5), prim(:, jp, k, 6), prim(:, jp, k, 8), nx, gam, inv_gm1, &
+             fy(:, j, k, 1), fy(:, j, k, 3), fy(:, j, k, 2), fy(:, j, k, 4), &
+             fy(:, j, k, 5), fy(:, j, k, 6), fy(:, j, k, 8))
+        fy(:, j, k, 7) = 0.0_dp
       end do
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call flux_z_cell(prim, bzf, nz, i, j, k, gam, fz)
+      do concurrent (k = 1:nz, j = 1:ny) local(kp)
+        kp = merge(1, k + 1, k == nz)
+        call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 4), prim(:, j, k, 2), prim(:, j, k, 3), &
+             prim(:, j, k, 5), bzf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 7), &
+             prim(:, j, kp, 1), prim(:, j, kp, 4), prim(:, j, kp, 2), prim(:, j, kp, 3), &
+             prim(:, j, kp, 5), prim(:, j, kp, 6), prim(:, j, kp, 7), nx, gam, inv_gm1, &
+             fz(:, j, k, 1), fz(:, j, k, 4), fz(:, j, k, 2), fz(:, j, k, 3), &
+             fz(:, j, k, 5), fz(:, j, k, 6), fz(:, j, k, 7))
+        fz(:, j, k, 8) = 0.0_dp
       end do
     else
       do k = 1, nz
+        kp = merge(1, k + 1, k == nz)
         do j = 1, ny
-          do i = 1, nx
-            call flux_x_cell(prim, bxf, nx, i, j, k, gam, fx)
-          end do
-        end do
-      end do
-      do k = 1, nz
-        do j = 1, ny
-          do i = 1, nx
-            call flux_y_cell(prim, byf, ny, i, j, k, gam, fy)
-          end do
-        end do
-      end do
-      do k = 1, nz
-        do j = 1, ny
-          do i = 1, nx
-            call flux_z_cell(prim, bzf, nz, i, j, k, gam, fz)
-          end do
+          jp = merge(1, j + 1, j == ny)
+          call flux_x_row(prim, bxf, fx, nx, ny, nz, j, k, gam, inv_gm1)
+          call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 3), prim(:, j, k, 2), prim(:, j, k, 4), &
+               prim(:, j, k, 5), byf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 8), &
+               prim(:, jp, k, 1), prim(:, jp, k, 3), prim(:, jp, k, 2), prim(:, jp, k, 4), &
+               prim(:, jp, k, 5), prim(:, jp, k, 6), prim(:, jp, k, 8), nx, gam, inv_gm1, &
+               fy(:, j, k, 1), fy(:, j, k, 3), fy(:, j, k, 2), fy(:, j, k, 4), &
+               fy(:, j, k, 5), fy(:, j, k, 6), fy(:, j, k, 8))
+          fy(:, j, k, 7) = 0.0_dp
+          call hlle_pencil_dp(prim(:, j, k, 1), prim(:, j, k, 4), prim(:, j, k, 2), prim(:, j, k, 3), &
+               prim(:, j, k, 5), bzf(:, j, k), prim(:, j, k, 6), prim(:, j, k, 7), &
+               prim(:, j, kp, 1), prim(:, j, kp, 4), prim(:, j, kp, 2), prim(:, j, kp, 3), &
+               prim(:, j, kp, 5), prim(:, j, kp, 6), prim(:, j, kp, 7), nx, gam, inv_gm1, &
+               fz(:, j, k, 1), fz(:, j, k, 4), fz(:, j, k, 2), fz(:, j, k, 3), &
+               fz(:, j, k, 5), fz(:, j, k, 6), fz(:, j, k, 7))
+          fz(:, j, k, 8) = 0.0_dp
         end do
       end do
     end if
   end subroutine map_flux
 
   pure subroutine map_current(prim, jx, jy, jz, nx, ny, nz, dx, dy, dz, use_dc)
-    real(dp), intent(in) :: prim(:, :, :, :), dx, dy, dz
-    real(dp), intent(inout) :: jx(:, :, :), jy(:, :, :), jz(:, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(in) :: prim(nx, ny, nz, 8), dx, dy, dz
+    real(dp), intent(inout) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k
+    integer :: i, j, k, im, ip, jm, jp, km, kp
+    real(dp) :: inv2dx, inv2dy, inv2dz
+
+    inv2dx = 0.5_dp / dx; inv2dy = 0.5_dp / dy; inv2dz = 0.5_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call current_cell(prim, nx, ny, nz, i, j, k, dx, dy, dz, jx, jy, jz)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, im, ip, jm, jp, km, kp)
+        jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
+        km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+          jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
+                        (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
+          jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
+                        (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
+          jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                        (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
+        end do
       end do
     else
       do k = 1, nz
+        km = merge(nz, k - 1, k == 1); kp = merge(1, k + 1, k == nz)
         do j = 1, ny
+          jm = merge(ny, j - 1, j == 1); jp = merge(1, j + 1, j == ny)
           do i = 1, nx
-            call current_cell(prim, nx, ny, nz, i, j, k, dx, dy, dz, jx, jy, jz)
+            im = merge(nx, i - 1, i == 1); ip = merge(1, i + 1, i == nx)
+            jx(i, j, k) = (prim(i, jp, k, 8) - prim(i, jm, k, 8)) * inv2dy - &
+                          (prim(i, j, kp, 7) - prim(i, j, km, 7)) * inv2dz
+            jy(i, j, k) = (prim(i, j, kp, 6) - prim(i, j, km, 6)) * inv2dz - &
+                          (prim(ip, j, k, 8) - prim(im, j, k, 8)) * inv2dx
+            jz(i, j, k) = (prim(ip, j, k, 7) - prim(im, j, k, 7)) * inv2dx - &
+                          (prim(i, jp, k, 6) - prim(i, jm, k, 6)) * inv2dy
           end do
         end do
       end do
@@ -859,21 +677,43 @@ contains
   end subroutine map_current
 
   pure subroutine map_emf(fx, fy, fz, jx, jy, jz, ex, ey, ez, nx, ny, nz, eta, use_dc)
-    real(dp), intent(in) :: fx(:, :, :, :), fy(:, :, :, :), fz(:, :, :, :)
-    real(dp), intent(in) :: jx(:, :, :), jy(:, :, :), jz(:, :, :), eta
-    real(dp), intent(inout) :: ex(:, :, :), ey(:, :, :), ez(:, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(in) :: fx(nx, ny, nz, 8), fy(nx, ny, nz, 8), fz(nx, ny, nz, 8)
+    real(dp), intent(in) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz), eta
+    real(dp), intent(inout) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     logical, intent(in) :: use_dc
-    integer :: i, j, k
+    integer :: i, j, k, ip, jp, kp
+
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call emf_cell(fx, fy, fz, jx, jy, jz, nx, ny, nz, i, j, k, eta, ex, ey, ez)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, ip, jp, kp)
+        jp = merge(1, j + 1, j == ny); kp = merge(1, k + 1, k == nz)
+        do i = 1, nx
+          ip = merge(1, i + 1, i == nx)
+          ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
+          ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+          ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
+          if (eta > 0.0_dp) then
+            ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+            ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
+            ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
+          end if
+        end do
       end do
     else
       do k = 1, nz
+        kp = merge(1, k + 1, k == nz)
         do j = 1, ny
+          jp = merge(1, j + 1, j == ny)
           do i = 1, nx
-            call emf_cell(fx, fy, fz, jx, jy, jz, nx, ny, nz, i, j, k, eta, ex, ey, ez)
+            ip = merge(1, i + 1, i == nx)
+            ez(i, j, k) = 0.25_dp * (-fx(i, j, k, 7) - fx(i, jp, k, 7) + fy(i, j, k, 6) + fy(ip, j, k, 6))
+            ey(i, j, k) = 0.25_dp * (fx(i, j, k, 8) + fx(i, j, kp, 8) - fz(i, j, k, 6) - fz(ip, j, k, 6))
+            ex(i, j, k) = 0.25_dp * (-fy(i, j, k, 8) - fy(i, j, kp, 8) + fz(i, j, k, 7) + fz(i, jp, k, 7))
+            if (eta > 0.0_dp) then
+              ex(i, j, k) = ex(i, j, k) + 0.25_dp * eta * (jx(i, j, k) + jx(i, jp, k) + jx(i, j, kp) + jx(i, jp, kp))
+              ey(i, j, k) = ey(i, j, k) + 0.25_dp * eta * (jy(i, j, k) + jy(ip, j, k) + jy(i, j, kp) + jy(ip, j, kp))
+              ez(i, j, k) = ez(i, j, k) + 0.25_dp * eta * (jz(i, j, k) + jz(ip, j, k) + jz(i, jp, k) + jz(ip, jp, k))
+            end if
           end do
         end do
       end do
@@ -882,25 +722,55 @@ contains
 
   pure subroutine map_face(bx_out, by_out, bz_out, bx_a, by_a, bz_a, bx_b, by_b, bz_b, &
        ex, ey, ez, nx, ny, nz, dt, dx, dy, dz, stage2, use_dc)
-    real(dp), intent(inout) :: bx_out(:, :, :), by_out(:, :, :), bz_out(:, :, :)
-    real(dp), intent(in) :: bx_a(:, :, :), by_a(:, :, :), bz_a(:, :, :)
-    real(dp), intent(in) :: bx_b(:, :, :), by_b(:, :, :), bz_b(:, :, :)
-    real(dp), intent(in) :: ex(:, :, :), ey(:, :, :), ez(:, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(inout) :: bx_out(nx, ny, nz), by_out(nx, ny, nz), bz_out(nx, ny, nz)
+    real(dp), intent(in) :: bx_a(nx, ny, nz), by_a(nx, ny, nz), bz_a(nx, ny, nz)
+    real(dp), intent(in) :: bx_b(nx, ny, nz), by_b(nx, ny, nz), bz_b(nx, ny, nz)
+    real(dp), intent(in) :: ex(nx, ny, nz), ey(nx, ny, nz), ez(nx, ny, nz)
     real(dp), intent(in) :: dt, dx, dy, dz
     logical, intent(in) :: stage2, use_dc
-    integer :: i, j, k
+    integer :: i, j, k, im, jm, km
+    real(dp) :: inv_dx, inv_dy, inv_dz, lbx, lby, lbz
+
+    inv_dx = 1.0_dp / dx; inv_dy = 1.0_dp / dy; inv_dz = 1.0_dp / dz
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call face_cell(bx_out, by_out, bz_out, bx_a, by_a, bz_a, bx_b, by_b, bz_b, &
-             ex, ey, ez, nx, ny, nz, i, j, k, dt, dx, dy, dz, stage2)
+      do concurrent (k = 1:nz, j = 1:ny) local(i, im, jm, km, lbx, lby, lbz)
+        jm = merge(ny, j - 1, j == 1); km = merge(nz, k - 1, k == 1)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+          lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+          lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
+          if (stage2) then
+            bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
+            by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
+            bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
+          else
+            bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
+            by_out(i, j, k) = by_a(i, j, k) + dt * lby
+            bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
+          end if
+        end do
       end do
     else
       do k = 1, nz
+        km = merge(nz, k - 1, k == 1)
         do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
           do i = 1, nx
-            call face_cell(bx_out, by_out, bz_out, bx_a, by_a, bz_a, bx_b, by_b, bz_b, &
-                 ex, ey, ez, nx, ny, nz, i, j, k, dt, dx, dy, dz, stage2)
+            im = merge(nx, i - 1, i == 1)
+            lbx = -(ez(i, j, k) - ez(i, jm, k)) * inv_dy + (ey(i, j, k) - ey(i, j, km)) * inv_dz
+            lby =  (ez(i, j, k) - ez(im, j, k)) * inv_dx - (ex(i, j, k) - ex(i, j, km)) * inv_dz
+            lbz =  (ex(i, j, k) - ex(i, jm, k)) * inv_dy - (ey(i, j, k) - ey(im, j, k)) * inv_dx
+            if (stage2) then
+              bx_out(i, j, k) = 0.5_dp * (bx_a(i, j, k) + bx_b(i, j, k) + dt * lbx)
+              by_out(i, j, k) = 0.5_dp * (by_a(i, j, k) + by_b(i, j, k) + dt * lby)
+              bz_out(i, j, k) = 0.5_dp * (bz_a(i, j, k) + bz_b(i, j, k) + dt * lbz)
+            else
+              bx_out(i, j, k) = bx_a(i, j, k) + dt * lbx
+              by_out(i, j, k) = by_a(i, j, k) + dt * lby
+              bz_out(i, j, k) = bz_a(i, j, k) + dt * lbz
+            end if
           end do
         end do
       end do
@@ -909,27 +779,106 @@ contains
 
   pure subroutine map_hydro(u_a, u_b, u_out, fx, fy, fz, bxf, byf, bzf, jx, jy, jz, &
        repairs, nx, ny, nz, gam, dt, dx, dy, dz, eta, stage2, use_dc)
-    real(dp), intent(in) :: u_a(:, :, :, :), u_b(:, :, :, :)
-    real(dp), intent(inout) :: u_out(:, :, :, :)
-    real(dp), intent(in) :: fx(:, :, :, :), fy(:, :, :, :), fz(:, :, :, :)
-    real(dp), intent(in) :: bxf(:, :, :), byf(:, :, :), bzf(:, :, :)
-    real(dp), intent(in) :: jx(:, :, :), jy(:, :, :), jz(:, :, :)
-    integer, intent(inout) :: repairs(:, :, :)
     integer, intent(in) :: nx, ny, nz
+    real(dp), intent(in) :: u_a(8, nx, ny, nz), u_b(8, nx, ny, nz)
+    real(dp), intent(inout) :: u_out(8, nx, ny, nz)
+    real(dp), intent(in) :: fx(nx, ny, nz, 8), fy(nx, ny, nz, 8), fz(nx, ny, nz, 8)
+    real(dp), intent(in) :: bxf(nx, ny, nz), byf(nx, ny, nz), bzf(nx, ny, nz)
+    real(dp), intent(in) :: jx(nx, ny, nz), jy(nx, ny, nz), jz(nx, ny, nz)
+    integer, intent(inout) :: repairs(nx, ny, nz)
     real(dp), intent(in) :: gam, dt, dx, dy, dz, eta
     logical, intent(in) :: stage2, use_dc
-    integer :: i, j, k
+    integer :: i, j, k, im, jm, km, nrep
+    real(dp) :: inv_dx, inv_dy, inv_dz, p_emin, divf, d1, d2, d3, d4, d5, heat
+    real(dp) :: bx, by, bz, ke, me, emin
+
+    inv_dx = 1.0_dp / dx; inv_dy = 1.0_dp / dy; inv_dz = 1.0_dp / dz
+    p_emin = P_MIN / (gam - 1.0_dp)
     if (use_dc) then
-      do concurrent (k = 1:nz, j = 1:ny, i = 1:nx)
-        call hydro_cell(u_a, u_b, fx, fy, fz, bxf, byf, bzf, jx, jy, jz, &
-             nx, ny, nz, i, j, k, gam, dt, dx, dy, dz, eta, stage2, u_out, repairs)
+      do concurrent (k = 1:nz, j = 1:ny) &
+           local(i, im, jm, km, nrep, divf, d1, d2, d3, d4, d5, heat, bx, by, bz, ke, me, emin)
+        jm = merge(ny, j - 1, j == 1); km = merge(nz, k - 1, k == 1)
+        do i = 1, nx
+          im = merge(nx, i - 1, i == 1)
+          divf = (fx(i,j,k,1) - fx(im,j,k,1)) * inv_dx + (fy(i,j,k,1) - fy(i,jm,k,1)) * inv_dy + &
+                 (fz(i,j,k,1) - fz(i,j,km,1)) * inv_dz
+          d1 = merge(0.5_dp * (u_a(1,i,j,k) + u_b(1,i,j,k) - dt * divf), u_a(1,i,j,k) - dt * divf, stage2)
+          divf = (fx(i,j,k,2) - fx(im,j,k,2)) * inv_dx + (fy(i,j,k,2) - fy(i,jm,k,2)) * inv_dy + &
+                 (fz(i,j,k,2) - fz(i,j,km,2)) * inv_dz
+          d2 = merge(0.5_dp * (u_a(2,i,j,k) + u_b(2,i,j,k) - dt * divf), u_a(2,i,j,k) - dt * divf, stage2)
+          divf = (fx(i,j,k,3) - fx(im,j,k,3)) * inv_dx + (fy(i,j,k,3) - fy(i,jm,k,3)) * inv_dy + &
+                 (fz(i,j,k,3) - fz(i,j,km,3)) * inv_dz
+          d3 = merge(0.5_dp * (u_a(3,i,j,k) + u_b(3,i,j,k) - dt * divf), u_a(3,i,j,k) - dt * divf, stage2)
+          divf = (fx(i,j,k,4) - fx(im,j,k,4)) * inv_dx + (fy(i,j,k,4) - fy(i,jm,k,4)) * inv_dy + &
+                 (fz(i,j,k,4) - fz(i,j,km,4)) * inv_dz
+          d4 = merge(0.5_dp * (u_a(4,i,j,k) + u_b(4,i,j,k) - dt * divf), u_a(4,i,j,k) - dt * divf, stage2)
+          divf = (fx(i,j,k,5) - fx(im,j,k,5)) * inv_dx + (fy(i,j,k,5) - fy(i,jm,k,5)) * inv_dy + &
+                 (fz(i,j,k,5) - fz(i,j,km,5)) * inv_dz
+          d5 = merge(0.5_dp * (u_a(5,i,j,k) + u_b(5,i,j,k) - dt * divf), u_a(5,i,j,k) - dt * divf, stage2)
+          if (eta > 0.0_dp) then
+            heat = eta * (jx(i,j,k)*jx(i,j,k) + jy(i,j,k)*jy(i,j,k) + jz(i,j,k)*jz(i,j,k)) * dt
+            d5 = d5 + merge(0.5_dp * heat, heat, stage2)
+          end if
+          bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
+          by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
+          bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
+          nrep = 0
+          if (d1 < RHO_MIN) then
+            d1 = RHO_MIN; nrep = 1
+          end if
+          ke = 0.5_dp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+          me = 0.5_dp * (bx * bx + by * by + bz * bz)
+          emin = ke + me + p_emin
+          if (d5 < emin) then
+            d5 = emin; nrep = nrep + 1
+          end if
+          u_out(1,i,j,k) = d1; u_out(2,i,j,k) = d2; u_out(3,i,j,k) = d3; u_out(4,i,j,k) = d4
+          u_out(5,i,j,k) = d5; u_out(6,i,j,k) = bx; u_out(7,i,j,k) = by; u_out(8,i,j,k) = bz
+          repairs(i, j, k) = nrep
+        end do
       end do
     else
       do k = 1, nz
+        km = merge(nz, k - 1, k == 1)
         do j = 1, ny
+          jm = merge(ny, j - 1, j == 1)
           do i = 1, nx
-            call hydro_cell(u_a, u_b, fx, fy, fz, bxf, byf, bzf, jx, jy, jz, &
-                 nx, ny, nz, i, j, k, gam, dt, dx, dy, dz, eta, stage2, u_out, repairs)
+            im = merge(nx, i - 1, i == 1)
+            divf = (fx(i,j,k,1) - fx(im,j,k,1)) * inv_dx + (fy(i,j,k,1) - fy(i,jm,k,1)) * inv_dy + &
+                   (fz(i,j,k,1) - fz(i,j,km,1)) * inv_dz
+            d1 = merge(0.5_dp * (u_a(1,i,j,k) + u_b(1,i,j,k) - dt * divf), u_a(1,i,j,k) - dt * divf, stage2)
+            divf = (fx(i,j,k,2) - fx(im,j,k,2)) * inv_dx + (fy(i,j,k,2) - fy(i,jm,k,2)) * inv_dy + &
+                   (fz(i,j,k,2) - fz(i,j,km,2)) * inv_dz
+            d2 = merge(0.5_dp * (u_a(2,i,j,k) + u_b(2,i,j,k) - dt * divf), u_a(2,i,j,k) - dt * divf, stage2)
+            divf = (fx(i,j,k,3) - fx(im,j,k,3)) * inv_dx + (fy(i,j,k,3) - fy(i,jm,k,3)) * inv_dy + &
+                   (fz(i,j,k,3) - fz(i,j,km,3)) * inv_dz
+            d3 = merge(0.5_dp * (u_a(3,i,j,k) + u_b(3,i,j,k) - dt * divf), u_a(3,i,j,k) - dt * divf, stage2)
+            divf = (fx(i,j,k,4) - fx(im,j,k,4)) * inv_dx + (fy(i,j,k,4) - fy(i,jm,k,4)) * inv_dy + &
+                   (fz(i,j,k,4) - fz(i,j,km,4)) * inv_dz
+            d4 = merge(0.5_dp * (u_a(4,i,j,k) + u_b(4,i,j,k) - dt * divf), u_a(4,i,j,k) - dt * divf, stage2)
+            divf = (fx(i,j,k,5) - fx(im,j,k,5)) * inv_dx + (fy(i,j,k,5) - fy(i,jm,k,5)) * inv_dy + &
+                   (fz(i,j,k,5) - fz(i,j,km,5)) * inv_dz
+            d5 = merge(0.5_dp * (u_a(5,i,j,k) + u_b(5,i,j,k) - dt * divf), u_a(5,i,j,k) - dt * divf, stage2)
+            if (eta > 0.0_dp) then
+              heat = eta * (jx(i,j,k)*jx(i,j,k) + jy(i,j,k)*jy(i,j,k) + jz(i,j,k)*jz(i,j,k)) * dt
+              d5 = d5 + merge(0.5_dp * heat, heat, stage2)
+            end if
+            bx = 0.5_dp * (bxf(im, j, k) + bxf(i, j, k))
+            by = 0.5_dp * (byf(i, jm, k) + byf(i, j, k))
+            bz = 0.5_dp * (bzf(i, j, km) + bzf(i, j, k))
+            nrep = 0
+            if (d1 < RHO_MIN) then
+              d1 = RHO_MIN; nrep = 1
+            end if
+            ke = 0.5_dp * (d2 * d2 + d3 * d3 + d4 * d4) / d1
+            me = 0.5_dp * (bx * bx + by * by + bz * bz)
+            emin = ke + me + p_emin
+            if (d5 < emin) then
+              d5 = emin; nrep = nrep + 1
+            end if
+            u_out(1,i,j,k) = d1; u_out(2,i,j,k) = d2; u_out(3,i,j,k) = d3; u_out(4,i,j,k) = d4
+            u_out(5,i,j,k) = d5; u_out(6,i,j,k) = bx; u_out(7,i,j,k) = by; u_out(8,i,j,k) = bz
+            repairs(i, j, k) = nrep
           end do
         end do
       end do

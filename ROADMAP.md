@@ -82,6 +82,14 @@ Numbers marked *target* are starting points to be revisited once measured. The r
 | 67 | 1D IGR vs branch-free HLLC evaluation probe (`experiments/euler/igr_1d_probe.f90`, measured No-Go recorded in `docs/euler-results.md`) (done) | #122 | Linux (GCC + Flang) |
 | 68 | Pure-Fortran GRIB2 reader (`swirltran_grib2`, Suite #51 `check_grib2`: T3.0, T5.0/5.2/5.3 GFS, T5.42 ECMWF CCSDS, Section 6 bitmaps) and Data Lab integration (done) | #121 | Linux (GCC + Flang) / macOS / Windows |
 | 69 | GRIB2 adversarial security hardening (`int64` descriptor/group guards, non-finite `ref_val`, CCSDS delta bounds) and full 51-suite cross-compiler verification (done) | #121, #118 | Linux (GCC + Flang) / macOS / Windows |
+| 70 | Dual-compiler 51-suite verification, live GFS/ECMWF ecCodes cross-checks, and PR #130 merge to `main` (done) | #118-#124 | Linux (GCC + Flang) / macOS / Windows |
+| 71 | Global `0..360` GRIB2 longitude alignment (`[-180, +179.75]`), multi-step forecast stacking, contract v1 GRIB2 units, and 4096-dim universal `regrid`/`clim`/`verify`/`ensemble` CLI (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 72 | Roofline card visual layout polish (decade ticks, anti-overlap dot/label placement, leader lines) and WMO Code Table 1.4 GRIB2 provenance in `--contract v1` (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 73 | Single-side compact branch-free Toro HLLC across 2D/3D Euler (`48.31` / `21.79 MCUPS` GCC 16, `38.20` / `18.07 MCUPS` Flang 22, interactive 3D `2.45x`, deduplicated WENO5-Z) (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 74 | Vectorized interactive 2.5D/3D Flux-CT MHD (`mhd3d` `2.88 -> 10.45 MCUPS`, `3.63x`; `mhd` `1317 -> 858 ms` GCC / `701 ms` Flang) and 11-point SIMD roofline scorecard (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 75 | Zero-API-key HTTP Byte-Range GRIB2 adapters (`noaa-gfs-grib2`, `ecmwf-ifs-grib2`, `ecmwf-aifs-grib2`), WMO Table 1.4 ML codes `10`/`11`, native Earth GRIB2 winds, and geolab `--json` (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 76 | Expand `swirltran verify order` from 12 to 18 solver families (`advect`, `pressure`, `convect`, `shoreline`, `lbm3d`, `sphere_swe2`) and fix RFC 8259 JSON floats (done) | - | Linux (GCC + Flang) / macOS / Windows |
+| 77 | Round 2 HTTPS-only / SSRF redirect hardening in `tools/swirltran_fetch.py` and full documentation refresh across Waves 71-77 (done) | - | Linux (GCC + Flang) / macOS / Windows |
 
 The renderer stays a thin client of reusable headless Fortran solver and scene-replay modules throughout, so every wave can be verified headlessly without a terminal.
 

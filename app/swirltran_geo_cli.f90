@@ -6,7 +6,9 @@ module swirltran_geo_cli
   use swirltran_kinds, only: sp, dp
   use swirltran_status, only: status_t, status_is_ok
   use swirltran_scene, only: scene_pack_t, scene_init, scene_destroy, &
-       scene_read, scene_write, is_safe_scene_dir, is_safe_creation_path
+       scene_write, is_safe_scene_dir, is_safe_creation_path
+  use swirltran_scene_display, only: scene_prov_t, scene_write_provenance
+  use swirltran_data_cli, only: data_cli_cfg_t, load_any_grid_to_pack
   use swirltran_geolab, only: geolab_regrid_bilinear, geolab_regrid_conservative, &
        geolab_zonal_mean, geolab_meridional_mean, geolab_temporal_anomaly, &
        geolab_ols_trend, geolab_verify_scores, geolab_ensemble, &
@@ -21,29 +23,36 @@ module swirltran_geo_cli
 
 contains
 
-  subroutine run_regrid_cli(path, out_dir, mx, my, method, field_idx)
+  subroutine run_regrid_cli(path, out_dir, mx, my, method, field_idx, cfg, json_out)
     character(len=*), intent(in) :: path, out_dir, method
     integer, intent(in) :: mx, my, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    logical, intent(in), optional :: json_out
     type(scene_pack_t) :: src, dst
-    type(status_t) :: st
+    type(scene_prov_t) :: prov
+    type(status_t) :: st, pst
     character(len=16) :: how
     integer :: f, t, nuse
     real(sp), allocatable :: slab(:, :)
+    logical :: as_json
+
+    as_json = .false.
+    if (present(json_out)) as_json = json_out
 
     how = normalize_method(method)
     if (len_trim(how) == 0) then
       write(error_unit, '(a)') 'regrid --method must be bilinear or conservative'
       stop 2, quiet=.true.
     end if
-    if (mx < 2 .or. my < 2 .or. mx > 1024 .or. my > 1024) then
-      write(error_unit, '(a)') 'regrid --shape must be WxH with each side in 2..1024'
+    if (mx < 2 .or. my < 2 .or. mx > 4096 .or. my > 4096) then
+      write(error_unit, '(a)') 'regrid --shape must be WxH with each side in 2..4096'
       stop 2, quiet=.true.
     end if
     if (.not. is_safe_scene_dir(out_dir)) then
       write(error_unit, '(a)') 'regrid --out path is empty, too long, or not a safe directory'
       stop 2, quiet=.true.
     end if
-    call scene_read(src, trim(path), st)
+    call load_any_grid_to_pack(trim(path), cfg, src, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > src%nfields) then
       call scene_destroy(src)
@@ -87,26 +96,42 @@ contains
       call scene_destroy(src); call scene_destroy(dst)
       call fail_status(st)
     end if
-    write(output_unit, '(a)') &
-         'regrid assumes a uniform global lat-lon grid from -90 to 90, longitude periodic'
-    write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0,a,a)') &
-         'regrid ', trim(how), ' ', src%nx, 'x', src%ny, ' -> ', mx, 'x', my, &
-         '  wrote ', trim(out_dir)
+    if (prov%loaded) call scene_write_provenance(prov, trim(out_dir), pst)
+    if (as_json) then
+      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0,a,i0,a,i0,a,a,a)') &
+           '{"command":"regrid","method":"', trim(how), '","src_nx":', src%nx, &
+           ',"src_ny":', src%ny, ',"dst_nx":', mx, ',"dst_ny":', my, &
+           ',"nt":', src%nt, ',"nfields":', nuse, ',"out":"', trim(ascii_one_line(out_dir)), '"}'
+    else
+      write(output_unit, '(a)') &
+           'regrid assumes a uniform global lat-lon grid from -90 to 90, longitude periodic'
+      write(output_unit, '(a,a,a,i0,a,i0,a,i0,a,i0,a,a)') &
+           'regrid ', trim(how), ' ', src%nx, 'x', src%ny, ' -> ', mx, 'x', my, &
+           '  wrote ', trim(out_dir)
+    end if
     call scene_destroy(src)
     call scene_destroy(dst)
   end subroutine run_regrid_cli
 
-  subroutine run_clim_cli(path, mode, field_idx)
+  subroutine run_clim_cli(path, mode, field_idx, cfg, json_out)
     character(len=*), intent(in) :: path, mode
     integer, intent(in) :: field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    logical, intent(in), optional :: json_out
     type(scene_pack_t) :: sc
+    type(scene_prov_t) :: prov
     type(status_t) :: st
     character(len=16) :: how
+    character(len=24) :: s1, s2, s3
     real(dp), allocatable :: series(:)
     real(sp), allocatable :: cube(:, :, :), anom(:, :, :)
     real(dp), allocatable :: slope(:, :), r2(:, :)
     real(dp) :: vmin, vmax, vmean, acc, rms
     integer :: i, j, t, n, nx, ny, nt
+    logical :: as_json
+
+    as_json = .false.
+    if (present(json_out)) as_json = json_out
 
     how = ''
     if (trim(mode) == 'zonal') how = 'zonal'
@@ -117,7 +142,7 @@ contains
       write(error_unit, '(a)') 'clim mode must be zonal, meridional, anomaly, or trend'
       stop 2, quiet=.true.
     end if
-    call scene_read(sc, trim(path), st)
+    call load_any_grid_to_pack(trim(path), cfg, sc, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > sc%nfields) then
       call scene_destroy(sc)
@@ -132,9 +157,17 @@ contains
         call scene_destroy(sc); call fail_status(st)
       end if
       call series_summary(series, ny, sc%nodata_value, vmin, vmax, vmean)
-      write(output_unit, '(a,a,a,es12.4,a,es12.4,a,es12.4)') &
-           'clim zonal ', trim(sc%field_names(field_idx)), &
-           ' min=', vmin, ' max=', vmax, ' mean=', vmean
+      if (as_json) then
+        call fmt_json_dp(vmin, s1); call fmt_json_dp(vmax, s2); call fmt_json_dp(vmean, s3)
+        write(output_unit, '(a,a,a,a,a,a,a,a,a,a,a)') &
+             '{"command":"clim","mode":"zonal","field":"', trim(ascii_one_line(sc%field_names(field_idx))), &
+             '","units":"', trim(ascii_one_line(sc%field_units(field_idx))), &
+             '","min":', trim(s1), ',"max":', trim(s2), ',"mean":', trim(s3), '}'
+      else
+        write(output_unit, '(a,a,a,es12.4,a,es12.4,a,es12.4)') &
+             'clim zonal ', trim(sc%field_names(field_idx)), &
+             ' min=', vmin, ' max=', vmax, ' mean=', vmean
+      end if
     else if (how == 'meridional') then
       allocate(series(nx))
       call geolab_meridional_mean(sc%data(:, :, field_idx, 1), nx, ny, sc%nodata_value, series, st)
@@ -142,9 +175,17 @@ contains
         call scene_destroy(sc); call fail_status(st)
       end if
       call series_summary(series, nx, sc%nodata_value, vmin, vmax, vmean)
-      write(output_unit, '(a,a,a,es12.4,a,es12.4,a,es12.4)') &
-           'clim meridional ', trim(sc%field_names(field_idx)), &
-           ' min=', vmin, ' max=', vmax, ' mean=', vmean
+      if (as_json) then
+        call fmt_json_dp(vmin, s1); call fmt_json_dp(vmax, s2); call fmt_json_dp(vmean, s3)
+        write(output_unit, '(a,a,a,a,a,a,a,a,a,a,a)') &
+             '{"command":"clim","mode":"meridional","field":"', trim(ascii_one_line(sc%field_names(field_idx))), &
+             '","units":"', trim(ascii_one_line(sc%field_units(field_idx))), &
+             '","min":', trim(s1), ',"max":', trim(s2), ',"mean":', trim(s3), '}'
+      else
+        write(output_unit, '(a,a,a,es12.4,a,es12.4,a,es12.4)') &
+             'clim meridional ', trim(sc%field_names(field_idx)), &
+             ' min=', vmin, ' max=', vmax, ' mean=', vmean
+      end if
     else if (how == 'anomaly') then
       allocate(cube(nx, ny, nt), anom(nx, ny, nt))
       cube = sc%data(:, :, field_idx, :)
@@ -165,8 +206,16 @@ contains
       end do
       rms = 0.0_dp
       if (n > 0) rms = sqrt(acc / real(n, dp))
-      write(output_unit, '(a,a,a,es12.4,a,i0)') &
-           'clim anomaly ', trim(sc%field_names(field_idx)), ' rms=', rms, ' n=', n
+      if (as_json) then
+        call fmt_json_dp(rms, s1)
+        write(output_unit, '(a,a,a,a,a,a,a,i0,a)') &
+             '{"command":"clim","mode":"anomaly","field":"', trim(ascii_one_line(sc%field_names(field_idx))), &
+             '","units":"', trim(ascii_one_line(sc%field_units(field_idx))), &
+             '","rms":', trim(s1), ',"n":', n, '}'
+      else
+        write(output_unit, '(a,a,a,es12.4,a,i0)') &
+             'clim anomaly ', trim(sc%field_names(field_idx)), ' rms=', rms, ' n=', n
+      end if
     else
       if (nt < 3) then
         call scene_destroy(sc)
@@ -181,27 +230,45 @@ contains
       end if
       call mean_finite(slope, nx * ny, sc%nodata_value, vmean)
       call mean_finite(r2, nx * ny, sc%nodata_value, vmax)
-      write(output_unit, '(a,a,a,es12.4,a,es12.4)') &
-           'clim trend ', trim(sc%field_names(field_idx)), &
-           ' slope_mean=', vmean, ' r2_mean=', vmax
+      if (as_json) then
+        call fmt_json_dp(vmean, s1); call fmt_json_dp(vmax, s2)
+        write(output_unit, '(a,a,a,a,a,a,a,a,a)') &
+             '{"command":"clim","mode":"trend","field":"', trim(ascii_one_line(sc%field_names(field_idx))), &
+             '","units":"', trim(ascii_one_line(sc%field_units(field_idx))), &
+             '","slope_mean":', trim(s1), ',"r2_mean":', trim(s2), '}'
+      else
+        write(output_unit, '(a,a,a,es12.4,a,es12.4)') &
+             'clim trend ', trim(sc%field_names(field_idx)), &
+             ' slope_mean=', vmean, ' r2_mean=', vmax
+      end if
     end if
     call scene_destroy(sc)
   end subroutine run_clim_cli
 
-  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method)
+  subroutine run_verify_cli(path_a, path_b, field_idx, do_regrid, method, cfg, json_out)
     character(len=*), intent(in) :: path_a, path_b, method
     integer, intent(in) :: field_idx
     logical, intent(in) :: do_regrid
+    type(data_cli_cfg_t), intent(in) :: cfg
+    logical, intent(in), optional :: json_out
     type(scene_pack_t) :: a, b
+    type(scene_prov_t) :: pa, pb
     type(status_t) :: st
     real(sp), allocatable :: rebinned(:, :)
     real(dp) :: acc, rmse, bias
     character(len=16) :: how
+    character(len=24) :: s_acc, s_rmse, s_bias
     integer :: fa, fb
+    logical :: as_json, did_regrid
 
-    call scene_read(a, trim(path_a), st)
+    as_json = .false.
+    if (present(json_out)) as_json = json_out
+    did_regrid = .false.
+    how = 'none'
+
+    call load_any_grid_to_pack(trim(path_a), cfg, a, pa, st)
     if (.not. status_is_ok(st)) call fail_status(st)
-    call scene_read(b, trim(path_b), st)
+    call load_any_grid_to_pack(trim(path_b), cfg, b, pb, st)
     if (.not. status_is_ok(st)) then
       call scene_destroy(a); call fail_status(st)
     end if
@@ -231,7 +298,8 @@ contains
       if (.not. status_is_ok(st)) then
         call scene_destroy(a); call scene_destroy(b); call fail_status(st)
       end if
-      write(output_unit, '(a,a)') &
+      did_regrid = .true.
+      if (.not. as_json) write(output_unit, '(a,a)') &
            'verify resampled B onto A on a uniform lat-lon grid, method=', trim(how)
       call geolab_verify_scores(a%data(:, :, fa, 1), rebinned, a%nx, a%ny, &
            a%nodata_value, acc, rmse, bias, st)
@@ -242,8 +310,16 @@ contains
     if (.not. status_is_ok(st)) then
       call scene_destroy(a); call scene_destroy(b); call fail_status(st)
     end if
-    write(output_unit, '(a,f8.4,a,es12.4,a,es12.4)') &
-         'verify acc=', acc, ' rmse=', rmse, ' bias=', bias
+    if (as_json) then
+      call fmt_json_dp(acc, s_acc); call fmt_json_dp(rmse, s_rmse); call fmt_json_dp(bias, s_bias)
+      write(output_unit, '(a,a,a,a,a,a,a,a,a,a,a,a,a)') &
+           '{"command":"verify","field":"', trim(ascii_one_line(a%field_names(fa))), &
+           '","regrid":', merge('true ', 'false', did_regrid), ',"method":"', trim(how), &
+           '","acc":', trim(s_acc), ',"rmse":', trim(s_rmse), ',"bias":', trim(s_bias), '}'
+    else
+      write(output_unit, '(a,f8.4,a,es12.4,a,es12.4)') &
+           'verify acc=', acc, ' rmse=', rmse, ' bias=', bias
+    end if
     call scene_destroy(a)
     call scene_destroy(b)
   end subroutine run_verify_cli
@@ -278,10 +354,10 @@ contains
       write(output_unit, '(a)', advance='no') '['
       do k = 1, n_rows
         nr = rows(k)%n_res
-        write(s_l1, '(g0.6)') rows(k)%l1_err(nr)
-        write(s_li, '(g0.6)') rows(k)%linf_err(nr)
-        write(s_rat, '(g0.6)') rows(k)%ratio_last
-        write(s_ord, '(f0.3)') rows(k)%obs_order
+        call fmt_json_dp(rows(k)%l1_err(nr), s_l1)
+        call fmt_json_dp(rows(k)%linf_err(nr), s_li)
+        call fmt_json_dp(rows(k)%ratio_last, s_rat)
+        call fmt_json_dp(rows(k)%obs_order, s_ord)
         if (k > 1) write(output_unit, '(a)', advance='no') ','
         write(output_unit, '(a,a,a,a,a,i0,a,a,a,a,a,a,a,a,a,a,a)', advance='no') &
              '{"family":"', trim(rows(k)%family), '","case":"', trim(rows(k)%test_case), &
@@ -311,15 +387,22 @@ contains
     if (n_pass < n_rows) stop 1, quiet=.true.
   end subroutine run_verify_order_cli
 
-  subroutine run_ensemble_cli(paths, npath, out_dir, field_idx)
+  subroutine run_ensemble_cli(paths, npath, out_dir, field_idx, cfg, json_out)
     character(len=*), intent(in) :: paths(:), out_dir
     integer, intent(in) :: npath, field_idx
+    type(data_cli_cfg_t), intent(in) :: cfg
+    logical, intent(in), optional :: json_out
     type(scene_pack_t) :: member, out
+    type(scene_prov_t) :: prov
     type(status_t) :: st
     real(sp), allocatable :: stack(:, :, :), mean(:, :), spread(:, :)
     integer :: m, nx, ny
     real(sp) :: nod
-    character(len=32) :: fname
+    character(len=32) :: fname, funits
+    logical :: as_json
+
+    as_json = .false.
+    if (present(json_out)) as_json = json_out
 
     if (npath < 2 .or. npath > 8) then
       write(error_unit, '(a)') 'ensemble needs 2 to 8 scene-pack paths'
@@ -329,7 +412,7 @@ contains
       write(error_unit, '(a)') 'ensemble --out path is empty, too long, or not a safe directory'
       stop 2, quiet=.true.
     end if
-    call scene_read(member, trim(paths(1)), st)
+    call load_any_grid_to_pack(trim(paths(1)), cfg, member, prov, st)
     if (.not. status_is_ok(st)) call fail_status(st)
     if (field_idx < 1 .or. field_idx > member%nfields) then
       call scene_destroy(member)
@@ -339,11 +422,12 @@ contains
     nx = member%nx; ny = member%ny
     nod = member%nodata_value
     fname = member%field_names(field_idx)
+    funits = member%field_units(field_idx)
     allocate(stack(nx, ny, npath), mean(nx, ny), spread(nx, ny))
     stack(:, :, 1) = member%data(:, :, field_idx, 1)
     call scene_destroy(member)
     do m = 2, npath
-      call scene_read(member, trim(paths(m)), st)
+      call load_any_grid_to_pack(trim(paths(m)), cfg, member, prov, st)
       if (.not. status_is_ok(st)) call fail_status(st)
       if (member%nx /= nx .or. member%ny /= ny .or. field_idx > member%nfields) then
         call scene_destroy(member)
@@ -359,8 +443,8 @@ contains
     if (.not. status_is_ok(st)) call fail_status(st)
     out%field_names(1) = 'mean'
     out%field_names(2) = 'spread'
-    out%field_units(1) = '1'
-    out%field_units(2) = '1'
+    out%field_units(1) = trim(funits)
+    out%field_units(2) = trim(funits)
     out%scene_id = 'ensemble'
     out%title = 'ensemble ' // trim(fname)
     out%source_desc = 'population mean and RMS spread'
@@ -370,7 +454,14 @@ contains
     call scene_write(out, trim(out_dir), st)
     call scene_destroy(out)
     if (.not. status_is_ok(st)) call fail_status(st)
-    write(output_unit, '(a,i0,a,a)') 'ensemble n=', npath, ' wrote ', trim(out_dir)
+    if (as_json) then
+      write(output_unit, '(a,i0,a,i0,a,i0,a,a,a,a,a,a,a)') &
+           '{"command":"ensemble","members":', npath, ',"nx":', nx, ',"ny":', ny, &
+           ',"field":"', trim(ascii_one_line(fname)), '","units":"', trim(ascii_one_line(funits)), &
+           '","out":"', trim(ascii_one_line(out_dir)), '"}'
+    else
+      write(output_unit, '(a,i0,a,a)') 'ensemble n=', npath, ' wrote ', trim(out_dir)
+    end if
   end subroutine run_ensemble_cli
 
   subroutine run_doctor_cli(as_json)
@@ -511,6 +602,22 @@ contains
       vmean = acc / real(nok, dp)
     end if
   end subroutine mean_finite
+
+  pure subroutine fmt_json_dp(val, buf)
+    real(dp), intent(in) :: val
+    character(len=*), intent(out) :: buf
+    if (.not. ieee_is_finite(val)) then
+      buf = 'null'
+    else
+      write(buf, '(g0.8)') val
+      buf = adjustl(buf)
+      if (buf(1:1) == '.') buf = '0' // trim(buf)
+      if (len_trim(buf) >= 2) then
+        if (buf(1:2) == '-.') buf = '-0.' // trim(buf(3:))
+      end if
+      if (buf(len_trim(buf):len_trim(buf)) == '.') buf = trim(buf) // '0'
+    end if
+  end subroutine fmt_json_dp
 
   function ascii_one_line(s) result(out)
     character(len=*), intent(in) :: s

@@ -287,6 +287,85 @@ class DataLabContractV1Test(unittest.TestCase):
         p_miss = run_cli("info", (self.work / "does_not_exist.nc").as_posix(), "--contract", "v1")
         self.assertEqual(p_miss.returncode, 1)
 
+    def test_grib2_contract_and_geolab_workflows(self) -> None:
+        grib = "scenarios/grib2_sample.grib2"
+        rc, gi, _ = self._run_json("info", grib, "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(gi["schema"], "swirltran.data.v1")
+        self.assertEqual(gi["input"]["format"], "grib2")
+        self.assertTrue(gi["input"]["has_units"])
+        self.assertEqual(gi["input"]["units"], "Pa")
+        self.assertEqual(gi["input"]["coordinates"]["crs"], "wgs84-latlon")
+        self.assertEqual(gi["input"]["valid_utc"], "2026-12-21T06:00:00Z")
+        self.assertEqual(gi["grib2"]["message_count"], 6)
+
+        rc, gt, _ = self._run_json("stats", grib, "--var", "TMP", "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(gt["input"]["units"], "K")
+
+        rc, gs, _ = self._run_json("stats", grib, "--var", "UGRD", "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(gs["input"]["units"], "m/s")
+
+        rc, gd, _ = self._run_json("diff", grib, grib, "--var", "TMP", "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(gd["comparability"], "comparable")
+        self.assertTrue(gd["scientific_pass"])
+        self.assertEqual(gd["mismatches"], [])
+
+        # Universal geolab CLI commands accept GRIB2 directly (both text and --json).
+        pv = run_cli("verify", grib, grib, "--var", "TMP")
+        self.assertEqual(pv.returncode, 0, pv.stderr)
+        self.assertIn("acc=  1.0000", pv.stdout)
+        self.assertIn("rmse=  0.0000E+00", pv.stdout)
+
+        rc, vj, _ = self._run_json("verify", grib, grib, "--var", "TMP", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(vj["command"], "verify")
+        self.assertEqual(vj["field"], "TMP")
+        self.assertAlmostEqual(vj["acc"], 1.0, places=5)
+        self.assertAlmostEqual(vj["rmse"], 0.0, places=5)
+
+        pc = run_cli("clim", grib, "zonal", "--var", "TMP")
+        self.assertEqual(pc.returncode, 0, pc.stderr)
+        self.assertIn("clim zonal TMP", pc.stdout)
+
+        rc, cj, _ = self._run_json("clim", grib, "zonal", "--var", "TMP", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cj["command"], "clim")
+        self.assertEqual(cj["mode"], "zonal")
+        self.assertEqual(cj["field"], "TMP")
+        self.assertEqual(cj["units"], "K")
+
+        regrid_out = (self.work / "grib_regrid_pack").as_posix()
+        rc, rj, _ = self._run_json(
+            "regrid", grib, "--var", "TMP", "--shape", "16x8", "--method", "bilinear",
+            "--out", regrid_out, "--json",
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(rj["command"], "regrid")
+        self.assertEqual(rj["dst_nx"], 16)
+        self.assertEqual(rj["dst_ny"], 8)
+        rc, ri, _ = self._run_json("info", regrid_out, "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(ri["input"]["units"], "K")
+
+        ens_out = (self.work / "grib_ens_pack").as_posix()
+        rc, ej, _ = self._run_json("ensemble", grib, grib, "--var", "TMP", "--out", ens_out, "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(ej["command"], "ensemble")
+        self.assertEqual(ej["members"], 2)
+        self.assertEqual(ej["units"], "K")
+        rc, ei, _ = self._run_json("info", ens_out, "--contract", "v1")
+        self.assertEqual(rc, 0)
+        self.assertEqual(ei["input"]["units"], "K")
+
+        # Multi-message GRIB2 (UGRD + VGRD + TMP) loads directly onto the 3D Earth globe.
+        earth_png = (self.work / "earth_grib2.png").as_posix()
+        pe = run_cli("earth", grib, "--headless", "--frames", "2", "--screenshot", earth_png)
+        self.assertEqual(pe.returncode, 0, pe.stderr)
+        self.assertEqual(run_cli("--verify-png", earth_png).returncode, 0)
+
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

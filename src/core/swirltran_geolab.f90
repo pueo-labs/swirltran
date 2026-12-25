@@ -3,7 +3,7 @@
 !> Terminal-free and pure. Longitude is periodic. Latitude runs from -90 to
 !> +90 on a uniform grid. Conservative remap uses equal longitude bins and
 !> d(sin lat) area weights, so a constant field is unchanged. Scores use
-!> cos(lat) weights at cell centers. Grids above 1024 on a side are rejected.
+!> cos(lat) weights at cell centers. Grids above 4096 on a side are rejected.
 module swirltran_geolab
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp
@@ -20,7 +20,7 @@ module swirltran_geolab
   public :: geolab_verify_scores, geolab_ensemble
   public :: doctor_report_t, doctor_fill
 
-  integer, parameter :: GEOLAB_MAX_DIM = 1024
+  integer, parameter :: GEOLAB_MAX_DIM = 4096
   real(dp), parameter :: DEG2RAD = 0.017453292519943295_dp
 
   type :: doctor_report_t
@@ -78,7 +78,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny) .or. .not. dims_ok(mx, my)) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_regrid_bilinear: grid must be in 1..1024')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_regrid_bilinear: grid must be in 1..4096')
       return
     end if
     dlat = 180.0_dp / real(ny, dp)
@@ -214,7 +214,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny) .or. .not. dims_ok(mx, my)) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_regrid_conservative: grid must be in 1..1024')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_regrid_conservative: grid must be in 1..4096')
       return
     end if
     allocate(mid(mx, ny), stat=alloc_stat)
@@ -248,7 +248,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny)) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_zonal_mean: grid must be in 1..1024')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_zonal_mean: grid must be in 1..4096')
       return
     end if
     do j = 1, ny
@@ -278,7 +278,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny)) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_meridional_mean: grid must be in 1..1024')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_meridional_mean: grid must be in 1..4096')
       return
     end if
     call lat_cos_weights(ny, w(1:ny))
@@ -348,7 +348,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny) .or. nt < 3 .or. nt > 1000) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_ols_trend: need 3..1000 frames and a 1..1024 grid')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_ols_trend: need 3..1000 frames and a 1..4096 grid')
       return
     end if
     do j = 1, ny
@@ -415,7 +415,7 @@ contains
     rmse = 0.0_dp
     bias = 0.0_dp
     if (.not. dims_ok(nx, ny)) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_verify_scores: grid must be in 1..1024')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_verify_scores: grid must be in 1..4096')
       return
     end if
     call lat_cos_weights(ny, w(1:ny))
@@ -477,7 +477,7 @@ contains
 
     st = status_ok()
     if (.not. dims_ok(nx, ny) .or. nmem < 2 .or. nmem > 32) then
-      st = status_fail(STAT_INVALID_ARG, 'geolab_ensemble: need 2..32 members on a 1..1024 grid')
+      st = status_fail(STAT_INVALID_ARG, 'geolab_ensemble: need 2..32 members on a 1..4096 grid')
       return
     end if
     do j = 1, ny
