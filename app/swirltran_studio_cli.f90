@@ -163,8 +163,8 @@ module swirltran_studio_cli
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
-       tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_enter_display, &
+       tty_enter_raw, tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -177,7 +177,8 @@ module swirltran_studio_cli
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
-  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_scalar_to_rgb_scaled, &
+       flowviz_upscale_rgb, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, next_snapshot_path, &
@@ -307,6 +308,7 @@ contains
     type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err, wst
     real(sp), allocatable :: disp(:, :), disp_raw(:, :), lic_buf(:, :), u_tan(:, :), v_tan(:, :)
     integer, allocatable :: rgb_act(:, :, :), rgb_shot(:, :, :), prev_rgb(:, :, :)
+    integer, allocatable :: rgb_mid(:, :, :), rgb_sim(:, :, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     character(len=64) :: snap_name, toast_msg
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
@@ -315,6 +317,7 @@ contains
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
     integer :: tui_act, tui_val, active_scene_num, cur_fps, vibe_cycle, vibe_pos, vibe_deck(ART_NUM_ACTS)
     integer :: vibe_deck_n, vibe_mood, mhd3d_n, pulse_iv, h_idx, xfade_n
+    integer :: px_w, px_h, win_pw, win_ph, q_pw, q_ph, rw_e, rh_e, rw_3d, rh_3d
     integer, parameter :: lift_limit = 6
     integer :: lift_step
     real(sp) :: eye_lift, xf_u
@@ -324,7 +327,7 @@ contains
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
-    logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade
+    logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade, got_px, is_hd_px
 
     vibe_mode = .false.
     if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
@@ -353,13 +356,7 @@ contains
 
     allocate(disp(w, h), disp_raw(w, h))
     disp = 0.0_sp; disp_raw = 0.0_sp
-    if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) then
-      allocate(rgb_act(3, w, h))
-      if (vibe_mode) then
-        allocate(prev_rgb(3, w, h))
-        prev_rgb = 0
-      end if
-    end if
+    px_w = w; px_h = h; is_hd_px = .false.
     can_studio_pal = (gfx_proto == GFX_HALF)
     prev_rgb_path = .false.
     if (vibe_mode .and. (.not. hud_set)) then
@@ -414,6 +411,33 @@ contains
       if (endless .and. (.not. tty%raw_active)) then
         endless = .false.
         total_frames = ART_NUM_ACTS * act_frames
+      end if
+      if (color_mode /= MODE_PLAIN) then
+        if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
+          win_pw = w * 9
+          win_ph = max(1, h / 2) * 18
+          got_px = .false.
+          if (tty%raw_active) then
+            call tty_query_pixel_size(tty, output_unit, q_pw, q_ph, got_px)
+            if (got_px) then
+              win_pw = q_pw
+              win_ph = q_ph
+            end if
+          end if
+          if (gfx_proto == GFX_SIXEL) then
+            px_w = max(320, min(1920, win_pw - 4))
+            px_h = max(180, min(1068, ((max(180, win_ph - 20)) / 6) * 6))
+          else
+            px_w = max(480, min(1280, win_pw))
+            px_h = max(270, min(720, win_ph))
+          end if
+          is_hd_px = (px_w /= w .or. px_h /= h)
+        end if
+        allocate(rgb_act(3, px_w, px_h))
+        if (vibe_mode) then
+          allocate(prev_rgb(3, px_w, px_h))
+          prev_rgb = 0
+        end if
       end if
     end if
     if (do_apng) then
@@ -1436,29 +1460,69 @@ contains
               if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
                 select case (act%solver_kind)
                 case (ART_ACT_LAVA)
-                  call lava_render_rgb(s_lava, display_prof, rgb_act, w, h)
+                  call lava_render_rgb(s_lava, display_prof, rgb_act, px_w, px_h)
                 case (ART_ACT_VORTEX3D)
-                  call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h, eye_lift)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d, eye_lift)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, px_w, px_h, eye_lift)
+                  end if
                 case (ART_ACT_MHD)
-                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
+                  call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, px_w, px_h)
                 case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, &
                       ART_ACT_EARTH_AURORA, ART_ACT_EARTH_STORM)
-                  call earth_render_rgb(s_baro, r%plut, display_prof, rgb_act, w, h, 1.0_dp)
+                  if (px_w > 1024 .or. px_h > 640) then
+                    rw_e = min(1024, px_w)
+                    rh_e = max(180, min(640, nint(real(rw_e, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_e, rh_e))
+                    call earth_render_rgb(s_baro, r%plut, display_prof, rgb_mid, rw_e, rh_e, 1.0_dp)
+                    call flowviz_upscale_rgb(rgb_mid, rw_e, rh_e, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call earth_render_rgb(s_baro, r%plut, display_prof, rgb_act, px_w, px_h, 1.0_dp)
+                  end if
                 case (ART_ACT_RUNUP)
-                  call shore_render_rgb(s_shore, display_prof, rgb_act, w, h)
+                  call shore_render_rgb(s_shore, display_prof, rgb_act, px_w, px_h)
                 case (ART_ACT_EULER3D)
-                  call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_act, w, h)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_act, px_w, px_h)
+                  end if
                 case (ART_ACT_MHD3D)
-                  call mhd3d_render_rgb(s_mhd3d, rgb_act, w, h, yaw_deg=mhd3d_yaw, &
-                       pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                  if (px_w > 576 .or. px_h > 360) then
+                    rw_3d = min(576, px_w)
+                    rh_3d = max(120, min(360, nint(real(rw_3d, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call mhd3d_render_rgb(s_mhd3d, rgb_mid, rw_3d, rh_3d, yaw_deg=mhd3d_yaw, &
+                         pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call mhd3d_render_rgb(s_mhd3d, rgb_act, px_w, px_h, yaw_deg=mhd3d_yaw, &
+                         pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                  end if
                 case default
-                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
+                  call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, px_w, px_h)
                 end select
                 if (fade_g < 0.999_sp) then
                   rgb_act = max(0, min(255, nint(real(rgb_act, sp) * fade_g)))
                 end if
+              else if (is_hd_px .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
+                call flowviz_scalar_to_rgb_scaled(disp, w, h, r%plut, rgb_act, px_w, px_h, dither=.false.)
               else
-                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_act, dither=.true.)
+                allocate(rgb_sim(3, w, h))
+                call flowviz_scalar_to_rgb(disp, w, h, r%plut, rgb_sim, dither=.true.)
                 if (lic_on) then
                   if (.not. paused) lic_phase = modulo(lic_phase + 0.045_sp, 1.0_sp)
                   allocate(lic_buf(w, h), u_tan(w, h), v_tan(w, h))
@@ -1479,13 +1543,19 @@ contains
                     end do
                   end if
                   call flowviz_lic(u_tan, v_tan, w, h, lic_phase, lic_buf, periodic=.false., half_len=6)
-                  call flowviz_blend_lic_rgb(rgb_act, lic_buf, w, h, 0.72_sp)
+                  call flowviz_blend_lic_rgb(rgb_sim, lic_buf, w, h, 0.72_sp)
                   deallocate(lic_buf, u_tan, v_tan)
                 end if
-                if (shade_on) call flowviz_shade_heightfield(rgb_act, disp, w, h, &
+                if (shade_on) call flowviz_shade_heightfield(rgb_sim, disp, w, h, &
                      10.0_sp, 315.0_sp, 42.0_sp, 0.30_sp)
-                if (contours_on) call flowviz_overlay_contours(rgb_act, disp, w, h, &
+                if (contours_on) call flowviz_overlay_contours(rgb_sim, disp, w, h, &
                      10, r%plut%rgb(:, 248), 0.65_sp)
+                if (is_hd_px) then
+                  call flowviz_upscale_rgb(rgb_sim, w, h, rgb_act, px_w, px_h)
+                else
+                  rgb_act = rgb_sim
+                end if
+                deallocate(rgb_sim)
               end if
               if (in_xfade) then
                 xf_u = real(f_act, sp) / real(max(1, xfade_n), sp)
@@ -1494,7 +1564,7 @@ contains
                           xf_u * real(rgb_act, sp))))
               end if
               if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-                call write_rgb_gfx_frame(rgb_act, w, h, color_mode, r%use_sync, rst, output_unit)
+                call write_rgb_gfx_frame(rgb_act, px_w, px_h, color_mode, r%use_sync, rst, output_unit)
               else
                 call renderer_build_rgb_frame(r, rgb_act, '', rst)
                 if (status_is_ok(rst)) then
@@ -1522,7 +1592,7 @@ contains
         if (use_rgb_path .and. allocated(rgb_act)) then
           prev_rgb = rgb_act
         else
-          call flowviz_scalar_to_rgb(disp_raw, w, h, r%plut, prev_rgb, dither=.false.)
+          call flowviz_scalar_to_rgb_scaled(disp_raw, w, h, r%plut, prev_rgb, px_w, px_h, dither=.false.)
         end if
         has_prev_rgb = .true.
       end if

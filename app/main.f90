@@ -168,8 +168,8 @@ program swirltran_main
   use swirltran_plain, only: plain_write_sentence
   use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_enter_display, tty_enter_raw, &
-       tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_enter_display, &
+       tty_enter_raw, tty_set_vtime, tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -182,7 +182,7 @@ program swirltran_main
        gfx_protocol_from_name, gfx_detect_protocol, gfx_build_kitty_png, &
        gfx_build_sixel, gfx_build_sixel_palette_init, &
        gfx_build_sextant_frame, gfx_build_braille_frame, gfx_write_bytes
-  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_lic, &
+  use swirltran_flowviz, only: flowviz_scalar_to_rgb, flowviz_upscale_rgb, flowviz_lic, &
        flowviz_blend_lic_rgb, flowviz_overlay_contours, flowviz_shade_heightfield
   use swirltran_extras, only: extras_enabled
   use swirltran_cli_util, only: ends_with_ci, to_lower_str, buf_append, &
@@ -245,7 +245,7 @@ program swirltran_main
   character(len=24) :: vibe_mood_arg
   logical :: has_query_ij, has_query_ll, particles_on, beta_set, out_dir_set
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
-  logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set
+  logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set, gfx_set
   logical :: eco_mode, dither_on, dither_set, contours_on, shade_on, lic_on
   real(sp) :: lic_phase
   logical :: json_out, csv_out, all_frames_on, all_fields_on, spectrum_hann
@@ -413,7 +413,7 @@ program swirltran_main
   studio_menu_init = .false.
   studio_locked = .false.
   theme_set = .false.; display_set = .false.; fps_set = .false.
-  adv_set = .false.; pres_set = .false.; hyst_set = .false.
+  adv_set = .false.; pres_set = .false.; hyst_set = .false.; gfx_set = .false.
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
   contours_on = .false.; shade_on = .false.; lic_on = .false.; lic_phase = 0.0_sp
   json_out = .false.; csv_out = .false.; all_frames_on = .false.
@@ -486,7 +486,10 @@ program swirltran_main
     mode = MODE_PLAIN
   end select
   if (force_plain) mode = MODE_PLAIN
-  if (trim(gfx_arg) == 'auto') then
+  if ((vibe_mode .or. run_earth) .and. (.not. gfx_set) .and. (.not. headless) .and. &
+      mode /= MODE_PLAIN) then
+    gfx_proto = gfx_detect_protocol()
+  else if (trim(gfx_arg) == 'auto') then
     gfx_proto = gfx_detect_protocol()
   else
     call gfx_protocol_from_name(trim(gfx_arg), gfx_proto, st)
@@ -1949,6 +1952,7 @@ contains
           parsed_ok = .false.; return
         end if
         call get_command_argument(i, gfx_arg)
+        gfx_set = .true.
       case ('--quant-step')
         i = i + 1
         if (i > argc) then
@@ -7706,7 +7710,7 @@ contains
     type(asc_grid_t) :: ag
     type(hurdat_archive_t) :: harc
     type(status_t) :: rst
-    integer, allocatable :: rgb(:, :, :), png_rgb(:, :, :)
+    integer, allocatable :: rgb(:, :, :), rgb_hd(:, :, :), rgb_mid(:, :, :), png_rgb(:, :, :)
     character(len=220) :: footer_s
     character(len=160) :: data_title, data_details
     character(len=256) :: hd_file
@@ -7714,12 +7718,12 @@ contains
     character(len=16) :: p_low, l_low, d_low
     integer :: vw, vh, term_c, term_r, nframes, f, ev_i, kc, dk, rand_d, h_idx
     integer :: cur_tid, cur_disp, e_hud_awake, png_w, png_h
-    integer :: prev_mc, prev_mr, down_mc, down_mr, probe_py
+    integer :: prev_mc, prev_mr, down_mc, down_mr, probe_py, px_w, px_h, win_pw, win_ph, q_pw, q_ph, rw_e, rh_e
     integer(i64) :: c_rate, c_t0, c_now, c_target, c_w0, c_w1
     real(dp) :: target_dt_s, elapsed_s, fps_now, plon, plat, drag_scale
     real(sp) :: write_ms
     logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, &
-               is_cont_e, skip_render, dragged_m, phit
+               is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e
 
     vw = max(40, min(260, req_w - mod(req_w, 2)))
     vh = max(24, min(140, req_h - mod(req_h, 2)))
@@ -8048,11 +8052,30 @@ contains
     e_hud_pin  = (hud_set .and. show_hud)
     e_hud_awake = max(60, 4 * max(1, target_fps))
 
+    use_hd_e = .false.; px_w = vw; px_h = vh
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
       if (live_keys) then
         call tty_enter_raw(tty, rst)
         if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+      end if
+      if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
+        win_pw = vw * 9; win_ph = max(1, vh / 2) * 18; got_px = .false.
+        if (tty%raw_active) then
+          call tty_query_pixel_size(tty, output_unit, q_pw, q_ph, got_px)
+          if (got_px) then
+            win_pw = q_pw; win_ph = q_ph
+          end if
+        end if
+        if (gfx_proto == GFX_SIXEL) then
+          px_w = max(320, min(1920, win_pw - 4))
+          px_h = max(180, min(1068, ((max(180, win_ph - 20)) / 6) * 6))
+        else
+          px_w = max(480, min(1280, win_pw))
+          px_h = max(270, min(720, win_ph))
+        end if
+        allocate(rgb_hd(3, px_w, px_h))
+        use_hd_e = .true.
       end if
     end if
 
@@ -8256,7 +8279,20 @@ contains
         if (skip_render .and. (.not. paused)) then
           skip_render = .false.
         else
-          call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
+          if (use_hd_e) then
+            if (px_w > 1024 .or. px_h > 640) then
+              rw_e = min(1024, px_w)
+              rh_e = max(180, min(640, nint(real(rw_e, dp) * real(px_h, dp) / real(max(1, px_w), dp))))
+              allocate(rgb_mid(3, rw_e, rh_e))
+              call earth_render_rgb(sim, lut, cur_disp, rgb_mid, rw_e, rh_e, 1.0_dp)
+              call flowviz_upscale_rgb(rgb_mid, rw_e, rh_e, rgb_hd, px_w, px_h)
+              deallocate(rgb_mid)
+            else
+              call earth_render_rgb(sim, lut, cur_disp, rgb_hd, px_w, px_h, 1.0_dp)
+            end if
+          else
+            call earth_render_rgb(sim, lut, cur_disp, rgb, vw, vh, 1.0_dp)
+          end if
           call system_clock(c_now)
           elapsed_s = max(1.0e-3_dp, real(c_now - c_t0, dp) / real(c_rate, dp))
           fps_now = min(999.9_dp, real(max(1, f), dp) / elapsed_s)
@@ -8285,7 +8321,9 @@ contains
             footer_s = ''
           end if
           call system_clock(c_w0)
-          if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
+          if (use_hd_e) then
+            call write_rgb_gfx_frame(rgb_hd, px_w, px_h, color_mode, sync_on, rst)
+          else if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
             call write_rgb_gfx_frame(rgb, vw, vh, color_mode, sync_on, rst)
           else
             call renderer_build_rgb_frame(erend, rgb, trim(footer_s), rst)
@@ -8299,6 +8337,7 @@ contains
       end if
     end do
 
+    if (allocated(rgb_hd)) deallocate(rgb_hd)
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call renderer_destroy(erend)
       call tty_restore(tty, output_unit)

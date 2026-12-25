@@ -17,7 +17,7 @@ module swirltran_flowviz
   implicit none
   private
 
-  public :: flowviz_scalar_to_rgb
+  public :: flowviz_scalar_to_rgb, flowviz_scalar_to_rgb_scaled, flowviz_upscale_rgb
   public :: flowviz_lic, flowviz_blend_lic_rgb
   public :: flowviz_overlay_contours
   public :: flowviz_shade_heightfield
@@ -61,6 +61,90 @@ contains
       end if
     end do
   end subroutine flowviz_scalar_to_rgb
+
+  !> Bilinearly sample scalar field(nx, ny) at pixel centers into high-res RGB(3, px_w, px_h)
+  !> through the continuous OKLab palette LUT (eliminates blocky grid cells on HD displays).
+  pure subroutine flowviz_scalar_to_rgb_scaled(field, nx, ny, lut, rgb, px_w, px_h, dither)
+    integer, intent(in) :: nx, ny, px_w, px_h
+    real(sp), intent(in) :: field(nx, ny)
+    type(palette_lut_t), intent(in) :: lut
+    integer, intent(out) :: rgb(3, px_w, px_h)
+    logical, intent(in), optional :: dither
+    logical :: use_dither
+    integer :: x, y, i0, i1, j0, j1, k
+    real(sp) :: gx, gy, fx, fy, a, b, v, c_rgb(3), d
+
+    use_dither = .false.
+    if (present(dither)) use_dither = dither
+    if (nx == px_w .and. ny == px_h) then
+      call flowviz_scalar_to_rgb(field, nx, ny, lut, rgb, dither=use_dither)
+      return
+    end if
+
+    do concurrent (y = 1:px_h, x = 1:px_w) local(gx, gy, i0, i1, j0, j1, fx, fy, a, b, v, c_rgb, d, k)
+      gx = min(real(nx, sp), max(1.0_sp, (real(x, sp) - 0.5_sp) * real(nx, sp) / real(max(1, px_w), sp) + 0.5_sp))
+      gy = min(real(ny, sp), max(1.0_sp, (real(y, sp) - 0.5_sp) * real(ny, sp) / real(max(1, px_h), sp) + 0.5_sp))
+      i0 = max(1, min(nx - 1, int(gx)))
+      j0 = max(1, min(ny - 1, int(gy)))
+      i1 = min(nx, i0 + 1)
+      j1 = min(ny, j0 + 1)
+      fx = max(0.0_sp, min(1.0_sp, gx - real(i0, sp)))
+      fy = max(0.0_sp, min(1.0_sp, gy - real(j0, sp)))
+      a = (1.0_sp - fx) * field(i0, j0) + fx * field(i1, j0)
+      b = (1.0_sp - fx) * field(i0, j1) + fx * field(i1, j1)
+      v = (1.0_sp - fy) * a + fy * b
+      if (use_dither) then
+        call palette_sample_linear(lut, v, c_rgb)
+        d = ign_dither(x, y) * 0.85_sp
+        rgb(1, x, y) = max(0, min(255, nint(c_rgb(1) + d)))
+        rgb(2, x, y) = max(0, min(255, nint(c_rgb(2) + d)))
+        rgb(3, x, y) = max(0, min(255, nint(c_rgb(3) + d)))
+      else
+        if (ieee_is_finite(v)) then
+          k = max(0, min(LUT_SIZE - 1, nint(max(0.0_sp, min(1.0_sp, v)) * real(LUT_SIZE - 1, sp))))
+        else
+          k = 0
+        end if
+        rgb(1, x, y) = lut%rgb(1, k)
+        rgb(2, x, y) = lut%rgb(2, k)
+        rgb(3, x, y) = lut%rgb(3, k)
+      end if
+    end do
+  end subroutine flowviz_scalar_to_rgb_scaled
+
+  !> Smooth bilinear RGB upscale from render buffer (sw, sh) to display pixel buffer (dw, dh).
+  pure subroutine flowviz_upscale_rgb(src, sw, sh, dst, dw, dh)
+    integer, intent(in) :: sw, sh, dw, dh
+    integer, intent(in) :: src(3, sw, sh)
+    integer, intent(out) :: dst(3, dw, dh)
+    integer :: x, y, i0, i1, j0, j1, c
+    real(sp) :: gx, gy, fx, fy, w00, w10, w01, w11
+
+    if (sw == dw .and. sh == dh) then
+      dst = src
+      return
+    end if
+
+    do concurrent (y = 1:dh, x = 1:dw) local(gx, gy, i0, i1, j0, j1, fx, fy, w00, w10, w01, w11, c)
+      gx = min(real(sw, sp), max(1.0_sp, (real(x, sp) - 0.5_sp) * real(sw, sp) / real(max(1, dw), sp) + 0.5_sp))
+      gy = min(real(sh, sp), max(1.0_sp, (real(y, sp) - 0.5_sp) * real(sh, sp) / real(max(1, dh), sp) + 0.5_sp))
+      i0 = max(1, min(sw - 1, int(gx)))
+      j0 = max(1, min(sh - 1, int(gy)))
+      i1 = min(sw, i0 + 1)
+      j1 = min(sh, j0 + 1)
+      fx = max(0.0_sp, min(1.0_sp, gx - real(i0, sp)))
+      fy = max(0.0_sp, min(1.0_sp, gy - real(j0, sp)))
+      w00 = (1.0_sp - fx) * (1.0_sp - fy)
+      w10 = fx * (1.0_sp - fy)
+      w01 = (1.0_sp - fx) * fy
+      w11 = fx * fy
+      do c = 1, 3
+        dst(c, x, y) = max(0, min(255, nint( &
+             w00 * real(src(c, i0, j0), sp) + w10 * real(src(c, i1, j0), sp) + &
+             w01 * real(src(c, i0, j1), sp) + w11 * real(src(c, i1, j1), sp))))
+      end do
+    end do
+  end subroutine flowviz_upscale_rgb
 
   !> Bilinearly sample a 2D real(sp) field at continuous cell coordinates (px, py).
   pure real(sp) function sample_bilin_sp(a, nx, ny, px, py, periodic) result(val)

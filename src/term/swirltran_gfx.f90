@@ -20,7 +20,7 @@ module swirltran_gfx
   private
 
   public :: GFX_HALF, GFX_SEXTANT, GFX_BRAILLE, GFX_SIXEL, GFX_KITTY, NUM_GFX_PROTOCOLS
-  public :: gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol
+  public :: gfx_protocol_from_name, gfx_protocol_name, gfx_detect_protocol, gfx_detect_from_env
   public :: gfx_base64_encode
   public :: gfx_build_kitty_png, gfx_build_kitty_anim_ctrl
   public :: gfx_build_sixel, gfx_build_sixel_palette_init
@@ -165,29 +165,78 @@ contains
     end select
   end subroutine gfx_protocol_from_name
 
+  !> Pure terminal protocol classifier from environment strings (unit-testable).
+  pure function gfx_detect_from_env(no_color, kitty_id, ghostty_dir, wezterm_pane, &
+       wt_sess, foot_pid, iterm_id, term_val, term_prog) result(proto)
+    character(len=*), intent(in) :: no_color, kitty_id, ghostty_dir, wezterm_pane
+    character(len=*), intent(in) :: wt_sess, foot_pid, iterm_id, term_val, term_prog
+    integer :: proto
+    character(len=64) :: tlow, plow
+    integer :: i, ic
+
+    proto = GFX_HALF
+    if (len_trim(no_color) > 0) return
+
+    if (len_trim(kitty_id) > 0 .or. len_trim(ghostty_dir) > 0 .or. len_trim(wezterm_pane) > 0) then
+      proto = GFX_KITTY; return
+    end if
+
+    plow = ''
+    do i = 1, min(len_trim(term_prog), len(plow))
+      ic = iachar(term_prog(i:i))
+      plow(i:i) = merge(achar(ic + 32), term_prog(i:i), ic >= iachar('A') .and. ic <= iachar('Z'))
+    end do
+    select case (trim(plow))
+    case ('ghostty', 'wezterm', 'kitty')
+      proto = GFX_KITTY; return
+    case ('iterm.app', 'mintty', 'contour', 'rio', 'blackbox')
+      proto = GFX_SIXEL; return
+    end select
+
+    tlow = ''
+    do i = 1, min(len_trim(term_val), len(tlow))
+      ic = iachar(term_val(i:i))
+      tlow(i:i) = merge(achar(ic + 32), term_val(i:i), ic >= iachar('A') .and. ic <= iachar('Z'))
+    end do
+    if (index(trim(tlow), 'kitty') > 0 .or. index(trim(tlow), 'ghostty') > 0 .or. &
+        index(trim(tlow), 'wezterm') > 0) then
+      proto = GFX_KITTY; return
+    end if
+    if (len_trim(tlow) >= 4) then
+      if (tlow(1:4) == 'foot') then
+        proto = GFX_SIXEL; return
+      end if
+    end if
+    if (index(trim(tlow), 'mlterm') > 0 .or. index(trim(tlow), 'yaft') > 0 .or. &
+        index(trim(tlow), 'contour') > 0) then
+      proto = GFX_SIXEL; return
+    end if
+
+    if (len_trim(wt_sess) > 0 .or. len_trim(foot_pid) > 0 .or. len_trim(iterm_id) > 0) then
+      proto = GFX_SIXEL; return
+    end if
+  end function gfx_detect_from_env
+
   !> Detect best supported inline graphics protocol from terminal environment variables.
   function gfx_detect_protocol() result(proto)
     integer :: proto
-    character(len=128) :: val
+    character(len=128) :: v_nc, v_kit, v_gho, v_wez, v_wt, v_ft, v_it, v_term, v_prog
     integer :: n
 
-    proto = GFX_HALF
-    call get_environment_variable('NO_COLOR', val, length=n)
-    if (n > 0) return
+    v_nc = ''; v_kit = ''; v_gho = ''; v_wez = ''
+    v_wt = ''; v_ft = ''; v_it = ''; v_term = ''; v_prog = ''
+    call get_environment_variable('NO_COLOR', v_nc, length=n)
+    call get_environment_variable('KITTY_WINDOW_ID', v_kit, length=n)
+    call get_environment_variable('GHOSTTY_RESOURCES_DIR', v_gho, length=n)
+    call get_environment_variable('WEZTERM_PANE', v_wez, length=n)
+    call get_environment_variable('WT_SESSION', v_wt, length=n)
+    call get_environment_variable('FOOT_PID', v_ft, length=n)
+    call get_environment_variable('ITERM_SESSION_ID', v_it, length=n)
+    call get_environment_variable('TERM', v_term, length=n)
+    call get_environment_variable('TERM_PROGRAM', v_prog, length=n)
 
-    call get_environment_variable('KITTY_WINDOW_ID', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-    call get_environment_variable('GHOSTTY_RESOURCES_DIR', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-    call get_environment_variable('WEZTERM_PANE', val, length=n)
-    if (n > 0) then; proto = GFX_KITTY; return; end if
-
-    call get_environment_variable('WT_SESSION', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
-    call get_environment_variable('FOOT_PID', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
-    call get_environment_variable('ITERM_SESSION_ID', val, length=n)
-    if (n > 0) then; proto = GFX_SIXEL; return; end if
+    proto = gfx_detect_from_env(trim(v_nc), trim(v_kit), trim(v_gho), trim(v_wez), &
+         trim(v_wt), trim(v_ft), trim(v_it), trim(v_term), trim(v_prog))
   end function gfx_detect_protocol
 
   !> Pure-Fortran RFC 4648 Base64 encoder.
