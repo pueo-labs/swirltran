@@ -115,6 +115,7 @@ program swirltran_main
        earth_disaster_name, earth_disaster_from_name, earth_trigger_disaster, &
        earth_clear_disasters, earth_init, earth_destroy, earth_step, &
        earth_attach_grid, earth_attach_atmosphere, earth_attach_atmosphere_series, &
+       earth_attach_upper_air, &
        earth_read_events_nml, earth_attach_events, earth_events_subtitle, &
        earth_attach_hurdat, earth_set_hurdat_pos, earth_hurdat_subtitle, &
        earth_screen_to_latlon, earth_probe_point, earth_format_probe, &
@@ -7760,7 +7761,7 @@ contains
               data_title = trim(data_path)
             end if
             block
-              integer :: fi, iu, iv, icl, itmp, ti, ii, jj, n_ok_t
+              integer :: fi, iu, iv, icl, itmp, iu250, iv250, iu850, iv850, ti, ii, jj, n_ok_t
               character(len=32) :: fn_l, fu_l
               character(len=32), allocatable :: t_arr(:)
               real(sp), allocatable :: cl_buf(:, :, :), t_buf(:, :, :)
@@ -7768,8 +7769,13 @@ contains
               logical :: is_kelvin
 
               iu = 0; iv = 0; icl = 0; itmp = 0
+              iu250 = 0; iv250 = 0; iu850 = 0; iv850 = 0
               do fi = 1, spk%nfields
                 fn_l = trim(to_lower_str(spk%field_names(fi)))
+                if (iu250 == 0 .and. (fn_l == 'ugrd_250hpa' .or. fn_l == 'u250' .or. fn_l == 'u_250hpa')) iu250 = fi
+                if (iv250 == 0 .and. (fn_l == 'vgrd_250hpa' .or. fn_l == 'v250' .or. fn_l == 'v_250hpa')) iv250 = fi
+                if (iu850 == 0 .and. (fn_l == 'ugrd_850hpa' .or. fn_l == 'u850' .or. fn_l == 'u_850hpa')) iu850 = fi
+                if (iv850 == 0 .and. (fn_l == 'vgrd_850hpa' .or. fn_l == 'v850' .or. fn_l == 'v_850hpa')) iv850 = fi
                 if (iu == 0 .and. (fn_l == 'u_ms' .or. fn_l == 'ugrd' .or. fn_l == '10u' .or. &
                     fn_l == 'u10' .or. fn_l == 'u' .or. index(fn_l, 'ugrd_') == 1)) iu = fi
                 if (iv == 0 .and. (fn_l == 'v_ms' .or. fn_l == 'vgrd' .or. fn_l == '10v' .or. &
@@ -7780,6 +7786,10 @@ contains
                     fn_l == 't2m' .or. fn_l == 't' .or. fn_l == 'temp' .or. &
                     index(fn_l, 'tmp_') == 1)) itmp = fi
               end do
+              if (iu250 > 0 .and. iv250 > 0 .and. iu850 > 0 .and. iv850 > 0) then
+                call earth_attach_upper_air(sim, spk%data(:, :, iu250, 1), spk%data(:, :, iv250, 1), &
+                     spk%data(:, :, iu850, 1), spk%data(:, :, iv850, 1), rst, south_to_north=.true.)
+              end if
 
               if (iu > 0 .and. iv > 0) then
                 allocate(cl_buf(spk%nx, spk%ny, spk%nt), t_buf(spk%nx, spk%ny, spk%nt))
@@ -7929,10 +7939,12 @@ contains
         is_w5_arg = (trim(earth_prog_arg) == 'williamson5' .or. trim(earth_prog_arg) == 'w5' .or. &
                      trim(earth_prog_arg) == 'mountain')
         prog_spin_d = 0.0_dp
-        if (is_baro_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
-          prog_spin_d = 15.0_dp
-        else if (is_baro_arg) then
-          prog_spin_d = 10.0_dp
+        if (is_baro_arg .and. (.not. sim%has_upper_air)) then
+          if (is_headless .or. len_trim(cap_path) > 0) then
+            prog_spin_d = 15.0_dp
+          else
+            prog_spin_d = 10.0_dp
+          end if
         else if (is_galew_arg .and. (is_headless .or. len_trim(cap_path) > 0)) then
           prog_spin_d = 4.5_dp
         else if (is_w5_arg) then
