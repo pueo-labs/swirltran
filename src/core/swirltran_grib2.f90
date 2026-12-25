@@ -423,7 +423,7 @@ contains
     type(grib2_msg_t) :: cur
     integer :: u, ios, cios, sec_num, edition
     integer(i64) :: fsize, pos, msg_end, sec_len, sec_start, next_pos
-    integer(i64) :: basic_ang, sub_div, lscaled
+    integer(i64) :: basic_ang, sub_div, lscaled, u32_a, u32_b, u32_c
     integer :: lscale
     real(dp) :: ang_scale
     character(len=1) :: s0(16), shdr(5), s8(4)
@@ -528,12 +528,12 @@ contains
           end if
           cur%center_id = b_u16(sbuf, 6)
           cur%subcenter_id = b_u16(sbuf, 8)
-          cur%year   = b_u16(sbuf, 13)
-          cur%month  = b_u8(sbuf, 15)
-          cur%day    = b_u8(sbuf, 16)
-          cur%hour   = b_u8(sbuf, 17)
-          cur%minute = b_u8(sbuf, 18)
-          cur%second = b_u8(sbuf, 19)
+          cur%year   = min(9999, max(0, b_u16(sbuf, 13)))
+          cur%month  = min(99, max(0, b_u8(sbuf, 15)))
+          cur%day    = min(99, max(0, b_u8(sbuf, 16)))
+          cur%hour   = min(99, max(0, b_u8(sbuf, 17)))
+          cur%minute = min(99, max(0, b_u8(sbuf, 18)))
+          cur%second = min(99, max(0, b_u8(sbuf, 19)))
           call lookup_center_name(cur%center_id, cur%center_name)
           write(cur%ref_utc, '(i4.4,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a,i2.2,a)') &
                cur%year, '-', cur%month, '-', cur%day, 'T', &
@@ -562,8 +562,15 @@ contains
               close(u, iostat=cios)
               st = status_fail(STAT_IO_ERROR, 'grib2_read: Template 3.0 shorter than 72 bytes'); return
             end if
-            cur%ni = int(b_u32(sbuf, 31))
-            cur%nj = int(b_u32(sbuf, 35))
+            u32_a = b_u32(sbuf, 31)
+            u32_b = b_u32(sbuf, 35)
+            if (u32_a < 1_i64 .or. u32_b < 1_i64 .or. &
+                u32_a > int(SCENE_MAX_DIM, i64) .or. u32_b > int(SCENE_MAX_DIM, i64)) then
+              close(u, iostat=cios)
+              st = status_fail(STAT_INVALID_ARG, 'grib2_read: grid dimensions out of range'); return
+            end if
+            cur%ni = int(u32_a)
+            cur%nj = int(u32_b)
             basic_ang = b_u32(sbuf, 39)
             sub_div   = b_u32(sbuf, 43)
             if (basic_ang > 0_i64 .and. sub_div > 0_i64 .and. sub_div /= 4294967295_i64) then
@@ -649,12 +656,19 @@ contains
             cur%miss_sec_f  = b_ieee32(sbuf, 28)
             cur%miss_pri_i  = b_u32(sbuf, 24)
             cur%miss_sec_i  = b_u32(sbuf, 28)
-            cur%ngroups     = int(b_u32(sbuf, 32))
+            u32_a = b_u32(sbuf, 32)
+            u32_b = b_u32(sbuf, 38)
+            u32_c = b_u32(sbuf, 43)
+            if (u32_a > GRIB2_MAX_ELEMS .or. u32_b > GRIB2_MAX_ELEMS .or. u32_c > GRIB2_MAX_ELEMS) then
+              close(u, iostat=cios)
+              st = status_fail(STAT_INVALID_ARG, 'grib2_read: Template 5.2/5.3 group descriptor out of range'); return
+            end if
+            cur%ngroups     = int(u32_a)
             cur%ref_gw      = b_u8(sbuf, 36)
             cur%nbits_gw    = b_u8(sbuf, 37)
-            cur%ref_gl      = int(b_u32(sbuf, 38))
+            cur%ref_gl      = int(u32_b)
             cur%inc_gl      = b_u8(sbuf, 42)
-            cur%last_gl     = int(b_u32(sbuf, 43))
+            cur%last_gl     = int(u32_c)
             cur%nbits_gl    = b_u8(sbuf, 47)
             if (cur%drt == 3) then
               if (sec_len < 49_i64) then
@@ -745,13 +759,20 @@ contains
     if (abs(m%bin_scale) > 120 .or. abs(m%dec_scale) > 35) then
       st = status_fail(STAT_INVALID_ARG, 'grib2_read: out-of-range scale factor'); return
     end if
+    if (.not. ieee_is_finite(m%ref_val)) then
+      st = status_fail(STAT_INVALID_ARG, 'grib2_read: non-finite reference value'); return
+    end if
     ref_d = real(m%ref_val, dp)
     bfac = 2.0_dp ** m%bin_scale
     dfac = 10.0_dp ** (-m%dec_scale)
 
     if (m%nbits == 0) then
       v = ref_d * dfac
-      vals(1:m%n_coded) = real(v, sp)
+      if (.not. ieee_is_finite(v) .or. abs(v) > real(huge(1.0_sp), dp)) then
+        vals(1:m%n_coded) = GRIB2_NODATA
+      else
+        vals(1:m%n_coded) = real(v, sp)
+      end if
       return
     end if
     call br_init(br, nbytes)
@@ -761,7 +782,11 @@ contains
         st = status_fail(STAT_IO_ERROR, 'grib2_read: truncated Template 5.0 bitstream'); return
       end if
       v = (ref_d + real(raw, dp) * bfac) * dfac
-      vals(i) = real(v, sp)
+      if (.not. ieee_is_finite(v) .or. abs(v) > real(huge(1.0_sp), dp)) then
+        vals(i) = GRIB2_NODATA
+      else
+        vals(i) = real(v, sp)
+      end if
     end do
   end subroutine decode_t50
 
@@ -778,7 +803,7 @@ contains
     integer(i64), allocatable :: gref(:), ivals(:)
     integer, allocatable :: gwid(:), glen(:)
     integer(i64) :: h1, h2, hmin, raw, mask_pri, mask_sec, tot_len, idx, k
-    integer(i64) :: prev1, prev2, cur_v
+    integer(i64) :: prev1, prev2, cur_v, gw64, gl64
     integer :: g, ng, sd_bits, n_nonmiss
     real(dp) :: ref_d, bfac, dfac, v
     logical :: ok, miss_flag
@@ -792,6 +817,9 @@ contains
     if (abs(m%bin_scale) > 120 .or. abs(m%dec_scale) > 35) then
       st = status_fail(STAT_INVALID_ARG, 'grib2_read: out-of-range scale factor'); return
     end if
+    if (.not. ieee_is_finite(m%ref_val)) then
+      st = status_fail(STAT_INVALID_ARG, 'grib2_read: non-finite reference value'); return
+    end if
     ref_d = real(m%ref_val, dp)
     bfac = 2.0_dp ** m%bin_scale
     dfac = 10.0_dp ** (-m%dec_scale)
@@ -799,7 +827,9 @@ contains
     ng = m%ngroups
     if (ng == 0) then
       if (m%n_coded == 0_i64) return
-      vals(1:m%n_coded) = real(ref_d * dfac, sp)
+      v = ref_d * dfac
+      vals(1:m%n_coded) = merge(real(v, sp), GRIB2_NODATA, &
+           ieee_is_finite(v) .and. abs(v) <= real(huge(1.0_sp), dp))
       return
     end if
     if (ng < 0 .or. int(ng, i64) > m%n_coded) then
@@ -852,10 +882,11 @@ contains
       if (.not. ok) then
         st = status_fail(STAT_IO_ERROR, 'grib2_read: truncated group widths'); return
       end if
-      gwid(g) = m%ref_gw + int(raw)
-      if (gwid(g) < 0 .or. gwid(g) > 32) then
+      gw64 = int(m%ref_gw, i64) + raw
+      if (gw64 < 0_i64 .or. gw64 > 32_i64) then
         st = status_fail(STAT_INVALID_ARG, 'grib2_read: decoded group width exceeds 32 bits'); return
       end if
+      gwid(g) = int(gw64)
     end do
     call br_align_byte(br)
 
@@ -866,17 +897,21 @@ contains
       if (.not. ok) then
         st = status_fail(STAT_IO_ERROR, 'grib2_read: truncated group lengths'); return
       end if
-      glen(g) = m%ref_gl + int(raw) * m%inc_gl
-    end do
-    glen(ng) = m%last_gl
-    call br_align_byte(br)
-
-    do g = 1, ng
-      if (glen(g) < 0) then
-        st = status_fail(STAT_INVALID_ARG, 'grib2_read: negative group length'); return
+      if (g < ng) then
+        gl64 = int(m%ref_gl, i64) + raw * int(m%inc_gl, i64)
+      else
+        gl64 = int(m%last_gl, i64)
       end if
-      tot_len = tot_len + int(glen(g), i64)
+      if (gl64 < 0_i64 .or. gl64 > m%n_coded) then
+        st = status_fail(STAT_INVALID_ARG, 'grib2_read: decoded group length out of range'); return
+      end if
+      glen(g) = int(gl64)
+      tot_len = tot_len + gl64
+      if (tot_len > m%n_coded) then
+        st = status_fail(STAT_IO_ERROR, 'grib2_read: sum of group lengths exceeds n_coded'); return
+      end if
     end do
+    call br_align_byte(br)
     if (tot_len /= m%n_coded) then
       st = status_fail(STAT_IO_ERROR, 'grib2_read: sum of group lengths does not match n_coded'); return
     end if
@@ -945,6 +980,9 @@ contains
           ivals(idx) = h2
           prev1 = h2
         else
+          if (abs(prev1) > 1000000000000000_i64 .or. abs(prev2) > 1000000000000000_i64) then
+            st = status_fail(STAT_IO_ERROR, 'grib2_read: spatial differencing overflow'); return
+          end if
           cur_v = ivals(idx) + hmin + 2_i64 * prev1 - prev2
           ivals(idx) = cur_v
           prev2 = prev1
@@ -959,7 +997,11 @@ contains
         vals(idx) = GRIB2_NODATA
       else
         v = (ref_d + real(ivals(idx), dp) * bfac) * dfac
-        vals(idx) = real(v, sp)
+        if (.not. ieee_is_finite(v) .or. abs(v) > real(huge(1.0_sp), dp)) then
+          vals(idx) = GRIB2_NODATA
+        else
+          vals(idx) = real(v, sp)
+        end if
       end if
     end do
   end subroutine decode_t52_t53
@@ -1289,6 +1331,9 @@ contains
           if (is_ref .and. j == 1) then
             out_vals(out_idx) = x_prev
           else
+            if (blk_d(j) < 0_i64 .or. blk_d(j) > (xmax - xmin)) then
+              st = status_fail(STAT_IO_ERROR, 'grib2_ccsds: decoded delta exceeds sample range'); return
+            end if
             call ccsds_unmap_delta(x_prev, blk_d(j), xmin, xmax, x_next)
             x_prev = x_next
             out_vals(out_idx) = x_prev
@@ -1322,13 +1367,20 @@ contains
     if (abs(m%bin_scale) > 120 .or. abs(m%dec_scale) > 35) then
       st = status_fail(STAT_INVALID_ARG, 'grib2_read: out-of-range scale factor'); return
     end if
+    if (.not. ieee_is_finite(m%ref_val)) then
+      st = status_fail(STAT_INVALID_ARG, 'grib2_read: non-finite reference value'); return
+    end if
     ref_d = real(m%ref_val, dp)
     bfac = 2.0_dp ** m%bin_scale
     dfac = 10.0_dp ** (-m%dec_scale)
 
     if (m%nbits == 0) then
       v = ref_d * dfac
-      vals(1:m%n_coded) = real(v, sp)
+      if (.not. ieee_is_finite(v) .or. abs(v) > real(huge(1.0_sp), dp)) then
+        vals(1:m%n_coded) = GRIB2_NODATA
+      else
+        vals(1:m%n_coded) = real(v, sp)
+      end if
       return
     end if
 
@@ -1339,7 +1391,11 @@ contains
 
     do i = 1_i64, m%n_coded
       v = (ref_d + real(ivals(i), dp) * bfac) * dfac
-      vals(i) = real(v, sp)
+      if (.not. ieee_is_finite(v) .or. abs(v) > real(huge(1.0_sp), dp)) then
+        vals(i) = GRIB2_NODATA
+      else
+        vals(i) = real(v, sp)
+      end if
     end do
   end subroutine decode_t542
 

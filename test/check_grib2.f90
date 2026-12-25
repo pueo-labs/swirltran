@@ -441,11 +441,46 @@ contains
     call grib2_decode_ccsds_raw(zeros, 200, 8_i64, 12, 8, 2, 0, outv, st)
     call assert_true(.not. status_is_ok(st), 'overlong CCSDS FS rejected')
 
-    ! 7. Invalid CCSDS block size / bit width rejected
+    ! 7. Invalid CCSDS block size / bit width / out-of-range delta rejected
     call grib2_decode_ccsds_raw(zeros, 16, 8_i64, 40, 8, 2, 0, outv, st)
     call assert_true(.not. status_is_ok(st), 'CCSDS nbits=40 rejected')
     call grib2_decode_ccsds_raw(zeros, 16, 8_i64, 8, 12, 2, 0, outv, st)
     call assert_true(.not. status_is_ok(st), 'CCSDS non-standard block_size=12 rejected')
+
+    ! Out-of-range CCSDS delta (nbits=2 -> xmax-xmin=3, k=0 FS delta=10 > 3) rejected cleanly
+    zeros = achar(0)
+    zeros(1) = achar(32)  ! id='001' (k=0), ref='00', 3 zeros
+    zeros(2) = achar(1)   ! 7 more zeros + '1' -> delta=10 > 3!
+    zeros(3) = achar(255)
+    call grib2_decode_ccsds_raw(zeros, 4, 8_i64, 2, 8, 2, 8, outv, st)
+    call assert_true(.not. status_is_ok(st), 'CCSDS out-of-range delta rejected')
+
+    ! 8. Crafted NaN reference value in Section 5 and uint32 MSB-set Ni in Section 3
+    block
+      integer :: u, ios
+      character(len=1) :: fbuf(367)
+      open(newunit=u, file='scenarios/grib2_sample.grib2', access='stream', &
+           form='unformatted', status='old', action='read', iostat=ios)
+      call assert_true(ios == 0, 'open fixture for mutation test')
+      read(u) fbuf
+      close(u)
+      ! Mutate Sec 3 Ni (bytes 16 + 21 + 31 = 68..71) to 0x80000001 (MSB-set uint32)
+      fbuf(68) = achar(128); fbuf(69) = achar(0); fbuf(70) = achar(0); fbuf(71) = achar(1)
+      call write_raw_file(BAD_PATH, fbuf, 367)
+      call grib2_read_to_scene_pack(BAD_PATH, sc, prov, st)
+      call assert_true(.not. status_is_ok(st), 'MSB-set uint32 Ni rejected without int32 overflow')
+      ! Restore Ni and mutate Sec 5 ref_val to IEEE quiet NaN (0x7FC00000)
+      open(newunit=u, file='scenarios/grib2_sample.grib2', access='stream', &
+           form='unformatted', status='old', action='read', iostat=ios)
+      read(u) fbuf
+      close(u)
+      ! Msg1 offsets: Sec0=16, Sec1=21, Sec3=72, Sec4=34 -> Sec5 starts at 144, ref_val at 155..158
+      fbuf(155) = achar(127); fbuf(156) = achar(192); fbuf(157) = achar(0); fbuf(158) = achar(0)
+      call write_raw_file(BAD_PATH, fbuf, 367)
+      call grib2_read_to_scene_pack(BAD_PATH, sc, prov, st)
+      call assert_true(.not. status_is_ok(st), 'NaN Section 5 ref_val rejected without SIGFPE')
+      call remove_file_quiet(BAD_PATH)
+    end block
 
     print '(a)', '[GRIB2 Security & Malformed Inputs] PASS'
   end subroutine test_security_malformed_inputs
