@@ -2126,17 +2126,20 @@ contains
   end subroutine write_quad_rgb_showcase_png
 
   !> Render a pure-Fortran Global Weather Earth Showcase PNG (supports HiDPI & 4K UHD)
-  !> with a translucent obsidian SDF corner telemetry card over the rendered RGB globe/map.
-  subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st, scale_lut)
+  !> with a translucent obsidian SDF corner telemetry card and optional colorbar pill.
+  subroutine write_earth_showcase_png(path, rgb_in, w, h, title, subtitle, footer_txt, st, &
+       scale_lut, cbar_lo, cbar_hi, cbar_title)
     type(palette_lut_t), intent(in), optional :: scale_lut
+    character(len=*), intent(in), optional :: cbar_lo, cbar_hi, cbar_title
     integer :: x, left, right, y, idx
     character(len=*), intent(in) :: path, title, subtitle, footer_txt
     integer, intent(in) :: w, h
     integer, intent(in) :: rgb_in(3, w, h)
     type(status_t), intent(out) :: st
     integer, allocatable :: img(:, :, :)
-    real(sp) :: sc, pad, card_w, card_h, adv_x, tw, fs1, fs2
+    real(sp) :: sc, pad, card_w, card_h, adv_x, tw, fs1, fs2, cb_w, cb_h, cb_x, cb_y, fs3
     integer :: acc_hi(3), glow_c(3), mid(3), txt_hi(3), txt_dim(3), card_c(3)
+    logical :: has_cbar
 
     st = status_ok()
     if (w < 64 .or. h < 64 .or. w > MAX_PNG_DIM .or. h > MAX_PNG_DIM) then
@@ -2158,11 +2161,13 @@ contains
     pad = 22.0_sp * sc
     fs1 = 14.5_sp * sc
     fs2 = 10.0_sp * sc
+    fs3 = 8.8_sp * sc
     tw = max(measure_sdf_text(trim(title), fs1), measure_sdf_text(trim(subtitle), fs2))
     card_w = min(real(w, sp) - 2.0_sp * pad, tw + 56.0_sp * sc)
     card_h = 56.0_sp * sc
+    has_cbar = present(scale_lut) .and. present(cbar_lo) .and. present(cbar_hi)
 
-    if (present(scale_lut)) then
+    if (present(scale_lut) .and. (.not. has_cbar)) then
       card_w = max(card_w, min(360.0_sp * sc, real(w, sp) - 2.0_sp * pad))
       card_h = 72.0_sp * sc
     end if
@@ -2188,7 +2193,33 @@ contains
            real(h, sp) - pad - 18.0_sp * sc, fs2, 0.070_sp, trim(footer_txt), txt_dim, adv_x)
     end if
 
-    if (present(scale_lut)) then
+    if (has_cbar) then
+      cb_w = min(244.0_sp * sc, 0.38_sp * real(w, sp))
+      cb_h = 44.0_sp * sc
+      cb_x = pad
+      cb_y = real(h, sp) - pad - cb_h
+      call draw_rrect_shadow(img, w, h, cb_x, cb_y + 3.0_sp * sc, cb_w, cb_h, &
+           9.0_sp * sc, 12.0_sp * sc, 0.38_sp)
+      call draw_sdf_rrect(img, w, h, cb_x, cb_y, cb_w, cb_h, 9.0_sp * sc, &
+           card_c, 0.72_sp, mid, 0.38_sp)
+      if (present(cbar_title)) then
+        call draw_sdf_text(img, w, h, cb_x + 12.0_sp * sc, cb_y + 7.0_sp * sc, fs3, 0.072_sp, &
+             trim(cbar_title), txt_hi, adv_x)
+      end if
+      left = max(1, nint(cb_x + 12.0_sp * sc))
+      right = min(w, nint(cb_x + cb_w - 12.0_sp * sc))
+      y = min(h, nint(cb_y + 20.0_sp * sc))
+      do x = left, right
+        idx = (x - left) * (LUT_SIZE - 1) / max(1, right - left)
+        img(:, x, y:min(h, y + nint(6.0_sp * sc))) = spread(scale_lut%rgb(:, idx), 2, &
+             min(h - y, nint(6.0_sp * sc)) + 1)
+      end do
+      call draw_sdf_text(img, w, h, cb_x + 12.0_sp * sc, cb_y + 30.0_sp * sc, fs3, 0.068_sp, &
+           trim(cbar_lo), txt_dim, adv_x)
+      tw = measure_sdf_text(trim(cbar_hi), fs3)
+      call draw_sdf_text(img, w, h, cb_x + cb_w - 12.0_sp * sc - tw, cb_y + 30.0_sp * sc, fs3, 0.068_sp, &
+           trim(cbar_hi), txt_dim, adv_x)
+    else if (present(scale_lut)) then
       left = max(1, nint(pad + 34.0_sp * sc))
       right = min(w, nint(pad + card_w - 22.0_sp * sc))
       y = min(h, nint(pad + 55.0_sp * sc))

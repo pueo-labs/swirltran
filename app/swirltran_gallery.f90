@@ -237,7 +237,7 @@ contains
   subroutine gallery_mhd3d(st)
     type(status_t), intent(out) :: st
     type(mhd3d_t) :: sim
-    integer, parameter :: n3d = 28, w = 1024, h = 640, count = 28
+    integer, parameter :: n3d = 36, w = 1024, h = 640, count = 28
     integer, allocatable :: rgb_seq(:, :, :, :)
     integer :: t
     real(dp) :: dt_u, yaw_d
@@ -245,8 +245,8 @@ contains
     call mhd3d_init(sim, n3d, n3d, n3d, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, st)
     if (.not. status_is_ok(st)) return
     call mhd3d_init_blast(sim)
-    ! Advance 6 warm-up steps so the magnetic shock shell is already vivid on frame 1.
-    do t = 1, 6
+    ! Advance 10 warm-up steps so the magnetic shock shell is already vivid on frame 1.
+    do t = 1, 10
       dt_u = mhd3d_suggest_dt(sim, 0.32_dp)
       call mhd3d_step(sim, dt_u, .true.)
     end do
@@ -256,8 +256,9 @@ contains
       dt_u = mhd3d_suggest_dt(sim, 0.32_dp)
       call mhd3d_step(sim, dt_u, .true.)
       call mhd3d_step(sim, dt_u, .true.)
+      call mhd3d_step(sim, dt_u, .true.)
       yaw_d = 22.0_dp + real(t - 1, dp) * (72.0_dp / real(count, dp))
-      call mhd3d_render_rgb(sim, rgb_seq(:, :, :, t), w, h, yaw_deg=yaw_d, pitch_deg=24.0_dp, cutaway_in=.true.)
+      call mhd3d_render_rgb(sim, rgb_seq(:, :, :, t), w, h, yaw_deg=yaw_d, pitch_deg=24.0_dp, zoom_in=1.78_dp, cutaway_in=.true.)
     end do
     call mhd3d_destroy(sim)
     call write_rgb_gif_pair('docs/media/swirltran-mhd3d-preview.gif', &
@@ -270,7 +271,7 @@ contains
     type(status_t), intent(out) :: st
     type(euler3d_sim_t) :: sim
     type(palette_lut_t) :: lut
-    integer, parameter :: n3d = 24, w = 1024, h = 640, count = 28
+    integer, parameter :: n3d = 32, w = 1024, h = 640, count = 28
     integer, allocatable :: rgb_seq(:, :, :, :)
     integer :: t
 

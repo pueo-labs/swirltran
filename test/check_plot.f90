@@ -45,6 +45,29 @@ program check_plot
        'plot_field_figure_png verified 1080x680 CRC-valid PNG')
   call remove_file('build_test_plot_fig.png')
 
+  ! 1a. Wave 88 Lambert Conformal Conic (HRRR-style CONUS) automatic Natural Earth coastlines.
+  block
+    type(scene_prov_t) :: prov_lcc
+    call scene_prov_init_default(prov_lcc)
+    prov_lcc%has_bbox = .true.
+    prov_lcc%lon_min = -123.0_dp; prov_lcc%lon_max = -66.0_dp
+    prov_lcc%lat_min = 21.0_dp;   prov_lcc%lat_max = 49.0_dp
+    prov_lcc%has_lcc = .true.
+    prov_lcc%lcc_latin1 = 38.5_dp; prov_lcc%lcc_latin2 = 38.5_dp
+    prov_lcc%lcc_lov = -97.5_dp
+    prov_lcc%lcc_la1 = 21.138_dp;  prov_lcc%lcc_lo1 = -122.719_dp
+    prov_lcc%lcc_dx_m = 225000.0_dp; prov_lcc%lcc_dy_m = 200000.0_dp
+    prov_lcc%lcc_scan_mode = 64
+    call plot_field_figure_png('build_test_plot_lcc.png', fld, 24, 16, NODATA, &
+         -12.5_dp, 12.5_dp, .false., THEME_THERMAL, DISPLAY_OLED, 12, 8, &
+         'HRRR Lambert Conformal Coastlines', 'REFC', 'dBZ', st, prov_opt=prov_lcc)
+    call expect(status_is_ok(st), 'plot_field_figure_png writes LCC coastline figure')
+    call verify_png_file('build_test_plot_lcc.png', vw, vh, vfr, st)
+    call expect(status_is_ok(st) .and. vw == 1080 .and. vh == 680, &
+         'LCC coastline figure verified 1080x680 CRC-valid PNG')
+    call remove_file('build_test_plot_lcc.png')
+  end block
+
   ! 1b. Symlog figure + constant field guard.
   call plot_field_figure_png('build_test_plot_symlog.png', fld, 24, 16, NODATA, &
        -12.5_dp, 12.5_dp, .true., THEME_AMBER, DISPLAY_OLED, 2, 2, &

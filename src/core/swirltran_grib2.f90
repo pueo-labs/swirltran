@@ -1903,6 +1903,15 @@ contains
         prov%has_bbox = .true.
         prov%lon_min = lon_lo; prov%lon_max = lon_hi
         prov%lat_min = lat_lo; prov%lat_max = lat_hi
+        prov%has_lcc = .true.
+        prov%lcc_latin1 = msgs(sel_idx(1))%latin1
+        prov%lcc_latin2 = msgs(sel_idx(1))%latin2
+        prov%lcc_lov    = msgs(sel_idx(1))%lov
+        prov%lcc_la1    = msgs(sel_idx(1))%la1
+        prov%lcc_lo1    = msgs(sel_idx(1))%lo1
+        prov%lcc_dx_m   = msgs(sel_idx(1))%dx_m
+        prov%lcc_dy_m   = msgs(sel_idx(1))%dy_m
+        prov%lcc_scan_mode = msgs(sel_idx(1))%scan_mode
       end if
     else
       lat_lo = min(msgs(sel_idx(1))%la1, msgs(sel_idx(1))%la2)

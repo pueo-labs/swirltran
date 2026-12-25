@@ -1365,7 +1365,9 @@ contains
     real(dp) :: fx, fy, fz, vb, vj, tr, acc_r, acc_g, acc_b, alpha, em_r, em_g, em_b
     real(dp) :: bg_r, bg_g, bg_b, edge_v, d_e, d_cut, cut_boost, shade, v_lit, g_t
     real(dp) :: lp_x, lp_y, lp_z, p_e(3), b_hi
-    integer :: ix, iy, iz, ix1, iy1, iz1, n_near
+    real(dp) :: gx_n, gy_n, gz_n, gmag, nx_v, ny_v, nz_v, ndotl, ndoth, fres, spec, surf_w
+    real(dp) :: ldir(3), hdir(3), hlen
+    integer :: ix, iy, iz, ix1, iy1, iz1, n_near, ixm, ixp, iym, iyp, izm, izp
     logical :: cutaway, in_cut, prev_cut
 
     rgb = 0
@@ -1427,13 +1429,15 @@ contains
            fwd(1) * rgt(2) - fwd(2) * rgt(1)]
     asp = real(w, dp) / real(h, dp)
     fov = 0.52_dp
-    nstep = 84
+    nstep = 88
+    ldir = [0.5145_dp, 0.4116_dp, 0.7524_dp]
 
     do concurrent (py = 1:h) &
          local(px, g_t, v_ndc, bg_r, bg_g, bg_b, u_ndc, rd, rlen, tmin, tmax, s, inv_d, t0, t1, d_e, &
                acc_r, acc_g, acc_b, tr, edge_v, p_e, n_near, dt_s, jitter, prev_cut, t_cur, p_x, p_y, p_z, &
-               in_cut, d_cut, fx, fy, fz, ix, iy, iz, ix1, iy1, iz1, vb, vj, lp_x, lp_y, lp_z, v_lit, &
-               shade, cut_boost, alpha, em_r, em_g, em_b)
+               in_cut, d_cut, fx, fy, fz, ix, iy, iz, ix1, iy1, iz1, ixm, ixp, iym, iyp, izm, izp, &
+               vb, vj, lp_x, lp_y, lp_z, v_lit, gx_n, gy_n, gz_n, gmag, nx_v, ny_v, nz_v, &
+               hdir, hlen, ndotl, ndoth, fres, spec, surf_w, shade, cut_boost, alpha, em_r, em_g, em_b)
       g_t = 1.0_dp - real(py - 1, dp) / real(max(1, h - 1), dp)
       v_ndc = (1.0_dp - 2.0_dp * (real(py, dp) - 0.5_dp) / real(h, dp)) * fov
       ! Deep obsidian cosmic backdrop matching Swirltran dark studio theme.
@@ -1522,22 +1526,49 @@ contains
 
             if (vb < 0.06_dp .and. vj < 0.08_dp .and. d_cut < 0.5_dp) cycle
 
-            ! Single-tap directional self-shadowing along key light (0.5, 0.4, 0.75).
+            ! Single-tap directional self-shadowing + 3D gradient-normal Blinn-Phong & Fresnel rim.
             lp_x = max(0.0_dp, min(1.0_dp, p_x + 0.07_dp))
             lp_y = max(0.0_dp, min(1.0_dp, p_y + 0.05_dp))
             lp_z = max(0.0_dp, min(1.0_dp, p_z + 0.10_dp))
             v_lit = vol_b(min(nx, max(1, nint(lp_x * real(nx - 1, dp)) + 1)), &
                           min(ny, max(1, nint(lp_y * real(ny - 1, dp)) + 1)), &
                           min(nz, max(1, nint(lp_z * real(nz - 1, dp)) + 1)))
-            shade = 0.50_dp + 0.70_dp * exp(-2.0_dp * v_lit)
+            shade = 0.46_dp + 0.68_dp * exp(-2.0_dp * v_lit)
+            spec = 0.0_dp; fres = 0.0_dp
+            if (vb >= 0.09_dp .or. vj >= 0.12_dp) then
+              ixm = max(1, ix - 1); ixp = min(nx, ix + 1)
+              iym = max(1, iy - 1); iyp = min(ny, iy + 1)
+              izm = max(1, iz - 1); izp = min(nz, iz + 1)
+              gx_n = (0.65_dp * vol_b(ixp, iy, iz) + 0.85_dp * vol_j(ixp, iy, iz)) - &
+                     (0.65_dp * vol_b(ixm, iy, iz) + 0.85_dp * vol_j(ixm, iy, iz))
+              gy_n = (0.65_dp * vol_b(ix, iyp, iz) + 0.85_dp * vol_j(ix, iyp, iz)) - &
+                     (0.65_dp * vol_b(ix, iym, iz) + 0.85_dp * vol_j(ix, iym, iz))
+              gz_n = (0.65_dp * vol_b(ix, iy, izp) + 0.85_dp * vol_j(ix, iy, izp)) - &
+                     (0.65_dp * vol_b(ix, iy, izm) + 0.85_dp * vol_j(ix, iy, izm))
+              gmag = sqrt(gx_n * gx_n + gy_n * gy_n + gz_n * gz_n)
+              if (gmag > 0.025_dp) then
+                nx_v = -gx_n / gmag; ny_v = -gy_n / gmag; nz_v = -gz_n / gmag
+                surf_w = min(1.0_dp, (gmag - 0.025_dp) / 0.22_dp)
+                ndotl = max(0.0_dp, nx_v * ldir(1) + ny_v * ldir(2) + nz_v * ldir(3))
+                shade = shade * (1.0_dp - 0.34_dp * surf_w + 0.62_dp * surf_w * ndotl)
+                hdir = ldir - rd
+                hlen = sqrt(max(1.0e-12_dp, sum(hdir * hdir)))
+                ndoth = max(0.0_dp, (nx_v * hdir(1) + ny_v * hdir(2) + nz_v * hdir(3)) / hlen)
+                spec = surf_w * 0.42_dp * (ndoth ** 24)
+                fres = surf_w * 0.36_dp * ((1.0_dp - min(1.0_dp, abs(nx_v * rd(1) + ny_v * rd(2) + nz_v * rd(3)))) ** 3)
+              end if
+            end if
 
             ! Cutaway cross-section face reveals crisp interior magnetic & current structure.
             cut_boost = d_cut * (0.45_dp * vb + 0.85_dp * vj)
             alpha = 1.0_dp - exp(-(4.2_dp * vb * vb + 10.5_dp * vj * vj * vj) * dt_s - 0.55_dp * cut_boost)
             ! Saturated cobalt-cyan magnetic envelope + molten solar-amber/white current sheets.
-            em_r = (0.04_dp * vb + 1.95_dp * vj * vj + 0.60_dp * vj * vj * vj) * shade + 0.70_dp * d_cut * vj
-            em_g = (0.56_dp * vb + 0.92_dp * vj * vj + 0.45_dp * vj * vj * vj) * shade + 0.45_dp * d_cut * (vb + vj)
-            em_b = (1.35_dp * vb + 0.12_dp * vj * vj + 0.35_dp * vj * vj * vj) * shade + 0.65_dp * d_cut * vb
+            em_r = (0.04_dp * vb + 1.95_dp * vj * vj + 0.60_dp * vj * vj * vj) * shade + &
+                   0.70_dp * d_cut * vj + spec * 0.95_dp + fres * 0.16_dp
+            em_g = (0.56_dp * vb + 0.92_dp * vj * vj + 0.45_dp * vj * vj * vj) * shade + &
+                   0.45_dp * d_cut * (vb + vj) + spec * 0.92_dp + fres * 0.58_dp
+            em_b = (1.35_dp * vb + 0.12_dp * vj * vj + 0.35_dp * vj * vj * vj) * shade + &
+                   0.65_dp * d_cut * vb + spec * 1.00_dp + fres * 0.98_dp
             acc_r = acc_r + tr * alpha * em_r
             acc_g = acc_g + tr * alpha * em_g
             acc_b = acc_b + tr * alpha * em_b

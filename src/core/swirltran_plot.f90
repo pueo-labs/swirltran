@@ -17,6 +17,7 @@ module swirltran_plot
        draw_glow_dot, draw_sdf_line, draw_sdf_text, measure_sdf_text
   use swirltran_scene_display, only: scene_prov_t, scene_is_nodata, scene_sanitize_ascii
   use swirltran_analysis, only: field_stats_t, compute_field_stats, pod_result_t
+  use swirltran_earth_geo, only: earth_geo_land_frac_deg
   implicit none
   private
 
@@ -225,6 +226,12 @@ contains
       end do
     end do
 
+    ! Automatic Natural Earth 1:50m coastline & Great Lakes overlay for georeferenced grids
+    ! (exact Snyder 1987 Lambert Conformal Conic inverse for HRRR/NAM/RAP or regular WGS84 bbox).
+    if (has_geo .and. present(prov_opt)) then
+      call overlay_geo_coastlines(img, W, H, FX0, FY0, FW, FH, nx, ny, prov_opt)
+    end if
+
     ! Glowing probe crosshair reticle and subtle transect dashed guide lines.
     cpx = FX0 + nint((real(cx, dp) - 0.5_dp) / real(nx, dp) * real(FW - 1, dp))
     cpy = FY0 + nint((real(ny - cy, dp) + 0.5_dp) / real(ny, dp) * real(FH - 1, dp))
@@ -381,6 +388,128 @@ contains
          description='swirltran scientific figure: ' // trim(hdr_s), new_file=new_file)
     deallocate(img)
   end subroutine plot_field_figure_png
+
+  !> Overlay anti-aliased Natural Earth 1:50m coastlines & Great Lakes on a georeferenced 2D plot
+  !> using exact Snyder (1987) Lambert Conformal Conic inverse (GRIB2 T3.30) or WGS84 Lat-Lon bbox.
+  pure subroutine overlay_geo_coastlines(img, w, h, fx0, fy0, fw, fh, nx, ny, prov)
+    integer, intent(in) :: w, h, fx0, fy0, fw, fh, nx, ny
+    integer, intent(inout) :: img(3, w, h)
+    type(scene_prov_t), intent(in) :: prov
+    real(dp), parameter :: PI = 3.14159265358979323846_dp
+    real(dp), parameter :: D2R = PI / 180.0_dp, R2D = 180.0_dp / PI
+    real(dp), parameter :: R_EARTH = 6371229.0_dp
+    real(sp), allocatable :: lf(:, :)
+    integer :: px, py, ip, im, jp, jm, x_img, y_img
+    real(dp) :: l1, l2, la1_r, lo1_r, lov_r, n_c, f_c, rho1, dlon1, x0, y0, sgn_i, sgn_j
+    real(dp) :: t1, t2, fi, fj, ix_g, iy_g, x_m, y_m, rho, term, lat_d, lon_d
+    real(dp) :: gx, gy, edge, rim, a_line, a_halo
+    logical :: use_lcc, neg_i, pos_j
+
+    use_lcc = .false.
+    n_c = 0.0_dp; f_c = 0.0_dp; x0 = 0.0_dp; y0 = 0.0_dp; lov_r = 0.0_dp
+    sgn_i = 1.0_dp; sgn_j = 1.0_dp; neg_i = .false.; pos_j = .true.
+    if (prov%has_lcc .and. prov%lcc_dx_m > 0.0_dp .and. prov%lcc_dy_m > 0.0_dp .and. &
+        abs(prov%lcc_latin1) <= 89.5_dp .and. abs(prov%lcc_latin2) <= 89.5_dp .and. &
+        abs(prov%lcc_la1) <= 89.5_dp) then
+      l1 = prov%lcc_latin1 * D2R; l2 = prov%lcc_latin2 * D2R
+      la1_r = prov%lcc_la1 * D2R; lo1_r = prov%lcc_lo1 * D2R; lov_r = prov%lcc_lov * D2R
+      if (abs(l1 - l2) < 1.0e-7_dp) then
+        n_c = sin(l1)
+        use_lcc = (abs(n_c) > 1.0e-6_dp)
+      else
+        t1 = tan(0.25_dp * PI + 0.5_dp * l1)
+        t2 = tan(0.25_dp * PI + 0.5_dp * l2)
+        if (t1 > 0.0_dp .and. t2 > 0.0_dp) then
+          if (abs(log(t2 / t1)) > 1.0e-9_dp) then
+            n_c = log(cos(l1) / cos(l2)) / log(t2 / t1)
+            use_lcc = (abs(n_c) > 1.0e-6_dp)
+          end if
+        end if
+      end if
+      if (use_lcc) then
+        t1 = tan(0.25_dp * PI + 0.5_dp * l1)
+        t2 = tan(0.25_dp * PI + 0.5_dp * la1_r)
+        if (t1 > 0.0_dp .and. t2 > 0.0_dp) then
+          f_c = cos(l1) * (t1 ** n_c) / n_c
+          rho1 = R_EARTH * f_c / (t2 ** n_c)
+          dlon1 = modulo((lo1_r - lov_r) + PI, 2.0_dp * PI) - PI
+          x0 = rho1 * sin(n_c * dlon1)
+          y0 = -rho1 * cos(n_c * dlon1)
+          neg_i = btest(prov%lcc_scan_mode, 7)
+          pos_j = btest(prov%lcc_scan_mode, 6)
+          sgn_i = merge(-1.0_dp, 1.0_dp, neg_i)
+          sgn_j = merge(1.0_dp, -1.0_dp, pos_j)
+        else
+          use_lcc = .false.
+        end if
+      end if
+    end if
+
+    if ((.not. use_lcc) .and. (.not. prov%has_bbox)) return
+    if ((.not. use_lcc) .and. (prov%lon_max <= prov%lon_min .or. prov%lat_max <= prov%lat_min)) return
+
+    allocate(lf(fw, fh))
+    do py = 1, fh
+      fj = real(ny, dp) - (real(py, dp) - 0.5_dp) * real(ny, dp) / real(fh, dp)
+      do px = 1, fw
+        fi = (real(px, dp) - 0.5_dp) * real(nx, dp) / real(fw, dp)
+        if (use_lcc) then
+          ix_g = merge(real(nx - 1, dp) - fi, fi, neg_i)
+          iy_g = merge(fj, real(ny - 1, dp) - fj, pos_j)
+          x_m = x0 + sgn_i * ix_g * prov%lcc_dx_m
+          y_m = y0 + sgn_j * iy_g * prov%lcc_dy_m
+          rho = sqrt(x_m * x_m + y_m * y_m)
+          if (n_c < 0.0_dp) rho = -rho
+          if (abs(rho) > 1.0e-3_dp) then
+            term = (R_EARTH * f_c) / rho
+            if (term > 0.0_dp) then
+              lat_d = (2.0_dp * atan(term ** (1.0_dp / n_c)) - 0.5_dp * PI) * R2D
+              if (n_c > 0.0_dp) then
+                lon_d = (lov_r + atan2(x_m, -y_m) / n_c) * R2D
+              else
+                lon_d = (lov_r + atan2(-x_m, y_m) / n_c) * R2D
+              end if
+              lon_d = modulo(lon_d + 180.0_dp, 360.0_dp) - 180.0_dp
+              lf(px, py) = real(earth_geo_land_frac_deg(lon_d, lat_d), sp)
+            else
+              lf(px, py) = 0.0_sp
+            end if
+          else
+            lf(px, py) = 0.0_sp
+          end if
+        else
+          lon_d = prov%lon_min + (real(px, dp) - 0.5_dp) / real(fw, dp) * (prov%lon_max - prov%lon_min)
+          lat_d = prov%lat_max - (real(py, dp) - 0.5_dp) / real(fh, dp) * (prov%lat_max - prov%lat_min)
+          lf(px, py) = real(earth_geo_land_frac_deg(lon_d, lat_d), sp)
+        end if
+      end do
+    end do
+
+    do py = 1, fh
+      jm = max(1, py - 1); jp = min(fh, py + 1)
+      y_img = fy0 + py - 1
+      do px = 1, fw
+        im = max(1, px - 1); ip = min(fw, px + 1)
+        gx = 0.5_dp * real(lf(ip, py) - lf(im, py), dp)
+        gy = 0.5_dp * real(lf(px, jp) - lf(px, jm), dp)
+        edge = hypot(gx, gy)
+        rim = 4.0_dp * real(lf(px, py), dp) * (1.0_dp - real(lf(px, py), dp))
+        a_line = min(0.84_dp, max(0.0_dp, 1.35_dp * max(edge, 0.55_dp * rim) - 0.10_dp))
+        if (a_line > 0.04_dp) then
+          x_img = fx0 + px - 1
+          img(1, x_img, y_img) = min(255, nint((1.0_dp - a_line) * real(img(1, x_img, y_img), dp) + a_line * 234.0_dp))
+          img(2, x_img, y_img) = min(255, nint((1.0_dp - a_line) * real(img(2, x_img, y_img), dp) + a_line * 242.0_dp))
+          img(3, x_img, y_img) = min(255, nint((1.0_dp - a_line) * real(img(3, x_img, y_img), dp) + a_line * 250.0_dp))
+        else if (edge > 0.03_dp) then
+          x_img = fx0 + px - 1
+          a_halo = min(0.32_dp, 1.8_dp * edge)
+          img(:, x_img, y_img) = nint((1.0_dp - a_halo) * real(img(:, x_img, y_img), dp) + &
+                                      a_halo * [8.0_dp, 12.0_dp, 18.0_dp])
+        end if
+      end do
+    end do
+    deallocate(lf)
+  end subroutine overlay_geo_coastlines
 
   !> Publication-quality log-log isotropic energy spectrum E(k) vs k PNG
   !> with Kolmogorov k^(-5/3) and Kraichnan k^(-3) reference slope guides.

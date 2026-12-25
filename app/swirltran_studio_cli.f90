@@ -91,6 +91,8 @@ module swirltran_studio_cli
        mhd_preset_from_name, mhd_preset_name, mhd_view_name, &
        mhd_step, mhd_pulse, mhd_stir, mhd_diagnostics, mhd_display_field, &
        mhd_render_rgb, mhd_checksum
+  use swirltran_mhd3d, only: mhd3d_t, mhd3d_init, mhd3d_destroy, mhd3d_init_blast, &
+       mhd3d_step, mhd3d_suggest_dt, mhd3d_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -99,9 +101,9 @@ module swirltran_studio_cli
        jupiter_destroy, jupiter_init_great_red_spot, jupiter_step, &
        jupiter_inject_storm, jupiter_stir, jupiter_diagnostics, &
        jupiter_display_field, jupiter_checksum
-  use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, &
+  use swirltran_earth, only: EARTH_PROJ_GLOBE, EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, &
        EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, EARTH_LAYER_TEMP, &
-       EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
+       EARTH_LAYER_VORT, EARTH_LAYER_PV, EARTH_LAYER_DATA, EARTH_NUM_LAYERS, &
        EARTH_DIS_NONE, EARTH_NUM_DISASTERS, MAX_GEO_EVENTS, &
        earth_sim_t, earth_event_t, earth_probe_t, earth_layer_name, earth_proj_name, &
        earth_disaster_name, earth_disaster_from_name, earth_trigger_disaster, &
@@ -121,11 +123,13 @@ module swirltran_studio_cli
        ART_ACT_THERMAL, ART_ACT_CLOUDS, ART_ACT_RT, ART_ACT_FUJIWHARA, &
        ART_ACT_KARMAN, ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, &
        ART_ACT_SWE, ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, &
-       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_CAPTION_OFF, &
+       ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
+       ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_CAPTION_OFF, &
        ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, art_act_t, activity_tracker_t, &
        scale_resolve_dims, art_get_act, art_find_act_by_slug, art_act_frames, &
-       art_early_fade_frames, art_fade_envelope, art_act_seed, activity_reset, activity_update
-  use swirltran_scene, only: scene_pack_t, scene_destroy, &
+       art_early_fade_frames, art_vibe_deck, art_fade_envelope, art_act_seed, &
+       activity_reset, activity_update
+  use swirltran_scene, only: scene_pack_t, scene_read, scene_destroy, &
        APP_VERSION => SWIRLTRAN_VERSION
   use swirltran_scene_display, only: scene_prov_t, scene_frame_stats_t, &
        scene_cell_query_t, scene_kind_badge, scene_is_nodata, &
@@ -234,7 +238,8 @@ module swirltran_studio_cli
   end interface
 
 contains
-  !> Run the 18-act OLED/CRT studio (`swirltran play` / `--art`).
+  !> Run the 21-act OLED/CRT studio (`swirltran play` / `--art`) or multi-hour
+  !> ambient shop screensaver (`swirltran vibe` / `swirltran screensaver`).
   subroutine run_studio_cli(color_mode, w, h, target_fps, dur_sec, dur_explicit, &
        act_sec, nframes_opt, sync_on, hud_on, skip_alt, is_headless, live_keys, &
        hyst, decay, cap_path, apng_out, part_init, start_act, lock_init, menu_init, &
@@ -242,7 +247,7 @@ contains
        hud_set, dither_on, dither_set, afterglow_explicit, contours_on, shade_on, &
        lic_on, lic_phase, gif_path, pace_frame, write_rgb_gfx_frame, &
        record_gif_frame, finish_scene_gif, save_scene_png, &
-       apply_live_theme_decay, apply_live_display_optics)
+       apply_live_theme_decay, apply_live_display_optics, vibe_mode_opt)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
     integer, intent(in) :: start_act, override_tid
     logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys, part_init
@@ -262,6 +267,7 @@ contains
     procedure(save_scene_png_i) :: save_scene_png
     procedure(apply_live_theme_decay_i) :: apply_live_theme_decay
     procedure(apply_live_display_optics_i) :: apply_live_display_optics
+    logical, intent(in), optional :: vibe_mode_opt
 
     type(smoke_sim_t) :: s_smoke
     type(kh_sim_t) :: s_kh
@@ -280,6 +286,8 @@ contains
     type(mhd_sim_t) :: s_mhd
     type(earth_sim_t) :: s_baro
     type(euler3d_sim_t) :: s_eu3d
+    type(mhd3d_t) :: s_mhd3d
+    type(scene_pack_t) :: s_wpack
     type(particle_cloud_t) :: pc
     type(art_act_t) :: act
     type(activity_tracker_t) :: tr
@@ -291,7 +299,7 @@ contains
     type(tty_event_t) :: ev
     type(tui_palette_state_t) :: pstate
     type(apng_writer_t) :: aw
-    type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err
+    type(status_t) :: rst, tty_st, snap_st, ast, fst, act_err, wst
     real(sp), allocatable :: disp(:, :), disp_raw(:, :), lic_buf(:, :), u_tan(:, :), v_tan(:, :)
     integer, allocatable :: rgb_act(:, :, :), rgb_shot(:, :, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
@@ -300,17 +308,23 @@ contains
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode, hud_awake, eff_cap
     logical :: hud_auto_hide, act_is_rgb, use_rgb_path, prev_rgb_path, can_studio_pal, need_scalar
     integer :: snap_count, mid_x, smoke_view, jump_act, toast_frames, shot_w, shot_h, glen, li, lj
-    integer :: tui_act, tui_val, active_scene_num, cur_fps
+    integer :: tui_act, tui_val, active_scene_num, cur_fps, vibe_cycle, vibe_pos, vibe_deck(ART_NUM_ACTS)
+    integer :: mhd3d_n, pulse_iv
     integer, parameter :: lift_limit = 6
     integer :: lift_step
     real(sp) :: eye_lift
-    integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act
+    integer(i64) :: c_rate, c_run0, c_run1, c_target, seed_act, vibe_seed
     real(dp) :: target_dt_s, wall_ms, nu_lbm, kap_lbm, tau_f, tau_t, circ_a, ke_a, enst_a
+    real(dp) :: mhd3d_yaw, mhd3d_pitch, dt_mhd3d
     real(sp) :: fade_g, gx, gy, prev_gx, prev_gy, vx, vy, prog_frac
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
-    logical :: auto_cycle, was_open
+    logical :: auto_cycle, was_open, vibe_mode
 
+    vibe_mode = .false.
+    if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
+    vibe_cycle = 0; vibe_pos = ART_NUM_ACTS; vibe_deck = 0
+    mhd3d_yaw = 28.0_dp; mhd3d_pitch = 22.0_dp
     endless = .false.
     if (nframes_opt > 0) then
       total_frames = nframes_opt
@@ -334,9 +348,15 @@ contains
     if ((.not. is_headless) .and. color_mode /= MODE_PLAIN) allocate(rgb_act(3, w, h))
     can_studio_pal = (gfx_proto == GFX_HALF)
     prev_rgb_path = .false.
-    caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
-    hud_auto_hide = (.not. hud_set) .and. hud_on
-    hud_awake = max(60, 4 * target_fps)
+    if (vibe_mode .and. (.not. hud_set)) then
+      caption_mode = ART_CAPTION_OFF
+      hud_auto_hide = .true.
+      hud_awake = 0
+    else
+      caption_mode = merge(ART_CAPTION_CONTROLS, ART_CAPTION_OFF, hud_on)
+      hud_auto_hide = (.not. hud_set) .and. hud_on
+      hud_awake = max(60, 4 * target_fps)
+    end if
     paused = .false.
     single_step = .false.
     snap_req = .false.
@@ -398,6 +418,7 @@ contains
     target_dt_s = 1.0_dp / real(cur_fps, dp)
     plain_stride = max(1, target_fps)
     call system_clock(c_run0)
+    vibe_seed = merge(2026_i64, max(1_i64, c_run0), is_headless)
 
     f = 0
     do while ((endless .or. f < total_frames) .and. (.not. quit_now))
@@ -407,6 +428,19 @@ contains
       else if ((.not. auto_cycle) .and. acts_shown > 0) then
         ! Stay on the locked scene with a fresh seed after a transient climax.
         act_idx = max(1, act_idx)
+      else if (vibe_mode) then
+        if (vibe_pos >= ART_NUM_ACTS) then
+          vibe_cycle = vibe_cycle + 1
+          if (vibe_cycle == 1) then
+            call art_vibe_deck(vibe_cycle, vibe_seed, vibe_deck)
+          else
+            call art_vibe_deck(vibe_cycle, vibe_seed, vibe_deck, prev_last=vibe_deck(ART_NUM_ACTS))
+          end if
+          vibe_pos = 1
+        else
+          vibe_pos = vibe_pos + 1
+        end if
+        act_idx = vibe_deck(vibe_pos)
       else
         act_idx = act_idx + 1
       end if
@@ -582,7 +616,7 @@ contains
           call earth_set_camera(s_baro, lon_deg=-30.0_dp, lat_deg=36.0_dp, zoom_factor=1.08_dp)
           call earth_enable_prognostic(s_baro, 'baroclinic', rst, pre_days=merge(2.0_dp, 10.0_dp, is_headless))
           if (status_is_ok(rst)) then
-            s_baro%layer = EARTH_LAYER_TEMP
+            s_baro%layer = merge(EARTH_LAYER_PV, EARTH_LAYER_TEMP, mod(acts_shown, 2) == 0)
             do ws = 1, max(1, min(w_steps, 4))
               call earth_step(s_baro)
             end do
@@ -598,6 +632,56 @@ contains
           s_eu3d%view_mode = EULER3D_VIEW_SCHLIEREN
           do ws = 1, w_steps
             call euler3d_step(s_eu3d, 0.012_dp)
+          end do
+        end if
+      case (ART_ACT_EARTH_BLUE)
+        call earth_init(s_baro, 240, 120, seed_act, rst)
+        if (status_is_ok(rst)) then
+          call scene_read(s_wpack, 'scenarios/global_weather_sample', wst)
+          if (status_is_ok(wst)) then
+            if (s_wpack%nfields >= 4) then
+              call earth_attach_atmosphere(s_baro, s_wpack%data(:, :, 1, 1), s_wpack%data(:, :, 2, 1), &
+                   s_wpack%data(:, :, 3, 1), s_wpack%data(:, :, 4, 1), 'Open-Meteo Global', wst, &
+                   nodata=s_wpack%nodata_value, south_to_north=.true.)
+            end if
+            call scene_destroy(s_wpack)
+          end if
+          call earth_set_camera(s_baro, lon_deg=real(mod(acts_shown * 53, 360) - 180, dp), &
+               lat_deg=18.0_dp, zoom_factor=1.06_dp)
+          s_baro%sun_lon_deg = modulo(s_baro%cam_lon_deg - 48.0_dp + 180.0_dp, 360.0_dp) - 180.0_dp
+          s_baro%auto_spin = .true.
+          s_baro%layer = EARTH_LAYER_WIND
+          do ws = 1, max(1, min(w_steps, 6))
+            call earth_step(s_baro)
+          end do
+        end if
+      case (ART_ACT_EARTH_EQUAL)
+        call earth_init(s_baro, 240, 120, seed_act, rst)
+        if (status_is_ok(rst)) then
+          s_baro%proj = EARTH_PROJ_EQUAL_EARTH
+          call earth_enable_prognostic(s_baro, 'baroclinic', rst, pre_days=merge(2.0_dp, 12.0_dp, is_headless))
+          if (status_is_ok(rst)) then
+            select case (mod(acts_shown, 3))
+            case (0); s_baro%layer = EARTH_LAYER_TEMP
+            case (1); s_baro%layer = EARTH_LAYER_PV
+            case default; s_baro%layer = EARTH_LAYER_WIND
+            end select
+            s_baro%show_contours = .true.
+            do ws = 1, max(1, min(w_steps, 4))
+              call earth_step(s_baro)
+            end do
+          end if
+        end if
+      case (ART_ACT_MHD3D)
+        mhd3d_n = merge(20, 28, w <= 80 .or. is_headless)
+        call mhd3d_init(s_mhd3d, mhd3d_n, mhd3d_n, mhd3d_n, 1.0_dp, 1.0_dp, 1.0_dp, 5.0_dp / 3.0_dp, rst)
+        if (status_is_ok(rst)) then
+          call mhd3d_init_blast(s_mhd3d)
+          mhd3d_yaw = real(mod(acts_shown * 41, 360), dp)
+          mhd3d_pitch = 22.0_dp
+          do ws = 1, w_steps
+            dt_mhd3d = mhd3d_suggest_dt(s_mhd3d, 0.32_dp)
+            call mhd3d_step(s_mhd3d, dt_mhd3d, .true.)
           end do
         end if
       end select
@@ -622,7 +706,7 @@ contains
       act_part = show_part .or. (act%solver_kind == ART_ACT_GYRE) .or. &
                  (act%solver_kind == ART_ACT_JUPITER)
       f_act = 0
-      hud_awake = max(60, 4 * target_fps)
+      hud_awake = merge(0, max(60, 4 * target_fps), vibe_mode .and. (.not. hud_set))
       do while (f_act < eff_act_frames .or. &
                 (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)))
         if (((.not. endless) .and. f >= total_frames) .or. quit_now .or. next_act) exit
@@ -703,13 +787,16 @@ contains
                     call euler_stir(s_euler, gx, gy, merge(1.5_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                   case (ART_ACT_MHD)
                     call mhd_stir(s_mhd, gx, 1.0_sp - gy, merge(-1.4_sp, 1.4_sp, iand(ev%mouse_btn, 3) == 2))
-                  case (ART_ACT_BAROCLINIC)
+                  case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL)
                     s_baro%auto_spin = .false.
                     s_baro%cam_lon_deg = modulo(s_baro%cam_lon_deg + real(vx, dp) * 4.0_dp + 180.0_dp, &
                                                 360.0_dp) - 180.0_dp
                     s_baro%cam_lat_deg = max(-85.0_dp, min(85.0_dp, s_baro%cam_lat_deg - real(vy, dp) * 3.0_dp))
                   case (ART_ACT_EULER3D)
                     call euler3d_orbit(s_eu3d, 0.16_sp * vx, 0.12_sp * vy)
+                  case (ART_ACT_MHD3D)
+                    mhd3d_yaw = modulo(mhd3d_yaw + real(vx, dp) * 6.0_dp, 360.0_dp)
+                    mhd3d_pitch = max(-65.0_dp, min(65.0_dp, mhd3d_pitch - real(vy, dp) * 4.0_dp))
                   end select
                   prev_gx = gx; prev_gy = gy; has_prev_mouse = .true.
                 end if
@@ -830,7 +917,9 @@ contains
                 smoke_view = mod(smoke_view, SMOKE_VIEW_PRES) + 1
                 toast_msg = 'view: ' // trim(smoke_view_name(smoke_view))
                 toast_frames = 40
-              else if (act%solver_kind == ART_ACT_BAROCLINIC) then
+              else if (act%solver_kind == ART_ACT_BAROCLINIC .or. &
+                       act%solver_kind == ART_ACT_EARTH_BLUE .or. &
+                       act%solver_kind == ART_ACT_EARTH_EQUAL) then
                 s_baro%layer = mod(s_baro%layer, EARTH_NUM_LAYERS) + 1
                 toast_msg = 'earth layer: ' // trim(earth_layer_name(s_baro%layer))
                 toast_frames = 40
@@ -921,13 +1010,17 @@ contains
                 call mhd_pulse(s_mhd)
                 toast_msg = 'magnetic flux-rope pulsed'
                 toast_frames = 35
-              case (ART_ACT_BAROCLINIC)
-                s_baro%proj = merge(EARTH_PROJ_MAP, EARTH_PROJ_GLOBE, s_baro%proj == EARTH_PROJ_GLOBE)
+              case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL)
+                s_baro%proj = mod(s_baro%proj, 3) + 1
                 toast_msg = 'earth proj: ' // trim(earth_proj_name(s_baro%proj))
                 toast_frames = 35
               case (ART_ACT_EULER3D)
                 call euler3d_pulse(s_eu3d)
                 toast_msg = '3d shock blast pulsed'
+                toast_frames = 35
+              case (ART_ACT_MHD3D)
+                call mhd3d_init_blast(s_mhd3d)
+                toast_msg = '3d magnetic blast pulsed'
                 toast_frames = 35
               end select
             else if (key_code == iachar('s')) then
@@ -949,7 +1042,10 @@ contains
                       act%solver_kind == ART_ACT_EULER .or. &
                       act%solver_kind == ART_ACT_MHD .or. &
                       act%solver_kind == ART_ACT_BAROCLINIC .or. &
-                      act%solver_kind == ART_ACT_EULER3D)
+                      act%solver_kind == ART_ACT_EULER3D .or. &
+                      act%solver_kind == ART_ACT_EARTH_BLUE .or. &
+                      act%solver_kind == ART_ACT_EARTH_EQUAL .or. &
+                      act%solver_kind == ART_ACT_MHD3D)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -1050,16 +1146,45 @@ contains
         case (ART_ACT_MHD)
           if ((.not. paused) .or. single_step) call mhd_step(s_mhd, 0.015_dp)
           if (need_scalar) call mhd_display_field(s_mhd, disp)
-        case (ART_ACT_BAROCLINIC)
-          if ((.not. paused) .or. single_step) call earth_step(s_baro)
+        case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL)
+          if ((.not. paused) .or. single_step) then
+            call earth_step(s_baro)
+            if (vibe_mode .and. act%solver_kind == ART_ACT_EARTH_BLUE) then
+              s_baro%cam_lat_deg = 22.0_dp * sin(real(f_act, dp) * 0.0045_dp)
+            end if
+          end if
           if (need_scalar) call earth_render_scalar(s_baro, disp, w, h)
         case (ART_ACT_EULER3D)
           if ((.not. paused) .or. single_step) then
             call euler3d_step(s_eu3d, 0.012_dp)
+            if (vibe_mode) call euler3d_orbit(s_eu3d, 0.018_sp, 0.0_sp)
             if (s_eu3d%sim_time > 0.44_dp) call euler3d_init_blast(s_eu3d)
           end if
           if (need_scalar) call euler3d_render_scalar(s_eu3d, disp, w, h)
+        case (ART_ACT_MHD3D)
+          if ((.not. paused) .or. single_step) then
+            dt_mhd3d = mhd3d_suggest_dt(s_mhd3d, 0.32_dp)
+            call mhd3d_step(s_mhd3d, dt_mhd3d, .true.)
+            call mhd3d_step(s_mhd3d, dt_mhd3d, .true.)
+            mhd3d_yaw = modulo(mhd3d_yaw + merge(0.85_dp, 1.35_dp, vibe_mode), 360.0_dp)
+            mhd3d_pitch = 22.0_dp + 12.0_dp * sin(real(f_act, dp) * 0.014_dp)
+            if (s_mhd3d%sim_time > 0.24_dp) call mhd3d_init_blast(s_mhd3d)
+          end if
+          if (need_scalar) disp = 0.35_sp
         end select
+
+        ! In multi-hour vibe mode, gently re-excite steady acts so they stay lush and alive.
+        pulse_iv = max(180, 14 * max(1, cur_fps))
+        if (vibe_mode .and. (.not. paused) .and. f_act > 0 .and. mod(f_act, pulse_iv) == 0) then
+          select case (act%solver_kind)
+          case (ART_ACT_SMOKE);    call smoke_stir(s_smoke, 0.5_sp, 0.85_sp, 0.0_sp, -1.4_sp, paint_solid=.false.)
+          case (ART_ACT_LAVA);     call lava_pulse_heat(s_lava)
+          case (ART_ACT_GYRE);     call gyre_inject_eddy(s_gyre)
+          case (ART_ACT_JUPITER);  call jupiter_inject_storm(s_jup)
+          case (ART_ACT_VORTEX3D); call fluid3d_pulse(s_3d)
+          case (ART_ACT_MHD);      call mhd_pulse(s_mhd)
+          end select
+        end if
 
         ! Physics-adaptive early transition for transient climax acts: if a transient
         ! finishes mixing or settles early, smoothly glide into the next act.
@@ -1106,10 +1231,13 @@ contains
               call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_shot, shot_w, shot_h, eye_lift)
             case (ART_ACT_MHD)
               call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_shot, shot_w, shot_h)
-            case (ART_ACT_BAROCLINIC)
+            case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL)
               call earth_render_rgb(s_baro, r%plut, display_prof, rgb_shot, shot_w, shot_h, 1.0_dp)
             case (ART_ACT_EULER3D)
               call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_MHD3D)
+              call mhd3d_render_rgb(s_mhd3d, rgb_shot, shot_w, shot_h, yaw_deg=mhd3d_yaw, &
+                   pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
             case default
               call euler_render_rgb(s_euler, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             end select
@@ -1130,7 +1258,7 @@ contains
         if (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)) then
           fade_g = 1.0_sp
         else
-          fade_g = art_fade_envelope(max(1, f_act), eff_act_frames)
+          fade_g = art_fade_envelope(max(1, f_act), eff_act_frames, slow_fade=vibe_mode)
         end if
         if (fade_g < 0.25_sp .and. (.not. is_headless)) then
           call renderer_attenuate_persist(r, fade_g)
@@ -1205,10 +1333,13 @@ contains
                   call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_act, w, h, eye_lift)
                 case (ART_ACT_MHD)
                   call mhd_render_rgb(s_mhd, r%plut, display_prof, rgb_act, w, h)
-                case (ART_ACT_BAROCLINIC)
+                case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL)
                   call earth_render_rgb(s_baro, r%plut, display_prof, rgb_act, w, h, 1.0_dp)
                 case (ART_ACT_EULER3D)
                   call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_act, w, h)
+                case (ART_ACT_MHD3D)
+                  call mhd3d_render_rgb(s_mhd3d, rgb_act, w, h, yaw_deg=mhd3d_yaw, &
+                       pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
                 case default
                   call euler_render_rgb(s_euler, r%plut, display_prof, rgb_act, w, h)
                 end select
@@ -1284,8 +1415,9 @@ contains
       case (ART_ACT_VORTEX3D);           call fluid3d_destroy(s_3d)
       case (ART_ACT_EULER);              call euler_destroy(s_euler)
       case (ART_ACT_MHD);                call mhd_destroy(s_mhd)
-      case (ART_ACT_BAROCLINIC);         call earth_destroy(s_baro)
+      case (ART_ACT_BAROCLINIC, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL); call earth_destroy(s_baro)
       case (ART_ACT_EULER3D);            call euler3d_destroy(s_eu3d)
+      case (ART_ACT_MHD3D);              call mhd3d_destroy(s_mhd3d)
       end select
     end do
 

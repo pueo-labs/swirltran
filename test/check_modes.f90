@@ -7,17 +7,19 @@ program check_modes
   use swirltran_modes, only: ART_NUM_ACTS, ART_ACT_KH, ART_ACT_RT, &
        ART_ACT_FUJIWHARA, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
        ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
-       ART_ACT_BAROCLINIC, ART_ACT_EULER3D, &
+       ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
+       ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
-       art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
+       art_find_act_by_slug, art_act_frames, art_early_fade_frames, art_vibe_deck, &
        art_fade_envelope, art_act_seed, art_format_placard, activity_reset, activity_update
   implicit none
 
-  integer :: failures, nx, ny, k, f_rt, f_jup
+  integer :: failures, nx, ny, k, f_rt, f_jup, deck1(ART_NUM_ACTS), deck2(ART_NUM_ACTS)
+  logical :: seen(ART_NUM_ACTS)
   type(status_t) :: st
   type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, &
-                     act15, act16, act17, act18, prev_act
+                     act15, act16, act17, act18, act19, act20, act21, prev_act
   type(activity_tracker_t) :: tr
   logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
@@ -69,8 +71,8 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 18-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 18, 'exhibition playlist has 18 curated physics acts')
+  ! 5. Museum 21-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
+  call expect(ART_NUM_ACTS == 21, 'exhibition playlist has 21 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -98,6 +100,9 @@ program check_modes
   act16 = art_get_act(16)
   act17 = art_get_act(17)
   act18 = art_get_act(18)
+  act19 = art_get_act(19)
+  act20 = art_get_act(20)
+  act21 = art_get_act(21)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -148,6 +153,35 @@ program check_modes
        art_find_act_by_slug('blast3d') == 18 .and. &
        art_find_act_by_slug('sedov3d') == 18, &
        'art_find_act_by_slug resolves euler3d/blast3d/sedov3d aliases to act XVIII')
+  call expect(act19%solver_kind == ART_ACT_EARTH_BLUE .and. act19%theme_id == THEME_ICE .and. &
+       art_find_act_by_slug('earth-globe') == 19 .and. art_find_act_by_slug('bluemarble') == 19, &
+       'act XIX showcases NASA Blue Marble Earth & Night Lights')
+  call expect(act20%solver_kind == ART_ACT_EARTH_EQUAL .and. act20%theme_id == THEME_THERMAL .and. &
+       art_find_act_by_slug('equal-earth') == 20 .and. art_find_act_by_slug('pv') == 20, &
+       'act XX showcases Equal Earth Ertel PV & synoptic isobars')
+  call expect(act21%solver_kind == ART_ACT_MHD3D .and. act21%theme_id == THEME_P31 .and. &
+       art_find_act_by_slug('mhd3d') == 21 .and. art_find_act_by_slug('mhdblast3d') == 21, &
+       'act XXI showcases 3D MUSCL-CT Magnetic Blast')
+
+  ! 5b. Vibe / screensaver multi-hour non-repeating shuffled deck & slow fade envelope.
+  call art_vibe_deck(1, 2026_i64, deck1)
+  seen = .false.
+  do k = 1, ART_NUM_ACTS
+    if (deck1(k) >= 1 .and. deck1(k) <= ART_NUM_ACTS) seen(deck1(k)) = .true.
+  end do
+  call expect(all(seen), 'art_vibe_deck cycle 1 covers all 21 acts with zero duplicates')
+  call art_vibe_deck(2, 2026_i64, deck2, prev_last=deck1(ART_NUM_ACTS))
+  seen = .false.
+  do k = 1, ART_NUM_ACTS
+    if (deck2(k) >= 1 .and. deck2(k) <= ART_NUM_ACTS) seen(deck2(k)) = .true.
+  end do
+  call expect(all(seen) .and. deck2(1) /= deck1(ART_NUM_ACTS) .and. any(deck1 /= deck2), &
+       'art_vibe_deck cycle 2 reshuffles cleanly with zero boundary repeat')
+  call expect(art_fade_envelope(15, 600, slow_fade=.true.) > 0.0_sp .and. &
+       art_fade_envelope(15, 600, slow_fade=.true.) < 1.0_sp .and. &
+       art_fade_envelope(300, 600, slow_fade=.true.) == 1.0_sp .and. &
+       art_fade_envelope(595, 600, slow_fade=.true.) == 0.0_sp, &
+       'slow_fade vibe envelope glides smoothly in/out with serene phosphor breath')
 
   ! 6. Deterministic per-cycle seeds differ across exhibition cycles.
   s1 = art_act_seed(1)

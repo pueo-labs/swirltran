@@ -1699,6 +1699,8 @@ contains
     real(sp) :: u_ndc, v_ndc, rd(3), rlen, t_near, t_far, t0, ds, jitter, t
     real(sp) :: p(3), p_lit(3), dens, tint, d_lit, t_lit, shade, alpha, trans, edge_v
     real(sp) :: acc_r, acc_g, acc_b, er, eg, eb, lum, w_hi
+    real(sp) :: eps_g, dxp, dxm, dyp, dym, dzp, dzm, t_dum, nrm(3), gmag, hdir(3), hlen
+    real(sp) :: ndotl, ndoth, spec, fres, surf_w
     integer :: px, py, nx, ny, nz, idx, r_i, g_i, b_i, stp
     logical :: hit, hit_cut
 
@@ -1761,17 +1763,40 @@ contains
               else
                 d_lit = 0.0_sp
               end if
-              shade = 0.42_sp + 0.78_sp * exp(-2.2_sp * d_lit)
+              shade = 0.40_sp + 0.74_sp * exp(-2.2_sp * d_lit)
+              spec = 0.0_sp; fres = 0.0_sp
+              if (dens > 0.085_sp) then
+                eps_g = 2.0_sp / real(max(nx, max(ny, nz)), sp)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [min(1.0_sp, p(1) + eps_g), p(2), p(3)], dxp, t_dum)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [max(-1.0_sp, p(1) - eps_g), p(2), p(3)], dxm, t_dum)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [p(1), min(1.0_sp, p(2) + eps_g), p(3)], dyp, t_dum)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [p(1), max(-1.0_sp, p(2) - eps_g), p(3)], dym, t_dum)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [p(1), p(2), min(1.0_sp, p(3) + eps_g)], dzp, t_dum)
+                call sample_e3d_trilin(sim%vis, sim%vis_tint, nx, ny, nz, [p(1), p(2), max(-1.0_sp, p(3) - eps_g)], dzm, t_dum)
+                nrm = [dxm - dxp, dym - dyp, dzm - dzp]
+                gmag = sqrt(nrm(1) * nrm(1) + nrm(2) * nrm(2) + nrm(3) * nrm(3))
+                if (gmag > 0.025_sp) then
+                  nrm = nrm / gmag
+                  surf_w = min(1.0_sp, (gmag - 0.025_sp) / 0.22_sp)
+                  ndotl = max(0.0_sp, nrm(1) * LDIR(1) + nrm(2) * LDIR(2) + nrm(3) * LDIR(3))
+                  shade = shade * (1.0_sp - 0.34_sp * surf_w + 0.62_sp * surf_w * ndotl)
+                  hdir = LDIR - rd
+                  hlen = sqrt(max(1.0e-7_sp, hdir(1) * hdir(1) + hdir(2) * hdir(2) + hdir(3) * hdir(3)))
+                  ndoth = max(0.0_sp, (nrm(1) * hdir(1) + nrm(2) * hdir(2) + nrm(3) * hdir(3)) / hlen)
+                  spec = surf_w * 0.38_sp * (ndoth ** 20)
+                  fres = surf_w * 0.30_sp * ((1.0_sp - min(1.0_sp, abs(nrm(1) * rd(1) + nrm(2) * rd(2) + nrm(3) * rd(3)))) ** 3)
+                end if
+              end if
               alpha = 1.0_sp - exp(-3.5_sp * dens * ds)
               idx = max(0, min(255, nint(max(0.0_sp, min(1.0_sp, 0.18_sp + 0.82_sp * max(dens, tint))) * 255.0_sp)))
               er = real(lut%rgb(1, idx), sp) / 255.0_sp
               eg = real(lut%rgb(2, idx), sp) / 255.0_sp
               eb = real(lut%rgb(3, idx), sp) / 255.0_sp
-              ! Incandescent shock-shell highlight where gradient & Mach peak together.
+              ! Incandescent shock-shell highlight where gradient & Mach peak together + Phong/Fresnel.
               w_hi = max(0.0_sp, (dens * tint - 0.20_sp) * 0.90_sp)
-              er = min(1.0_sp, er * shade + w_hi * 0.65_sp)
-              eg = min(1.0_sp, eg * shade + w_hi * 0.55_sp)
-              eb = min(1.0_sp, eb * shade + w_hi * 0.45_sp)
+              er = min(1.0_sp, er * shade + w_hi * 0.65_sp + spec * 0.95_sp + fres * 0.45_sp)
+              eg = min(1.0_sp, eg * shade + w_hi * 0.55_sp + spec * 0.88_sp + fres * 0.32_sp)
+              eb = min(1.0_sp, eb * shade + w_hi * 0.45_sp + spec * 0.72_sp + fres * 0.52_sp)
               acc_r = acc_r + trans * alpha * er * 1.45_sp
               acc_g = acc_g + trans * alpha * eg * 1.45_sp
               acc_b = acc_b + trans * alpha * eb * 1.45_sp

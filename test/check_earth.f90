@@ -16,7 +16,7 @@ program check_earth
   use swirltran_palette, only: palette_lut_t, palette_init, THEME_THERMAL, DISPLAY_OLED
   use swirltran_earth, only: EARTH_RADIUS_M, EARTH_OMEGA, EARTH_PROJ_GLOBE, &
        EARTH_PROJ_MAP, EARTH_PROJ_EQUAL_EARTH, EARTH_LAYER_WIND, EARTH_LAYER_CLOUDS, &
-       EARTH_LAYER_TEMP, EARTH_LAYER_VORT, EARTH_LAYER_DATA, EARTH_DIS_HURRICANE, &
+       EARTH_LAYER_TEMP, EARTH_LAYER_VORT, EARTH_LAYER_PV, EARTH_LAYER_DATA, EARTH_DIS_HURRICANE, &
        EARTH_DIS_METEOR, EARTH_DIS_VOLCANO, EARTH_DIS_POLAR, EARTH_DIS_SOLAR, &
        EARTH_DIS_TSUNAMI, &
        earth_sim_t, earth_probe_t, earth_disaster_from_name, earth_trigger_disaster, &
@@ -680,6 +680,14 @@ program check_earth
     call expect(index(psub, '2L-SWE') > 0 .and. all(ieee_is_finite(sim%temp_c)) .and. &
                 all(ieee_is_finite(sim%clouds)) .and. maxval(rgb) > 100, &
          '2-layer baroclinic prognostic SWE advances and renders frontal temp on globe')
+    sim%layer = EARTH_LAYER_PV
+    call earth_render_rgb(sim, lut, DISPLAY_OLED, rgb, 120, 64, 1.0_dp)
+    call expect(all(ieee_is_finite(sim%pv)) .and. maxval(sim%pv) > 2.0_sp .and. &
+                minval(sim%pv) < -2.0_sp .and. maxval(rgb) > 100, &
+         'Wave 88 Ertel PV layer renders finite signed NH/SH potential vorticity on globe')
+    call expect(allocated(sim%albedo_rgb) .and. allocated(sim%night_lum) .and. &
+                maxval(sim%albedo_rgb) > 200 .and. maxval(sim%night_lum) > 0.8_sp, &
+         'Wave 88 NASA Blue Marble albedo & VIIRS Black Marble night lights decode cleanly')
     call earth_enable_prognostic(sim, 'open-meteo', st)
     call earth_step(sim)
     call expect(status_is_ok(st) .and. all(ieee_is_finite(sim%speed_ms)), &

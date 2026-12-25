@@ -30,33 +30,37 @@ module swirltran_modes
             ART_ACT_THERMAL, ART_ACT_FUJIWHARA, ART_ACT_KARMAN, &
             ART_ACT_CYCLONE, ART_ACT_GYRE, ART_ACT_JUPITER, ART_ACT_SWE, &
             ART_ACT_LBM, ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_EULER, ART_ACT_MHD, &
-            ART_ACT_BAROCLINIC, ART_ACT_EULER3D
+            ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
+            ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
   public :: scale_resolve_dims, art_get_act, art_find_act_by_slug
-  public :: art_act_frames, art_early_fade_frames
+  public :: art_act_frames, art_early_fade_frames, art_vibe_deck
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS       = 18
-  integer, parameter :: ART_ACT_SMOKE      = 1
-  integer, parameter :: ART_ACT_KH         = 2
-  integer, parameter :: ART_ACT_CLOUDS     = 3
-  integer, parameter :: ART_ACT_RT         = 4
-  integer, parameter :: ART_ACT_THERMAL    = 5
-  integer, parameter :: ART_ACT_FUJIWHARA  = 6
-  integer, parameter :: ART_ACT_KARMAN     = 7
-  integer, parameter :: ART_ACT_CYCLONE    = 8
-  integer, parameter :: ART_ACT_GYRE       = 9
-  integer, parameter :: ART_ACT_JUPITER    = 10
-  integer, parameter :: ART_ACT_SWE        = 11
-  integer, parameter :: ART_ACT_LBM        = 12
-  integer, parameter :: ART_ACT_LAVA       = 13
-  integer, parameter :: ART_ACT_VORTEX3D   = 14
-  integer, parameter :: ART_ACT_EULER      = 15
-  integer, parameter :: ART_ACT_MHD        = 16
-  integer, parameter :: ART_ACT_BAROCLINIC = 17
-  integer, parameter :: ART_ACT_EULER3D    = 18
+  integer, parameter :: ART_NUM_ACTS        = 21
+  integer, parameter :: ART_ACT_SMOKE       = 1
+  integer, parameter :: ART_ACT_KH          = 2
+  integer, parameter :: ART_ACT_CLOUDS      = 3
+  integer, parameter :: ART_ACT_RT          = 4
+  integer, parameter :: ART_ACT_THERMAL     = 5
+  integer, parameter :: ART_ACT_FUJIWHARA   = 6
+  integer, parameter :: ART_ACT_KARMAN      = 7
+  integer, parameter :: ART_ACT_CYCLONE     = 8
+  integer, parameter :: ART_ACT_GYRE        = 9
+  integer, parameter :: ART_ACT_JUPITER     = 10
+  integer, parameter :: ART_ACT_SWE         = 11
+  integer, parameter :: ART_ACT_LBM         = 12
+  integer, parameter :: ART_ACT_LAVA        = 13
+  integer, parameter :: ART_ACT_VORTEX3D    = 14
+  integer, parameter :: ART_ACT_EULER       = 15
+  integer, parameter :: ART_ACT_MHD         = 16
+  integer, parameter :: ART_ACT_BAROCLINIC  = 17
+  integer, parameter :: ART_ACT_EULER3D     = 18
+  integer, parameter :: ART_ACT_EARTH_BLUE  = 19
+  integer, parameter :: ART_ACT_EARTH_EQUAL = 20
+  integer, parameter :: ART_ACT_MHD3D       = 21
 
   integer, parameter :: ART_CAPTION_OFF      = 0
   integer, parameter :: ART_CAPTION_PLACARD  = 1
@@ -353,7 +357,7 @@ contains
       act%category = 'Planetary'
       act%label = 'XVII. 2-Layer Baroclinic Earth'
       act%equation = 'dq_k/dt + u_k.grad q_k = 0  |  2-Layer SWE'
-    case default
+    case (18)
       act%solver_kind = ART_ACT_EULER3D
       act%theme_id = THEME_P31
       act%warmup_steps = 12
@@ -363,6 +367,36 @@ contains
       act%category = '3D Blast'
       act%label = 'XVIII. 3D Sedov-Taylor Blast'
       act%equation = 'dU/dt + div F(U) = 0  |  3D MUSCL-HLLC'
+    case (19)
+      act%solver_kind = ART_ACT_EARTH_BLUE
+      act%theme_id = THEME_ICE
+      act%warmup_steps = 10
+      act%ideal_sec = 22
+      act%is_transient = .false.
+      act%slug = 'earth-globe'
+      act%category = 'Satellite'
+      act%label = 'XIX. Blue Marble Earth & Night Lights'
+      act%equation = 'NASA Blue/Black Marble  |  Open-Meteo + RK2'
+    case (20)
+      act%solver_kind = ART_ACT_EARTH_EQUAL
+      act%theme_id = THEME_THERMAL
+      act%warmup_steps = 10
+      act%ideal_sec = 20
+      act%is_transient = .false.
+      act%slug = 'equal-earth'
+      act%category = 'Cartography'
+      act%label = 'XX. Equal Earth Ertel PV & Isobars'
+      act%equation = 'q = (f + zeta)/h  |  Savric 2018 Equal Earth'
+    case default
+      act%solver_kind = ART_ACT_MHD3D
+      act%theme_id = THEME_P31
+      act%warmup_steps = 10
+      act%ideal_sec = 18
+      act%is_transient = .false.
+      act%slug = 'mhd3d'
+      act%category = '3D Plasma'
+      act%label = 'XXI. 3D Magnetic Blast (MUSCL-CT)'
+      act%equation = 'dB/dt = curl(u x B), div B = 0  |  3D Flux-CT'
     end select
   end function art_get_act
 
@@ -397,6 +431,10 @@ contains
         trim(low) == 'fronts' .or. trim(low) == '2layer') low = 'baroclinic'
     if (trim(low) == 'blast3d' .or. trim(low) == 'sedov3d' .or. &
         trim(low) == 'blast' .or. trim(low) == 'shock3d') low = 'euler3d'
+    if (trim(low) == 'globe' .or. trim(low) == 'bluemarble' .or. &
+        trim(low) == 'earth') low = 'earth-globe'
+    if (trim(low) == 'pv' .or. trim(low) == 'eqearth') low = 'equal-earth'
+    if (trim(low) == 'mhdblast3d' .or. trim(low) == 'fluxrope3d') low = 'mhd3d'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)
@@ -486,13 +524,55 @@ contains
     seed = 42_i64 + int(cyc, i64) * 101_i64 + int(k, i64) * 17_i64
   end function art_act_seed
 
+  !> Deterministic non-repeating Fisher-Yates deck for multi-hour vibe/screensaver cycles.
+  !> Guarantees every act appears once per cycle, opens Cycle 1 on a flagship showstopper,
+  !> and avoids repeating prev_last in slot 1 across consecutive cycles.
+  pure subroutine art_vibe_deck(cycle_num, seed_in, deck, prev_last)
+    integer, intent(in) :: cycle_num
+    integer(i64), intent(in) :: seed_in
+    integer, intent(out) :: deck(ART_NUM_ACTS)
+    integer, intent(in), optional :: prev_last
+    integer, parameter :: HERO_ACTS(6) = [ &
+         ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
+         ART_ACT_MHD3D, ART_ACT_VORTEX3D, ART_ACT_LAVA ]
+    integer :: i, j, tmp, hero, pos
+    integer(i64) :: st
+
+    do i = 1, ART_NUM_ACTS
+      deck(i) = i
+    end do
+    st = ieor(abs(seed_in) + 1469598103934665603_i64, int(max(1, cycle_num), i64) * 2654435761_i64)
+    do i = ART_NUM_ACTS, 2, -1
+      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
+      j = 1 + int(mod(st, int(i, i64)))
+      tmp = deck(i); deck(i) = deck(j); deck(j) = tmp
+    end do
+    if (cycle_num <= 1) then
+      st = iand(st * 1103515245_i64 + 12345_i64, 2147483647_i64)
+      hero = HERO_ACTS(1 + int(mod(st, 6_i64)))
+      pos = 1
+      do i = 1, ART_NUM_ACTS
+        if (deck(i) == hero) then
+          pos = i; exit
+        end if
+      end do
+      tmp = deck(1); deck(1) = deck(pos); deck(pos) = tmp
+    else if (present(prev_last)) then
+      if (deck(1) == prev_last .and. ART_NUM_ACTS >= 2) then
+        tmp = deck(1); deck(1) = deck(2); deck(2) = tmp
+      end if
+    end if
+  end subroutine art_vibe_deck
+
   !> Smooth analog S-curve (3u^2 - 2u^3) CRT fade envelope in [0, 1] with a short
   !> dark phosphor breath at the tail of each act before switching themes.
-  pure function art_fade_envelope(frame_in_act, act_frames) result(gain)
+  pure function art_fade_envelope(frame_in_act, act_frames, slow_fade) result(gain)
     integer, intent(in) :: frame_in_act, act_frames
+    logical, intent(in), optional :: slow_fade
     real(sp) :: gain
     integer :: breath_n, active_n, fade_n, rem
     real(sp) :: u
+    logical :: is_slow
 
     if (frame_in_act <= 0) then
       gain = 0.0_sp
@@ -502,13 +582,25 @@ contains
       gain = 1.0_sp
       return
     end if
-    breath_n = max(1, min(6, act_frames / 16))
-    active_n = act_frames - breath_n
-    if (frame_in_act > active_n) then
-      gain = 0.0_sp
-      return
+    is_slow = .false.
+    if (present(slow_fade)) is_slow = slow_fade
+    if (is_slow) then
+      breath_n = max(2, min(20, act_frames / 18))
+      active_n = act_frames - breath_n
+      if (frame_in_act > active_n) then
+        gain = 0.0_sp
+        return
+      end if
+      fade_n = max(4, min(56, active_n / 5))
+    else
+      breath_n = max(1, min(6, act_frames / 16))
+      active_n = act_frames - breath_n
+      if (frame_in_act > active_n) then
+        gain = 0.0_sp
+        return
+      end if
+      fade_n = max(2, min(14, active_n / 4))
     end if
-    fade_n = max(2, min(14, active_n / 4))
     if (frame_in_act <= fade_n) then
       u = real(frame_in_act, sp) / real(fade_n, sp)
       gain = u * u * (3.0_sp - 2.0_sp * u)
