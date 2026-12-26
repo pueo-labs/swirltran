@@ -233,7 +233,7 @@ for src in "${ALL_SRCS[@]}"; do
     swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90)
       KERNEL_SRCS+=("$src")
       ;;
-    swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_sky.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
+    swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_sky.f90|swirltran_nightsky.f90|swirltran_ocean.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
       VISUAL_MP_SRCS+=("$src")
       ;;
     swirltran_bench_cli.f90)
@@ -293,7 +293,7 @@ for src in "${ALL_SRCS[@]}"; do
   obj="$OBJ_DIR/${stem}.o"
   "$FC_BIN" "${CPU_OPT_FLAGS[@]}" "${MOD_COMMON_ARGS[@]}" "-I$MOD_DIR" -c "$src" -o "$obj"
   case "$base" in
-    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90|swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_sky.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
+    swirltran_fft.f90|swirltran_lbm.f90|swirltran_bench.f90|swirltran_3d.f90|swirltran_euler.f90|swirltran_euler3d.f90|swirltran_mhd.f90|swirltran_blackhole.f90|swirltran_grayscott.f90|swirltran_sky.f90|swirltran_nightsky.f90|swirltran_ocean.f90|swirltran_flowviz.f90|swirltran_earth.f90|swirltran_mhd3d.f90|swirltran_shoreline.f90|swirltran_sphere_swe.f90|swirltran_lava.f90|swirltran_gfx.f90)
       rm -f "$obj"
       ;;
     *)

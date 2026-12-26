@@ -1014,9 +1014,12 @@ contains
     case ('all', 'full')
       call write_section_hdr(unit_no, color_mode, acc, 'Quick Commands (Zero-Flag Start):')
       write(unit_no, '(a)') '  (no args)               Show modern OKLab phosphor dashboard'
-      write(unit_no, '(a)') '  play | studio | --art   27-scene interactive studio (auto-hide HUD, Tab menu)'
-      write(unit_no, '(a)') '  vibe [mood] | screensaver  Zen 27-world ambient screensaver (--mood all|earth|cosmos|calm, g=mood)'
-      write(unit_no, '(a)') '  sky | cloudwatch        Ground-level coastal cloud watching (m=cloud type, v=time of day)'
+      write(unit_no, '(a)') '  play | studio | --art   29-scene interactive studio (auto-hide HUD, Tab menu)'
+      write(unit_no, '(a)') '  vibe [mood] | screensaver  Zen 29-world ambient screensaver (--mood all|earth|cosmos|calm, g=mood)'
+      write(unit_no, '(a)') '  sky | cloudwatch        Cloud watching (m=7 clouds, l=5 scenes, v=time, w=wind, x=music)'
+      write(unit_no, '(a)') '  nightsky | fjord        Northern Lights & Milky Way night sky (m=aurora, l=scene, v=mood, x=music)'
+      write(unit_no, '(a)') '  ocean | swell           Open-ocean dispersive swells & backlit crests (m=sea, v=light, x=music)'
+      write(unit_no, '(a)') '  soundtrack [mood]       Export pure-Fortran stereo ambient WAV (--out file.wav --seconds 20)'
       write(unit_no, '(a)') '  quad | showcase         4-PDE Command Wall (--quad-mode flagship|3d|classic)'
       write(unit_no, '(a)') &
            '  <scene>                 earth, jupiter, 3d, euler3d/blast3d, lava, euler, mhd, gyre, rt, kh,'

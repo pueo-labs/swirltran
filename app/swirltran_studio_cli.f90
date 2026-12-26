@@ -97,8 +97,17 @@ module swirltran_studio_cli
   use swirltran_blackhole, only: bh_sim_t, bh_init, bh_step, bh_orbit, bh_pulse, &
        bh_render_scalar, bh_render_rgb
   use swirltran_sky, only: sky_sim_t, sky_init, sky_step, sky_pan, &
-       sky_cycle_time_of_day, sky_cycle_cloud_type, sky_cloud_type_name, sky_tod_name, &
-       sky_render_scalar, sky_render_rgb
+       sky_cycle_time_of_day, sky_cycle_cloud_type, sky_cycle_scene, sky_cycle_wind, &
+       sky_cloud_type_name, sky_scene_name, sky_tod_name, sky_render_scalar, sky_render_rgb
+  use swirltran_nightsky, only: nightsky_sim_t, nightsky_init, nightsky_step, nightsky_pan, &
+       nightsky_cycle_aurora, nightsky_cycle_mood, nightsky_cycle_scene, &
+       nightsky_aurora_name, nightsky_mood_name, nightsky_scene_name, &
+       nightsky_render_scalar, nightsky_render_rgb
+  use swirltran_ocean, only: ocean_sim_t, ocean_init, ocean_step, ocean_pan, &
+       ocean_cycle_sea, ocean_cycle_light, ocean_sea_name, ocean_light_name, &
+       ocean_render_scalar, ocean_render_rgb
+  use swirltran_audio, only: AUDIO_MOOD_SKY, AUDIO_MOOD_NIGHTSKY, AUDIO_MOOD_OCEAN, &
+       AUDIO_MOOD_COSMOS, AUDIO_MOOD_ZEN, audio_mood_name, audio_generate_wav
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -132,7 +141,7 @@ module swirltran_studio_cli
        ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
        ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
        ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
-       ART_ACT_SKY, VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
+       ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN, VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -172,7 +181,7 @@ module swirltran_studio_cli
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
        tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_request_pixel_size, &
        tty_probe_graphics, tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, &
-       tty_enable_mouse, tty_poll_event, tty_restore
+       tty_enable_mouse, tty_poll_event, tty_restore, tty_sound_start, tty_sound_stop
   use swirltran_perf, only: QUALITY_AUTO, NUM_QUALITY_MODES, perf_gov_t, &
        quality_mode_name, perf_tier_name, perf_gov_init, perf_gov_set_mode, &
        perf_gov_update, perf_tier_sixel_colors, perf_tier_bloom_ok, &
@@ -264,7 +273,7 @@ contains
        lic_on, lic_phase, gif_path, pace_frame, write_rgb_gfx_frame, &
        record_gif_frame, finish_scene_gif, save_scene_png, &
        apply_live_theme_decay, apply_live_display_optics, vibe_mode_opt, vibe_mood_opt, &
-       quality_mode_opt)
+       quality_mode_opt, sound_init_opt)
     integer, intent(in) :: color_mode, w, h, target_fps, dur_sec, act_sec, nframes_opt, hyst
     integer, intent(in) :: start_act, override_tid
     logical, intent(in) :: dur_explicit, sync_on, hud_on, skip_alt, is_headless, live_keys, part_init
@@ -284,7 +293,7 @@ contains
     procedure(save_scene_png_i) :: save_scene_png
     procedure(apply_live_theme_decay_i) :: apply_live_theme_decay
     procedure(apply_live_display_optics_i) :: apply_live_display_optics
-    logical, intent(in), optional :: vibe_mode_opt
+    logical, intent(in), optional :: vibe_mode_opt, sound_init_opt
     integer, intent(in), optional :: vibe_mood_opt, quality_mode_opt
 
     type(smoke_sim_t) :: s_smoke
@@ -309,6 +318,8 @@ contains
     type(gs_sim_t) :: s_gs
     type(bh_sim_t) :: s_bh
     type(sky_sim_t) :: s_sky
+    type(nightsky_sim_t) :: s_night
+    type(ocean_sim_t) :: s_ocean
     type(hurdat_archive_t) :: s_harc
     type(scene_pack_t) :: s_wpack
     type(particle_cloud_t) :: pc
@@ -329,6 +340,9 @@ contains
     integer, allocatable :: rgb_mid(:, :, :), rgb_sim(:, :, :)
     character(len=:), allocatable :: status_ansi, modal_ansi, gbuf
     character(len=64) :: snap_name, toast_msg
+    character(len=96) :: snd_wav, snd_pid
+    logical :: sound_on
+    integer :: cur_snd_mood, want_snd_mood
     integer :: total_frames, act_frames, eff_act_frames, act_idx, f, f_act, w_steps, ws, s
     integer :: cur_tid, key_code, acts_shown, plain_stride, caption_mode, hud_awake, eff_cap
     logical :: hud_auto_hide, act_is_rgb, use_rgb_path, prev_rgb_path, can_studio_pal, need_scalar
@@ -352,6 +366,11 @@ contains
 
     vibe_mode = .false.
     if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
+    sound_on = .false.
+    if (present(sound_init_opt)) sound_on = sound_init_opt .and. (.not. is_headless)
+    cur_snd_mood = 0
+    snd_wav = '/tmp/swirltran_ambient.wav'
+    snd_pid = '/tmp/swirltran_ambient.pid'
     vibe_mood = VIBE_MOOD_ALL
     if (present(vibe_mood_opt)) vibe_mood = max(1, min(VIBE_NUM_MOODS, vibe_mood_opt))
     q_mode = QUALITY_AUTO
@@ -826,12 +845,37 @@ contains
         do ws = 1, max(1, min(w_steps, 4))
           call sky_step(s_sky)
         end do
+      case (ART_ACT_NIGHTSKY)
+        call nightsky_init(s_night, seed_act)
+        do ws = 1, max(1, min(w_steps, 4))
+          call nightsky_step(s_night)
+        end do
+      case (ART_ACT_OCEAN)
+        call ocean_init(s_ocean, seed_act)
+        do ws = 1, max(1, min(w_steps, 4))
+          call ocean_step(s_ocean)
+        end do
       end select
 
       if (.not. status_is_ok(rst)) then
         act_err = rst
         quit_now = .true.
         exit
+      end if
+
+      select case (act%solver_kind)
+      case (ART_ACT_SKY);       want_snd_mood = AUDIO_MOOD_SKY
+      case (ART_ACT_NIGHTSKY);  want_snd_mood = AUDIO_MOOD_NIGHTSKY
+      case (ART_ACT_OCEAN);     want_snd_mood = AUDIO_MOOD_OCEAN
+      case (ART_ACT_BLACKHOLE, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA); want_snd_mood = AUDIO_MOOD_COSMOS
+      case default;             want_snd_mood = AUDIO_MOOD_ZEN
+      end select
+      if (sound_on .and. (.not. is_headless) .and. want_snd_mood /= cur_snd_mood) then
+        call audio_generate_wav(trim(snd_wav), want_snd_mood, seed_act, 16.0_sp, rst)
+        if (status_is_ok(rst)) then
+          call tty_sound_start(trim(snd_wav), trim(snd_pid))
+          cur_snd_mood = want_snd_mood
+        end if
       end if
 
       ! Rebase per-act pacing clock after warmup so frame pacing never fast-forwards.
@@ -966,6 +1010,10 @@ contains
                     call bh_orbit(s_bh, 0.08_sp * vx, -0.04_sp * vy)
                   case (ART_ACT_SKY)
                     call sky_pan(s_sky, 0.08_sp * vx, -0.04_sp * vy)
+                  case (ART_ACT_NIGHTSKY)
+                    call nightsky_pan(s_night, 0.08_sp * vx, -0.04_sp * vy)
+                  case (ART_ACT_OCEAN)
+                    call ocean_pan(s_ocean, 0.08_sp * vx, -0.04_sp * vy)
                   case (ART_ACT_EULER3D)
                     call euler3d_orbit(s_eu3d, 0.16_sp * vx, 0.12_sp * vy)
                   case (ART_ACT_MHD3D)
@@ -1005,13 +1053,31 @@ contains
               call tty_request_pixel_size(tty, output_unit)
               toast_msg = 'window refreshed'
               toast_frames = 35
-            else if (act%solver_kind == ART_ACT_SKY .and. &
+            else if ((act%solver_kind == ART_ACT_SKY .or. act%solver_kind == ART_ACT_NIGHTSKY .or. &
+                      act%solver_kind == ART_ACT_OCEAN) .and. &
                      any(key_code == [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN])) then
-              select case (key_code)
-              case (KEY_LEFT);  call sky_pan(s_sky, -0.10_sp, 0.0_sp)
-              case (KEY_RIGHT); call sky_pan(s_sky,  0.10_sp, 0.0_sp)
-              case (KEY_UP);    call sky_pan(s_sky,  0.0_sp,  0.06_sp)
-              case (KEY_DOWN);  call sky_pan(s_sky,  0.0_sp, -0.06_sp)
+              select case (act%solver_kind)
+              case (ART_ACT_SKY)
+                select case (key_code)
+                case (KEY_LEFT);  call sky_pan(s_sky, -0.10_sp, 0.0_sp)
+                case (KEY_RIGHT); call sky_pan(s_sky,  0.10_sp, 0.0_sp)
+                case (KEY_UP);    call sky_pan(s_sky,  0.0_sp,  0.06_sp)
+                case (KEY_DOWN);  call sky_pan(s_sky,  0.0_sp, -0.06_sp)
+                end select
+              case (ART_ACT_NIGHTSKY)
+                select case (key_code)
+                case (KEY_LEFT);  call nightsky_pan(s_night, -0.10_sp, 0.0_sp)
+                case (KEY_RIGHT); call nightsky_pan(s_night,  0.10_sp, 0.0_sp)
+                case (KEY_UP);    call nightsky_pan(s_night,  0.0_sp,  0.06_sp)
+                case (KEY_DOWN);  call nightsky_pan(s_night,  0.0_sp, -0.06_sp)
+                end select
+              case default
+                select case (key_code)
+                case (KEY_LEFT);  call ocean_pan(s_ocean, -0.10_sp, 0.0_sp)
+                case (KEY_RIGHT); call ocean_pan(s_ocean,  0.10_sp, 0.0_sp)
+                case (KEY_UP);    call ocean_pan(s_ocean,  0.0_sp,  0.05_sp)
+                case (KEY_DOWN);  call ocean_pan(s_ocean,  0.0_sp, -0.05_sp)
+                end select
               end select
             else if (key_code == iachar('n') .or. key_code == KEY_RIGHT) then
               jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
@@ -1059,6 +1125,12 @@ contains
               if (act%solver_kind == ART_ACT_SKY) then
                 s_sky%playback_speed = max(0.25_sp, s_sky%playback_speed * 0.5_sp)
                 write(toast_msg, '(a,f5.2,a)') 'sky speed: ', s_sky%playback_speed, 'x'
+              else if (act%solver_kind == ART_ACT_NIGHTSKY) then
+                s_night%playback_speed = max(0.25_sp, s_night%playback_speed * 0.5_sp)
+                write(toast_msg, '(a,f5.2,a)') 'aurora speed: ', s_night%playback_speed, 'x'
+              else if (act%solver_kind == ART_ACT_OCEAN) then
+                s_ocean%playback_speed = max(0.25_sp, s_ocean%playback_speed * 0.5_sp)
+                write(toast_msg, '(a,f5.2,a)') 'wave speed: ', s_ocean%playback_speed, 'x'
               else
                 cur_fps = step_studio_fps(cur_fps, -1)
                 target_dt_s = 1.0_dp / real(cur_fps, dp)
@@ -1067,8 +1139,14 @@ contains
               toast_frames = 40
             else if (key_code == iachar(']')) then
               if (act%solver_kind == ART_ACT_SKY) then
-                s_sky%playback_speed = min(32.0_sp, s_sky%playback_speed * 2.0_sp)
+                s_sky%playback_speed = min(64.0_sp, s_sky%playback_speed * 2.0_sp)
                 write(toast_msg, '(a,f5.2,a)') 'sky speed: ', s_sky%playback_speed, 'x'
+              else if (act%solver_kind == ART_ACT_NIGHTSKY) then
+                s_night%playback_speed = min(32.0_sp, s_night%playback_speed * 2.0_sp)
+                write(toast_msg, '(a,f5.2,a)') 'aurora speed: ', s_night%playback_speed, 'x'
+              else if (act%solver_kind == ART_ACT_OCEAN) then
+                s_ocean%playback_speed = min(32.0_sp, s_ocean%playback_speed * 2.0_sp)
+                write(toast_msg, '(a,f5.2,a)') 'wave speed: ', s_ocean%playback_speed, 'x'
               else
                 cur_fps = step_studio_fps(cur_fps, 1)
                 target_dt_s = 1.0_dp / real(cur_fps, dp)
@@ -1133,6 +1211,14 @@ contains
                 call sky_cycle_cloud_type(s_sky)
                 toast_msg = 'clouds: ' // trim(sky_cloud_type_name(s_sky%cloud_type))
                 toast_frames = 45
+              else if (act%solver_kind == ART_ACT_NIGHTSKY) then
+                call nightsky_cycle_aurora(s_night)
+                toast_msg = 'aurora: ' // trim(nightsky_aurora_name(s_night%aurora_mode))
+                toast_frames = 45
+              else if (act%solver_kind == ART_ACT_OCEAN) then
+                call ocean_cycle_sea(s_ocean)
+                toast_msg = 'sea: ' // trim(ocean_sea_name(s_ocean%sea_state))
+                toast_frames = 45
               else if (act%solver_kind == ART_ACT_EULER3D) then
                 call euler3d_set_view(s_eu3d, mod(s_eu3d%view_mode, EULER3D_VIEW_MACH) + 1)
                 select case (s_eu3d%view_mode)
@@ -1143,9 +1229,39 @@ contains
                 toast_frames = 40
               end if
             else if (key_code == iachar('l')) then
-              lic_on = .not. lic_on
-              toast_msg = merge('flow LIC: on ', 'flow LIC: off', lic_on)
+              if (act%solver_kind == ART_ACT_SKY) then
+                call sky_cycle_scene(s_sky)
+                toast_msg = 'scene: ' // trim(sky_scene_name(s_sky%scene_id))
+              else if (act%solver_kind == ART_ACT_NIGHTSKY) then
+                call nightsky_cycle_scene(s_night)
+                toast_msg = 'scene: ' // trim(nightsky_scene_name(s_night%scene_id))
+              else
+                lic_on = .not. lic_on
+                toast_msg = merge('flow LIC: on ', 'flow LIC: off', lic_on)
+              end if
               toast_frames = 45
+            else if (key_code == iachar('w') .and. act%solver_kind == ART_ACT_SKY) then
+              call sky_cycle_wind(s_sky)
+              write(toast_msg, '(a,f4.1,a)') 'sky wind: ', s_sky%wind_ms, ' m/s'
+              toast_frames = 45
+            else if (key_code == iachar('x') .and. (.not. is_headless)) then
+              sound_on = .not. sound_on
+              if (sound_on) then
+                call audio_generate_wav(trim(snd_wav), want_snd_mood, seed_act, 16.0_sp, rst)
+                if (status_is_ok(rst)) then
+                  call tty_sound_start(trim(snd_wav), trim(snd_pid))
+                  cur_snd_mood = want_snd_mood
+                  toast_msg = 'sound: on (' // trim(audio_mood_name(want_snd_mood)) // ')'
+                else
+                  sound_on = .false.
+                  toast_msg = 'sound: synth error'
+                end if
+              else
+                call tty_sound_stop(trim(snd_pid), trim(snd_wav))
+                cur_snd_mood = 0
+                toast_msg = 'sound: muted'
+              end if
+              toast_frames = 50
             else if (key_code == iachar('c')) then
               contours_on = .not. contours_on
               toast_msg = merge('contours: on ', 'contours: off', contours_on)
@@ -1262,6 +1378,14 @@ contains
                 call sky_cycle_time_of_day(s_sky)
                 toast_msg = 'sky light: ' // trim(sky_tod_name(s_sky%tod_preset))
                 toast_frames = 45
+              case (ART_ACT_NIGHTSKY)
+                call nightsky_cycle_mood(s_night)
+                toast_msg = 'night mood: ' // trim(nightsky_mood_name(s_night%mood_id))
+                toast_frames = 45
+              case (ART_ACT_OCEAN)
+                call ocean_cycle_light(s_ocean)
+                toast_msg = 'ocean light: ' // trim(ocean_light_name(s_ocean%light_id))
+                toast_frames = 45
               case (ART_ACT_EULER3D)
                 call euler3d_pulse(s_eu3d)
                 toast_msg = '3d shock blast pulsed'
@@ -1299,7 +1423,9 @@ contains
                       act%solver_kind == ART_ACT_EARTH_STORM .or. &
                       act%solver_kind == ART_ACT_GRAYSCOTT .or. &
                       act%solver_kind == ART_ACT_BLACKHOLE .or. &
-                      act%solver_kind == ART_ACT_SKY)
+                      act%solver_kind == ART_ACT_SKY .or. &
+                      act%solver_kind == ART_ACT_NIGHTSKY .or. &
+                      act%solver_kind == ART_ACT_OCEAN)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -1431,6 +1557,12 @@ contains
         case (ART_ACT_SKY)
           if ((.not. paused) .or. single_step) call sky_step(s_sky)
           if (need_scalar) call sky_render_scalar(s_sky, disp, w, h)
+        case (ART_ACT_NIGHTSKY)
+          if ((.not. paused) .or. single_step) call nightsky_step(s_night)
+          if (need_scalar) call nightsky_render_scalar(s_night, disp, w, h)
+        case (ART_ACT_OCEAN)
+          if ((.not. paused) .or. single_step) call ocean_step(s_ocean)
+          if (need_scalar) call ocean_render_scalar(s_ocean, disp, w, h)
         case (ART_ACT_EULER3D)
           if ((.not. paused) .or. single_step) then
             call euler3d_step(s_eu3d, 0.012_dp)
@@ -1522,6 +1654,10 @@ contains
               call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_SKY)
               call sky_render_rgb(s_sky, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_NIGHTSKY)
+              call nightsky_render_rgb(s_night, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_OCEAN)
+              call ocean_render_rgb(s_ocean, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_EULER3D)
               call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_MHD3D)
@@ -1635,8 +1771,10 @@ contains
               case (ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_MHD3D, ART_ACT_EULER3D, &
                     ART_ACT_LAVA, ART_ACT_GRAYSCOTT, ART_ACT_MHD, ART_ACT_VORTEX3D)
                 blm_thr = 0.50_sp; blm_str = 0.56_sp
-              case (ART_ACT_SKY)
+              case (ART_ACT_SKY, ART_ACT_OCEAN)
                 blm_thr = 0.80_sp; blm_str = 0.22_sp
+              case (ART_ACT_NIGHTSKY)
+                blm_thr = 0.45_sp; blm_str = 0.58_sp
               case (ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM)
                 blm_thr = 0.68_sp; blm_str = 0.28_sp
               case default
@@ -1715,6 +1853,40 @@ contains
                     deallocate(rgb_mid)
                   else
                     call sky_render_rgb(s_sky, display_prof, rgb_act, px_w, px_h, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                  end if
+                case (ART_ACT_NIGHTSKY)
+                  call perf_act_render_dims(gov%tier, 4, px_w, px_h, rw_3d, rh_3d)
+                  if (rw_3d < px_w .or. rh_3d < px_h) then
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call nightsky_render_rgb(s_night, display_prof, rgb_mid, rw_3d, rh_3d, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.10_sp)
+                      did_bloom = .true.
+                    end if
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call nightsky_render_rgb(s_night, display_prof, rgb_act, px_w, px_h, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                  end if
+                case (ART_ACT_OCEAN)
+                  call perf_act_render_dims(gov%tier, 4, px_w, px_h, rw_3d, rh_3d)
+                  if (rw_3d < px_w .or. rh_3d < px_h) then
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call ocean_render_rgb(s_ocean, display_prof, rgb_mid, rw_3d, rh_3d, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.08_sp)
+                      did_bloom = .true.
+                    end if
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call ocean_render_rgb(s_ocean, display_prof, rgb_act, px_w, px_h, &
                          max_steps=perf_tier_sky_steps(gov%tier))
                   end if
                 case (ART_ACT_EULER3D)
@@ -1906,6 +2078,10 @@ contains
           call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
         case (ART_ACT_SKY)
           call sky_render_rgb(s_sky, display_prof, rgb_shot, shot_w, shot_h, max_steps=48)
+        case (ART_ACT_NIGHTSKY)
+          call nightsky_render_rgb(s_night, display_prof, rgb_shot, shot_w, shot_h, max_steps=32)
+        case (ART_ACT_OCEAN)
+          call ocean_render_rgb(s_ocean, display_prof, rgb_shot, shot_w, shot_h, max_steps=36)
         case (ART_ACT_EULER3D)
           call euler3d_render_rgb(s_eu3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
         case (ART_ACT_MHD3D)
@@ -1947,13 +2123,14 @@ contains
       case (ART_ACT_RUNUP);              call shore_destroy(s_shore)
       case (ART_ACT_GRAYSCOTT);          call gs_destroy(s_gs)
       case (ART_ACT_BLACKHOLE)
-      case (ART_ACT_SKY)
+      case (ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN)
       case (ART_ACT_EULER3D);            call euler3d_destroy(s_eu3d)
       case (ART_ACT_MHD3D);              call mhd3d_destroy(s_mhd3d)
       end select
     end do
 
     call system_clock(c_run1)
+    if (sound_on .or. cur_snd_mood /= 0) call tty_sound_stop(trim(snd_pid), trim(snd_wav))
     if (.not. is_headless) then
       call tty_restore(tty, output_unit)
       call renderer_destroy(r)

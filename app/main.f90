@@ -175,6 +175,8 @@ program swirltran_main
        quality_mode_from_name, quality_mode_name, perf_tier_name, perf_gov_init, &
        perf_gov_set_mode, perf_gov_update, perf_tier_sixel_colors, &
        perf_resolve_canvas, perf_act_render_dims
+  use swirltran_audio, only: AUDIO_MOOD_SKY, AUDIO_MOOD_ZEN, audio_mood_name, &
+       audio_mood_from_name, audio_generate_wav
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
        TUI_ACT_TOGGLE_PART, TUI_ACT_TOGGLE_CYCLE, TUI_ACT_TOGGLE_PAUSE, &
@@ -252,6 +254,8 @@ program swirltran_main
   logical :: continuous_vis, afterglow_explicit, studio_menu_init, studio_locked
   logical :: theme_set, display_set, fps_set, adv_set, pres_set, hyst_set, gfx_set
   logical :: eco_mode, dither_on, dither_set, contours_on, shade_on, lic_on
+  logical :: sound_on, run_soundtrack
+  character(len=24) :: soundtrack_mood_arg
   real(sp) :: lic_phase
   logical :: json_out, csv_out, all_frames_on, all_fields_on, spectrum_hann
   logical :: index_space_on, force_overwrite_on
@@ -423,6 +427,7 @@ program swirltran_main
   theme_set = .false.; display_set = .false.; fps_set = .false.
   adv_set = .false.; pres_set = .false.; hyst_set = .false.; gfx_set = .false.
   eco_mode = .false.; dither_on = .false.; dither_set = .false.
+  sound_on = .false.; run_soundtrack = .false.; soundtrack_mood_arg = 'sky'
   contours_on = .false.; shade_on = .false.; lic_on = .false.; lic_phase = 0.0_sp
   json_out = .false.; csv_out = .false.; all_frames_on = .false.
   all_fields_on = .false.; spectrum_hann = .false.; has_probe_ll = .false.
@@ -951,6 +956,22 @@ program swirltran_main
     stop 0, quiet=.true.
   end if
 
+  if (run_soundtrack) then
+    call audio_mood_from_name(trim(soundtrack_mood_arg), mode, st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message); stop 2, quiet=.true.
+    end if
+    if (.not. out_dir_set) out_dir = 'swirltran-' // trim(audio_mood_name(mode)) // '.wav'
+    if (.not. seconds_set) seconds = 20
+    call audio_generate_wav(trim(out_dir), mode, int(seed_val, i64), real(seconds, sp), st)
+    if (.not. status_is_ok(st)) then
+      write(error_unit, '(a)') trim(st%message); stop 1, quiet=.true.
+    end if
+    write(output_unit, '(a,a,a,a,a,i0,a)') 'Wrote pure-Fortran stereo WAV: ', trim(out_dir), &
+         ' (mood=', trim(audio_mood_name(mode)), ', ', max(2, min(90, seconds)), 's, 44.1kHz PCM16)'
+    stop 0, quiet=.true.
+  end if
+
   if (art_mode) then
     nx_art = max(16, min(4096, nx - mod(nx, 2)))
     ny_art = max(16, min(4096, ny - mod(ny, 2)))
@@ -962,7 +983,8 @@ program swirltran_main
          afterglow_explicit, contours_on, shade_on, lic_on, lic_phase, trim(gif_path), &
          pace_frame, write_rgb_gfx_frame, record_gif_frame, finish_scene_gif, &
          save_scene_png, apply_live_theme_decay, apply_live_display_optics, &
-         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id, quality_mode_opt=quality_mode)
+         vibe_mode_opt=vibe_mode, vibe_mood_opt=vibe_mood_id, quality_mode_opt=quality_mode, &
+         sound_init_opt=sound_on)
     stop 0, quiet=.true.
   end if
 
@@ -1971,6 +1993,10 @@ contains
         end if
         call get_command_argument(i, gfx_arg)
         gfx_set = .true.
+      case ('--sound', '--music', '--audio')
+        sound_on = .true.
+      case ('--no-sound', '--mute')
+        sound_on = .false.
       case ('--quality', '--perf')
         i = i + 1
         if (i > argc) then
@@ -2844,13 +2870,24 @@ contains
       preset_name = trim(low)
     case ('coral', 'grayscott', 'gray-scott', 'morphogenesis', 'reef', &
           'blackhole', 'gargantua', 'schwarzschild', 'bh', &
-          'sky', 'cloudwatch', 'cloud-watching', 'cumulus', 'skywatch')
+          'sky', 'cloudwatch', 'cloud-watching', 'cumulus', 'skywatch', 'cloudrace', &
+          'nightsky', 'northern-lights', 'aurorasky', 'fjord', 'stars', 'milkyway', &
+          'ocean', 'swell', 'sea', 'surf')
       art_mode = .true.
       studio_locked = .true.
       studio_start_act = art_find_act_by_slug(trim(low))
-      if (studio_start_act == 27 .and. (.not. hud_set)) then
+      if (studio_start_act >= 27 .and. (.not. hud_set)) then
         show_hud = .false.
         hud_set = .true.
+      end if
+    case ('soundtrack', 'music', 'synth')
+      run_soundtrack = .true.
+      if (arg_i < argc) then
+        call get_command_argument(arg_i + 1, nxt)
+        if (len_trim(nxt) > 0 .and. nxt(1:1) /= '-') then
+          soundtrack_mood_arg = trim(to_lower_str(trim(nxt)))
+          arg_i = arg_i + 1
+        end if
       end if
     case ('bench', 'benchmark')
       run_bench = .true.

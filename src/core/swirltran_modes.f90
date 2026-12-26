@@ -33,7 +33,7 @@ module swirltran_modes
             ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
             ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
             ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
-            ART_ACT_SKY
+            ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN
   public :: VIBE_MOOD_ALL, VIBE_MOOD_EARTH, VIBE_MOOD_COSMOS, VIBE_MOOD_CALM, VIBE_NUM_MOODS
   public :: ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS
   public :: art_act_t, activity_tracker_t
@@ -43,7 +43,7 @@ module swirltran_modes
   public :: art_fade_envelope, art_act_seed, art_format_placard
   public :: activity_reset, activity_update
 
-  integer, parameter :: ART_NUM_ACTS         = 27
+  integer, parameter :: ART_NUM_ACTS         = 29
   integer, parameter :: ART_ACT_SMOKE        = 1
   integer, parameter :: ART_ACT_KH           = 2
   integer, parameter :: ART_ACT_CLOUDS       = 3
@@ -71,6 +71,8 @@ module swirltran_modes
   integer, parameter :: ART_ACT_GRAYSCOTT    = 25
   integer, parameter :: ART_ACT_BLACKHOLE    = 26
   integer, parameter :: ART_ACT_SKY          = 27
+  integer, parameter :: ART_ACT_NIGHTSKY     = 28
+  integer, parameter :: ART_ACT_OCEAN        = 29
 
   integer, parameter :: VIBE_MOOD_ALL    = 1
   integer, parameter :: VIBE_MOOD_EARTH  = 2
@@ -463,7 +465,7 @@ contains
       act%category = 'Relativity'
       act%label = 'XXVI. Relativistic Black Hole (GR)'
       act%equation = 'Schwarzschild Null Geodesics  |  Doppler Accretion Disk'
-    case default
+    case (27)
       act%solver_kind = ART_ACT_SKY
       act%theme_id = THEME_ICE
       act%warmup_steps = 10
@@ -473,6 +475,26 @@ contains
       act%category = 'Atmosphere'
       act%label = 'XXVII. Coastal Cloud Watching'
       act%equation = 'Synthetic Volumetric Cumulus  |  Rayleigh-Mie Sky'
+    case (28)
+      act%solver_kind = ART_ACT_NIGHTSKY
+      act%theme_id = THEME_P31
+      act%warmup_steps = 10
+      act%ideal_sec = 24
+      act%is_transient = .false.
+      act%slug = 'nightsky'
+      act%category = 'Atmosphere'
+      act%label = 'XXVIII. Northern Lights & Milky Way'
+      act%equation = '557.7/630.0 nm Aurora Curtains  |  Fjord Reflection'
+    case default
+      act%solver_kind = ART_ACT_OCEAN
+      act%theme_id = THEME_ICE
+      act%warmup_steps = 10
+      act%ideal_sec = 24
+      act%is_transient = .false.
+      act%slug = 'ocean'
+      act%category = 'Ocean'
+      act%label = 'XXIX. Open-Ocean Dispersive Swell'
+      act%equation = 'omega^2 = g*k Wave Spectrum  |  Fresnel & Crest SSS'
     end select
   end function art_get_act
 
@@ -522,7 +544,13 @@ contains
     if (trim(low) == 'gargantua' .or. trim(low) == 'schwarzschild' .or. &
         trim(low) == 'bh' .or. trim(low) == 'relativity') low = 'blackhole'
     if (trim(low) == 'cloudwatch' .or. trim(low) == 'cloud-watching' .or. &
-        trim(low) == 'cumulus' .or. trim(low) == 'skywatch') low = 'sky'
+        trim(low) == 'cumulus' .or. trim(low) == 'skywatch' .or. &
+        trim(low) == 'cloudrace') low = 'sky'
+    if (trim(low) == 'northern-lights' .or. trim(low) == 'aurorasky' .or. &
+        trim(low) == 'fjord' .or. trim(low) == 'stars' .or. &
+        trim(low) == 'milkyway') low = 'nightsky'
+    if (trim(low) == 'waves' .or. trim(low) == 'swell' .or. &
+        trim(low) == 'sea' .or. trim(low) == 'surf') low = 'ocean'
 
     do k = 1, ART_NUM_ACTS
       act = art_get_act(k)
@@ -668,21 +696,21 @@ contains
     integer(i64), intent(in) :: seed_in
     integer, intent(out) :: deck(ART_NUM_ACTS), deck_n
     integer, intent(in), optional :: prev_last
-    integer, parameter :: HERO_ALL(11) = [ &
-         ART_ACT_SKY, ART_ACT_BLACKHOLE, ART_ACT_EARTH_BLUE, ART_ACT_EARTH_AURORA, ART_ACT_GRAYSCOTT, &
-         ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_MHD3D, ART_ACT_VORTEX3D, &
-         ART_ACT_LAVA, ART_ACT_EARTH_STORM ]
-    integer, parameter :: MOOD_EARTH(11) = [ &
-         ART_ACT_EARTH_BLUE, ART_ACT_SKY, ART_ACT_EARTH_AURORA, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
-         ART_ACT_EARTH_STORM, ART_ACT_RUNUP, ART_ACT_CLOUDS, ART_ACT_GYRE, &
-         ART_ACT_CYCLONE, ART_ACT_JUPITER ]
-    integer, parameter :: MOOD_COSMOS(8) = [ &
-         ART_ACT_BLACKHOLE, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, ART_ACT_MHD, &
+    integer, parameter :: HERO_ALL(13) = [ &
+         ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN, ART_ACT_BLACKHOLE, ART_ACT_EARTH_BLUE, &
+         ART_ACT_EARTH_AURORA, ART_ACT_GRAYSCOTT, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, &
+         ART_ACT_MHD3D, ART_ACT_VORTEX3D, ART_ACT_LAVA, ART_ACT_EARTH_STORM ]
+    integer, parameter :: MOOD_EARTH(13) = [ &
+         ART_ACT_EARTH_BLUE, ART_ACT_SKY, ART_ACT_OCEAN, ART_ACT_NIGHTSKY, ART_ACT_EARTH_AURORA, &
+         ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM, ART_ACT_RUNUP, &
+         ART_ACT_CLOUDS, ART_ACT_GYRE, ART_ACT_CYCLONE, ART_ACT_JUPITER ]
+    integer, parameter :: MOOD_COSMOS(9) = [ &
+         ART_ACT_BLACKHOLE, ART_ACT_NIGHTSKY, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, ART_ACT_MHD, &
          ART_ACT_EULER3D, ART_ACT_EULER, ART_ACT_VORTEX3D, ART_ACT_JUPITER ]
-    integer, parameter :: MOOD_CALM(12) = [ &
-         ART_ACT_SKY, ART_ACT_EARTH_BLUE, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, &
-         ART_ACT_LAVA, ART_ACT_VORTEX3D, ART_ACT_RUNUP, ART_ACT_GYRE, &
-         ART_ACT_CLOUDS, ART_ACT_THERMAL, ART_ACT_SMOKE ]
+    integer, parameter :: MOOD_CALM(14) = [ &
+         ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN, ART_ACT_EARTH_BLUE, ART_ACT_GRAYSCOTT, &
+         ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_LAVA, ART_ACT_VORTEX3D, &
+         ART_ACT_RUNUP, ART_ACT_GYRE, ART_ACT_CLOUDS, ART_ACT_THERMAL, ART_ACT_SMOKE ]
     integer :: i, j, tmp, hero, pos
     integer(i64) :: st
 

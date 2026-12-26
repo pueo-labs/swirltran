@@ -10,7 +10,7 @@ program check_modes
        ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
        ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
        ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
-       ART_ACT_SKY, &
+       ART_ACT_SKY, ART_ACT_NIGHTSKY, ART_ACT_OCEAN, &
        VIBE_MOOD_ALL, VIBE_MOOD_EARTH, VIBE_MOOD_COSMOS, VIBE_MOOD_CALM, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
@@ -25,7 +25,7 @@ program check_modes
   type(status_t) :: st
   type(art_act_t) :: act, act2, act4, act6, act9, act10, act11, act12, act13, act14, &
                      act15, act16, act17, act18, act19, act20, act21, act22, act23, act24, &
-                     act25, act26, act27, prev_act
+                     act25, act26, act27, act28, act29, prev_act
   type(activity_tracker_t) :: tr
   logical :: exhausted, any_exh
   real(sp) :: g1, g2, g_mid, g_breath
@@ -77,8 +77,8 @@ program check_modes
   call scale_resolve_dims('gigantic', .false., 0, 0, .false., nx, ny, st)
   call expect(.not. status_is_ok(st), 'invalid scale name rejected')
 
-  ! 5. Museum 27-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
-  call expect(ART_NUM_ACTS == 27, 'exhibition playlist has 27 curated physics acts')
+  ! 5. Museum 29-act playlist metadata, unique solvers, no back-to-back identical themes, and clean wraparound.
+  call expect(ART_NUM_ACTS == 29, 'exhibition playlist has 29 curated physics acts')
   prev_act = art_get_act(ART_NUM_ACTS)
   do k = 1, ART_NUM_ACTS + 2
     act = art_get_act(k)
@@ -115,6 +115,8 @@ program check_modes
   act25 = art_get_act(25)
   act26 = art_get_act(26)
   act27 = art_get_act(27)
+  act28 = art_get_act(28)
+  act29 = art_get_act(29)
   call expect(act2%solver_kind == ART_ACT_KH .and. act2%theme_id == THEME_THERMAL, &
        'act II showcases Kelvin-Helmholtz billows in OKLab thermal')
   call expect(act4%solver_kind == ART_ACT_RT .and. act4%theme_id == THEME_P31, &
@@ -191,8 +193,17 @@ program check_modes
        'act XXVI showcases Relativistic Schwarzschild Black Hole')
   call expect(act27%solver_kind == ART_ACT_SKY .and. act27%theme_id == THEME_ICE .and. &
        art_find_act_by_slug('sky') == 27 .and. art_find_act_by_slug('cloudwatch') == 27 .and. &
-       art_find_act_by_slug('cloud-watching') == 27 .and. art_find_act_by_slug('cumulus') == 27, &
+       art_find_act_by_slug('cloud-watching') == 27 .and. art_find_act_by_slug('cumulus') == 27 .and. &
+       art_find_act_by_slug('cloudrace') == 27, &
        'act XXVII showcases Coastal Cloud Watching ambient sky')
+  call expect(act28%solver_kind == ART_ACT_NIGHTSKY .and. act28%theme_id == THEME_P31 .and. &
+       art_find_act_by_slug('nightsky') == 28 .and. art_find_act_by_slug('northern-lights') == 28 .and. &
+       art_find_act_by_slug('fjord') == 28, &
+       'act XXVIII showcases Northern Lights & Milky Way night sky')
+  call expect(act29%solver_kind == ART_ACT_OCEAN .and. act29%theme_id == THEME_ICE .and. &
+       art_find_act_by_slug('ocean') == 29 .and. art_find_act_by_slug('waves') == 29 .and. &
+       art_find_act_by_slug('swell') == 29, &
+       'act XXIX showcases Open-Ocean Dispersive Swell')
 
   ! 5b. Vibe / screensaver multi-hour non-repeating shuffled deck, moods & slow fade envelope.
   call art_vibe_deck(1, 2026_i64, deck1)
@@ -200,7 +211,7 @@ program check_modes
   do k = 1, ART_NUM_ACTS
     if (deck1(k) >= 1 .and. deck1(k) <= ART_NUM_ACTS) seen(deck1(k)) = .true.
   end do
-  call expect(all(seen), 'art_vibe_deck cycle 1 covers all 27 acts with zero duplicates')
+  call expect(all(seen), 'art_vibe_deck cycle 1 covers all 29 acts with zero duplicates')
   call art_vibe_deck(2, 2026_i64, deck2, prev_last=deck1(ART_NUM_ACTS))
   seen = .false.
   do k = 1, ART_NUM_ACTS
@@ -221,14 +232,14 @@ program check_modes
   call expect(.not. status_is_ok(st), 'vibe_mood_from_name rejects invalid mood')
   call art_vibe_deck_mood(VIBE_MOOD_EARTH, 1, 2026_i64, mdeck1, dn1)
   call art_vibe_deck_mood(VIBE_MOOD_EARTH, 2, 2026_i64, mdeck2, dn2, prev_last=mdeck1(dn1))
-  call expect(dn1 == 11 .and. dn2 == 11 .and. mdeck2(1) /= mdeck1(dn1), &
-       'earth mood deck shuffles 11 planetary/sky worlds with zero cycle-boundary repeat')
+  call expect(dn1 == 13 .and. dn2 == 13 .and. mdeck2(1) /= mdeck1(dn1), &
+       'earth mood deck shuffles 13 planetary/sky/ocean worlds with zero cycle-boundary repeat')
   call art_vibe_deck_mood(VIBE_MOOD_COSMOS, 1, 2026_i64, mdeck1, dn1)
-  call expect(dn1 == 8 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
-       'cosmos mood deck yields 8 cosmic/plasma/relativity acts')
+  call expect(dn1 == 9 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
+       'cosmos mood deck yields 9 cosmic/aurora/plasma/relativity acts')
   call art_vibe_deck_mood(VIBE_MOOD_CALM, 1, 2026_i64, mdeck1, dn1)
-  call expect(dn1 == 12 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
-       'calm mood deck yields 12 serene fluid/earth/sky/coral acts')
+  call expect(dn1 == 14 .and. all(mdeck1(1:dn1) >= 1 .and. mdeck1(1:dn1) <= ART_NUM_ACTS), &
+       'calm mood deck yields 14 serene fluid/earth/sky/aurora/ocean/coral acts')
   call expect(art_fade_envelope(15, 600, slow_fade=.true.) > 0.0_sp .and. &
        art_fade_envelope(15, 600, slow_fade=.true.) < 1.0_sp .and. &
        art_fade_envelope(300, 600, slow_fade=.true.) == 1.0_sp .and. &
