@@ -172,23 +172,23 @@ contains
 
     old_tier = gov%tier
     max_tier = merge(TIER_BALANCED, TIER_ULTRA, gov%is_ssh)
-    max_t = max(25.0_sp, gov%budget_ms)
+    max_t = max(55.0_sp, gov%budget_ms)
 
-    if (gov%ema_ms > 1.38_sp * max_t) then
+    if (gov%ema_ms > 1.45_sp * max_t) then
       gov%slow_streak = gov%slow_streak + 1
       gov%fast_streak = 0
-      if (gov%slow_streak >= 6 .and. gov%tier > TIER_MIN) then
+      if (gov%slow_streak >= 8 .and. gov%tier > TIER_MIN) then
         gov%tier = gov%tier - 1
         gov%slow_streak = 0
-        gov%cooldown = 10
+        gov%cooldown = 14
       end if
     else if (gov%ema_ms < 0.45_sp * max_t) then
       gov%fast_streak = gov%fast_streak + 1
       gov%slow_streak = 0
-      if (gov%fast_streak >= 18 .and. gov%tier < max_tier) then
+      if (gov%fast_streak >= 20 .and. gov%tier < max_tier) then
         gov%tier = gov%tier + 1
         gov%fast_streak = 0
-        gov%cooldown = 16
+        gov%cooldown = 18
       end if
     else
       gov%slow_streak = max(0, gov%slow_streak - 1)
@@ -281,16 +281,12 @@ contains
     h_use = max(96,  min(2160, win_ph))
 
     if (is_sixel) then
-      select case (t)
-      case (TIER_MIN);      max_w = 480;  max_h = 270
-      case (TIER_POTATO);   max_w = 640;  max_h = 360
-      case (TIER_BALANCED); max_w = 1280; max_h = 720
-      case (TIER_HIGH);     max_w = 1920; max_h = 1068
-      case default;         max_w = 1920; max_h = 1068
-      end select
-      if (is_ssh) then
-        max_w = min(max_w, 960); max_h = min(max_h, 540)
-      end if
+      ! DEC Sixel renders 1:1 physical pixels at top-left (0,0) with no terminal scaling.
+      ! Always fill the full window pixel area so adaptive quality changes NEVER shrink
+      ! the image into the top-left corner or leave ghost frames behind. Quality tiers
+      ! adapt internal raymarch resolution (rw, rh), RK4 steps, bloom, and Sixel colors.
+      max_w = merge(960, 1920, is_ssh)
+      max_h = merge(540, 1068, is_ssh)
       px_w = max(240, min(max_w, w_use - 4))
       px_h = max(144, min(max_h, ((max(144, h_use - 20)) / 6) * 6))
       px_h = max(144, (px_h / 6) * 6)

@@ -362,10 +362,10 @@ contains
     endless = .false.
     if (nframes_opt > 0) then
       total_frames = nframes_opt
-      act_frames = max(4, nframes_opt / ART_NUM_ACTS)
+      act_frames = merge(nframes_opt, max(4, nframes_opt / ART_NUM_ACTS), lock_init)
     else if (dur_explicit) then
       total_frames = max(1, target_fps * dur_sec)
-      act_frames = max(12, target_fps * act_sec)
+      act_frames = merge(total_frames, max(12, target_fps * act_sec), lock_init)
     else if (is_headless .or. color_mode == MODE_PLAIN .or. &
              len_trim(cap_path) > 0 .or. len_trim(apng_out) > 0 .or. len_trim(gif_path) > 0) then
       act_frames = max(12, target_fps * act_sec)
@@ -1476,7 +1476,7 @@ contains
         xfade_n = max(12, min(42, eff_act_frames / 8))
         in_xfade = vibe_mode .and. has_prev_rgb .and. allocated(prev_rgb) .and. &
                    (f_act >= 1) .and. (f_act <= xfade_n) .and. (gfx_proto /= GFX_BRAILLE)
-        if (endless .and. (.not. auto_cycle) .and. (.not. act%is_transient)) then
+        if ((.not. auto_cycle) .and. (.not. act%is_transient)) then
           fade_g = 1.0_sp
         else if (vibe_mode .and. allocated(prev_rgb) .and. (gfx_proto /= GFX_BRAILLE)) then
           ! In vibe mode, Act 1 fades smoothly up from black; subsequent acts optically

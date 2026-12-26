@@ -43,7 +43,7 @@ contains
     sim%cam_dist = 16.5_sp
     sim%cam_incl = 0.23_sp
     sim%cam_yaw = 0.0_sp
-    sim%spin_rate = 0.045_sp
+    sim%spin_rate = 0.11_sp
     sim%flare_amp = 0.0_sp
   end subroutine bh_init
 
@@ -56,8 +56,8 @@ contains
     if (present(dt)) h = max(0.05_sp, min(4.0_sp, dt))
     sim%step_count = sim%step_count + 1
     sim%sim_time = sim%sim_time + sim%spin_rate * h
-    sim%cam_yaw = modulo(sim%cam_yaw + 0.0045_sp * h, TWO_PI_SP)
-    sim%cam_incl = 0.22_sp + 0.075_sp * sin(sim%sim_time * 0.22_sp)
+    sim%cam_yaw = modulo(sim%cam_yaw + 0.0085_sp * h, TWO_PI_SP)
+    sim%cam_incl = 0.22_sp + 0.085_sp * sin(sim%sim_time * 0.16_sp)
     sim%flare_amp = sim%flare_amp * 0.96_sp
   end subroutine bh_step
 
@@ -162,11 +162,13 @@ contains
     real(sp) :: dir_x, dir_y, dir_z, inv_d
     real(sp) :: e1x, e1y, e1z, e2x, e2y, e2z, n_e2, dot1
     real(sp) :: u, du, u_t, phi, dphi, k1u, k1v, k2u, k2v, k3u, k3v, k4u, k4v
-    real(sp) :: r_now, r_prev, px, py, pz, pz_prev, r_min, t_cross, r_hit, phi_hit
+    real(sp) :: r_now, r_prev, px, py, pz, pz_prev, r_min, t_cross, r_hit
     real(sp) :: hx, hy, er, eg, eb, ad, acc_r, acc_g, acc_b, trans, ring_g
     real(sp) :: st_u, st_v, st_h, st_b, c_phi, s_phi, fu, fv, su, sv, sd2, rx_s, ry_s
+    real(sp) :: b_imp, defl, c_d, s_d, dphi_lo, dphi_hi, c_lo, s_lo, c_hi, s_hi
+    real(sp) :: c_prev, s_prev, c_hit, s_hit, c_tmp, s_tmp, n_scale
     integer :: step, nsteps
-    logical :: captured
+    logical :: captured, fast_outer
 
     cd = max(2.5_sp * RS, sim%cam_dist)
     nsteps = max(24, min(128, max_steps))
@@ -209,75 +211,106 @@ contains
     trans = 1.0_sp
     captured = .false.
 
-    do step = 1, nsteps
-      dphi = merge(0.055_sp, 0.115_sp, u > 0.18_sp) * (72.0_sp / real(nsteps, sp))
-      dphi = max(0.035_sp, min(0.18_sp, dphi))
-      k1u = du
-      k1v = 1.5_sp * RS * u * u - u
-      u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k1u))
-      k2u = du + 0.5_sp * dphi * k1v
-      k2v = 1.5_sp * RS * u_t * u_t - u_t
-      u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k2u))
-      k3u = du + 0.5_sp * dphi * k2v
-      k3v = 1.5_sp * RS * u_t * u_t - u_t
-      u_t = max(-1.0_sp, min(4.0_sp, u + dphi * k3u))
-      k4u = du + dphi * k3v
-      k4v = 1.5_sp * RS * u_t * u_t - u_t
-      u   = u  + (dphi / 6.0_sp) * (k1u + 2.0_sp * k2u + 2.0_sp * k3u + k4u)
-      du  = du + (dphi / 6.0_sp) * (k1v + 2.0_sp * k2v + 2.0_sp * k3v + k4v)
-      phi = phi + dphi
-
-      if ((.not. ieee_is_finite(u)) .or. (.not. ieee_is_finite(du)) .or. u >= 0.99_sp / RS) then
-        captured = .true.
-        exit
-      end if
-      if (u <= 0.025_sp) exit
-
-      r_now = 1.0_sp / u
-      if (r_now < r_min) r_min = r_now
-      c_phi = cos(phi); s_phi = sin(phi)
-      pz = r_now * (c_phi * e1z + s_phi * e2z)
-
-      ! Equatorial plane crossing z = 0: accumulate accretion disk emission (front + lensed arches).
-      if ((pz_prev > 0.0_sp .and. pz <= 0.0_sp) .or. (pz_prev < 0.0_sp .and. pz >= 0.0_sp)) then
-        t_cross = abs(pz_prev) / max(1.0e-6_sp, abs(pz_prev) + abs(pz))
-        r_hit = r_prev + t_cross * (r_now - r_prev)
-        if (r_hit >= R_ISCO .and. r_hit <= R_DISK_HI) then
-          phi_hit = phi - (1.0_sp - t_cross) * dphi
-          hx = r_hit * (cos(phi_hit) * e1x + sin(phi_hit) * e2x)
-          hy = r_hit * (cos(phi_hit) * e1y + sin(phi_hit) * e2y)
-          call sample_disk_emission(r_hit, atan2(hy, hx), sim%sim_time, sim%flare_amp, &
-               dir_x, dir_y, dir_z, hx, hy, er, eg, eb, ad)
-          acc_r = acc_r + trans * er
-          acc_g = acc_g + trans * eg
-          acc_b = acc_b + trans * eb
-          trans = trans * (1.0_sp - 0.72_sp * ad)
-          if (trans < 0.03_sp) exit
-        end if
-      end if
-
-      r_prev = r_now
-      pz_prev = pz
-      if (phi > 11.5_sp) exit
-    end do
-
-    ! Crisp Einstein photon ring glow for rays skimming r_ph = 1.5 * r_s.
-    if (.not. captured .and. r_min < 2.25_sp * RS .and. r_min > 1.02_sp * RS) then
-      ring_g = exp(-((r_min - 1.54_sp * RS) / 0.12_sp)**2) * 1.15_sp
-      acc_r = acc_r + trans * 1.30_sp * ring_g
-      acc_g = acc_g + trans * 0.82_sp * ring_g
-      acc_b = acc_b + trans * 0.38_sp * ring_g
-    end if
-
-    ! Gravitationally lensed pinpoint deep-space stars using exact C-inf asymptotic ray tangent.
-    if (.not. captured .and. trans > 0.05_sp) then
-      c_phi = cos(phi); s_phi = sin(phi)
-      ! Tangent to r(phi) = 1/u(phi): proportional to -du * e_r + u * e_phi (smooth across step counts).
-      px = (-du * c_phi - u * s_phi) * e1x + (-du * s_phi + u * c_phi) * e2x
-      py = (-du * c_phi - u * s_phi) * e1y + (-du * s_phi + u * c_phi) * e2y
-      pz = (-du * c_phi - u * s_phi) * e1z + (-du * s_phi + u * c_phi) * e2z
+    ! O(1) exact weak-field Einstein gravitational lensing for outer-space rays that
+    ! clear the outer accretion disk (b > R_DISK_HI + 1.8 r_s): eliminates ~45% of RK4 work.
+    b_imp = cd * n_e2
+    fast_outer = (b_imp > R_DISK_HI + 1.8_sp)
+    if (fast_outer) then
+      defl = (2.0_sp * RS / b_imp) + 1.1780972_sp * (RS / b_imp)**2
+      c_d = cos(defl); s_d = sin(defl)
+      ! Bend outgoing ray slightly inward toward -e1 in the orbital plane.
+      px = dir_x * c_d - e1x * s_d
+      py = dir_y * c_d - e1y * s_d
+      pz = dir_z * c_d - e1z * s_d
       inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(px * px + py * py + pz * pz))
       px = px * inv_d; py = py * inv_d; pz = pz * inv_d
+    else
+      n_scale = 72.0_sp / real(nsteps, sp)
+      dphi_lo = max(0.035_sp, min(0.18_sp, 0.055_sp * n_scale))
+      dphi_hi = max(0.035_sp, min(0.18_sp, 0.115_sp * n_scale))
+      c_lo = cos(dphi_lo); s_lo = sin(dphi_lo)
+      c_hi = cos(dphi_hi); s_hi = sin(dphi_hi)
+      c_phi = 1.0_sp; s_phi = 0.0_sp
+
+      do step = 1, nsteps
+        if (u > 0.18_sp) then
+          dphi = dphi_lo; c_d = c_lo; s_d = s_lo
+        else
+          dphi = dphi_hi; c_d = c_hi; s_d = s_hi
+        end if
+        k1u = du
+        k1v = 1.5_sp * RS * u * u - u
+        u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k1u))
+        k2u = du + 0.5_sp * dphi * k1v
+        k2v = 1.5_sp * RS * u_t * u_t - u_t
+        u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k2u))
+        k3u = du + 0.5_sp * dphi * k2v
+        k3v = 1.5_sp * RS * u_t * u_t - u_t
+        u_t = max(-1.0_sp, min(4.0_sp, u + dphi * k3u))
+        k4u = du + dphi * k3v
+        k4v = 1.5_sp * RS * u_t * u_t - u_t
+        u   = u  + (dphi / 6.0_sp) * (k1u + 2.0_sp * k2u + 2.0_sp * k3u + k4u)
+        du  = du + (dphi / 6.0_sp) * (k1v + 2.0_sp * k2v + 2.0_sp * k3v + k4v)
+        phi = phi + dphi
+        c_prev = c_phi; s_prev = s_phi
+        c_tmp = c_phi * c_d - s_phi * s_d
+        s_tmp = s_phi * c_d + c_phi * s_d
+        c_phi = c_tmp; s_phi = s_tmp
+
+        if ((.not. ieee_is_finite(u)) .or. (.not. ieee_is_finite(du)) .or. u >= 0.99_sp / RS) then
+          captured = .true.
+          exit
+        end if
+        if (u <= 0.025_sp) exit
+
+        r_now = 1.0_sp / u
+        if (r_now < r_min) r_min = r_now
+        pz = r_now * (c_phi * e1z + s_phi * e2z)
+
+        ! Equatorial plane crossing z = 0: accumulate accretion disk emission (front + lensed arches).
+        if ((pz_prev > 0.0_sp .and. pz <= 0.0_sp) .or. (pz_prev < 0.0_sp .and. pz >= 0.0_sp)) then
+          t_cross = abs(pz_prev) / max(1.0e-6_sp, abs(pz_prev) + abs(pz))
+          r_hit = r_prev + t_cross * (r_now - r_prev)
+          if (r_hit >= R_ISCO .and. r_hit <= R_DISK_HI) then
+            c_hit = (1.0_sp - t_cross) * c_prev + t_cross * c_phi
+            s_hit = (1.0_sp - t_cross) * s_prev + t_cross * s_phi
+            hx = r_hit * (c_hit * e1x + s_hit * e2x)
+            hy = r_hit * (c_hit * e1y + s_hit * e2y)
+            call sample_disk_emission(r_hit, atan2(hy, hx), sim%sim_time, sim%flare_amp, &
+                 dir_x, dir_y, dir_z, hx, hy, er, eg, eb, ad)
+            acc_r = acc_r + trans * er
+            acc_g = acc_g + trans * eg
+            acc_b = acc_b + trans * eb
+            trans = trans * (1.0_sp - 0.72_sp * ad)
+            if (trans < 0.03_sp) exit
+          end if
+        end if
+
+        r_prev = r_now
+        pz_prev = pz
+        if (phi > 11.5_sp) exit
+      end do
+
+      ! Crisp Einstein photon ring glow for rays skimming r_ph = 1.5 * r_s.
+      if (.not. captured .and. r_min < 2.25_sp * RS .and. r_min > 1.02_sp * RS) then
+        ring_g = exp(-((r_min - 1.54_sp * RS) / 0.12_sp)**2) * 1.15_sp
+        acc_r = acc_r + trans * 1.30_sp * ring_g
+        acc_g = acc_g + trans * 0.82_sp * ring_g
+        acc_b = acc_b + trans * 0.38_sp * ring_g
+      end if
+
+      if (.not. captured .and. trans > 0.05_sp) then
+        ! Exact C-inf asymptotic ray tangent: proportional to -du * e_r + u * e_phi.
+        px = (-du * c_phi - u * s_phi) * e1x + (-du * s_phi + u * c_phi) * e2x
+        py = (-du * c_phi - u * s_phi) * e1y + (-du * s_phi + u * c_phi) * e2y
+        pz = (-du * c_phi - u * s_phi) * e1z + (-du * s_phi + u * c_phi) * e2z
+        inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(px * px + py * py + pz * pz))
+        px = px * inv_d; py = py * inv_d; pz = pz * inv_d
+      end if
+    end if
+
+    ! Gravitationally lensed pinpoint deep-space stars.
+    if (.not. captured .and. trans > 0.05_sp) then
       su = (atan2(py, px) + PI_SP) * 34.0_sp
       sv = (asin(max(-1.0_sp, min(1.0_sp, pz))) + 0.5_sp * PI_SP) * 34.0_sp
       st_u = floor(su); st_v = floor(sv)

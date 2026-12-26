@@ -132,8 +132,8 @@ program check_gfx
   call gfx_build_sixel(rgb, 16, 12, buf, six_full_len, st, use_sync=.true., emit_palette=.true.)
   out_len = six_full_len
   call expect(status_is_ok(st) .and. out_len > 40, 'Sixel payload non-empty')
-  call expect(index(buf(1:out_len), ESC // 'P0;1;0q"1;1;16;12') > 0, &
-       'Sixel payload has valid DCS header and raster attributes')
+  call expect(index(buf(1:out_len), ESC // 'P0;0;0q"1;1;16;12') > 0, &
+       'Sixel payload has valid opaque DCS header and raster attributes')
   call expect(index(buf(1:out_len), '#0;2;') > 0 .and. index(buf(1:out_len), '-') > 0 .and. &
        index(buf(1:out_len), ESC // '\') > 0, 'Sixel payload has compacted palette #0, band newline, and ST')
 
