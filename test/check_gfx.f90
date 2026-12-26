@@ -162,7 +162,21 @@ program check_gfx
     call expect(status_is_ok(st) .and. out_len > 200 .and. &
          index(buf(1:out_len), ESC // '\') > 0, &
          'high-entropy 64x36 Sixel frame closes cleanly with ST terminator')
+    call gfx_build_sixel(noisy, 64, 36, buf, six_reuse_len, st, use_sync=.true., max_colors=48)
+    call expect(status_is_ok(st) .and. six_reuse_len > 100 .and. &
+         index(buf(1:six_reuse_len), ESC // '\') > 0, &
+         'potato max_colors=48 Sixel frame closes cleanly with ST terminator')
     deallocate(noisy)
+  end block
+  block
+    logical :: pk, ps
+    character(len=64) :: adv_da
+    adv_da = ESC // '[?999999999999999999;4c'
+    call parse_gfx_probe_reply(adv_da, len_trim(adv_da), pk, ps)
+    call expect((.not. pk) .and. ps, 'DA1 parser guards huge numbers without integer overflow')
+    adv_da = ESC // '[?999999999999999999c'
+    call parse_gfx_probe_reply(adv_da, len_trim(adv_da), pk, ps)
+    call expect((.not. pk) .and. (.not. ps), 'DA1 overflow guard never spoofs Sixel attribute 4')
   end block
 
   ! 5. Unicode 13 Sextants (2x3 subpixels/cell) in truecolor, 256, and zero-ESC plain.

@@ -22,7 +22,7 @@ module swirltran_tty
   public :: KEY_TAB, KEY_ENTER, KEY_ESC, KEY_SPACE, KEY_BACKSPACE
   public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
-  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics
+  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, tty_is_ssh
   public :: tty_enter_display, tty_enter_raw
   public :: tty_set_vtime, tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
@@ -624,7 +624,7 @@ contains
     in_num = .false.
     do i = p_da + 3, p_c
       if (buf(i:i) >= '0' .and. buf(i:i) <= '9') then
-        val = val * 10 + (iachar(buf(i:i)) - iachar('0'))
+        if (val < 1000000) val = val * 10 + (iachar(buf(i:i)) - iachar('0'))
         in_num = .true.
       else
         if (in_num .and. val == 4) then
@@ -636,6 +636,18 @@ contains
       end if
     end do
   end subroutine parse_gfx_probe_reply
+
+  !> Detect whether the current process is attached to an SSH remote session.
+  logical function tty_is_ssh() result(remote)
+    character(len=16) :: v
+    integer :: n1, n2, n3
+
+    v = ''; n1 = 0; n2 = 0; n3 = 0
+    call get_environment_variable('SSH_CONNECTION', v, length=n1)
+    call get_environment_variable('SSH_CLIENT', v, length=n2)
+    call get_environment_variable('SSH_TTY', v, length=n3)
+    remote = (n1 > 0 .or. n2 > 0 .or. n3 > 0)
+  end function tty_is_ssh
 
   !> Probe live terminal for Kitty Graphics or DEC Sixel support regardless of $TERM.
   !> Sends a 1x1 Kitty query followed by VT100 DA1 (`ESC[c`): both supporting and

@@ -8,6 +8,7 @@
 !> Einstein photon ring, Keplerian differential plasma shear, relativistic
 !> Doppler beaming (g^3 intensity + blackbody shift), and lensed background stars.
 module swirltran_blackhole
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_palette, only: DISPLAY_CRT, DISPLAY_LCD, DISPLAY_VECTOR
   implicit none
@@ -151,26 +152,29 @@ contains
   end subroutine sample_disk_emission
 
   !> Trace one exact Schwarzschild null geodesic via RK4 and accumulate disk + photon ring + stars.
-  pure subroutine trace_bh_ray(sim, dx_cam, dy_cam, dz_cam, cr_out, cg_out, cb_out)
+  pure subroutine trace_bh_ray(sim, dx_cam, dy_cam, dz_cam, max_steps, cr_out, cg_out, cb_out)
     type(bh_sim_t), intent(in) :: sim
     real(sp), intent(in) :: dx_cam, dy_cam, dz_cam
+    integer, intent(in) :: max_steps
     real(sp), intent(out) :: cr_out, cg_out, cb_out
-    real(sp) :: ci, si, cy, sy, cam_x, cam_y, cam_z
+    real(sp) :: ci, si, cy, sy, cd, cam_x, cam_y, cam_z
     real(sp) :: fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: dir_x, dir_y, dir_z, inv_d
     real(sp) :: e1x, e1y, e1z, e2x, e2y, e2z, n_e2, dot1
-    real(sp) :: u, du, phi, dphi, k1u, k1v, k2u, k2v, k3u, k3v, k4u, k4v
+    real(sp) :: u, du, u_t, phi, dphi, k1u, k1v, k2u, k2v, k3u, k3v, k4u, k4v
     real(sp) :: r_now, r_prev, px, py, pz, pz_prev, r_min, t_cross, r_hit, phi_hit
     real(sp) :: hx, hy, er, eg, eb, ad, acc_r, acc_g, acc_b, trans, ring_g
     real(sp) :: st_u, st_v, st_h, st_b, c_phi, s_phi, fu, fv, su, sv, sd2, rx_s, ry_s
-    integer :: step
+    integer :: step, nsteps
     logical :: captured
 
+    cd = max(2.5_sp * RS, sim%cam_dist)
+    nsteps = max(24, min(128, max_steps))
     ci = cos(sim%cam_incl); si = sin(sim%cam_incl)
     cy = cos(sim%cam_yaw);  sy = sin(sim%cam_yaw)
-    cam_x = sim%cam_dist * ci * cy
-    cam_y = sim%cam_dist * ci * sy
-    cam_z = sim%cam_dist * si
+    cam_x = cd * ci * cy
+    cam_y = cd * ci * sy
+    cam_z = cd * si
 
     ! Orthonormal camera basis looking at origin (0, 0, 0).
     fx = -ci * cy; fy = -ci * sy; fz = -si
@@ -184,7 +188,7 @@ contains
     dir_x = dir_x * inv_d; dir_y = dir_y * inv_d; dir_z = dir_z * inv_d
 
     ! Geodesic orbital plane basis: e1 = cam / |cam|, e2 = orthogonal component of ray dir.
-    e1x = cam_x / sim%cam_dist; e1y = cam_y / sim%cam_dist; e1z = cam_z / sim%cam_dist
+    e1x = cam_x / cd; e1y = cam_y / cd; e1z = cam_z / cd
     dot1 = dir_x * e1x + dir_y * e1y + dir_z * e1z
     e2x = dir_x - dot1 * e1x; e2y = dir_y - dot1 * e1y; e2z = dir_z - dot1 * e1z
     n_e2 = sqrt(e2x * e2x + e2y * e2y + e2z * e2z)
@@ -195,31 +199,35 @@ contains
     e2x = e2x / n_e2; e2y = e2y / n_e2; e2z = e2z / n_e2
 
     ! Initial Schwarzschild Binet state: u(0) = 1/r_cam, du/dphi(0) = -dot1 / (r_cam * n_e2).
-    u = 1.0_sp / sim%cam_dist
-    du = -dot1 / (sim%cam_dist * n_e2)
+    u = 1.0_sp / cd
+    du = -dot1 / (cd * n_e2)
     phi = 0.0_sp
-    r_prev = sim%cam_dist
+    r_prev = cd
     pz_prev = cam_z
-    r_min = sim%cam_dist
+    r_min = cd
     acc_r = 0.0_sp; acc_g = 0.0_sp; acc_b = 0.0_sp
     trans = 1.0_sp
     captured = .false.
 
-    do step = 1, 72
-      dphi = merge(0.055_sp, 0.115_sp, u > 0.18_sp)
+    do step = 1, nsteps
+      dphi = merge(0.055_sp, 0.115_sp, u > 0.18_sp) * (72.0_sp / real(nsteps, sp))
+      dphi = max(0.035_sp, min(0.18_sp, dphi))
       k1u = du
       k1v = 1.5_sp * RS * u * u - u
+      u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k1u))
       k2u = du + 0.5_sp * dphi * k1v
-      k2v = 1.5_sp * RS * (u + 0.5_sp * dphi * k1u)**2 - (u + 0.5_sp * dphi * k1u)
+      k2v = 1.5_sp * RS * u_t * u_t - u_t
+      u_t = max(-1.0_sp, min(4.0_sp, u + 0.5_sp * dphi * k2u))
       k3u = du + 0.5_sp * dphi * k2v
-      k3v = 1.5_sp * RS * (u + 0.5_sp * dphi * k2u)**2 - (u + 0.5_sp * dphi * k2u)
+      k3v = 1.5_sp * RS * u_t * u_t - u_t
+      u_t = max(-1.0_sp, min(4.0_sp, u + dphi * k3u))
       k4u = du + dphi * k3v
-      k4v = 1.5_sp * RS * (u + dphi * k3u)**2 - (u + dphi * k3u)
+      k4v = 1.5_sp * RS * u_t * u_t - u_t
       u   = u  + (dphi / 6.0_sp) * (k1u + 2.0_sp * k2u + 2.0_sp * k3u + k4u)
       du  = du + (dphi / 6.0_sp) * (k1v + 2.0_sp * k2v + 2.0_sp * k3v + k4v)
       phi = phi + dphi
 
-      if (u >= 0.99_sp / RS) then
+      if ((.not. ieee_is_finite(u)) .or. (.not. ieee_is_finite(du)) .or. u >= 0.99_sp / RS) then
         captured = .true.
         exit
       end if
@@ -293,35 +301,43 @@ contains
     cb_out = acc_b
   end subroutine trace_bh_ray
 
-  pure subroutine bh_render_scalar(sim, field, w_px, h_px)
+  pure subroutine bh_render_scalar(sim, field, w_px, h_px, max_steps)
     type(bh_sim_t), intent(in) :: sim
     integer, intent(in) :: w_px, h_px
     real(sp), intent(out) :: field(w_px, h_px)
-    integer :: px, py
+    integer, intent(in), optional :: max_steps
+    integer :: px, py, nsteps
     real(sp) :: asp, dx, dy, cr, cg, cb, lum
 
+    if (w_px < 1 .or. h_px < 1) return
+    nsteps = 72
+    if (present(max_steps)) nsteps = max(24, min(128, max_steps))
     asp = real(w_px, sp) / real(max(1, h_px), sp)
     do concurrent (py = 1:h_px, px = 1:w_px) local(dx, dy, cr, cg, cb, lum)
       dx = (2.0_sp * (real(px, sp) - 0.5_sp) / real(max(1, w_px), sp) - 1.0_sp) * 0.52_sp * asp
       dy = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(max(1, h_px), sp)) * 0.52_sp
-      call trace_bh_ray(sim, dx, dy, 0.0_sp, cr, cg, cb)
+      call trace_bh_ray(sim, dx, dy, 0.0_sp, nsteps, cr, cg, cb)
       lum = 0.299_sp * cr + 0.587_sp * cg + 0.114_sp * cb
       field(px, py) = max(0.0_sp, min(1.0_sp, lum / (0.65_sp + lum)))
     end do
   end subroutine bh_render_scalar
 
-  pure subroutine bh_render_rgb(sim, disp_prof, rgb, w_px, h_px)
+  pure subroutine bh_render_rgb(sim, disp_prof, rgb, w_px, h_px, max_steps)
     type(bh_sim_t), intent(in) :: sim
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
-    integer :: px, py
+    integer, intent(in), optional :: max_steps
+    integer :: px, py, nsteps
     real(sp) :: asp, dx, dy, cr, cg, cb, scan_m, mr, mg, mb
 
+    if (w_px < 1 .or. h_px < 1) return
+    nsteps = 72
+    if (present(max_steps)) nsteps = max(24, min(128, max_steps))
     asp = real(w_px, sp) / real(max(1, h_px), sp)
     do concurrent (py = 1:h_px, px = 1:w_px) local(dx, dy, cr, cg, cb, scan_m, mr, mg, mb)
       dx = (2.0_sp * (real(px, sp) - 0.5_sp) / real(max(1, w_px), sp) - 1.0_sp) * 0.52_sp * asp
       dy = (1.0_sp - 2.0_sp * (real(py, sp) - 0.5_sp) / real(max(1, h_px), sp)) * 0.52_sp
-      call trace_bh_ray(sim, dx, dy, 0.0_sp, cr, cg, cb)
+      call trace_bh_ray(sim, dx, dy, 0.0_sp, nsteps, cr, cg, cb)
       ! Soft Reinhard/filmic pre-compression before the optical bloom pass.
       mr = cr / (0.85_sp + cr)
       mg = cg / (0.85_sp + cg)
