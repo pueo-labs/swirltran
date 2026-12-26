@@ -166,11 +166,11 @@ program swirltran_main
        renderer_build_frame, renderer_build_rgb_frame, renderer_write_frame, &
        renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
-  use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
+  use swirltran_tty, only: EV_KEY, EV_MOUSE, EV_RESIZE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
-       tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
-       tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_request_pixel_size, &
+       tty_probe_graphics, tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, &
+       tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_perf, only: QUALITY_AUTO, QUALITY_LOW, NUM_QUALITY_MODES, perf_gov_t, &
        quality_mode_from_name, quality_mode_name, perf_tier_name, perf_gov_init, &
        perf_gov_set_mode, perf_gov_update, perf_tier_sixel_colors, &
@@ -2843,10 +2843,15 @@ contains
           'mhd3d', 'fluxrope3d', 'mhdblast3d')
       preset_name = trim(low)
     case ('coral', 'grayscott', 'gray-scott', 'morphogenesis', 'reef', &
-          'blackhole', 'gargantua', 'schwarzschild', 'bh')
+          'blackhole', 'gargantua', 'schwarzschild', 'bh', &
+          'sky', 'cloudwatch', 'cloud-watching', 'cumulus', 'skywatch')
       art_mode = .true.
       studio_locked = .true.
       studio_start_act = art_find_act_by_slug(trim(low))
+      if (studio_start_act == 27 .and. (.not. hud_set)) then
+        show_hud = .false.
+        hud_set = .true.
+      end if
     case ('bench', 'benchmark')
       run_bench = .true.
       if (arg_i < argc) then
@@ -7756,9 +7761,10 @@ contains
     type(perf_gov_t) :: egov
     logical :: tfound, paused, do_step, quit_now, e_hud_auto, e_hud_pin, have_prev_m, &
                is_cont_e, skip_render, dragged_m, phit, got_px, use_hd_e, probe_k, probe_s, &
-               e_is_ssh, e_tchg
+               e_is_ssh, e_tchg, e_can_xt
 
     e_is_ssh = tty_is_ssh()
+    e_can_xt = .false.
     e_qmode = quality_mode
     call perf_gov_init(egov, e_qmode, e_is_ssh, target_fps)
     vw = max(40, min(260, req_w - mod(req_w, 2)))
@@ -8117,7 +8123,7 @@ contains
         if (tty%raw_active) then
           call tty_query_pixel_size(tty, output_unit, q_pw, q_ph, got_px)
           if (got_px) then
-            win_pw = q_pw; win_ph = q_ph
+            win_pw = q_pw; win_ph = q_ph; e_can_xt = .true.
           end if
         end if
         call perf_resolve_canvas(egov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
@@ -8140,9 +8146,23 @@ contains
     do while ((.not. quit_now) .and. (is_cont_e .or. f < nframes))
       do_step = .false.
       if (live_keys .and. tty%raw_active) then
+        if (e_can_xt .and. use_hd_e .and. f > 0 .and. mod(f, 45) == 0) then
+          call tty_request_pixel_size(tty, output_unit)
+        end if
         do ev_i = 1, 24
           call tty_poll_event(tty, ev)
-          if (ev%kind == EV_KEY) then
+          if (ev%kind == EV_RESIZE) then
+            if (use_hd_e .and. (abs(ev%mouse_col - win_pw) >= 8 .or. abs(ev%mouse_row - win_ph) >= 8)) then
+              win_pw = ev%mouse_col; win_ph = ev%mouse_row
+              call perf_resolve_canvas(egov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
+                   e_is_ssh, new_pw, new_ph)
+              if (new_pw /= px_w .or. new_ph /= px_h) then
+                px_w = new_pw; px_h = new_ph
+                deallocate(rgb_hd)
+                allocate(rgb_hd(3, px_w, px_h))
+              end if
+            end if
+          else if (ev%kind == EV_KEY) then
             e_hud_awake = max(60, 4 * max(1, target_fps))
             kc = normalize_key_lower(ev%key_code)
             if (kc == iachar('q') .or. kc == 3 .or. kc == KEY_ESC) then

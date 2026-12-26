@@ -18,20 +18,22 @@ module swirltran_tty
   implicit none
   private
 
-  public :: EV_NONE, EV_KEY, EV_MOUSE
+  public :: EV_NONE, EV_KEY, EV_MOUSE, EV_RESIZE
   public :: KEY_TAB, KEY_ENTER, KEY_ESC, KEY_SPACE, KEY_BACKSPACE
   public :: KEY_UP, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_PGUP, KEY_PGDN
   public :: tty_state_t, tty_event_t
-  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, tty_is_ssh
+  public :: tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_request_pixel_size
+  public :: tty_probe_graphics, tty_is_ssh
   public :: tty_enter_display, tty_enter_raw
   public :: tty_set_vtime, tty_enable_mouse, tty_disable_mouse
   public :: tty_poll_byte, tty_poll_event, tty_restore
   public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
   public :: parse_xtwinops_pixels, parse_gfx_probe_reply
 
-  integer, parameter :: EV_NONE  = 0
-  integer, parameter :: EV_KEY   = 1
-  integer, parameter :: EV_MOUSE = 2
+  integer, parameter :: EV_NONE   = 0
+  integer, parameter :: EV_KEY    = 1
+  integer, parameter :: EV_MOUSE  = 2
+  integer, parameter :: EV_RESIZE = 3
 
   integer, parameter :: KEY_TAB       = 9
   integer, parameter :: KEY_ENTER     = 13
@@ -476,12 +478,12 @@ contains
     end if
   end subroutine parse_ansi_key_seq
 
-  !> Poll one keyboard or SGR 1006 mouse event from /dev/tty in non-blocking raw mode.
+  !> Poll one keyboard, SGR 1006 mouse, or async XTWINOPS pixel-resize event.
   subroutine tty_poll_event(tty, ev)
     type(tty_state_t), intent(in) :: tty
     type(tty_event_t), intent(out) :: ev
-    integer :: b, nbuf, k
-    logical :: got
+    integer :: b, nbuf, k, rw, rh
+    logical :: got, ok_r
     character(len=32) :: buf
 
     ev = tty_event_t()
@@ -519,10 +521,28 @@ contains
     end if
     if (nbuf >= 9 .and. buf(2:2) == '[' .and. buf(3:3) == '<') then
       call parse_sgr_mouse_seq(buf, nbuf, ev)
+    else if (nbuf >= 9 .and. buf(2:4) == '[4;' .and. buf(nbuf:nbuf) == 't') then
+      call parse_xtwinops_pixels(buf, nbuf, rw, rh, ok_r)
+      if (ok_r) then
+        ev%kind = EV_RESIZE
+        ev%mouse_col = rw
+        ev%mouse_row = rh
+      end if
     else
       call parse_ansi_key_seq(buf, nbuf, ev)
     end if
   end subroutine tty_poll_event
+
+  !> Send non-blocking XTWINOPS `CSI 14 t` pixel-size probe (reply parsed asynchronously
+  !> as EV_RESIZE by tty_poll_event, with zero stty fork and zero dropped keypresses).
+  subroutine tty_request_pixel_size(tty, out_u)
+    type(tty_state_t), intent(in) :: tty
+    integer, intent(in) :: out_u
+    integer :: ios
+    if ((.not. tty%raw_active) .or. (.not. tty%tty_open)) return
+    write(out_u, '(a)', advance='no', iostat=ios) achar(27) // '[14t'
+    flush(out_u, iostat=ios)
+  end subroutine tty_request_pixel_size
 
   !> Parse XTWINOPS pixel-size reply `ESC [ 4 ; <height_px> ; <width_px> t`.
   pure subroutine parse_xtwinops_pixels(buf, nbuf, px_w, px_h, ok)

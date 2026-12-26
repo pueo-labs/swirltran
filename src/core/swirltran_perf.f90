@@ -20,7 +20,7 @@ module swirltran_perf
   public :: quality_mode_from_name, quality_mode_name, perf_tier_name
   public :: perf_gov_init, perf_gov_set_mode, perf_gov_update
   public :: perf_tier_scale, perf_tier_sixel_colors, perf_tier_bloom_ok
-  public :: perf_tier_bh_steps, perf_tier_grid3d_n, perf_tier_gs_dims
+  public :: perf_tier_bh_steps, perf_tier_sky_steps, perf_tier_grid3d_n, perf_tier_gs_dims
   public :: perf_resolve_canvas, perf_act_render_dims
 
   integer, parameter :: QUALITY_AUTO  = 0
@@ -235,6 +235,17 @@ contains
     end select
   end function perf_tier_bh_steps
 
+  pure integer function perf_tier_sky_steps(tier) result(ns)
+    integer, intent(in) :: tier
+    select case (max(TIER_MIN, min(TIER_ULTRA, tier)))
+    case (TIER_MIN);      ns = 18
+    case (TIER_POTATO);   ns = 24
+    case (TIER_BALANCED); ns = 30
+    case (TIER_HIGH);     ns = 36
+    case default;         ns = 48
+    end select
+  end function perf_tier_sky_steps
+
   pure integer function perf_tier_grid3d_n(tier, is_small) result(n3)
     integer, intent(in) :: tier
     logical, intent(in) :: is_small
@@ -334,6 +345,14 @@ contains
       case (TIER_BALANCED); cap_w = 480;  cap_h = 300
       case (TIER_HIGH);     cap_w = 576;  cap_h = 360
       case default;         cap_w = 896;  cap_h = 540
+      end select
+    case (4)  ! Volumetric Cloud Watching Sky (soft volumetric clouds upscale cleanly)
+      select case (t)
+      case (TIER_MIN);      cap_w = 192;  cap_h = 112
+      case (TIER_POTATO);   cap_w = 288;  cap_h = 168
+      case (TIER_BALANCED); cap_w = 384;  cap_h = 224
+      case (TIER_HIGH);     cap_w = 512;  cap_h = 288
+      case default;         cap_w = 960;  cap_h = 540
       end select
     case default  ! Relativistic Schwarzschild Black Hole
       select case (t)
