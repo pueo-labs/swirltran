@@ -41,7 +41,7 @@ program check_perf
   ! 2. Potato downscale & gaming rig / supercomputer auto-promotion.
   call perf_gov_init(gov, QUALITY_AUTO, is_ssh=.false., target_fps=24)
   call expect(gov%tier == TIER_HIGH, 'local auto starts at TIER_HIGH')
-  do k = 1, 30
+  do k = 1, 55
     call perf_gov_update(gov, 160.0_sp, chg)
   end do
   call expect(gov%tier <= TIER_POTATO, 'sustained slow potato frames step down to potato tier')
@@ -49,7 +49,7 @@ program check_perf
   call expect(perf_tier_sixel_colors(gov%tier) <= 64, 'potato tier trims Sixel palette <= 64')
 
   call perf_gov_init(gov, QUALITY_AUTO, is_ssh=.false., target_fps=24)
-  do k = 1, 45
+  do k = 1, 55
     call perf_gov_update(gov, 8.0_sp, chg)
   end do
   call expect(gov%tier == TIER_ULTRA, 'fast workstation/HPC frames auto-promote to TIER_ULTRA')
@@ -70,11 +70,15 @@ program check_perf
   end do
   call expect(gov%tier <= TIER_BALANCED, 'SSH auto caps at TIER_BALANCED to prevent link saturation')
 
-  ! 4. Canvas resolution bounds across Sixel (6-row aligned), Kitty 4K, and extreme window sizes.
+  ! 4. Canvas resolution bounds across Sixel (locked full window, 6-row aligned), Kitty 4K, and extreme sizes.
   call perf_resolve_canvas(TIER_POTATO, is_sixel=.true., win_pw=1920, win_ph=1080, is_ssh=.false., &
        px_w=pw, px_h=ph)
-  call expect(pw <= 640 .and. ph <= 360 .and. mod(ph, 6) == 0, &
-       'potato Sixel canvas caps at 640x360 with 6-row alignment')
+  call expect(pw == 1916 .and. ph == 1056 .and. mod(ph, 6) == 0, &
+       'Sixel canvas stays locked to full window across quality tiers (zero top-left shrinking)')
+
+  call perf_resolve_canvas(TIER_POTATO, is_sixel=.false., win_pw=1920, win_ph=1080, is_ssh=.false., &
+       px_w=pw, px_h=ph)
+  call expect(pw <= 640 .and. ph <= 360, 'potato Kitty canvas scales down cleanly while GPU-filling window')
 
   call perf_resolve_canvas(TIER_ULTRA, is_sixel=.false., win_pw=3840, win_ph=2160, is_ssh=.false., &
        px_w=pw, px_h=ph)

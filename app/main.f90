@@ -481,6 +481,8 @@ program swirltran_main
     if (.not. act_sec_set) act_seconds = 42
     if (.not. hud_set) show_hud = .false.
     particles_on = .true.
+  else if (art_mode .and. studio_locked .and. studio_start_act >= 25 .and. (.not. fps_set)) then
+    fps = 24
   end if
   if (eco_mode .and. (.not. fps_set)) fps = 10
   call quality_mode_from_name(trim(quality_arg), quality_mode, st)
@@ -8090,9 +8092,11 @@ contains
     use_hd_e = .false.; px_w = vw; px_h = vh
     if (.not. is_headless .and. color_mode /= MODE_PLAIN) then
       call tty_enter_display(tty, output_unit, color_mode, .not. skip_alt)
-      if (live_keys) then
+      ! Always enter raw mode on live color terminals so DA1/CSI-14t probing works
+      ! even on finite `--frames N` runs (e.g. `swirltran earth --frames 120` in foot).
+      if (live_keys .or. gfx_proto == GFX_AUTO .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_KITTY) then
         call tty_enter_raw(tty, rst)
-        if (tty%raw_active) call tty_enable_mouse(tty, output_unit)
+        if (tty%raw_active .and. live_keys) call tty_enable_mouse(tty, output_unit)
       end if
       if (gfx_proto == GFX_AUTO) then
         if (tty%raw_active) then
@@ -9036,7 +9040,21 @@ contains
     integer :: cmode_cap
 
     if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_SEXTANT) then
-      call write_rgb_gfx_frame(rgb, r%nx, r%ny, r%mode, r%use_sync, rst, unit_no)
+      if ((gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) .and. (r%nx < 480 .or. r%ny < 270)) then
+        block
+          integer :: sw_px, sh_px
+          integer, allocatable :: rgb_up(:, :, :)
+          sw_px = max(640, min(1280, merge(env_cols * 9, r%nx * 6, env_found .and. env_cols >= 40)))
+          sh_px = max(360, min(720, nint(real(sw_px, dp) * real(r%ny, dp) / real(max(1, r%nx), dp))))
+          if (gfx_proto == GFX_SIXEL) sh_px = max(144, (sh_px / 6) * 6)
+          allocate(rgb_up(3, sw_px, sh_px))
+          call flowviz_upscale_rgb(rgb, r%nx, r%ny, rgb_up, sw_px, sh_px)
+          call write_rgb_gfx_frame(rgb_up, sw_px, sh_px, r%mode, r%use_sync, rst, unit_no)
+          deallocate(rgb_up)
+        end block
+      else
+        call write_rgb_gfx_frame(rgb, r%nx, r%ny, r%mode, r%use_sync, rst, unit_no)
+      end if
       return
     end if
 
@@ -9087,6 +9105,19 @@ contains
     six_n = 128
     if (present(max_colors)) six_n = max(16, min(232, max_colors))
     if (w /= gfx_last_w .or. h /= gfx_last_h) then
+      if (gfx_last_w > 0 .and. gfx_last_h > 0) then
+        ! Clear previous canvas on any dimension change so zero ghost frames remain.
+        block
+          character(len=*), parameter :: CLR_KITTY = achar(27) // '_Ga=d,d=a,q=2' // achar(27) // '\' // &
+               achar(27) // '[2J' // achar(27) // '[H'
+          character(len=*), parameter :: CLR_SCREEN = achar(27) // '[2J' // achar(27) // '[H'
+          if (gfx_proto == GFX_KITTY) then
+            call gfx_write_bytes(CLR_KITTY, len(CLR_KITTY), u_dst, rst)
+          else
+            call gfx_write_bytes(CLR_SCREEN, len(CLR_SCREEN), u_dst, rst)
+          end if
+        end block
+      end if
       gfx_frame_seq = 0
       gfx_last_w = w
       gfx_last_h = h
