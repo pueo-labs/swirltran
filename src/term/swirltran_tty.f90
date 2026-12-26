@@ -29,6 +29,7 @@ module swirltran_tty
   public :: tty_poll_byte, tty_poll_event, tty_restore
   public :: is_safe_path_dir, is_valid_stty_g, parse_sgr_mouse_seq, parse_ansi_key_seq
   public :: parse_xtwinops_pixels, parse_gfx_probe_reply
+  public :: tty_sound_start, tty_sound_stop
 
   integer, parameter :: EV_NONE   = 0
   integer, parameter :: EV_KEY    = 1
@@ -772,5 +773,93 @@ contains
     tty%has_saved_stty = .false.
     tty%saved_stty = ''
   end subroutine restore_saved_stty
+
+  pure logical function is_safe_audio_token(s) result(ok)
+    character(len=*), intent(in) :: s
+    integer :: i, n, ic
+    ok = .false.
+    n = len_trim(s)
+    if (n <= 0 .or. n > 240) return
+    if (index(s(1:n), '..') > 0) return
+    do i = 1, n
+      ic = iachar(s(i:i))
+      if (.not. ((ic >= iachar('A') .and. ic <= iachar('Z')) .or. &
+                 (ic >= iachar('a') .and. ic <= iachar('z')) .or. &
+                 (ic >= iachar('0') .and. ic <= iachar('9')) .or. &
+                 s(i:i) == '/' .or. s(i:i) == '_' .or. s(i:i) == '-' .or. s(i:i) == '.')) return
+    end do
+    ok = .true.
+  end function is_safe_audio_token
+
+  !> Start background looping playback of a pure-Fortran synthesized WAV file
+  !> via native OS audio tools (pw-play/paplay/aplay on Linux, afplay on macOS).
+  subroutine tty_sound_start(wav_path, pid_path)
+    character(len=*), intent(in) :: wav_path, pid_path
+    character(len=900) :: cmd
+    character(len=32) :: os_val
+    integer :: os_len, cmd_st
+
+    if (.not. (is_safe_audio_token(wav_path) .and. is_safe_audio_token(pid_path))) return
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) return
+
+    call tty_sound_stop(pid_path, '')
+    ! Write both the background loop PID and the direct player child PID ($c) to pid_path
+    ! so tty_sound_stop terminates both instantaneously without depending on shell trap timing.
+    cmd = "sh -c ""p=''; for b in pw-play paplay aplay afplay; do command -v \$b >/dev/null 2>&1 && " // &
+          "{ p=\$b; break; }; done; [ -n \""\$p\"" ] || exit 0; " // &
+          "while [ -f " // trim(wav_path) // " ]; do " // &
+          "\$p " // trim(wav_path) // " >/dev/null 2>&1 & c=\$!; " // &
+          "printf '%s\n%s\n' \$\$ \$c > " // trim(pid_path) // "; " // &
+          "wait \$c || break; done"" >/dev/null 2>&1 & echo $! > " // trim(pid_path)
+    call execute_command_line(trim(cmd), wait=.true., cmdstat=cmd_st)
+  end subroutine tty_sound_start
+
+  !> Stop active background ambient audio cleanly and remove temporary PID/WAV files.
+  subroutine tty_sound_stop(pid_path, wav_path)
+    character(len=*), intent(in) :: pid_path, wav_path
+    character(len=32) :: pid_str, os_val
+    character(len=256) :: cmd
+    integer :: u, ios, pid_v, os_len, ex_st, cmd_st, k
+    integer :: pids(4), npids
+    logical :: ex
+
+    os_val = ''
+    call get_environment_variable('OS', os_val, length=os_len)
+    if (os_len > 0 .and. index(os_val, 'Windows') > 0) return
+
+    if (len_trim(wav_path) > 0 .and. is_safe_audio_token(wav_path)) then
+      inquire(file=trim(wav_path), exist=ex)
+      if (ex) then
+        open(newunit=u, file=trim(wav_path), status='old', iostat=ios)
+        if (ios == 0) close(u, status='delete', iostat=ios)
+      end if
+    end if
+    if (is_safe_audio_token(pid_path)) then
+      inquire(file=trim(pid_path), exist=ex)
+      if (ex) then
+        npids = 0
+        open(newunit=u, file=trim(pid_path), status='old', action='read', iostat=ios)
+        if (ios == 0) then
+          do k = 1, 4
+            pid_str = ''
+            read(u, '(a)', iostat=ios) pid_str
+            if (ios /= 0) exit
+            read(pid_str, *, iostat=ios) pid_v
+            if (ios == 0 .and. pid_v > 1 .and. pid_v < 4194304) then
+              npids = npids + 1
+              pids(npids) = pid_v
+            end if
+          end do
+          close(u, status='delete', iostat=ios)
+          do k = 1, npids
+            write(cmd, '(a,i0,a)') 'kill -TERM ', pids(k), ' 2>/dev/null'
+            call execute_command_line(trim(cmd), wait=.true., exitstat=ex_st, cmdstat=cmd_st)
+          end do
+        end if
+      end if
+    end if
+  end subroutine tty_sound_stop
 
 end module swirltran_tty
