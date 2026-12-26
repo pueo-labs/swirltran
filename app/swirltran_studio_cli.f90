@@ -96,6 +96,9 @@ module swirltran_studio_cli
        gs_stir, gs_display_field, gs_render_rgb
   use swirltran_blackhole, only: bh_sim_t, bh_init, bh_step, bh_orbit, bh_pulse, &
        bh_render_scalar, bh_render_rgb
+  use swirltran_sky, only: sky_sim_t, sky_init, sky_step, sky_pan, &
+       sky_cycle_time_of_day, sky_cycle_cloud_type, sky_cloud_type_name, sky_tod_name, &
+       sky_render_scalar, sky_render_rgb
   use swirltran_gyre, only: gyre_sim_t, gyre_diag_t, GYRE_FORCING_DOUBLE, &
        GYRE_VIEW_JET, GYRE_VIEW_PSI, gyre_init, gyre_destroy, gyre_step, &
        gyre_init_double_gyre, gyre_inject_eddy, gyre_stir, gyre_diagnostics, &
@@ -129,7 +132,7 @@ module swirltran_studio_cli
        ART_ACT_MHD, ART_ACT_BAROCLINIC, ART_ACT_EULER3D, ART_ACT_EARTH_BLUE, &
        ART_ACT_EARTH_EQUAL, ART_ACT_MHD3D, ART_ACT_EARTH_AURORA, &
        ART_ACT_RUNUP, ART_ACT_EARTH_STORM, ART_ACT_GRAYSCOTT, ART_ACT_BLACKHOLE, &
-       VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
+       ART_ACT_SKY, VIBE_MOOD_ALL, VIBE_NUM_MOODS, &
        ART_CAPTION_OFF, ART_CAPTION_PLACARD, ART_CAPTION_CONTROLS, &
        art_act_t, activity_tracker_t, scale_resolve_dims, art_get_act, &
        art_find_act_by_slug, art_act_frames, art_early_fade_frames, &
@@ -165,15 +168,15 @@ module swirltran_studio_cli
        renderer_build_frame, renderer_build_rgb_frame, renderer_write_frame, &
        renderer_frame_bytes
   use swirltran_plain, only: plain_write_sentence
-  use swirltran_tty, only: EV_KEY, EV_MOUSE, KEY_TAB, KEY_ESC, KEY_SPACE, &
+  use swirltran_tty, only: EV_KEY, EV_MOUSE, EV_RESIZE, KEY_TAB, KEY_ESC, KEY_SPACE, &
        KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, tty_state_t, tty_event_t, &
-       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_probe_graphics, &
-       tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, tty_enable_mouse, &
-       tty_poll_event, tty_restore
+       tty_query_env_size, tty_query_size, tty_query_pixel_size, tty_request_pixel_size, &
+       tty_probe_graphics, tty_is_ssh, tty_enter_display, tty_enter_raw, tty_set_vtime, &
+       tty_enable_mouse, tty_poll_event, tty_restore
   use swirltran_perf, only: QUALITY_AUTO, NUM_QUALITY_MODES, perf_gov_t, &
        quality_mode_name, perf_tier_name, perf_gov_init, perf_gov_set_mode, &
        perf_gov_update, perf_tier_sixel_colors, perf_tier_bloom_ok, &
-       perf_tier_bh_steps, perf_tier_grid3d_n, perf_tier_gs_dims, &
+       perf_tier_bh_steps, perf_tier_sky_steps, perf_tier_grid3d_n, perf_tier_gs_dims, &
        perf_resolve_canvas, perf_act_render_dims
   use swirltran_tui, only: TUI_TAB_SCENES, TUI_TAB_LOOK, TUI_TAB_HELP, &
        TUI_ACT_NONE, TUI_ACT_CLOSE, TUI_ACT_SCENE, TUI_ACT_THEME, TUI_ACT_DISPLAY, &
@@ -305,6 +308,7 @@ contains
     type(shore_sim_t) :: s_shore
     type(gs_sim_t) :: s_gs
     type(bh_sim_t) :: s_bh
+    type(sky_sim_t) :: s_sky
     type(hurdat_archive_t) :: s_harc
     type(scene_pack_t) :: s_wpack
     type(particle_cloud_t) :: pc
@@ -344,7 +348,7 @@ contains
     logical :: paused, single_step, snap_req, got_key, quit_now, next_act, endless
     logical :: has_prev_mouse, do_apng, show_part, act_part, exhausted, early_fade
     logical :: auto_cycle, was_open, vibe_mode, has_prev_rgb, in_xfade, got_px, is_hd_px
-    logical :: probe_kitty, probe_sixel, is_ssh, tier_chg, final_act
+    logical :: probe_kitty, probe_sixel, is_ssh, tier_chg, final_act, can_xtwinops, did_bloom, want_bloom
 
     vibe_mode = .false.
     if (present(vibe_mode_opt)) vibe_mode = vibe_mode_opt
@@ -354,7 +358,7 @@ contains
     if (present(quality_mode_opt)) q_mode = quality_mode_opt
     is_ssh = tty_is_ssh()
     call perf_gov_init(gov, q_mode, is_ssh, target_fps)
-    act_is_rgb = .false.; use_rgb_path = .false.
+    act_is_rgb = .false.; use_rgb_path = .false.; can_xtwinops = .false.
     win_pw = w * 9; win_ph = max(1, h / 2) * 18
     vibe_cycle = 0; vibe_pos = ART_NUM_ACTS; vibe_deck_n = ART_NUM_ACTS; vibe_deck = 0
     has_prev_rgb = .false.; xfade_n = 0
@@ -460,6 +464,7 @@ contains
             if (got_px) then
               win_pw = q_pw
               win_ph = q_ph
+              can_xtwinops = .true.
             end if
           end if
           call perf_resolve_canvas(gov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
@@ -816,6 +821,11 @@ contains
         do ws = 1, max(1, min(w_steps, 4))
           call bh_step(s_bh)
         end do
+      case (ART_ACT_SKY)
+        call sky_init(s_sky, seed_act)
+        do ws = 1, max(1, min(w_steps, 4))
+          call sky_step(s_sky)
+        end do
       end select
 
       if (.not. status_is_ok(rst)) then
@@ -848,9 +858,32 @@ contains
         got_key = .false.; key_code = 0
         was_open = pstate%open
         if (live_keys .and. (.not. is_headless) .and. tty%raw_active) then
+          if (can_xtwinops .and. (gfx_proto == GFX_SIXEL .or. gfx_proto == GFX_KITTY) .and. &
+              f > 0 .and. mod(f, 45) == 0) then
+            call tty_request_pixel_size(tty, output_unit)
+          end if
           do ws = 1, 32
             call tty_poll_event(tty, ev)
-            if (ev%kind == EV_KEY) then
+            if (ev%kind == EV_RESIZE) then
+              if (abs(ev%mouse_col - win_pw) >= 8 .or. abs(ev%mouse_row - win_ph) >= 8) then
+                win_pw = ev%mouse_col; win_ph = ev%mouse_row
+                if (gfx_proto == GFX_KITTY .or. gfx_proto == GFX_SIXEL) then
+                  call perf_resolve_canvas(gov%tier, gfx_proto == GFX_SIXEL, win_pw, win_ph, &
+                       is_ssh, new_pw, new_ph)
+                  if (new_pw /= px_w .or. new_ph /= px_h) then
+                    px_w = new_pw; px_h = new_ph
+                    is_hd_px = (px_w /= w .or. px_h /= h)
+                    if (allocated(rgb_act)) deallocate(rgb_act)
+                    allocate(rgb_act(3, px_w, px_h))
+                    if (allocated(prev_rgb)) then
+                      deallocate(prev_rgb)
+                      allocate(prev_rgb(3, px_w, px_h))
+                      prev_rgb = 0; has_prev_rgb = .false.
+                    end if
+                  end if
+                end if
+              end if
+            else if (ev%kind == EV_KEY) then
               got_key = .true.; key_code = ev%key_code
               hud_awake = max(60, 4 * target_fps)
               exit
@@ -931,6 +964,8 @@ contains
                     call gs_stir(s_gs, gx, gy, merge(-1.0_sp, 1.0_sp, iand(ev%mouse_btn, 3) == 2))
                   case (ART_ACT_BLACKHOLE)
                     call bh_orbit(s_bh, 0.08_sp * vx, -0.04_sp * vy)
+                  case (ART_ACT_SKY)
+                    call sky_pan(s_sky, 0.08_sp * vx, -0.04_sp * vy)
                   case (ART_ACT_EULER3D)
                     call euler3d_orbit(s_eu3d, 0.16_sp * vx, 0.12_sp * vy)
                   case (ART_ACT_MHD3D)
@@ -966,6 +1001,18 @@ contains
               call tui_palette_open(pstate, TUI_TAB_SCENES, active_scene_num, .true.)
             else if (key_code == iachar('?') .and. can_studio_pal) then
               call tui_palette_open(pstate, TUI_TAB_HELP, active_scene_num, .true.)
+            else if (key_code == 12 .and. (.not. is_headless) .and. can_xtwinops) then
+              call tty_request_pixel_size(tty, output_unit)
+              toast_msg = 'window refreshed'
+              toast_frames = 35
+            else if (act%solver_kind == ART_ACT_SKY .and. &
+                     any(key_code == [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN])) then
+              select case (key_code)
+              case (KEY_LEFT);  call sky_pan(s_sky, -0.10_sp, 0.0_sp)
+              case (KEY_RIGHT); call sky_pan(s_sky,  0.10_sp, 0.0_sp)
+              case (KEY_UP);    call sky_pan(s_sky,  0.0_sp,  0.06_sp)
+              case (KEY_DOWN);  call sky_pan(s_sky,  0.0_sp, -0.06_sp)
+              end select
             else if (key_code == iachar('n') .or. key_code == KEY_RIGHT) then
               jump_act = modulo(active_scene_num, ART_NUM_ACTS) + 1
               next_act = .true.; exit
@@ -1009,14 +1056,24 @@ contains
               toast_frames = 40
               exit
             else if (key_code == iachar('[')) then
-              cur_fps = step_studio_fps(cur_fps, -1)
-              target_dt_s = 1.0_dp / real(cur_fps, dp)
-              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              if (act%solver_kind == ART_ACT_SKY) then
+                s_sky%playback_speed = max(0.25_sp, s_sky%playback_speed * 0.5_sp)
+                write(toast_msg, '(a,f5.2,a)') 'sky speed: ', s_sky%playback_speed, 'x'
+              else
+                cur_fps = step_studio_fps(cur_fps, -1)
+                target_dt_s = 1.0_dp / real(cur_fps, dp)
+                write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              end if
               toast_frames = 40
             else if (key_code == iachar(']')) then
-              cur_fps = step_studio_fps(cur_fps, 1)
-              target_dt_s = 1.0_dp / real(cur_fps, dp)
-              write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              if (act%solver_kind == ART_ACT_SKY) then
+                s_sky%playback_speed = min(32.0_sp, s_sky%playback_speed * 2.0_sp)
+                write(toast_msg, '(a,f5.2,a)') 'sky speed: ', s_sky%playback_speed, 'x'
+              else
+                cur_fps = step_studio_fps(cur_fps, 1)
+                target_dt_s = 1.0_dp / real(cur_fps, dp)
+                write(toast_msg, '(a,i0,a)') 'speed: ', cur_fps, ' fps'
+              end if
               toast_frames = 40
             else if (key_code >= iachar('1') .and. key_code <= iachar('9')) then
               jump_act = min(ART_NUM_ACTS, key_code - iachar('0'))
@@ -1072,6 +1129,10 @@ contains
                 s_baro%layer = mod(s_baro%layer, EARTH_NUM_LAYERS) + 1
                 toast_msg = 'earth layer: ' // trim(earth_layer_name(s_baro%layer))
                 toast_frames = 40
+              else if (act%solver_kind == ART_ACT_SKY) then
+                call sky_cycle_cloud_type(s_sky)
+                toast_msg = 'clouds: ' // trim(sky_cloud_type_name(s_sky%cloud_type))
+                toast_frames = 45
               else if (act%solver_kind == ART_ACT_EULER3D) then
                 call euler3d_set_view(s_eu3d, mod(s_eu3d%view_mode, EULER3D_VIEW_MACH) + 1)
                 select case (s_eu3d%view_mode)
@@ -1197,6 +1258,10 @@ contains
                 call bh_pulse(s_bh)
                 toast_msg = 'accretion flare pulsed'
                 toast_frames = 35
+              case (ART_ACT_SKY)
+                call sky_cycle_time_of_day(s_sky)
+                toast_msg = 'sky light: ' // trim(sky_tod_name(s_sky%tod_preset))
+                toast_frames = 45
               case (ART_ACT_EULER3D)
                 call euler3d_pulse(s_eu3d)
                 toast_msg = '3d shock blast pulsed'
@@ -1233,7 +1298,8 @@ contains
                       act%solver_kind == ART_ACT_RUNUP .or. &
                       act%solver_kind == ART_ACT_EARTH_STORM .or. &
                       act%solver_kind == ART_ACT_GRAYSCOTT .or. &
-                      act%solver_kind == ART_ACT_BLACKHOLE)
+                      act%solver_kind == ART_ACT_BLACKHOLE .or. &
+                      act%solver_kind == ART_ACT_SKY)
         need_scalar = (.not. act_is_rgb) .or. is_headless .or. (color_mode == MODE_PLAIN) .or. &
                       do_apng .or. (len_trim(gif_path) > 0) .or. (len_trim(cap_path) > 0) .or. &
                       (gfx_proto == GFX_BRAILLE) .or. contours_on .or. shade_on .or. lic_on
@@ -1362,6 +1428,9 @@ contains
         case (ART_ACT_BLACKHOLE)
           if ((.not. paused) .or. single_step) call bh_step(s_bh)
           if (need_scalar) call bh_render_scalar(s_bh, disp, w, h)
+        case (ART_ACT_SKY)
+          if ((.not. paused) .or. single_step) call sky_step(s_sky)
+          if (need_scalar) call sky_render_scalar(s_sky, disp, w, h)
         case (ART_ACT_EULER3D)
           if ((.not. paused) .or. single_step) then
             call euler3d_step(s_eu3d, 0.012_dp)
@@ -1451,6 +1520,8 @@ contains
               call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_BLACKHOLE)
               call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
+            case (ART_ACT_SKY)
+              call sky_render_rgb(s_sky, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_EULER3D)
               call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_shot, shot_w, shot_h)
             case (ART_ACT_MHD3D)
@@ -1557,6 +1628,20 @@ contains
               if (allocated(gbuf)) deallocate(gbuf)
             else if (use_rgb_path) then
               call system_clock(c_f0)
+              did_bloom = .false.
+              want_bloom = is_hd_px .and. perf_tier_bloom_ok(gov%tier) .and. &
+                           (display_prof == DISPLAY_OLED .or. display_prof == DISPLAY_CRT)
+              select case (act%solver_kind)
+              case (ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_MHD3D, ART_ACT_EULER3D, &
+                    ART_ACT_LAVA, ART_ACT_GRAYSCOTT, ART_ACT_MHD, ART_ACT_VORTEX3D)
+                blm_thr = 0.50_sp; blm_str = 0.56_sp
+              case (ART_ACT_SKY)
+                blm_thr = 0.80_sp; blm_str = 0.22_sp
+              case (ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM)
+                blm_thr = 0.68_sp; blm_str = 0.28_sp
+              case default
+                blm_thr = 0.58_sp; blm_str = 0.36_sp
+              end select
               if (act_is_rgb .and. (.not. (contours_on .or. shade_on .or. lic_on))) then
                 select case (act%solver_kind)
                 case (ART_ACT_LAVA)
@@ -1566,6 +1651,11 @@ contains
                   if (rw_3d < px_w .or. rh_3d < px_h) then
                     allocate(rgb_mid(3, rw_3d, rh_3d))
                     call fluid3d_render_rgb(s_3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d, eye_lift)
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.14_sp)
+                      did_bloom = .true.
+                    end if
                     call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
                     deallocate(rgb_mid)
                   else
@@ -1579,6 +1669,11 @@ contains
                   if (rw_e < px_w .or. rh_e < px_h) then
                     allocate(rgb_mid(3, rw_e, rh_e))
                     call earth_render_rgb(s_baro, r%plut, display_prof, rgb_mid, rw_e, rh_e, 1.0_dp)
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_e, rh_e, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.14_sp)
+                      did_bloom = .true.
+                    end if
                     call flowviz_upscale_rgb(rgb_mid, rw_e, rh_e, rgb_act, px_w, px_h)
                     deallocate(rgb_mid)
                   else
@@ -1594,17 +1689,44 @@ contains
                     allocate(rgb_mid(3, rw_3d, rh_3d))
                     call bh_render_rgb(s_bh, display_prof, rgb_mid, rw_3d, rh_3d, &
                          max_steps=perf_tier_bh_steps(gov%tier))
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.14_sp)
+                      did_bloom = .true.
+                    end if
                     call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
                     deallocate(rgb_mid)
                   else
                     call bh_render_rgb(s_bh, display_prof, rgb_act, px_w, px_h, &
                          max_steps=perf_tier_bh_steps(gov%tier))
                   end if
+                case (ART_ACT_SKY)
+                  call perf_act_render_dims(gov%tier, 4, px_w, px_h, rw_3d, rh_3d)
+                  if (rw_3d < px_w .or. rh_3d < px_h) then
+                    allocate(rgb_mid(3, rw_3d, rh_3d))
+                    call sky_render_rgb(s_sky, display_prof, rgb_mid, rw_3d, rh_3d, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.06_sp)
+                      did_bloom = .true.
+                    end if
+                    call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
+                    deallocate(rgb_mid)
+                  else
+                    call sky_render_rgb(s_sky, display_prof, rgb_act, px_w, px_h, &
+                         max_steps=perf_tier_sky_steps(gov%tier))
+                  end if
                 case (ART_ACT_EULER3D)
                   call perf_act_render_dims(gov%tier, 2, px_w, px_h, rw_3d, rh_3d)
                   if (rw_3d < px_w .or. rh_3d < px_h) then
                     allocate(rgb_mid(3, rw_3d, rh_3d))
                     call euler3d_render_rgb(s_eu3d, r%plut, display_prof, rgb_mid, rw_3d, rh_3d)
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.14_sp)
+                      did_bloom = .true.
+                    end if
                     call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
                     deallocate(rgb_mid)
                   else
@@ -1616,6 +1738,11 @@ contains
                     allocate(rgb_mid(3, rw_3d, rh_3d))
                     call mhd3d_render_rgb(s_mhd3d, rgb_mid, rw_3d, rh_3d, yaw_deg=mhd3d_yaw, &
                          pitch_deg=mhd3d_pitch, zoom_in=1.78_dp, cutaway_in=.true.)
+                    if (want_bloom) then
+                      call flowviz_apply_bloom_aces(rgb_mid, rw_3d, rh_3d, threshold=blm_thr, &
+                           strength=blm_str, vignette=0.14_sp)
+                      did_bloom = .true.
+                    end if
                     call flowviz_upscale_rgb(rgb_mid, rw_3d, rh_3d, rgb_act, px_w, px_h)
                     deallocate(rgb_mid)
                   else
@@ -1667,19 +1794,9 @@ contains
                 end if
                 deallocate(rgb_sim)
               end if
-              if (is_hd_px .and. perf_tier_bloom_ok(gov%tier) .and. &
-                  (display_prof == DISPLAY_OLED .or. display_prof == DISPLAY_CRT)) then
-                select case (act%solver_kind)
-                case (ART_ACT_BLACKHOLE, ART_ACT_EARTH_AURORA, ART_ACT_MHD3D, ART_ACT_EULER3D, &
-                      ART_ACT_LAVA, ART_ACT_GRAYSCOTT, ART_ACT_MHD, ART_ACT_VORTEX3D)
-                  blm_thr = 0.50_sp; blm_str = 0.56_sp
-                case (ART_ACT_EARTH_BLUE, ART_ACT_EARTH_EQUAL, ART_ACT_BAROCLINIC, ART_ACT_EARTH_STORM)
-                  blm_thr = 0.68_sp; blm_str = 0.28_sp
-                case default
-                  blm_thr = 0.58_sp; blm_str = 0.36_sp
-                end select
+              if (want_bloom .and. (.not. did_bloom)) then
                 call flowviz_apply_bloom_aces(rgb_act, px_w, px_h, threshold=blm_thr, &
-                     strength=blm_str, vignette=0.14_sp)
+                     strength=blm_str, vignette=merge(0.06_sp, 0.14_sp, act%solver_kind == ART_ACT_SKY))
               end if
               if (in_xfade) then
                 xf_u = real(f_act, sp) / real(max(1, xfade_n), sp)
@@ -1787,6 +1904,8 @@ contains
           call gs_render_rgb(s_gs, display_prof, rgb_shot, shot_w, shot_h)
         case (ART_ACT_BLACKHOLE)
           call bh_render_rgb(s_bh, display_prof, rgb_shot, shot_w, shot_h)
+        case (ART_ACT_SKY)
+          call sky_render_rgb(s_sky, display_prof, rgb_shot, shot_w, shot_h, max_steps=48)
         case (ART_ACT_EULER3D)
           call euler3d_render_rgb(s_eu3d, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
         case (ART_ACT_MHD3D)
@@ -1795,8 +1914,10 @@ contains
         case default
           call euler_render_rgb(s_euler, snap_lut, display_prof, rgb_shot, shot_w, shot_h)
         end select
-        call flowviz_apply_bloom_aces(rgb_shot, shot_w, shot_h, threshold=0.52_sp, &
-             strength=0.50_sp, vignette=0.14_sp)
+        call flowviz_apply_bloom_aces(rgb_shot, shot_w, shot_h, &
+             threshold=merge(0.80_sp, 0.52_sp, act%solver_kind == ART_ACT_SKY), &
+             strength=merge(0.20_sp, 0.50_sp, act%solver_kind == ART_ACT_SKY), &
+             vignette=merge(0.05_sp, 0.14_sp, act%solver_kind == ART_ACT_SKY))
         call png_overlay_vibe_plaque(rgb_shot, shot_w, shot_h, trim(act%label), &
              trim(act%equation), 0.92_sp)
         call write_rgb_png(trim(cap_path), rgb_shot, shot_w, shot_h, rst, &
@@ -1826,6 +1947,7 @@ contains
       case (ART_ACT_RUNUP);              call shore_destroy(s_shore)
       case (ART_ACT_GRAYSCOTT);          call gs_destroy(s_gs)
       case (ART_ACT_BLACKHOLE)
+      case (ART_ACT_SKY)
       case (ART_ACT_EULER3D);            call euler3d_destroy(s_eu3d)
       case (ART_ACT_MHD3D);              call mhd3d_destroy(s_mhd3d)
       end select
