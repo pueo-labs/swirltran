@@ -5,6 +5,12 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## Unreleased
+
+- Clouds in `ocean` now dim the matching sun or moon glitter, foam and
+  crests at balanced quality and above. Distant water meets the sky at
+  the same azimuth. See the [paired renders](docs/ocean-light.md).
+
 ## [2.6.0] - 2026-12-26
 
 - **Wave 96 (Full Cloud Watching 7x5 expansion, Northern Lights Fjord, Open-Ocean Dispersive Swells & 100% Pure-Fortran Generative Ambient Music):**

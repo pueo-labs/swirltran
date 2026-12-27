@@ -8,8 +8,8 @@ program check_ocean
   use swirltran_palette, only: DISPLAY_OLED
   use swirltran_ocean, only: ocean_sim_t, ocean_init, ocean_step, ocean_pan, &
        ocean_cycle_sea, ocean_cycle_light, ocean_sea_name, ocean_light_name, &
-       ocean_render_rgb, ocean_render_scalar, &
-       OCEAN_SEA_SWELL, OCEAN_SEA_STORM, OCEAN_NUM_SEAS, &
+       ocean_render_rgb, ocean_render_scalar, ocean_sample_sky, &
+       OCEAN_SEA_CALM, OCEAN_SEA_SWELL, OCEAN_SEA_STORM, OCEAN_NUM_SEAS, &
        OCEAN_LIGHT_GOLDEN, OCEAN_LIGHT_MOON, OCEAN_NUM_LIGHTS
   implicit none
 
@@ -43,7 +43,7 @@ program check_ocean
   ! 2. Camera pan/tilt never advances sim_time_s.
   t_before = s2%sim_time_s
   call ocean_pan(s2, 0.28_sp, 0.08_sp)
-  call expect(s2%sim_time_s == t_before, 'ocean_pan never advances sim_time_s')
+  call expect(transfer(s2%sim_time_s, 0_i64) == transfer(t_before, 0_i64), 'ocean_pan never advances sim_time_s')
   call ocean_render_rgb(s2, DISPLAY_OLED, rgb2, W, H, max_steps=28)
   call expect(any(rgb1 /= rgb2), 'ocean_pan changes rendered view')
 
@@ -84,6 +84,8 @@ program check_ocean
   call expect(all(ieee_is_finite(fld)) .and. minval(fld) >= 0.0_sp .and. maxval(fld) <= 1.0_sp, &
        'ocean_render_scalar produces finite [0, 1] field')
 
+  call check_marine_light()
+
   deallocate(rgb1, rgb2, fld)
 
   if (failures > 0) then
@@ -93,6 +95,65 @@ program check_ocean
   write(*, '(a)') 'check_ocean: all passed'
 
 contains
+
+  subroutine check_marine_light()
+    type(ocean_sim_t) :: sim
+    real(sp), parameter :: deg = acos(-1.0_sp) / 180.0_sp
+    real(sp), parameter :: az = -16.0_sp * deg, el = 6.2_sp * deg
+    real(sp) :: sun(3), sky(3), reflected(3), direct, clear, horizon(1, 1), sea(1, 1)
+    real(sp) :: previous, change, off_axis(3)
+    integer :: i, mood, sea_id
+    integer, allocatable :: base(:, :, :), lit(:, :, :)
+
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_GOLDEN)
+    sun = [cos(el) * sin(az), sin(el), cos(el) * cos(az)]
+    call ocean_sample_sky(sim, sun, sky, reflected, clear)
+    sim%sim_time_s = 289.0_dp
+    call ocean_sample_sky(sim, sun, sky, reflected, direct)
+    call expect(clear > 0.92_sp .and. direct > 0.40_sp .and. direct < 0.50_sp, &
+         'marine cloud crossing dims the source without removing the entire sky')
+    call expect(maxval(abs(sky - reflected - 7.5_sp * direct * [2.25_sp, 0.94_sp, 0.30_sp])) < 0.0001_sp, &
+         'sky contains one attenuated sun disk and the reflected environment contains none')
+    off_axis = [0.0_sp, 0.6_sp, 0.8_sp]
+    call ocean_sample_sky(sim, off_axis, sky, reflected, previous)
+    call expect(maxval(abs(sky - reflected)) < 1.0e-6_sp .and. abs(previous - direct) < 1.0e-6_sp, &
+         'off-axis sky and reflected radiance coincide with one world-space source')
+    change = 0.0_sp
+    do i = 1, 150
+      sim%sim_time_s = 289.0_dp + real(i, dp) / 10.0_dp
+      call ocean_sample_sky(sim, sun, sky, reflected, direct)
+      change = max(change, abs(direct - previous))
+      previous = direct
+    end do
+    call expect(change < 0.001_sp .and. change > 0.000001_sp, 'smooth 15-second cloud transmission sequence')
+
+    ! 24 and 25 select the same twelve march intervals. Geometry is unchanged.
+    allocate(base(3, 160, 90), lit(3, 160, 90))
+    do sea_id = OCEAN_SEA_CALM, OCEAN_SEA_STORM
+      call ocean_init(sim, 2026_i64, sea_id, OCEAN_LIGHT_GOLDEN)
+      sim%sim_time_s = 289.0_dp
+      call ocean_render_rgb(sim, DISPLAY_OLED, base, 160, 90, 24)
+      call ocean_render_rgb(sim, DISPLAY_OLED, lit, 160, 90, 25)
+      call expect(sum(base(:, 30:75, 51:73) - lit(:, 30:75, 51:73)) > 20000, &
+           'occluded sun dims water in the glitter path across all sea states')
+      call ocean_pan(sim, 0.27_sp, -0.11_sp)
+      call ocean_render_rgb(sim, DISPLAY_OLED, base, 160, 90, 25)
+      sim%cam_yaw = 0.0_sp; sim%cam_pitch = -0.06_sp
+      call ocean_render_rgb(sim, DISPLAY_OLED, base, 160, 90, 25)
+      call expect(all(lit == base), 'skipping presentations or panning away cannot change the light field')
+    end do
+    do mood = 1, OCEAN_NUM_LIGHTS
+      call ocean_init(sim, 2026_i64, OCEAN_SEA_CALM, mood)
+      call ocean_sample_sky(sim, [0.0_sp, 1.0_sp, 0.0_sp], sky, reflected, direct)
+      call expect(all(ieee_is_finite(sky)) .and. all(ieee_is_finite(reflected)), 'zenith has finite radiance')
+      sim%cam_yaw = az
+      sim%cam_pitch = 0.0_sp
+      call ocean_render_scalar(sim, horizon, 1, 1, 36)
+      sim%cam_pitch = -1.0e-6_sp
+      call ocean_render_scalar(sim, sea, 1, 1, 36)
+      call expect(abs(horizon(1, 1) - sea(1, 1)) < 1.0e-5_sp, 'grazing water meets directional horizon radiance')
+    end do
+  end subroutine check_marine_light
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok
