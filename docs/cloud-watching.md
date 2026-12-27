@@ -74,6 +74,12 @@ Implemented in `src/core/swirltran_sky.f90` (Suite #53 `check_sky`), `src/core/s
 4. **100% Pure-Fortran Generative Ambient Music (`swirltran_audio`):** Offline standard Fortran 2018 DSP synthesizing 44.1 kHz 16-bit stereo RIFF/WAVE soundscapes (`sky-lydian`, `aurora-shimmer`, `ocean-surf`, `cosmos-drone`, `zen-pentatonic`) with detuned modal harmonic pads, crystalline generative bell chimes, Paul Kellet 3-pole pink noise sculpted into breeze or rolling ocean surf, breathing low-pass filter, 4-tap stereo Schroeder feedback reverb, equal-power loop crossfade, and soft `tanh` limiting. `src/core/swirltran_audio.f90` contains zero OS calls; optional live playback (`--sound` / live `x`) plays the generated WAV cleanly through the host audio player (`pw-play`, `paplay`, `aplay`, or `afplay`) via `src/term/swirltran_tty.f90` with guaranteed cleanup on exit.
 5. **Playback and view invariance:** Stepping 100 times at `1x` and stepping 10 times at `10x` land on the exact same `sim_time_s` and produce bit-identical RGB pixels across `sky`, `nightsky`, and `ocean`. Panning or tilting the camera never modifies `sim_time_s`.
 
+### Marine light
+
+At balanced quality or higher, the direct light on water follows the
+clouds crossing the sun or moon. See the [same-clock comparison](ocean-light.md)
+for the reflection model, timing data and limits of this experiment.
+
 ## WMO Cloud Atlas references
 
 - [WMO International Cloud Atlas: Cumulus](https://cloudatlas.wmo.int/en/clouds-definitions-cumulus.html)

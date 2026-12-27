@@ -28,7 +28,7 @@ module swirltran_ocean
   public :: ocean_init, ocean_step, ocean_pan
   public :: ocean_cycle_sea, ocean_cycle_light
   public :: ocean_sea_name, ocean_light_name
-  public :: ocean_render_rgb, ocean_render_scalar
+  public :: ocean_render_rgb, ocean_render_scalar, ocean_sample_sky
 
   integer, parameter :: OCEAN_SEA_CALM  = 1
   integer, parameter :: OCEAN_SEA_SWELL = 2
@@ -54,6 +54,15 @@ module swirltran_ocean
                                      1.691_sp,  1.828_sp,  2.226_sp,  2.376_sp ]
   real(sp), parameter :: W_AM(8) = [ 0.560_sp,  0.410_sp,  0.265_sp,  0.195_sp, &
                                      0.115_sp,  0.085_sp,  0.048_sp,  0.032_sp ]
+
+  ! Frame-local linear radiance. No history, heap storage or view-dependent state.
+  type :: ocean_light_t
+    integer :: light_id
+    real(sp) :: t_s, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b
+    real(sp) :: zen_r, zen_g, zen_b, mid_r, mid_g, mid_b
+    real(sp) :: transmission, fill(3)
+    logical :: coupled
+  end type ocean_light_t
 
   type :: ocean_sim_t
     integer(i64) :: seed = 2026_i64
@@ -220,75 +229,131 @@ contains
     end do
   end subroutine eval_wave_height
 
-  !> Evaluate rich ocean sky dome, warm horizon glow, marine clouds, stars, and sun/moon disk.
-  pure subroutine eval_ocean_sky(dx, dy, dz, light_id, t_s, is_refl, &
-       sr, sg, sb, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b)
-    real(sp), intent(in) :: dx, dy, dz, t_s
-    integer, intent(in) :: light_id
-    logical, intent(in) :: is_refl
-    real(sp), intent(out) :: sr, sg, sb, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b
-    real(sp) :: y_cl, zen, mid_t, cos_t, halo, disk, cl_d, cl_x, cl_z, cl_v, cl_a
-    real(sp) :: zen_r, zen_g, zen_b, mid_r, mid_g, mid_b, el_deg, az_deg, ce, se
-    real(sp) :: az, el, u_s, v_s, gx_i, gz_i, fx, fz, jx, jz, st_p, st_b
-    integer :: ix, iz
+  !> One sample of the same advected cloud field for sky, reflection and source.
+  pure real(sp) function marine_opacity(light, dx, y_cl, dz) result(cl_a)
+    type(ocean_light_t), intent(in) :: light
+    real(sp), intent(in) :: dx, y_cl, dz
+    real(sp) :: cl_d, cl_x, cl_z, cl_v
 
-    select case (light_id)
+    cl_a = 0.0_sp
+    if (y_cl > 0.025_sp) then
+      cl_d = min(42000.0_sp, 2200.0_sp / max(0.035_sp, y_cl))
+      cl_x = dx * cl_d - 14.0_sp * light%t_s
+      cl_z = dz * cl_d - 4.0_sp * light%t_s
+      cl_v = fbm2_o(cl_x * 0.00022_sp, cl_z * 0.00038_sp, 3, 211)
+      cl_a = smoothstep_o(0.52_sp, 0.78_sp, cl_v) * smoothstep_o(0.025_sp, 0.14_sp, y_cl) * &
+             merge(0.38_sp, 0.68_sp, light%light_id == OCEAN_LIGHT_MOON)
+      if (.not. light%coupled .and. cl_a <= 0.005_sp) cl_a = 0.0_sp
+    end if
+  end function marine_opacity
+
+  pure subroutine frame_light(sim, nsteps, light)
+    type(ocean_sim_t), intent(in) :: sim
+    integer, intent(in) :: nsteps
+    type(ocean_light_t), intent(out) :: light
+    real(sp) :: el_deg, az_deg, ce, se, sample(3)
+    real(sp), parameter :: r = sqrt(0.5_sp)
+    real(sp), parameter :: x(4) = [r, -r, 0.0_sp, 0.0_sp], z(4) = [0.0_sp, 0.0_sp, r, -r]
+    integer :: i
+
+    light%light_id = sim%light_id
+    light%t_s = real(sim%sim_time_s, sp)
+    light%coupled = nsteps > 24
+    select case (light%light_id)
     case (OCEAN_LIGHT_MOON)
       el_deg = 12.5_sp; az_deg = -14.0_sp
-      zen_r = 0.005_sp; zen_g = 0.012_sp; zen_b = 0.044_sp
-      mid_r = 0.016_sp; mid_g = 0.036_sp; mid_b = 0.095_sp
-      hz_r  = 0.052_sp; hz_g  = 0.096_sp; hz_b  = 0.185_sp
-      sun_r = 0.900_sp; sun_g = 0.980_sp; sun_b = 1.220_sp
+      light%zen_r = 0.005_sp; light%zen_g = 0.012_sp; light%zen_b = 0.044_sp
+      light%mid_r = 0.016_sp; light%mid_g = 0.036_sp; light%mid_b = 0.095_sp
+      light%hz_r  = 0.052_sp; light%hz_g  = 0.096_sp; light%hz_b  = 0.185_sp
+      light%sun_r = 0.900_sp; light%sun_g = 0.980_sp; light%sun_b = 1.220_sp
     case (OCEAN_LIGHT_NOON)
       el_deg = 36.0_sp; az_deg = -20.0_sp
-      zen_r = 0.014_sp; zen_g = 0.108_sp; zen_b = 0.440_sp
-      mid_r = 0.088_sp; mid_g = 0.280_sp; mid_b = 0.640_sp
-      hz_r  = 0.420_sp; hz_g  = 0.650_sp; hz_b  = 0.860_sp
-      sun_r = 1.850_sp; sun_g = 1.760_sp; sun_b = 1.580_sp
+      light%zen_r = 0.014_sp; light%zen_g = 0.108_sp; light%zen_b = 0.440_sp
+      light%mid_r = 0.088_sp; light%mid_g = 0.280_sp; light%mid_b = 0.640_sp
+      light%hz_r  = 0.420_sp; light%hz_g  = 0.650_sp; light%hz_b  = 0.860_sp
+      light%sun_r = 1.850_sp; light%sun_g = 1.760_sp; light%sun_b = 1.580_sp
     case (OCEAN_LIGHT_DUSK)
       el_deg = 2.5_sp;  az_deg = -18.0_sp
-      zen_r = 0.012_sp; zen_g = 0.026_sp; zen_b = 0.135_sp
-      mid_r = 0.160_sp; mid_g = 0.115_sp; mid_b = 0.260_sp
-      hz_r  = 0.820_sp; hz_g  = 0.290_sp; hz_b  = 0.240_sp
-      sun_r = 1.620_sp; sun_g = 0.560_sp; sun_b = 0.260_sp
+      light%zen_r = 0.012_sp; light%zen_g = 0.026_sp; light%zen_b = 0.135_sp
+      light%mid_r = 0.160_sp; light%mid_g = 0.115_sp; light%mid_b = 0.260_sp
+      light%hz_r  = 0.820_sp; light%hz_g  = 0.290_sp; light%hz_b  = 0.240_sp
+      light%sun_r = 1.620_sp; light%sun_g = 0.560_sp; light%sun_b = 0.260_sp
     case default  ! Dramatic Golden Sunset over open Pacific (deep twilight indigo zenith -> burnt amber horizon)
       el_deg = 6.2_sp;  az_deg = -16.0_sp
-      zen_r = 0.018_sp; zen_g = 0.056_sp; zen_b = 0.225_sp
-      mid_r = 0.195_sp; mid_g = 0.190_sp; mid_b = 0.340_sp
-      hz_r  = 1.080_sp; hz_g  = 0.440_sp; hz_b  = 0.160_sp
-      sun_r = 2.250_sp; sun_g = 0.940_sp; sun_b = 0.300_sp
+      light%zen_r = 0.018_sp; light%zen_g = 0.056_sp; light%zen_b = 0.225_sp
+      light%mid_r = 0.195_sp; light%mid_g = 0.190_sp; light%mid_b = 0.340_sp
+      light%hz_r  = 1.080_sp; light%hz_g  = 0.440_sp; light%hz_b  = 0.160_sp
+      light%sun_r = 2.250_sp; light%sun_g = 0.940_sp; light%sun_b = 0.300_sp
     end select
 
     se = sin(el_deg * DEG2RAD); ce = cos(el_deg * DEG2RAD)
-    sx = ce * sin(az_deg * DEG2RAD); sy = se; sz = ce * cos(az_deg * DEG2RAD)
+    light%sx = ce * sin(az_deg * DEG2RAD); light%sy = se; light%sz = ce * cos(az_deg * DEG2RAD)
+
+    light%transmission = 1.0_sp
+    light%fill = [light%hz_r, light%hz_g, light%hz_b]
+    if (.not. light%coupled) return
+    light%transmission = 1.0_sp - marine_opacity(light, light%sx, light%sy, light%sz)
+    ! Four fixed world directions at 45 degrees. Disk-free sky supplies
+    ! a small diffuse contribution to the foam even when the sun is hidden.
+    light%fill = 0.8_sp * light%fill
+    do i = 1, 4
+      call eval_ocean_sky(light, x(i), r, z(i), .true., sample(1), sample(2), sample(3))
+      light%fill = light%fill + 0.05_sp * sample
+    end do
+  end subroutine frame_light
+
+  !> Sample an upper-hemisphere unit direction in linear RGB, before tone mapping.
+  !> The reflected environment omits the disk and stars. The last output is
+  !> the fraction of direct sun or moon light reaching the water.
+  pure subroutine ocean_sample_sky(sim, direction, visible, reflected, transmission)
+    type(ocean_sim_t), intent(in) :: sim
+    real(sp), intent(in) :: direction(3)
+    real(sp), intent(out) :: visible(3), reflected(3), transmission
+    type(ocean_light_t) :: light
+
+    call frame_light(sim, 32, light)
+    call eval_ocean_sky(light, direction(1), direction(2), direction(3), .false., visible(1), visible(2), visible(3))
+    call eval_ocean_sky(light, direction(1), direction(2), direction(3), .true., reflected(1), reflected(2), reflected(3))
+    transmission = light%transmission
+  end subroutine ocean_sample_sky
+
+  pure subroutine eval_ocean_sky(light, dx, dy, dz, is_refl, sr, sg, sb)
+    type(ocean_light_t), intent(in) :: light
+    real(sp), intent(in) :: dx, dy, dz
+    logical, intent(in) :: is_refl
+    real(sp), intent(out) :: sr, sg, sb
+    real(sp) :: y_cl, zen, mid_t, cos_t, halo, disk, cl_a
+    real(sp) :: az, el, u_s, v_s, gx_i, gz_i, fx, fz, jx, jz, st_p, st_b
+    integer :: ix, iz
 
     y_cl = max(0.0_sp, dy)
     mid_t = smoothstep_o(0.0_sp, 0.22_sp, y_cl)
     zen = y_cl ** 0.54_sp
-    cos_t = max(-1.0_sp, min(1.0_sp, dx * sx + dy * sy + dz * sz))
+    cos_t = max(-1.0_sp, min(1.0_sp, dx * light%sx + dy * light%sy + dz * light%sz))
 
-    sr = hz_r + (mid_r - hz_r) * mid_t
-    sg = hz_g + (mid_g - hz_g) * mid_t
-    sb = hz_b + (mid_b - hz_b) * mid_t
-    sr = sr + (zen_r - sr) * zen
-    sg = sg + (zen_g - sg) * zen
-    sb = sb + (zen_b - sb) * zen
+    sr = light%hz_r + (light%mid_r - light%hz_r) * mid_t
+    sg = light%hz_g + (light%mid_g - light%hz_g) * mid_t
+    sb = light%hz_b + (light%mid_b - light%hz_b) * mid_t
+    sr = sr + (light%zen_r - sr) * zen
+    sg = sg + (light%zen_g - sg) * zen
+    sb = sb + (light%zen_b - sb) * zen
 
     ! Warm directional horizon afterglow concentrated around sun/moon azimuth.
-    sr = sr + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.48_sp * sun_r
-    sg = sg + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.24_sp * sun_g
-    sb = sb + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.07_sp * sun_b
+    sr = sr + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.48_sp * light%sun_r
+    sg = sg + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.24_sp * light%sun_g
+    sb = sb + max(0.0_sp, cos_t)**4 * exp(-y_cl * 5.2_sp) * 0.07_sp * light%sun_b
 
     halo = 0.16_sp * max(0.0_sp, cos_t)**22 + 0.032_sp * max(0.0_sp, cos_t)**5
-    disk = smoothstep_o(0.99982_sp, 0.99994_sp, cos_t) * merge(4.6_sp, 7.5_sp, light_id == OCEAN_LIGHT_MOON)
+    disk = smoothstep_o(0.99982_sp, 0.99994_sp, cos_t) * merge(4.6_sp, 7.5_sp, light%light_id == OCEAN_LIGHT_MOON)
     if (is_refl) disk = 0.0_sp
-    sr = max(0.0_sp, sr + (halo + disk) * sun_r)
-    sg = max(0.0_sp, sg + (halo + disk) * sun_g)
-    sb = max(0.0_sp, sb + (halo + disk) * sun_b)
+    sr = max(0.0_sp, sr + (halo + disk) * light%sun_r)
+    sg = max(0.0_sp, sg + (halo + disk) * light%sun_g)
+    sb = max(0.0_sp, sb + (halo + disk) * light%sun_b)
 
     ! Pinpoint stars in Silver Moonrise sky.
-    if ((.not. is_refl) .and. light_id == OCEAN_LIGHT_MOON .and. y_cl > 0.06_sp) then
-      az = atan2(dx, dz)
+    if ((.not. is_refl) .and. light%light_id == OCEAN_LIGHT_MOON .and. y_cl > 0.06_sp) then
+      az = 0.0_sp
+      if (abs(dx) + abs(dz) > 0.0_sp) az = atan2(dx, dz)
       el = asin(max(-1.0_sp, min(1.0_sp, y_cl)))
       u_s = az / (PI_SP * 0.5_sp); v_s = el / (PI_SP * 0.5_sp)
       gx_i = u_s * 140.0_sp + 19.0_sp; gz_i = v_s * 140.0_sp + 37.0_sp
@@ -303,41 +368,33 @@ contains
       end if
     end if
 
-    ! Multi-octave sunlit marine clouds overhead (adds warm reflected streaks on the ocean!).
-    if (y_cl > 0.025_sp) then
-      cl_d = min(42000.0_sp, 2200.0_sp / max(0.035_sp, y_cl))
-      cl_x = dx * cl_d - 14.0_sp * t_s
-      cl_z = dz * cl_d - 4.0_sp * t_s
-      cl_v = fbm2_o(cl_x * 0.00022_sp, cl_z * 0.00038_sp, 3, 211)
-      cl_a = smoothstep_o(0.52_sp, 0.78_sp, cl_v) * smoothstep_o(0.025_sp, 0.14_sp, y_cl) * &
-             merge(0.38_sp, 0.68_sp, light_id == OCEAN_LIGHT_MOON)
-      if (cl_a > 0.005_sp) then
-        sr = sr * (1.0_sp - cl_a) + cl_a * (0.44_sp * sun_r + 0.42_sp * hz_r)
-        sg = sg * (1.0_sp - cl_a) + cl_a * (0.40_sp * sun_g + 0.40_sp * hz_g)
-        sb = sb * (1.0_sp - cl_a) + cl_a * (0.44_sp * sun_b + 0.46_sp * hz_b)
-      end if
+    cl_a = marine_opacity(light, dx, y_cl, dz)
+    if (cl_a > 0.0_sp) then
+      sr = sr * (1.0_sp - cl_a) + cl_a * (0.44_sp * light%sun_r + 0.42_sp * light%hz_r)
+      sg = sg * (1.0_sp - cl_a) + cl_a * (0.40_sp * light%sun_g + 0.40_sp * light%hz_g)
+      sb = sb * (1.0_sp - cl_a) + cl_a * (0.44_sp * light%sun_b + 0.46_sp * light%hz_b)
     end if
   end subroutine eval_ocean_sky
 
   !> Trace one ground-level ocean ray (sky dome OR raymarched 3D dispersive wave surface).
-  pure subroutine trace_ocean_ray(sim, dx, dy, dz, nsteps, cr_out, cg_out, cb_out)
+  pure subroutine trace_ocean_ray(sim, light, dx, dy, dz, nsteps, cr_out, cg_out, cb_out)
     type(ocean_sim_t), intent(in) :: sim
     real(sp), intent(in) :: dx, dy, dz
     integer, intent(in) :: nsteps
     real(sp), intent(out) :: cr_out, cg_out, cb_out
+    type(ocean_light_t), intent(in) :: light
     real(sp) :: sr, sg, sb, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b
     real(sp) :: t_s, cam_y, amp_s, amp_d, t_lo, t_hi, t_mid, t_hit, dt, px, py_r, pz
     real(sp) :: h_w, dhdx, dhdz, crest_v, nx, ny, nz, inv_n, cap_s, ph1, ph2, ph3, ph4
     real(sp) :: rdx, rdy, rdz, ndotv, fres, spec_s, sss_w, foam_w, foam_n, foam_web, fog_w
     real(sp) :: refl_r, refl_g, refl_b, deep_r, deep_g, deep_b, sss_r, sss_g, sss_b
-    real(sp) :: wx_f, wz_f
+    real(sp) :: wx_f, wz_f, alignment
     integer :: step, b, ns, n_oct
     logical :: hit
 
     t_s = real(sim%sim_time_s, sp)
     if (dy >= 0.0_sp) then
-      call eval_ocean_sky(dx, dy, dz, sim%light_id, t_s, .false., &
-           cr_out, cg_out, cb_out, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b)
+      call eval_ocean_sky(light, dx, dy, dz, .false., cr_out, cg_out, cb_out)
       return
     end if
 
@@ -408,13 +465,23 @@ contains
     rdx = dx + 2.0_sp * ndotv * nx
     rdy = max(0.012_sp, dy + 2.0_sp * ndotv * ny)
     rdz = dz + 2.0_sp * ndotv * nz
-    call eval_ocean_sky(rdx, rdy, rdz, sim%light_id, t_s, .true., &
-         refl_r, refl_g, refl_b, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b)
+    if (light%coupled) then
+      ! Grazing clamps above can move a reflected ray off the unit sphere.
+      inv_n = 1.0_sp / sqrt(rdx * rdx + rdy * rdy + rdz * rdz)
+      rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
+    end if
+    call eval_ocean_sky(light, rdx, rdy, rdz, .true., refl_r, refl_g, refl_b)
+    sx = light%sx; sy = light%sy; sz = light%sz
+    sun_r = light%sun_r * light%transmission
+    sun_g = light%sun_g * light%transmission
+    sun_b = light%sun_b * light%transmission
+    hz_r = light%hz_r; hz_g = light%hz_g; hz_b = light%hz_b
 
     ! Schlick Fresnel reflection + dazzling glittering solar/lunar specular facets.
     fres = 0.025_sp + 0.945_sp * (1.0_sp - min(1.0_sp, ndotv))**5
-    spec_s = (max(0.0_sp, rdx * sx + rdy * sy + rdz * sz) ** 220) * 6.5_sp + &
-             (max(0.0_sp, rdx * sx + rdy * sy + rdz * sz) ** 36) * 0.32_sp
+    alignment = max(0.0_sp, rdx * sx + rdy * sy + rdz * sz)
+    if (light%coupled) alignment = min(1.0_sp, alignment)
+    spec_s = (alignment ** 220) * 6.5_sp + (alignment ** 36) * 0.32_sp
 
     ! Deep rich Prussian-navy Pacific water troughs + backlit emerald-turquoise crest translucency (SSS).
     if (sim%light_id == OCEAN_LIGHT_MOON) then
@@ -448,9 +515,9 @@ contains
                foam_web * exp(-t_hit * 0.0068_sp)
       if (foam_w > 0.01_sp) then
         foam_w = min(0.82_sp, foam_w)
-        cr_out = cr_out * (1.0_sp - foam_w) + foam_w * (0.42_sp * sun_r + 0.46_sp * hz_r)
-        cg_out = cg_out * (1.0_sp - foam_w) + foam_w * (0.42_sp * sun_g + 0.46_sp * hz_g)
-        cb_out = cb_out * (1.0_sp - foam_w) + foam_w * (0.46_sp * sun_b + 0.50_sp * hz_b)
+        cr_out = cr_out * (1.0_sp - foam_w) + foam_w * (0.42_sp * sun_r + 0.46_sp * light%fill(1))
+        cg_out = cg_out * (1.0_sp - foam_w) + foam_w * (0.42_sp * sun_g + 0.46_sp * light%fill(2))
+        cb_out = cb_out * (1.0_sp - foam_w) + foam_w * (0.46_sp * sun_b + 0.50_sp * light%fill(3))
       end if
     end if
 
@@ -459,6 +526,16 @@ contains
     cr_out = cr_out + fog_w * (hz_r * 0.92_sp - cr_out)
     cg_out = cg_out + fog_w * (hz_g * 0.92_sp - cg_out)
     cb_out = cb_out + fog_w * (hz_b * 0.94_sp - cb_out)
+    ! Converge to the exact directional sky at the horizon. Near-field
+    ! waves retain the existing haze. Avoid evaluating extra sky rays there.
+    if (light%coupled .and. t_hit > 180.0_sp) then
+      inv_n = 1.0_sp / sqrt(dx * dx + dz * dz)
+      call eval_ocean_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
+      fog_w = smoothstep_o(180.0_sp, 1200.0_sp, t_hit)
+      cr_out = cr_out + fog_w * (sr - cr_out)
+      cg_out = cg_out + fog_w * (sg - cg_out)
+      cb_out = cb_out + fog_w * (sb - cb_out)
+    end if
   end subroutine trace_ocean_ray
 
   pure subroutine ocean_render_scalar(sim, field, w_px, h_px, max_steps)
@@ -466,6 +543,7 @@ contains
     integer, intent(in) :: w_px, h_px
     real(sp), intent(out) :: field(w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(ocean_light_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: ndx, ndy, dx, dy, dz, inv_d, cr, cg, cb, lum
@@ -473,6 +551,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 28
     if (present(max_steps)) nsteps = max(16, min(48, max_steps))
+    call frame_light(sim, nsteps, light)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)
@@ -488,7 +567,7 @@ contains
       dy = fy + ndx * ry + ndy * uy
       dz = fz + ndx * rz + ndy * uz
       inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dy * dy + dz * dz))
-      call trace_ocean_ray(sim, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, cr, cg, cb)
+      call trace_ocean_ray(sim, light, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, cr, cg, cb)
       lum = 0.2126_sp * cr + 0.7152_sp * cg + 0.0722_sp * cb
       field(px, py) = max(0.0_sp, min(1.0_sp, lum / (0.85_sp + lum)))
     end do
@@ -499,6 +578,7 @@ contains
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(ocean_light_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: ndx, ndy, dx, dy, dz, inv_d, cr, cg, cb, mr, mg, mb, scan_m
@@ -506,6 +586,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 32
     if (present(max_steps)) nsteps = max(16, min(48, max_steps))
+    call frame_light(sim, nsteps, light)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)
@@ -521,7 +602,7 @@ contains
       dy = fy + ndx * ry + ndy * uy
       dz = fz + ndx * rz + ndy * uz
       inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dy * dy + dz * dz))
-      call trace_ocean_ray(sim, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, cr, cg, cb)
+      call trace_ocean_ray(sim, light, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, cr, cg, cb)
       cr = max(0.0_sp, cr); cg = max(0.0_sp, cg); cb = max(0.0_sp, cb)
       mr = (cr * (2.51_sp * cr + 0.03_sp)) / (cr * (2.43_sp * cr + 0.59_sp) + 0.14_sp)
       mg = (cg * (2.51_sp * cg + 0.03_sp)) / (cg * (2.43_sp * cg + 0.59_sp) + 0.14_sp)
