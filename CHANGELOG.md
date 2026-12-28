@@ -5,7 +5,7 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
-## Unreleased
+## [2.6.1] - 2026-12-28
 
 - Clouds in `ocean` now dim the matching sun or moon glitter, foam and
   crests at balanced quality and above. Distant water meets the sky at
