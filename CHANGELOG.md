@@ -5,6 +5,31 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [2.8.0] - 2026-12-29
+
+- Unify all three ambient nature worlds (`swirltran_sky`, `swirltran_ocean`,
+  and `swirltran_nightsky`) on one bounded, stack-allocated pure-Fortran 2018
+  directional light-field module (`src/core/swirltran_light_field.f90`,
+  12,352 bytes, zero heap allocations) on balanced and higher tiers while
+  preserving low/potato tiers (`<= 24` steps) and all scientific solvers
+  untouched (#146, refs #141):
+  - Export `sky_build_light_field` and `ocean_build_light_field`, and add
+    optional `ext_light` support to `ocean_render_rgb` / `ocean_render_scalar`
+    so Open Ocean waves can render directly under Cloud Watching's volumetric
+    directional light field with `0.00E+00` grazing horizon continuity and zero
+    solar-disk double-counting, verified by the paired CPU trial
+    (`experiments/ocean/sky_ocean_trial.f90`).
+  - Extend `swirltran_nightsky` with a 48 by 12 disk-free/star-free directional
+    aurora-and-moonlight light field (`nightsky_build_light_field`,
+    `nightsky_sample_light_field`), replacing per-pixel water aurora marching
+    with analytic 6-component dispersive fjord ripples, single-source lunar
+    glitter (normalizing the Moonlit Fjord lunar direction vector), and live
+    hemispheric auroral fill across fjord water, snow-capped peaks, and the
+    boreal valley floor.
+  - Add Suite #57 (`test/check_light_field.f90`) with analytic quadrature
+    checks, cross-world coherence checks, and 4 planted negative controls.
+  See [docs/ocean-light.md](docs/ocean-light.md).
+
 ## [2.7.0] - 2026-12-29
 
 - Share bounded, view-independent directional sky light fields across `ocean`
