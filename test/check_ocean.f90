@@ -8,9 +8,9 @@ program check_ocean
   use swirltran_palette, only: DISPLAY_OLED
   use swirltran_ocean, only: ocean_sim_t, ocean_init, ocean_step, ocean_pan, &
        ocean_cycle_sea, ocean_cycle_light, ocean_sea_name, ocean_light_name, &
-       ocean_render_rgb, ocean_render_scalar, ocean_sample_sky, &
+       ocean_render_rgb, ocean_render_scalar, ocean_sample_sky, ocean_sample_env, &
        OCEAN_SEA_CALM, OCEAN_SEA_SWELL, OCEAN_SEA_STORM, OCEAN_NUM_SEAS, &
-       OCEAN_LIGHT_GOLDEN, OCEAN_LIGHT_MOON, OCEAN_NUM_LIGHTS
+       OCEAN_LIGHT_GOLDEN, OCEAN_LIGHT_MOON, OCEAN_LIGHT_NOON, OCEAN_NUM_LIGHTS
   implicit none
 
   integer, parameter :: W = 96, H = 54
@@ -85,6 +85,7 @@ program check_ocean
        'ocean_render_scalar produces finite [0, 1] field')
 
   call check_marine_light()
+  call check_shared_light_field()
 
   deallocate(rgb1, rgb2, fld)
 
@@ -154,6 +155,106 @@ contains
       call expect(abs(horizon(1, 1) - sea(1, 1)) < 1.0e-5_sp, 'grazing water meets directional horizon radiance')
     end do
   end subroutine check_marine_light
+
+  subroutine check_shared_light_field()
+    type(ocean_sim_t) :: sim, s_jump
+    real(sp), parameter :: deg = acos(-1.0_sp) / 180.0_sp
+    real(sp), parameter :: az = -16.0_sp * deg, el = 6.2_sp * deg
+    real(sp) :: sun(3), dir_a(3), dir_b(3), sky(3), refl(3), env_a(3), env_b(3)
+    real(sp) :: fill_gold(3), fill_moon(3), tr_a, tr_b, lum_sun, lum_opp
+    real(sp) :: dir_opp(3), env_sun(3), env_opp(3)
+    integer, allocatable :: rgb_a(:, :, :), rgb_b(:, :, :)
+    integer :: step_k
+
+    ! 1. LUT azimuth wrap seam continuity across +/-pi and zenith pole invariance.
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_GOLDEN)
+    sim%sim_time_s = 289.0_dp
+    dir_a = [ 1.0e-5_sp, 0.22_sp, -sqrt(1.0_sp - 0.22_sp**2)]
+    dir_b = [-1.0e-5_sp, 0.22_sp, -sqrt(1.0_sp - 0.22_sp**2)]
+    call ocean_sample_env(sim, dir_a, env_a, fill_gold, tr_a)
+    call ocean_sample_env(sim, dir_b, env_b, fill_moon, tr_b)
+    call expect(all(ieee_is_finite(env_a)) .and. all(ieee_is_finite(fill_gold)) .and. &
+         minval(env_a) >= 0.0_sp .and. minval(fill_gold) >= 0.0_sp, &
+         'ocean environment LUT and hemispheric diffuse fill are finite and non-negative')
+    call expect(maxval(abs(env_a - env_b)) < 1.0e-4_sp, &
+         'ocean directional LUT wraps seamlessly across +/-pi azimuth')
+    call expect(maxval(abs(fill_gold - fill_moon)) < 1.0e-6_sp, &
+         'hemispheric diffuse fill is independent of queried direction')
+
+    ! Zenith pole finite and LUT matches disk-free sky at cardinal mid-elevation direction.
+    call ocean_sample_env(sim, [0.0_sp, 1.0_sp, 0.0_sp], env_a, fill_gold, tr_a)
+    call ocean_sample_sky(sim, [0.0_sp, 1.0_sp, 0.0_sp], sky, refl, tr_b)
+    call expect(maxval(abs(env_a - refl)) < 1.0e-4_sp, &
+         'ocean directional LUT matches exact sky zenith radiance')
+
+    ! Exact LUT grid nodes match continuous disk-free sky radiance to floating-point precision.
+    dir_a = [0.0_sp, (7.0_sp / 15.0_sp)**2, sqrt(1.0_sp - ((7.0_sp / 15.0_sp)**2)**2)]
+    call ocean_sample_env(sim, dir_a, env_a, fill_gold, tr_a)
+    call ocean_sample_sky(sim, dir_a, sky, refl, tr_b)
+    call expect(maxval(abs(env_a - refl)) < 1.0e-5_sp, &
+         'ocean directional LUT matches exact disk-free sky at azimuth=0 grid node')
+
+    dir_b = [-sqrt(1.0_sp - ((4.0_sp / 15.0_sp)**2)**2), (4.0_sp / 15.0_sp)**2, 0.0_sp]
+    call ocean_sample_env(sim, dir_b, env_b, fill_gold, tr_a)
+    call ocean_sample_sky(sim, dir_b, sky, refl, tr_b)
+    call expect(maxval(abs(env_b - refl)) < 1.0e-5_sp, &
+         'ocean directional LUT matches exact disk-free sky at azimuth=-pi/2 grid node')
+
+    ! Interpolated off-axis direction closely tracks disk-free sky radiance.
+    dir_a = [0.35_sp, 0.55_sp, sqrt(1.0_sp - 0.35_sp**2 - 0.55_sp**2)]
+    call ocean_sample_env(sim, dir_a, env_a, fill_gold, tr_a)
+    call ocean_sample_sky(sim, dir_a, sky, refl, tr_b)
+    call expect(maxval(abs(env_a - refl)) < 0.08_sp, &
+         'ocean directional LUT closely tracks disk-free off-axis sky radiance')
+
+    ! 2. Indirect diffuse fill reflects lighting mood without double-counting the solar disk.
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_MOON)
+    call ocean_sample_env(sim, [0.0_sp, 0.5_sp, 0.866_sp], env_b, fill_moon, tr_b)
+    call expect(fill_gold(1) > fill_moon(1) * 4.0_sp .and. fill_gold(1) < 2.0_sp, &
+         'Golden Sunset diffuse fill is warmer and bounded (no solar disk double-counting)')
+
+    ! 3. Calm-water reflection geometry matches directional sky features (sun side vs opposite).
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_GOLDEN)
+    sun = [cos(el) * sin(az), sin(el), cos(el) * cos(az)]
+    dir_opp = [-sun(1), sun(2), -sun(3)]
+    call ocean_sample_env(sim, sun, env_sun, fill_gold, tr_a)
+    call ocean_sample_env(sim, dir_opp, env_opp, fill_gold, tr_b)
+    call expect(sum(env_sun) > sum(env_opp) * 1.5_sp, &
+         'shared ocean LUT encodes directional sun-side glow vs opposite sky')
+
+    allocate(rgb_a(3, 96, 54), rgb_b(3, 96, 54))
+    sim%cam_yaw = az
+    sim%cam_pitch = -0.06_sp
+    call ocean_render_rgb(sim, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    sim%cam_yaw = az + acos(-1.0_sp)
+    call ocean_render_rgb(sim, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36)
+    lum_sun = real(sum(rgb_a(:, 32:64, 30:48)), sp)
+    lum_opp = real(sum(rgb_b(:, 32:64, 30:48)), sp)
+    call expect(lum_sun > lum_opp * 1.35_sp, &
+         'calm ocean water reflects brighter sun-side sky than opposite hemisphere')
+
+    ! 4. Reproducibility at matched (seed, sim_time_s) under stepped vs jumped clock on high tier.
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_SWELL, OCEAN_LIGHT_NOON)
+    call ocean_init(s_jump, 2026_i64, OCEAN_SEA_SWELL, OCEAN_LIGHT_NOON)
+    do step_k = 1, 25
+      call ocean_step(sim, 0.2_dp)
+    end do
+    s_jump%sim_time_s = 5.0_dp
+    call ocean_render_rgb(sim, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    call ocean_render_rgb(s_jump, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36)
+    call expect(all(rgb_a == rgb_b), &
+         'coupled ocean light field is bit-identical for stepped vs skipped frames at matched time')
+
+    ! 5. Low-quality fast path (max_steps <= 24) stays decoupled and bounded on all presets.
+    call ocean_init(sim, 2026_i64, OCEAN_SEA_STORM, OCEAN_LIGHT_GOLDEN)
+    sim%sim_time_s = 289.0_dp
+    call ocean_render_rgb(sim, DISPLAY_OLED, rgb_a, 96, 54, max_steps=18)
+    call ocean_render_rgb(sim, DISPLAY_OLED, rgb_b, 96, 54, max_steps=24)
+    call expect(minval(rgb_a) >= 0 .and. maxval(rgb_a) <= 255 .and. &
+         minval(rgb_b) >= 0 .and. maxval(rgb_b) <= 255, &
+         'low-quality ocean tiers (18 and 24 steps) remain valid and bounded')
+    deallocate(rgb_a, rgb_b)
+  end subroutine check_shared_light_field
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

@@ -28,7 +28,7 @@ module swirltran_ocean
   public :: ocean_init, ocean_step, ocean_pan
   public :: ocean_cycle_sea, ocean_cycle_light
   public :: ocean_sea_name, ocean_light_name
-  public :: ocean_render_rgb, ocean_render_scalar, ocean_sample_sky
+  public :: ocean_render_rgb, ocean_render_scalar, ocean_sample_sky, ocean_sample_env
 
   integer, parameter :: OCEAN_SEA_CALM  = 1
   integer, parameter :: OCEAN_SEA_SWELL = 2
@@ -55,13 +55,27 @@ module swirltran_ocean
   real(sp), parameter :: W_AM(8) = [ 0.560_sp,  0.410_sp,  0.265_sp,  0.195_sp, &
                                      0.115_sp,  0.085_sp,  0.048_sp,  0.032_sp ]
 
-  ! Frame-local linear radiance. No history, heap storage or view-dependent state.
+  integer, parameter :: OCEAN_ENV_AZ = 64
+  integer, parameter :: OCEAN_ENV_EL = 16
+
+  !> 6 non-collinear analytic gravity-capillary ripple components (irrational angle ratios,
+  !> exact dispersion omega^2 = g*k + (sigma/rho)*k^3, zero cyclic tiling or screen noise).
+  real(sp), parameter :: RIP_KX(6) = [  1.18_sp, -1.59_sp,  2.47_sp, -2.23_sp,  3.81_sp, -3.44_sp ]
+  real(sp), parameter :: RIP_KZ(6) = [  1.73_sp,  1.37_sp,  2.11_sp,  2.93_sp,  3.17_sp,  4.29_sp ]
+  real(sp), parameter :: RIP_OM(6) = [  4.54_sp,  4.54_sp,  5.65_sp,  6.01_sp,  6.97_sp,  7.34_sp ]
+  real(sp), parameter :: RIP_AM(6) = [  0.42_sp,  0.36_sp,  0.28_sp,  0.22_sp,  0.16_sp,  0.12_sp ]
+  real(sp), parameter :: RIP_UX(6) = [  0.56348_sp, -0.75757_sp,  0.76034_sp, -0.60563_sp,  0.76872_sp, -0.62558_sp ]
+  real(sp), parameter :: RIP_UZ(6) = [  0.82613_sp,  0.65275_sp,  0.64952_sp,  0.79574_sp,  0.63959_sp,  0.78016_sp ]
+
+  ! Frame-local linear radiance and bounded L1-resident directional environment map.
+  ! No history, heap storage or view-dependent state.
   type :: ocean_light_t
     integer :: light_id
     real(sp) :: t_s, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b
     real(sp) :: zen_r, zen_g, zen_b, mid_r, mid_g, mid_b
     real(sp) :: transmission, fill(3)
     logical :: coupled
+    real(sp) :: env_rgb(3, OCEAN_ENV_AZ, OCEAN_ENV_EL)
   end type ocean_light_t
 
   type :: ocean_sim_t
@@ -251,10 +265,9 @@ contains
     type(ocean_sim_t), intent(in) :: sim
     integer, intent(in) :: nsteps
     type(ocean_light_t), intent(out) :: light
-    real(sp) :: el_deg, az_deg, ce, se, sample(3)
-    real(sp), parameter :: r = sqrt(0.5_sp)
-    real(sp), parameter :: x(4) = [r, -r, 0.0_sp, 0.0_sp], z(4) = [0.0_sp, 0.0_sp, r, -r]
-    integer :: i
+    real(sp) :: el_deg, az_deg, ce, se, u_el, y_el, cos_el, az_i, dx_i, dz_i
+    real(sp) :: sr, sg, sb, w_el, w_sum, acc(3)
+    integer :: i, j
 
     light%light_id = sim%light_id
     light%t_s = real(sim%sim_time_s, sp)
@@ -292,15 +305,77 @@ contains
     light%transmission = 1.0_sp
     light%fill = [light%hz_r, light%hz_g, light%hz_b]
     if (.not. light%coupled) return
+
     light%transmission = 1.0_sp - marine_opacity(light, light%sx, light%sy, light%sz)
-    ! Four fixed world directions at 45 degrees. Disk-free sky supplies
-    ! a small diffuse contribution to the foam even when the sun is hidden.
-    light%fill = 0.8_sp * light%fill
-    do i = 1, 4
-      call eval_ocean_sky(light, x(i), r, z(i), .true., sample(1), sample(2), sample(3))
-      light%fill = light%fill + 0.05_sp * sample
+
+    ! Precompute bounded 64x16 disk-free directional sky radiance LUT once per frame.
+    ! Elevation mapping y = u^2 concentrates angular resolution near the horizon.
+    do concurrent (j = 1:OCEAN_ENV_EL, i = 1:OCEAN_ENV_AZ) local(u_el, y_el, cos_el, az_i, dx_i, dz_i, sr, sg, sb)
+      u_el = real(j - 1, sp) / real(OCEAN_ENV_EL - 1, sp)
+      y_el = u_el * u_el
+      cos_el = sqrt(max(0.0_sp, 1.0_sp - y_el * y_el))
+      az_i = -PI_SP + TWO_PI_SP * real(i - 1, sp) / real(OCEAN_ENV_AZ, sp)
+      dx_i = cos_el * sin(az_i)
+      dz_i = cos_el * cos(az_i)
+      call eval_ocean_sky(light, dx_i, y_el, dz_i, .true., sr, sg, sb)
+      light%env_rgb(1, i, j) = sr
+      light%env_rgb(2, i, j) = sg
+      light%env_rgb(3, i, j) = sb
     end do
+
+    ! Cosine-weighted upper-hemisphere diffuse sky irradiance (disk-free, zero double-counting).
+    ! With y = u^2, dy = 2 u du, so y * dy = 2 u^3 du.
+    acc = 0.0_sp
+    w_sum = 0.0_sp
+    do j = 1, OCEAN_ENV_EL
+      u_el = real(j - 1, sp) / real(OCEAN_ENV_EL - 1, sp)
+      w_el = u_el * u_el * u_el
+      if (j == 1 .or. j == OCEAN_ENV_EL) w_el = 0.5_sp * w_el
+      if (w_el <= 0.0_sp) cycle
+      do i = 1, OCEAN_ENV_AZ
+        acc(1) = acc(1) + w_el * light%env_rgb(1, i, j)
+        acc(2) = acc(2) + w_el * light%env_rgb(2, i, j)
+        acc(3) = acc(3) + w_el * light%env_rgb(3, i, j)
+        w_sum = w_sum + w_el
+      end do
+    end do
+    acc = acc / max(1.0e-6_sp, w_sum)
+    light%fill = 0.72_sp * [light%hz_r, light%hz_g, light%hz_b] + 0.28_sp * acc
   end subroutine frame_light
+
+  !> Bilinear lookup into the precomputed disk-free azimuth x elevation sky radiance LUT.
+  pure subroutine sample_ocean_env_lut(light, dx, dy, dz, sr, sg, sb)
+    type(ocean_light_t), intent(in) :: light
+    real(sp), intent(in) :: dx, dy, dz
+    real(sp), intent(out) :: sr, sg, sb
+    real(sp) :: az, u_az, v_el, fa, fe, c00, c10, c01, c11, y_cl
+    integer :: i0, i1, j0, j1
+
+    az = 0.0_sp
+    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
+    u_az = modulo((az + PI_SP) / TWO_PI_SP, 1.0_sp) * real(OCEAN_ENV_AZ, sp)
+    i0 = modulo(floor(u_az), OCEAN_ENV_AZ) + 1
+    i1 = mod(i0, OCEAN_ENV_AZ) + 1
+    fa = max(0.0_sp, min(1.0_sp, u_az - real(floor(u_az), sp)))
+
+    y_cl = max(0.0_sp, min(1.0_sp, dy))
+    v_el = sqrt(y_cl) * real(OCEAN_ENV_EL - 1, sp)
+    j0 = max(1, min(OCEAN_ENV_EL - 1, floor(v_el) + 1))
+    j1 = j0 + 1
+    fe = max(0.0_sp, min(1.0_sp, v_el - real(j0 - 1, sp)))
+
+    c00 = light%env_rgb(1, i0, j0) + (light%env_rgb(1, i1, j0) - light%env_rgb(1, i0, j0)) * fa
+    c01 = light%env_rgb(1, i0, j1) + (light%env_rgb(1, i1, j1) - light%env_rgb(1, i0, j1)) * fa
+    sr = c00 + (c01 - c00) * fe
+
+    c10 = light%env_rgb(2, i0, j0) + (light%env_rgb(2, i1, j0) - light%env_rgb(2, i0, j0)) * fa
+    c11 = light%env_rgb(2, i0, j1) + (light%env_rgb(2, i1, j1) - light%env_rgb(2, i0, j1)) * fa
+    sg = c10 + (c11 - c10) * fe
+
+    c00 = light%env_rgb(3, i0, j0) + (light%env_rgb(3, i1, j0) - light%env_rgb(3, i0, j0)) * fa
+    c01 = light%env_rgb(3, i0, j1) + (light%env_rgb(3, i1, j1) - light%env_rgb(3, i0, j1)) * fa
+    sb = c00 + (c01 - c00) * fe
+  end subroutine sample_ocean_env_lut
 
   !> Sample an upper-hemisphere unit direction in linear RGB, before tone mapping.
   !> The reflected environment omits the disk and stars. The last output is
@@ -317,12 +392,31 @@ contains
     transmission = light%transmission
   end subroutine ocean_sample_sky
 
-  pure subroutine eval_ocean_sky(light, dx, dy, dz, is_refl, sr, sg, sb)
+  !> Sample the precomputed directional environment map and hemispheric diffuse fill.
+  pure subroutine ocean_sample_env(sim, direction, env_rgb, fill, transmission)
+    type(ocean_sim_t), intent(in) :: sim
+    real(sp), intent(in) :: direction(3)
+    real(sp), intent(out) :: env_rgb(3), fill(3), transmission
+    type(ocean_light_t) :: light
+    real(sp) :: inv_d, dx, dy, dz
+
+    call frame_light(sim, 32, light)
+    inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(direction(1)**2 + direction(2)**2 + direction(3)**2))
+    dx = direction(1) * inv_d
+    dy = direction(2) * inv_d
+    dz = direction(3) * inv_d
+    call sample_ocean_env_lut(light, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
+    fill = light%fill
+    transmission = light%transmission
+  end subroutine ocean_sample_env
+
+  !> Analytic clear-sky Rayleigh/Mie dome, horizon glow, and optional disk/stars (no cloud fbm).
+  pure subroutine eval_ocean_clear_sky(light, dx, dy, dz, is_refl, sr, sg, sb)
     type(ocean_light_t), intent(in) :: light
     real(sp), intent(in) :: dx, dy, dz
     logical, intent(in) :: is_refl
     real(sp), intent(out) :: sr, sg, sb
-    real(sp) :: y_cl, zen, mid_t, cos_t, halo, disk, cl_a
+    real(sp) :: y_cl, zen, mid_t, cos_t, halo, disk
     real(sp) :: az, el, u_s, v_s, gx_i, gz_i, fx, fz, jx, jz, st_p, st_b
     integer :: ix, iz
 
@@ -367,7 +461,17 @@ contains
         sr = sr + st_b * 0.88_sp; sg = sg + st_b * 0.94_sp; sb = sb + st_b * 1.12_sp
       end if
     end if
+  end subroutine eval_ocean_clear_sky
 
+  pure subroutine eval_ocean_sky(light, dx, dy, dz, is_refl, sr, sg, sb)
+    type(ocean_light_t), intent(in) :: light
+    real(sp), intent(in) :: dx, dy, dz
+    logical, intent(in) :: is_refl
+    real(sp), intent(out) :: sr, sg, sb
+    real(sp) :: y_cl, cl_a
+
+    call eval_ocean_clear_sky(light, dx, dy, dz, is_refl, sr, sg, sb)
+    y_cl = max(0.0_sp, dy)
     cl_a = marine_opacity(light, dx, y_cl, dz)
     if (cl_a > 0.0_sp) then
       sr = sr * (1.0_sp - cl_a) + cl_a * (0.44_sp * light%sun_r + 0.42_sp * light%hz_r)
@@ -388,8 +492,8 @@ contains
     real(sp) :: h_w, dhdx, dhdz, crest_v, nx, ny, nz, inv_n, cap_s, ph1, ph2, ph3, ph4
     real(sp) :: rdx, rdy, rdz, ndotv, fres, spec_s, sss_w, foam_w, foam_n, foam_web, fog_w
     real(sp) :: refl_r, refl_g, refl_b, deep_r, deep_g, deep_b, sss_r, sss_g, sss_b
-    real(sp) :: wx_f, wz_f, alignment
-    integer :: step, b, ns, n_oct
+    real(sp) :: wx_f, wz_f, alignment, r_ph, r_c
+    integer :: step, b, ns, n_oct, m
     logical :: hit
 
     t_s = real(sim%sim_time_s, sp)
@@ -449,13 +553,25 @@ contains
     call eval_wave_height(px, pz, t_s, sim%seed_ph, amp_d, n_oct, h_w, dhdx, dhdz, crest_v)
 
     ! Crisp analytical multi-directional capillary wave facets (sparkling liquid glass specular!).
-    cap_s = (0.042_sp + 0.038_sp * amp_s) / (1.0_sp + t_hit * 0.022_sp)
-    ph1 =  1.25_sp * px + 1.85_sp * pz - 3.6_sp * t_s
-    ph2 = -1.65_sp * px + 1.45_sp * pz - 4.1_sp * t_s
-    ph3 =  2.75_sp * px + 2.30_sp * pz - 5.2_sp * t_s
-    ph4 = -2.40_sp * px + 3.10_sp * pz - 5.9_sp * t_s
-    dhdx = dhdx + cap_s * (0.42_sp * cos(ph1) - 0.36_sp * cos(ph2) + 0.24_sp * cos(ph3) - 0.18_sp * cos(ph4))
-    dhdz = dhdz + cap_s * (0.58_sp * cos(ph1) + 0.34_sp * cos(ph2) + 0.22_sp * cos(ph3) + 0.24_sp * cos(ph4))
+    if (light%coupled) then
+      ! Balanced+ path: low-amplitude 6-component dispersive gravity-capillary analytic normals
+      ! with distance envelope so distant ripples fade cleanly with zero flicker or tiling.
+      cap_s = (0.048_sp + 0.044_sp * amp_s) / (1.0_sp + t_hit * 0.018_sp + (t_hit * 0.008_sp)**2)
+      do m = 1, 6
+        r_ph = RIP_KX(m) * px + RIP_KZ(m) * pz - RIP_OM(m) * t_s + sim%seed_ph * (0.37_sp * real(m, sp))
+        r_c = cap_s * RIP_AM(m) * cos(r_ph)
+        dhdx = dhdx + r_c * RIP_UX(m)
+        dhdz = dhdz + r_c * RIP_UZ(m)
+      end do
+    else
+      cap_s = (0.042_sp + 0.038_sp * amp_s) / (1.0_sp + t_hit * 0.022_sp)
+      ph1 =  1.25_sp * px + 1.85_sp * pz - 3.6_sp * t_s
+      ph2 = -1.65_sp * px + 1.45_sp * pz - 4.1_sp * t_s
+      ph3 =  2.75_sp * px + 2.30_sp * pz - 5.2_sp * t_s
+      ph4 = -2.40_sp * px + 3.10_sp * pz - 5.9_sp * t_s
+      dhdx = dhdx + cap_s * (0.42_sp * cos(ph1) - 0.36_sp * cos(ph2) + 0.24_sp * cos(ph3) - 0.18_sp * cos(ph4))
+      dhdz = dhdz + cap_s * (0.58_sp * cos(ph1) + 0.34_sp * cos(ph2) + 0.22_sp * cos(ph3) + 0.24_sp * cos(ph4))
+    end if
 
     inv_n = 1.0_sp / max(1.0e-5_sp, sqrt(dhdx * dhdx + 1.0_sp + dhdz * dhdz))
     nx = -dhdx * inv_n; ny = inv_n; nz = -dhdz * inv_n
@@ -469,8 +585,10 @@ contains
       ! Grazing clamps above can move a reflected ray off the unit sphere.
       inv_n = 1.0_sp / sqrt(rdx * rdx + rdy * rdy + rdz * rdz)
       rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
+      call sample_ocean_env_lut(light, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+    else
+      call eval_ocean_sky(light, rdx, rdy, rdz, .true., refl_r, refl_g, refl_b)
     end if
-    call eval_ocean_sky(light, rdx, rdy, rdz, .true., refl_r, refl_g, refl_b)
     sx = light%sx; sy = light%sy; sz = light%sz
     sun_r = light%sun_r * light%transmission
     sun_g = light%sun_g * light%transmission
@@ -526,11 +644,10 @@ contains
     cr_out = cr_out + fog_w * (hz_r * 0.92_sp - cr_out)
     cg_out = cg_out + fog_w * (hz_g * 0.92_sp - cg_out)
     cb_out = cb_out + fog_w * (hz_b * 0.94_sp - cb_out)
-    ! Converge to the exact directional sky at the horizon. Near-field
-    ! waves retain the existing haze. Avoid evaluating extra sky rays there.
     if (light%coupled .and. t_hit > 180.0_sp) then
-      inv_n = 1.0_sp / sqrt(dx * dx + dz * dz)
-      call eval_ocean_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
+      ! Distant water converges smoothly to exact directional horizon radiance (no fbm needed at y=0).
+      inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
+      call eval_ocean_clear_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
       fog_w = smoothstep_o(180.0_sp, 1200.0_sp, t_hit)
       cr_out = cr_out + fog_w * (sr - cr_out)
       cg_out = cg_out + fog_w * (sg - cg_out)
