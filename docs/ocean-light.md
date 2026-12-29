@@ -17,28 +17,52 @@ the headless ocean kernel before terminal scaling or extra bloom.
 
 ## What changes
 
-At more than 24 march steps the renderer evaluates the existing marine
-cloud opacity once per frame along the sun or moon direction. Its complement
-scales glitter, crest translucency and the direct part of foam lighting.
-Four disk-free sky samples at 45 degrees elevation supply 20% of the foam
-fill. The remaining 80% comes from the horizon color. All directions are
-fixed in world space. The frame has no dependence on earlier presentations.
+At more than 24 march steps (balanced, high and ultra quality tiers; bypassed
+at 18 and 24 steps so low and potato tiers remain unchanged), both
+`swirltran_ocean` and `swirltran_sky` build a frame-local, view-independent
+directional sky light field once per frame on the stack with zero heap
+allocations:
 
-Each facet samples the existing sky along its reflected direction, normalized
-after the grazing clamps. The reflected environment omits the disk because
-the glitter term already represents direct specular light. At long range
-the existing haze transitions smoothly to the exact sky color along the
-horizontal viewing direction. This avoids a constant-color strip under
-the sun. The scalar and RGB paths use the same lighting.
+- **Open Ocean (`swirltran_ocean`):** precomputes a 64 by 16 disk-free,
+  star-free azimuth-by-elevation sky radiance table (12,288 bytes, L1-resident)
+  with quadratic elevation spacing (`y = u^2`) for fine resolution near the
+  horizon and periodic wrapping across `+/-pi`. Cosine-weighted integration
+  over the upper hemisphere (`y * dy = 2 * u^3 * du`) supplies 28% of the
+  indirect diffuse foam fill alongside 72% horizon color, with no solar disk
+  in the environment table so direct specular glitter never double-counts sun
+  energy. Marine cloud opacity along the sun or moon direction scales glitter,
+  crest translucency and the direct part of foam lighting. Low-amplitude,
+  6-component analytic dispersive gravity-capillary ripple normals replace the
+  4-term ripple perturbation with a distance envelope that prevents distant
+  shimmer or tiling. Each facet samples the shared directional table along its
+  normalized reflected ray, and distant water converges smoothly to the exact
+  directional horizon radiance at `y = 0`.
+- **Cloud Watching (`swirltran_sky`):** precomputes a 48 by 12 disk-free
+  volumetric sky-and-cloud radiance table (6,912 bytes, L1-resident, zero
+  pixel jitter) plus exact volumetric cloud optical transmission along the sun
+  ray and cosine-weighted hemispheric diffuse fill. On water landscapes
+  (Pacific Coast, Alpine Ridge tarn and Tropical Lagoon), low-amplitude
+  6-component analytic dispersive ripple normals replace ad-hoc 2D noise and
+  sample the shared volumetric sky table along the normalized reflection
+  vector so overhead cumulus, lenticularis and anvil clouds appear in the
+  water at the mirror direction. Direct solar glitter and ground illumination
+  follow the coherent volumetric sun transmission while depth-consistent
+  exponential aerial perspective converges cleanly to the directional horizon
+  radiance. Both scalar and RGB paths use the same light field.
 
 The [water rendering discussion by Finch](https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models)
 motivates keeping the analytical wave normals separate from lighting.
 [Bruneton and Neyret](https://doi.org/10.1111/j.1467-8659.2008.01245.x)
 describe precomputing directional atmospheric transport. Here the reusable
-part is much smaller. The frame holds a direction, colors, the cloud clock,
-one transmission value and the diffuse fill. The synthetic marine sky
-still differs from the volumetric `sky` world. There is no atmospheric
-transport solver, spatial cloud shadow map or forecast.
+part is bounded and compact: each frame holds the directional table, sun or
+moon optical transmission and hemispheric diffuse fill with no history or
+view-dependent state.
+
+> **Scope note:** `swirltran ocean` and `swirltran sky` render synthetic
+> ambient presentation only. Neither module is an atmospheric radiative
+> transfer solver, numerical weather forecast or coupled ocean-atmosphere
+> simulation. All scientific solver outputs, units and verification suites
+> remain untouched.
 
 ## Fixed-clock trial
 
@@ -69,25 +93,37 @@ minimum and potato tiers. The high tier had the following frame times
 in milliseconds for a single 160 by 90 RGB render. The p95 is the
 143rd sorted time for each 150-frame run.
 
-| Scene | Earlier mean | Earlier p95 | New mean | New p95 |
+| Scene (Open Ocean, 36 steps) | `origin/main` mean | `origin/main` p95 | Shared LUT mean | Shared LUT p95 |
 | --- | ---: | ---: | ---: | ---: |
-| Golden sunset | 19.455 | 21.375 | 19.208 | 21.559 |
-| Noon | 19.858 | 22.648 | 19.246 | 21.327 |
-| Dusk | 19.238 | 22.837 | 19.243 | 21.856 |
-| Storm | 18.679 | 21.165 | 21.697 | 25.729 |
+| Golden sunset | 17.448 | 18.599 | 18.160 | 18.839 |
+| Noon | 17.224 | 18.470 | 17.629 | 18.674 |
+| Dusk | 17.899 | 18.691 | 16.880 | 18.826 |
+| Storm | 18.625 | 19.797 | 19.172 | 20.119 |
 
-These observations used one Windows x86-64 workstation with a Ryzen 9
-5950X and GNU Fortran 16.2 at `-O2` under variable load. Storm p95 rose
-by 4.564 ms in this sample. Repeat on the intended host before budgeting
-for a larger sky cache. The 160 by 90 RGB destination takes 172,800
-bytes at four bytes per integer. The light record adds 88 bytes with
-four-byte reals, integer and logical, with no extra image allocation.
-The still PNG sizes were 267,355 and 266,844 bytes respectively. Timing
-excludes file writes, terminal protocols, presentation and audio.
+A matching 40-frame headless trial of `swirltran_sky` (Pacific Coast, Golden
+Hour, 160 by 90 RGB, seed 2026) measured the 48 by 12 volumetric sky LUT
+across quality tiers on the same host:
 
-`fpm test check_ocean --profile strict` checks the disk subtraction,
-off-axis radiance, cloud transmission over 15 seconds, water response
-at equal wave resolution, camera independence and grazing continuity
-across all lighting presets. The trial leaves the comparison with
-volumetric clouds and live terminal frame pacing open in
+| Cloud Watching tier | `origin/main` mean | `origin/main` p95 | Shared LUT mean | Shared LUT p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Low / Potato (24 steps, bypassed) | 46.624 | 48.775 | 47.609 | 48.550 |
+| Balanced (30 steps) | 57.303 | 57.998 | 59.048 | 59.815 |
+| High (36 steps) | 73.850 | 75.190 | 72.639 | 75.963 |
+
+These paired observations used one Windows x86-64 workstation with GNU Fortran
+16.2 at `-O2` under shared workstation load. Low and potato tiers (18 and 24
+steps) bypass LUT precomputation completely. On balanced and higher tiers,
+the stack-allocated environment tables occupy 12,288 bytes (`ocean_light_t`,
+64 by 16) and 6,912 bytes (`sky_light_t`, 48 by 12) with zero extra heap
+allocation, compared to 172,800 bytes for a 160 by 90 RGB destination. The
+640 by 360 Open Ocean still PNG size changed from 266,844 to 252,767 bytes.
+Timing excludes file writes, terminal protocols, presentation and audio.
+
+`fpm test check_ocean check_sky --profile strict` and `--profile debug`
+verify sun-disk subtraction (zero double-counting), azimuth wrap continuity
+across `+/-pi`, zenith finiteness, calm-water reflection alignment, coherent
+cloud-crossing attenuation across sky radiance, reflection, glitter and foam,
+reproducibility across playback speeds, camera panning and skipped frames,
+grazing horizon continuity and preservation of the low-quality fast path.
+Live terminal frame pacing remains open in
 [#141](https://github.com/pueo-labs/swirltran/issues/141).
