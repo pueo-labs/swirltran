@@ -9,9 +9,9 @@ program check_nightsky
   use swirltran_nightsky, only: nightsky_sim_t, nightsky_init, nightsky_step, nightsky_pan, &
        nightsky_cycle_aurora, nightsky_cycle_mood, nightsky_cycle_scene, &
        nightsky_aurora_name, nightsky_mood_name, nightsky_scene_name, &
-       nightsky_render_rgb, nightsky_render_scalar, &
+       nightsky_render_rgb, nightsky_render_scalar, nightsky_sample_light_field, &
        NIGHT_AURORA_CURTAINS, NIGHT_AURORA_CORONA, NIGHT_NUM_AURORAS, &
-       NIGHT_MOOD_MIDNIGHT, NIGHT_MOOD_TWILIGHT, NIGHT_NUM_MOODS, &
+       NIGHT_MOOD_MIDNIGHT, NIGHT_MOOD_TWILIGHT, NIGHT_MOOD_MOONLIT, NIGHT_NUM_MOODS, &
        NIGHT_SCENE_FJORD, NIGHT_SCENE_TARN, NIGHT_NUM_SCENES
   implicit none
 
@@ -88,6 +88,9 @@ program check_nightsky
   call expect(all(ieee_is_finite(fld)) .and. minval(fld) >= 0.0_sp .and. maxval(fld) <= 1.0_sp, &
        'nightsky_render_scalar produces finite [0, 1] field')
 
+  ! 6. Balanced+ coupled aurora light field (max_steps > 24).
+  call check_coupled_aurora_light()
+
   deallocate(rgb1, rgb2, fld)
 
   if (failures > 0) then
@@ -97,6 +100,53 @@ program check_nightsky
   write(*, '(a)') 'check_nightsky: all passed'
 
 contains
+
+  subroutine check_coupled_aurora_light()
+    type(nightsky_sim_t) :: sim, s_alt
+    real(sp) :: vis(3), refl(3), env_a(3), env_b(3), fill_a(3), fill_b(3)
+    real(sp) :: dir_a(3), dir_b(3)
+    integer, allocatable :: img_a(:, :, :), img_b(:, :, :)
+    integer :: a_id, m_id, sc_id
+
+    call nightsky_init(sim, 2026_i64, NIGHT_AURORA_CURTAINS, NIGHT_MOOD_MOONLIT, NIGHT_SCENE_FJORD)
+    sim%sim_time_s = 6.0_dp
+    dir_a = [ 1.0e-5_sp, 0.25_sp, -sqrt(1.0_sp - 0.25_sp**2)]
+    dir_b = [-1.0e-5_sp, 0.25_sp, -sqrt(1.0_sp - 0.25_sp**2)]
+    call nightsky_sample_light_field(sim, dir_a, vis, refl, env_a, fill_a, max_steps=32)
+    call nightsky_sample_light_field(sim, dir_b, vis, refl, env_b, fill_b, max_steps=32)
+    call expect(maxval(abs(env_a - env_b)) < 1.0e-4_sp, &
+         'coupled nightsky directional LUT wraps seamlessly across +/-pi azimuth')
+    call expect(all(ieee_is_finite(fill_a)) .and. minval(fill_a) >= 0.0_sp, &
+         'coupled nightsky hemispheric diffuse fill is finite and non-negative')
+
+    s_alt = sim
+    call nightsky_pan(s_alt, 0.70_sp, 0.20_sp)
+    call nightsky_sample_light_field(s_alt, dir_a, vis, refl, env_b, fill_b, max_steps=32)
+    call expect(maxval(abs(env_a - env_b)) < 1.0e-6_sp .and. maxval(abs(fill_a - fill_b)) < 1.0e-6_sp, &
+         'coupled nightsky light field is invariant to camera pan and tilt')
+
+    allocate(img_a(3, 64, 40), img_b(3, 64, 40))
+    do a_id = 1, NIGHT_NUM_AURORAS
+      do m_id = 1, NIGHT_NUM_MOODS
+        sc_id = mod(a_id + m_id, NIGHT_NUM_SCENES) + 1
+        call nightsky_init(sim, 77_i64, aurora_mode=a_id, mood_id=m_id, scene_id=sc_id)
+        sim%sim_time_s = 3.5_dp
+        call nightsky_render_rgb(sim, DISPLAY_OLED, img_a, 64, 40, max_steps=32)
+        call expect(minval(img_a) >= 0 .and. maxval(img_a) <= 255 .and. maxval(img_a) > 40, &
+             'coupled nightsky RGB stays bounded and luminous across presets')
+      end do
+    end do
+
+    call nightsky_init(sim, 2026_i64, NIGHT_AURORA_CURTAINS, NIGHT_MOOD_MIDNIGHT, NIGHT_SCENE_FJORD)
+    sim%sim_time_s = 5.0_dp
+    call nightsky_render_rgb(sim, DISPLAY_OLED, img_a, 64, 40, max_steps=32)
+    call nightsky_pan(sim, 0.50_sp, 0.15_sp)
+    call nightsky_render_rgb(sim, DISPLAY_OLED, img_b, 64, 40, max_steps=32)
+    sim%cam_yaw = 0.0_sp; sim%cam_pitch = 0.30_sp
+    call nightsky_render_rgb(sim, DISPLAY_OLED, img_b, 64, 40, max_steps=32)
+    call expect(all(img_a == img_b), 'coupled nightsky pan-away-and-back is bit-identical')
+    deallocate(img_a, img_b)
+  end subroutine check_coupled_aurora_light
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

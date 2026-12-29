@@ -20,6 +20,8 @@
 module swirltran_sky
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
+  use swirltran_light_field, only: light_field_t, light_field_reset, light_field_dir, &
+       light_field_sample, light_field_integrate_fill
   use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_LCD, DISPLAY_VECTOR, ign_dither
   implicit none
   private
@@ -34,7 +36,7 @@ module swirltran_sky
   public :: sky_init, sky_step, sky_pan, sky_cycle_cloud_type, sky_cycle_time_of_day
   public :: sky_cycle_scene, sky_cycle_wind, sky_set_time_of_day
   public :: sky_cloud_type_name, sky_scene_name, sky_tod_name
-  public :: sky_render_rgb, sky_render_scalar, sky_sample_light_field
+  public :: sky_render_rgb, sky_render_scalar, sky_build_light_field, sky_sample_light_field
 
   integer, parameter :: SKY_CLOUD_HUMILIS        = 1
   integer, parameter :: SKY_CLOUD_CUMULUS_CIRRUS = 2
@@ -75,16 +77,6 @@ module swirltran_sky
   real(sp), parameter :: SKY_RIP_AM(6) = [  0.34_sp,   0.29_sp,   0.21_sp,   0.17_sp,   0.11_sp,   0.09_sp ]
   real(sp), parameter :: SKY_RIP_UX(6) = [  0.5547_sp, -0.7418_sp,  0.7695_sp, -0.6046_sp,  0.7764_sp, -0.6401_sp ]
   real(sp), parameter :: SKY_RIP_UZ(6) = [  0.8321_sp,  0.6706_sp,  0.6386_sp,  0.7965_sp,  0.6302_sp,  0.7683_sp ]
-
-  !> Frame-local linear radiance and bounded L1-resident directional sky environment LUT.
-  !> Strictly view-independent (no camera yaw/pitch, history, or heap storage).
-  type :: sky_light_t
-    real(sp) :: sx, sy, sz
-    real(sp) :: sun_trans
-    real(sp) :: fill(3)
-    logical  :: coupled
-    real(sp) :: env_rgb(3, SKY_ENV_AZ, SKY_ENV_EL)
-  end type sky_light_t
 
   type :: sky_sim_t
     integer(i64) :: seed = 2026_i64
@@ -791,46 +783,12 @@ contains
     sb = max(0.0_sp, sb + (mie_halo + sun_disk) * sun_b)
   end subroutine eval_sky_dome
 
-  !> Bilinear lookup into the precomputed disk-free azimuth x elevation sky radiance LUT.
-  pure subroutine sample_sky_env_lut(light, dx, dy, dz, sr, sg, sb)
-    type(sky_light_t), intent(in) :: light
-    real(sp), intent(in) :: dx, dy, dz
-    real(sp), intent(out) :: sr, sg, sb
-    real(sp) :: az, u_az, v_el, fa, fe, c00, c01, c10, c11, y_cl
-    integer :: i0, i1, j0, j1
-
-    az = 0.0_sp
-    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
-    u_az = modulo((az + PI_SP) / TWO_PI_SP, 1.0_sp) * real(SKY_ENV_AZ, sp)
-    i0 = modulo(floor(u_az), SKY_ENV_AZ) + 1
-    i1 = mod(i0, SKY_ENV_AZ) + 1
-    fa = max(0.0_sp, min(1.0_sp, u_az - real(floor(u_az), sp)))
-
-    y_cl = max(0.0_sp, min(1.0_sp, dy))
-    v_el = sqrt(y_cl) * real(SKY_ENV_EL - 1, sp)
-    j0 = max(1, min(SKY_ENV_EL - 1, floor(v_el) + 1))
-    j1 = j0 + 1
-    fe = max(0.0_sp, min(1.0_sp, v_el - real(j0 - 1, sp)))
-
-    c00 = light%env_rgb(1, i0, j0) + (light%env_rgb(1, i1, j0) - light%env_rgb(1, i0, j0)) * fa
-    c01 = light%env_rgb(1, i0, j1) + (light%env_rgb(1, i1, j1) - light%env_rgb(1, i0, j1)) * fa
-    sr = c00 + (c01 - c00) * fe
-
-    c10 = light%env_rgb(2, i0, j0) + (light%env_rgb(2, i1, j0) - light%env_rgb(2, i0, j0)) * fa
-    c11 = light%env_rgb(2, i0, j1) + (light%env_rgb(2, i1, j1) - light%env_rgb(2, i0, j1)) * fa
-    sg = c10 + (c11 - c10) * fe
-
-    c00 = light%env_rgb(3, i0, j0) + (light%env_rgb(3, i1, j0) - light%env_rgb(3, i0, j0)) * fa
-    c01 = light%env_rgb(3, i0, j1) + (light%env_rgb(3, i1, j1) - light%env_rgb(3, i0, j1)) * fa
-    sb = c00 + (c01 - c00) * fe
-  end subroutine sample_sky_env_lut
-
   !> Render lower ground/water surface (dy <= 0) for each of the 5 landscapes with cloud shadows.
   pure subroutine eval_ground_surface(sim, light, dx, dy, dz, sx, sy, sz, &
        sr, sg, sb, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b, amb_r, amb_g, amb_b, &
        cr_out, cg_out, cb_out)
     type(sky_sim_t), intent(in) :: sim
-    type(sky_light_t), intent(in) :: light
+    type(light_field_t), intent(in) :: light
     real(sp), intent(in) :: dx, dy, dz, sx, sy, sz
     real(sp), intent(in) :: sr, sg, sb, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b, amb_r, amb_g, amb_b
     real(sp), intent(out) :: cr_out, cg_out, cb_out
@@ -933,7 +891,7 @@ contains
       inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(rdx * rdx + rdy * rdy + rdz * rdz))
       rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
 
-      call sample_sky_env_lut(light, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+      call light_field_sample(light, rdx, rdy, rdz, refl_r, refl_g, refl_b)
       fres = 0.025_sp + 0.88_sp * (1.0_sp - min(1.0_sp, ndotv * 1.40_sp))**5
       cos_t = max(0.0_sp, min(1.0_sp, rdx * sx + rdy * sy + rdz * sz))
       spec_s = sun_eff * ((cos_t ** 140) * 3.6_sp * exp(-sea_d * 0.00010_sp) + &
@@ -1292,18 +1250,24 @@ contains
     type(sky_sim_t), intent(in) :: sim
     real(sp), intent(in) :: sx, sy, sz
     integer, intent(in) :: nsteps
-    type(sky_light_t), intent(out) :: light
-    real(sp) :: u_el, y_el, cos_el, az_i, dx_i, dz_i, w_el, w_sum, acc(3), zero_fill(3)
+    type(light_field_t), intent(out) :: light
+    real(sp) :: y_el, dx_i, dz_i, zero_fill(3)
     real(sp) :: sr, sg, sb, tr_dummy, d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab
     integer :: i, j, n_env
 
+    call light_field_reset(light, SKY_ENV_AZ, SKY_ENV_EL, nsteps > 24)
     light%sx = sx
     light%sy = sy
     light%sz = sz
-    light%coupled = (nsteps > 24)
-    light%sun_trans = 1.0_sp
-    light%fill = 0.0_sp
-    if (.not. light%coupled) return
+
+    call eval_sky_dome(sx, max(0.0_sp, sy), sz, sx, sy, sz, sim%tod_preset, sim%scene_id, .false., &
+         sr, sg, sb, d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
+    light%sun_rgb = [d_sr, d_sg, d_sb]
+    light%hz_rgb  = [d_hr, d_hg, d_hb]
+    if (.not. light%coupled) then
+      light%fill = [d_ar, d_ag, d_ab]
+      return
+    end if
 
     zero_fill = 0.0_sp
     ! Exact deterministic cloud optical transmission along the direct sun ray.
@@ -1314,14 +1278,9 @@ contains
     ! Precompute 48x12 disk-free directional sky radiance LUT (quadratic horizon spacing).
     n_env = max(12, min(20, nsteps / 2))
     do concurrent (j = 1:SKY_ENV_EL, i = 1:SKY_ENV_AZ) &
-         local(u_el, y_el, cos_el, az_i, dx_i, dz_i, sr, sg, sb, tr_dummy, &
+         local(y_el, dx_i, dz_i, sr, sg, sb, tr_dummy, &
                d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
-      u_el = real(j - 1, sp) / real(SKY_ENV_EL - 1, sp)
-      y_el = u_el * u_el
-      cos_el = sqrt(max(0.0_sp, 1.0_sp - y_el * y_el))
-      az_i = -PI_SP + TWO_PI_SP * real(i - 1, sp) / real(SKY_ENV_AZ, sp)
-      dx_i = cos_el * sin(az_i)
-      dz_i = cos_el * cos(az_i)
+      call light_field_dir(i, j, SKY_ENV_AZ, SKY_ENV_EL, dx_i, y_el, dz_i)
       call trace_sky_dome_clouds(sim, dx_i, y_el, dz_i, sx, sy, sz, n_env, 0, 0, &
            .false., .false., zero_fill, .false., sr, sg, sb, tr_dummy, &
            d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
@@ -1331,22 +1290,29 @@ contains
     end do
 
     ! Cosine-weighted upper-hemisphere diffuse sky irradiance (disk-free, zero double-counting).
-    acc = 0.0_sp
-    w_sum = 0.0_sp
-    do j = 1, SKY_ENV_EL
-      u_el = real(j - 1, sp) / real(SKY_ENV_EL - 1, sp)
-      w_el = u_el * u_el * u_el
-      if (j == 1 .or. j == SKY_ENV_EL) w_el = 0.5_sp * w_el
-      if (w_el <= 0.0_sp) cycle
-      do i = 1, SKY_ENV_AZ
-        acc(1) = acc(1) + w_el * light%env_rgb(1, i, j)
-        acc(2) = acc(2) + w_el * light%env_rgb(2, i, j)
-        acc(3) = acc(3) + w_el * light%env_rgb(3, i, j)
-        w_sum = w_sum + w_el
-      end do
-    end do
-    light%fill = acc / max(1.0e-6_sp, w_sum)
+    call light_field_integrate_fill(light, light%fill)
   end subroutine build_sky_light_field
+
+  !> Build and export the shared bounded directional volumetric sky light field for reuse
+  !> across ambient worlds (e.g. driving Open Ocean waves from Cloud Watching's sky cache).
+  pure subroutine sky_build_light_field(sim, light, max_steps)
+    type(sky_sim_t), intent(in) :: sim
+    type(light_field_t), intent(out) :: light
+    integer, intent(in), optional :: max_steps
+    real(sp) :: se, ce, sa, ca, sx, sy, sz
+    integer :: nsteps
+
+    nsteps = 36
+    if (present(max_steps)) nsteps = max(16, min(64, max_steps))
+    if (.not. sim%lut_ready) then
+      call light_field_reset(light, SKY_ENV_AZ, SKY_ENV_EL, .false.)
+      return
+    end if
+    se = sin(sim%sun_elev_deg * DEG2RAD); ce = cos(sim%sun_elev_deg * DEG2RAD)
+    sa = sin(sim%sun_az_deg * DEG2RAD);   ca = cos(sim%sun_az_deg * DEG2RAD)
+    sx = ce * sa; sy = se; sz = ce * ca
+    call build_sky_light_field(sim, sx, sy, sz, nsteps, light)
+  end subroutine sky_build_light_field
 
   !> Query the shared directional volumetric sky light field in linear RGB before tone mapping.
   pure subroutine sky_sample_light_field(sim, direction, visible, reflected, env_rgb, sun_trans, fill, max_steps)
@@ -1354,7 +1320,7 @@ contains
     real(sp), intent(in) :: direction(3)
     real(sp), intent(out) :: visible(3), reflected(3), env_rgb(3), sun_trans, fill(3)
     integer, intent(in), optional :: max_steps
-    type(sky_light_t) :: light
+    type(light_field_t) :: light
     real(sp) :: se, ce, sa, ca, sx, sy, sz, inv_d, dx, dy, dz, tr_dummy
     real(sp) :: d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab
     integer :: nsteps
@@ -1381,7 +1347,7 @@ contains
     call trace_sky_dome_clouds(sim, dx, dy, dz, sx, sy, sz, nsteps, 0, 0, &
          .false., .false., light%fill, .true., reflected(1), reflected(2), reflected(3), tr_dummy, &
          d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
-    call sample_sky_env_lut(light, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
+    call light_field_sample(light, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
     sun_trans = light%sun_trans
     fill = light%fill
   end subroutine sky_sample_light_field
@@ -1389,7 +1355,7 @@ contains
   !> Trace one ground-level sky ray (sky dome + volumetric clouds + cirrus + horizon landscape).
   pure subroutine trace_sky_ray(sim, light, dx, dy, dz, sx, sy, sz, nsteps, px, py, cr_out, cg_out, cb_out)
     type(sky_sim_t), intent(in) :: sim
-    type(sky_light_t), intent(in) :: light
+    type(light_field_t), intent(in) :: light
     real(sp), intent(in) :: dx, dy, dz, sx, sy, sz
     integer, intent(in) :: nsteps, px, py
     real(sp), intent(out) :: cr_out, cg_out, cb_out
@@ -1421,7 +1387,7 @@ contains
     integer, intent(in) :: w_px, h_px
     real(sp), intent(out) :: field(w_px, h_px)
     integer, intent(in), optional :: max_steps
-    type(sky_light_t) :: light
+    type(light_field_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: se, ce, sa, ca, sun_x, sun_y, sun_z, ndx, ndy, dx, dy, dz, inv_d
@@ -1462,7 +1428,7 @@ contains
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
     integer, intent(in), optional :: max_steps
-    type(sky_light_t) :: light
+    type(light_field_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: se, ce, sa, ca, sun_x, sun_y, sun_z, ndx, ndy, dx, dy, dz, inv_d

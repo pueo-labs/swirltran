@@ -18,6 +18,8 @@
 module swirltran_ocean
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
+  use swirltran_light_field, only: light_field_t, light_field_reset, light_field_dir, &
+       light_field_sample, light_field_sample_horizon, light_field_integrate_fill
   use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_LCD, DISPLAY_VECTOR
   implicit none
   private
@@ -28,7 +30,7 @@ module swirltran_ocean
   public :: ocean_init, ocean_step, ocean_pan
   public :: ocean_cycle_sea, ocean_cycle_light
   public :: ocean_sea_name, ocean_light_name
-  public :: ocean_render_rgb, ocean_render_scalar, ocean_sample_sky, ocean_sample_env
+  public :: ocean_render_rgb, ocean_render_scalar, ocean_build_light_field, ocean_sample_sky, ocean_sample_env
 
   integer, parameter :: OCEAN_SEA_CALM  = 1
   integer, parameter :: OCEAN_SEA_SWELL = 2
@@ -74,8 +76,8 @@ module swirltran_ocean
     real(sp) :: t_s, sx, sy, sz, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b
     real(sp) :: zen_r, zen_g, zen_b, mid_r, mid_g, mid_b
     real(sp) :: transmission, fill(3)
-    logical :: coupled
-    real(sp) :: env_rgb(3, OCEAN_ENV_AZ, OCEAN_ENV_EL)
+    logical :: coupled, use_ext
+    type(light_field_t) :: lf
   end type ocean_light_t
 
   type :: ocean_sim_t
@@ -261,17 +263,35 @@ contains
     end if
   end function marine_opacity
 
-  pure subroutine frame_light(sim, nsteps, light)
+  pure subroutine frame_light(sim, nsteps, light, ext_light)
     type(ocean_sim_t), intent(in) :: sim
     integer, intent(in) :: nsteps
     type(ocean_light_t), intent(out) :: light
-    real(sp) :: el_deg, az_deg, ce, se, u_el, y_el, cos_el, az_i, dx_i, dz_i
-    real(sp) :: sr, sg, sb, w_el, w_sum, acc(3)
+    type(light_field_t), intent(in), optional :: ext_light
+    real(sp) :: el_deg, az_deg, ce, se, y_el, dx_i, dz_i
+    real(sp) :: sr, sg, sb, acc(3)
     integer :: i, j
 
     light%light_id = sim%light_id
     light%t_s = real(sim%sim_time_s, sp)
     light%coupled = nsteps > 24
+    light%use_ext = .false.
+
+    if (present(ext_light)) then
+      if (light%coupled .and. ext_light%coupled) then
+        light%use_ext = .true.
+        light%lf = ext_light
+        light%sx = ext_light%sx; light%sy = ext_light%sy; light%sz = ext_light%sz
+        light%sun_r = ext_light%sun_rgb(1); light%sun_g = ext_light%sun_rgb(2); light%sun_b = ext_light%sun_rgb(3)
+        light%hz_r  = ext_light%hz_rgb(1);  light%hz_g  = ext_light%hz_rgb(2);  light%hz_b  = ext_light%hz_rgb(3)
+        light%zen_r = 0.0_sp; light%zen_g = 0.0_sp; light%zen_b = 0.0_sp
+        light%mid_r = 0.0_sp; light%mid_g = 0.0_sp; light%mid_b = 0.0_sp
+        light%transmission = max(0.0_sp, min(1.0_sp, ext_light%sun_trans))
+        light%fill = ext_light%fill
+        return
+      end if
+    end if
+
     select case (light%light_id)
     case (OCEAN_LIGHT_MOON)
       el_deg = 12.5_sp; az_deg = -14.0_sp
@@ -302,80 +322,48 @@ contains
     se = sin(el_deg * DEG2RAD); ce = cos(el_deg * DEG2RAD)
     light%sx = ce * sin(az_deg * DEG2RAD); light%sy = se; light%sz = ce * cos(az_deg * DEG2RAD)
 
+    call light_field_reset(light%lf, OCEAN_ENV_AZ, OCEAN_ENV_EL, light%coupled)
+    light%lf%sx = light%sx; light%lf%sy = light%sy; light%lf%sz = light%sz
+    light%lf%sun_rgb = [light%sun_r, light%sun_g, light%sun_b]
+    light%lf%hz_rgb  = [light%hz_r,  light%hz_g,  light%hz_b]
     light%transmission = 1.0_sp
     light%fill = [light%hz_r, light%hz_g, light%hz_b]
+    light%lf%sun_trans = light%transmission
+    light%lf%fill = light%fill
     if (.not. light%coupled) return
 
     light%transmission = 1.0_sp - marine_opacity(light, light%sx, light%sy, light%sz)
+    light%lf%sun_trans = light%transmission
 
     ! Precompute bounded 64x16 disk-free directional sky radiance LUT once per frame.
     ! Elevation mapping y = u^2 concentrates angular resolution near the horizon.
-    do concurrent (j = 1:OCEAN_ENV_EL, i = 1:OCEAN_ENV_AZ) local(u_el, y_el, cos_el, az_i, dx_i, dz_i, sr, sg, sb)
-      u_el = real(j - 1, sp) / real(OCEAN_ENV_EL - 1, sp)
-      y_el = u_el * u_el
-      cos_el = sqrt(max(0.0_sp, 1.0_sp - y_el * y_el))
-      az_i = -PI_SP + TWO_PI_SP * real(i - 1, sp) / real(OCEAN_ENV_AZ, sp)
-      dx_i = cos_el * sin(az_i)
-      dz_i = cos_el * cos(az_i)
+    do concurrent (j = 1:OCEAN_ENV_EL, i = 1:OCEAN_ENV_AZ) local(y_el, dx_i, dz_i, sr, sg, sb)
+      call light_field_dir(i, j, OCEAN_ENV_AZ, OCEAN_ENV_EL, dx_i, y_el, dz_i)
       call eval_ocean_sky(light, dx_i, y_el, dz_i, .true., sr, sg, sb)
-      light%env_rgb(1, i, j) = sr
-      light%env_rgb(2, i, j) = sg
-      light%env_rgb(3, i, j) = sb
+      light%lf%env_rgb(1, i, j) = sr
+      light%lf%env_rgb(2, i, j) = sg
+      light%lf%env_rgb(3, i, j) = sb
     end do
 
     ! Cosine-weighted upper-hemisphere diffuse sky irradiance (disk-free, zero double-counting).
-    ! With y = u^2, dy = 2 u du, so y * dy = 2 u^3 du.
-    acc = 0.0_sp
-    w_sum = 0.0_sp
-    do j = 1, OCEAN_ENV_EL
-      u_el = real(j - 1, sp) / real(OCEAN_ENV_EL - 1, sp)
-      w_el = u_el * u_el * u_el
-      if (j == 1 .or. j == OCEAN_ENV_EL) w_el = 0.5_sp * w_el
-      if (w_el <= 0.0_sp) cycle
-      do i = 1, OCEAN_ENV_AZ
-        acc(1) = acc(1) + w_el * light%env_rgb(1, i, j)
-        acc(2) = acc(2) + w_el * light%env_rgb(2, i, j)
-        acc(3) = acc(3) + w_el * light%env_rgb(3, i, j)
-        w_sum = w_sum + w_el
-      end do
-    end do
-    acc = acc / max(1.0e-6_sp, w_sum)
+    call light_field_integrate_fill(light%lf, acc)
     light%fill = 0.72_sp * [light%hz_r, light%hz_g, light%hz_b] + 0.28_sp * acc
+    light%lf%fill = light%fill
   end subroutine frame_light
 
-  !> Bilinear lookup into the precomputed disk-free azimuth x elevation sky radiance LUT.
-  pure subroutine sample_ocean_env_lut(light, dx, dy, dz, sr, sg, sb)
-    type(ocean_light_t), intent(in) :: light
-    real(sp), intent(in) :: dx, dy, dz
-    real(sp), intent(out) :: sr, sg, sb
-    real(sp) :: az, u_az, v_el, fa, fe, c00, c10, c01, c11, y_cl
-    integer :: i0, i1, j0, j1
+  !> Build and export Open Ocean's own bounded directional light field.
+  pure subroutine ocean_build_light_field(sim, lf, max_steps)
+    type(ocean_sim_t), intent(in) :: sim
+    type(light_field_t), intent(out) :: lf
+    integer, intent(in), optional :: max_steps
+    type(ocean_light_t) :: light
+    integer :: nsteps
 
-    az = 0.0_sp
-    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
-    u_az = modulo((az + PI_SP) / TWO_PI_SP, 1.0_sp) * real(OCEAN_ENV_AZ, sp)
-    i0 = modulo(floor(u_az), OCEAN_ENV_AZ) + 1
-    i1 = mod(i0, OCEAN_ENV_AZ) + 1
-    fa = max(0.0_sp, min(1.0_sp, u_az - real(floor(u_az), sp)))
-
-    y_cl = max(0.0_sp, min(1.0_sp, dy))
-    v_el = sqrt(y_cl) * real(OCEAN_ENV_EL - 1, sp)
-    j0 = max(1, min(OCEAN_ENV_EL - 1, floor(v_el) + 1))
-    j1 = j0 + 1
-    fe = max(0.0_sp, min(1.0_sp, v_el - real(j0 - 1, sp)))
-
-    c00 = light%env_rgb(1, i0, j0) + (light%env_rgb(1, i1, j0) - light%env_rgb(1, i0, j0)) * fa
-    c01 = light%env_rgb(1, i0, j1) + (light%env_rgb(1, i1, j1) - light%env_rgb(1, i0, j1)) * fa
-    sr = c00 + (c01 - c00) * fe
-
-    c10 = light%env_rgb(2, i0, j0) + (light%env_rgb(2, i1, j0) - light%env_rgb(2, i0, j0)) * fa
-    c11 = light%env_rgb(2, i0, j1) + (light%env_rgb(2, i1, j1) - light%env_rgb(2, i0, j1)) * fa
-    sg = c10 + (c11 - c10) * fe
-
-    c00 = light%env_rgb(3, i0, j0) + (light%env_rgb(3, i1, j0) - light%env_rgb(3, i0, j0)) * fa
-    c01 = light%env_rgb(3, i0, j1) + (light%env_rgb(3, i1, j1) - light%env_rgb(3, i0, j1)) * fa
-    sb = c00 + (c01 - c00) * fe
-  end subroutine sample_ocean_env_lut
+    nsteps = 32
+    if (present(max_steps)) nsteps = max(16, min(48, max_steps))
+    call frame_light(sim, nsteps, light)
+    lf = light%lf
+  end subroutine ocean_build_light_field
 
   !> Sample an upper-hemisphere unit direction in linear RGB, before tone mapping.
   !> The reflected environment omits the disk and stars. The last output is
@@ -405,7 +393,7 @@ contains
     dx = direction(1) * inv_d
     dy = direction(2) * inv_d
     dz = direction(3) * inv_d
-    call sample_ocean_env_lut(light, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
+    call light_field_sample(light%lf, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
     fill = light%fill
     transmission = light%transmission
   end subroutine ocean_sample_env
@@ -498,7 +486,18 @@ contains
 
     t_s = real(sim%sim_time_s, sp)
     if (dy >= 0.0_sp) then
-      call eval_ocean_sky(light, dx, dy, dz, .false., cr_out, cg_out, cb_out)
+      if (light%use_ext) then
+        call light_field_sample(light%lf, dx, dy, dz, cr_out, cg_out, cb_out)
+        if (dy > 0.0_sp) then
+          alignment = max(-1.0_sp, min(1.0_sp, dx * light%sx + dy * light%sy + dz * light%sz))
+          spec_s = smoothstep_o(0.99992_sp, 0.999985_sp, alignment) * 6.5_sp * light%transmission
+          cr_out = cr_out + spec_s * light%sun_r
+          cg_out = cg_out + spec_s * light%sun_g
+          cb_out = cb_out + spec_s * light%sun_b
+        end if
+      else
+        call eval_ocean_sky(light, dx, dy, dz, .false., cr_out, cg_out, cb_out)
+      end if
       return
     end if
 
@@ -585,7 +584,7 @@ contains
       ! Grazing clamps above can move a reflected ray off the unit sphere.
       inv_n = 1.0_sp / sqrt(rdx * rdx + rdy * rdy + rdz * rdz)
       rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
-      call sample_ocean_env_lut(light, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+      call light_field_sample(light%lf, rdx, rdy, rdz, refl_r, refl_g, refl_b)
     else
       call eval_ocean_sky(light, rdx, rdy, rdz, .true., refl_r, refl_g, refl_b)
     end if
@@ -645,9 +644,13 @@ contains
     cg_out = cg_out + fog_w * (hz_g * 0.92_sp - cg_out)
     cb_out = cb_out + fog_w * (hz_b * 0.94_sp - cb_out)
     if (light%coupled .and. t_hit > 180.0_sp) then
-      ! Distant water converges smoothly to exact directional horizon radiance (no fbm needed at y=0).
+      ! Distant water converges smoothly to exact directional horizon radiance.
       inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
-      call eval_ocean_clear_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
+      if (light%use_ext) then
+        call light_field_sample_horizon(light%lf, dx * inv_n, dz * inv_n, sr, sg, sb)
+      else
+        call eval_ocean_clear_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
+      end if
       fog_w = smoothstep_o(180.0_sp, 1200.0_sp, t_hit)
       cr_out = cr_out + fog_w * (sr - cr_out)
       cg_out = cg_out + fog_w * (sg - cg_out)
@@ -655,11 +658,12 @@ contains
     end if
   end subroutine trace_ocean_ray
 
-  pure subroutine ocean_render_scalar(sim, field, w_px, h_px, max_steps)
+  pure subroutine ocean_render_scalar(sim, field, w_px, h_px, max_steps, ext_light)
     type(ocean_sim_t), intent(in) :: sim
     integer, intent(in) :: w_px, h_px
     real(sp), intent(out) :: field(w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(light_field_t), intent(in), optional :: ext_light
     type(ocean_light_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
@@ -668,7 +672,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 28
     if (present(max_steps)) nsteps = max(16, min(48, max_steps))
-    call frame_light(sim, nsteps, light)
+    call frame_light(sim, nsteps, light, ext_light)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)
@@ -690,11 +694,12 @@ contains
     end do
   end subroutine ocean_render_scalar
 
-  pure subroutine ocean_render_rgb(sim, disp_prof, rgb, w_px, h_px, max_steps)
+  pure subroutine ocean_render_rgb(sim, disp_prof, rgb, w_px, h_px, max_steps, ext_light)
     type(ocean_sim_t), intent(in) :: sim
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(light_field_t), intent(in), optional :: ext_light
     type(ocean_light_t) :: light
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
@@ -703,7 +708,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 32
     if (present(max_steps)) nsteps = max(16, min(48, max_steps))
-    call frame_light(sim, nsteps, light)
+    call frame_light(sim, nsteps, light, ext_light)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)

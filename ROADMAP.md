@@ -1,12 +1,19 @@
 # Roadmap
 
-**After v2.6.0** the [marine lighting trial](docs/ocean-light.md) shares
-cloud transmission between the sky and water in `ocean`. The two lowest
-tiers retain their original output. The next question in
-[#141](https://github.com/pueo-labs/swirltran/issues/141) is whether a
-directional cache from `sky` improves reflections enough to justify its
-sampling and interpolation costs on a CPU. Compare both worlds at the
-same sun direction and clock before replacing the marine cloud layer.
+**After v2.7.0** all three ambient nature worlds (`ocean`, `sky`, and `nightsky`)
+share one bounded stack-allocated directional light-field module
+(`src/core/swirltran_light_field.f90`, 12.1 KiB, zero heap allocations) on
+balanced and higher tiers while the two lowest tiers (`<= 24` steps) retain
+their original fast path. In the [paired CPU trial](docs/ocean-light.md),
+driving `ocean` from `sky`'s 48 by 12 volumetric directional cache via the
+optional `ext_light` interface adds 1.06 to 1.31 ms/frame (~6% to 7% at 160 by
+90, 36 steps) with exact grazing horizon continuity (`0.00E+00`), so `ocean`
+keeps its zero-setup marine cloud table by default while supporting coupled
+`sky -> ocean` lighting on demand. In `nightsky`, replacing per-pixel fjord
+water aurora raymarching with the shared 48 by 12 aurora-and-moonlight cache
+keeps the 28-step default at 30.89 ms mean / 32.27 ms p95 (vs 30.77 ms / 35.64
+ms at 24 uncoupled steps). Live terminal frame pacing remains tracked in
+[#141](https://github.com/pueo-labs/swirltran/issues/141).
 
 **v2.6.0** completes Wave 96 across 56 pure-Fortran test suites: full **Cloud Watching** expansion (`src/core/swirltran_sky.f90`, Suite #53 `check_sky`: 7 WMO cloud families including stationary orographic lee-wave *Altocumulus lenticularis*, *Altocumulus mackerel*, *Cirrus uncinus*, and towering *Cumulonimbus incus* thunderheads with anvils; 5 landscapes from *Pacific Coast* to *Alpine Ridge*, *Green Meadow*, *Tropical Lagoon*, and *Open Desert*; moving 2D cloud shadows; near-field overhead detail; wind/cloud-racing `w` key & `cloudrace` alias), two new sister ambient nature worlds expanding Studio and `swirltran vibe` to 29 acts (**Act XXVIII `swirltran nightsky`** Northern Lights & Milky Way over a mirror fjord, `src/core/swirltran_nightsky.f90`, Suite #54 `check_nightsky`; **Act XXIX `swirltran ocean`** 8-train dispersive deep-water ocean swells with backlit emerald crests and sea-foam lace, `src/core/swirltran_ocean.f90`, Suite #55 `check_ocean`), and **100% pure-Fortran generative ambient music** (`src/core/swirltran_audio.f90`, Suite #56 `check_audio`: 44.1 kHz 16-bit stereo RIFF/WAVE modal synth with pink-noise breeze/surf & Schroeder reverb, toggled live via `x` / `--sound` or exported offline via `swirltran soundtrack`).
 
