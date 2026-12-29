@@ -18,6 +18,8 @@
 module swirltran_nightsky
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
+  use swirltran_light_field, only: light_field_t, light_field_reset, light_field_dir, &
+       light_field_sample, light_field_sample_horizon, light_field_integrate_fill
   use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_LCD, DISPLAY_VECTOR, ign_dither
   implicit none
   private
@@ -30,6 +32,7 @@ module swirltran_nightsky
   public :: nightsky_cycle_aurora, nightsky_cycle_mood, nightsky_cycle_scene
   public :: nightsky_aurora_name, nightsky_mood_name, nightsky_scene_name
   public :: nightsky_render_rgb, nightsky_render_scalar
+  public :: nightsky_build_light_field, nightsky_sample_light_field
 
   integer, parameter :: NIGHT_AURORA_ARC      = 1
   integer, parameter :: NIGHT_AURORA_CURTAINS = 2
@@ -49,6 +52,23 @@ module swirltran_nightsky
   real(sp), parameter :: PI_SP     = 3.1415926535897932_sp
   real(sp), parameter :: TWO_PI_SP = 6.2831853071795865_sp
   real(sp), parameter :: R_EARTH   = 6371.0_sp  ! km
+
+  integer, parameter :: NIGHT_ENV_AZ = 48
+  integer, parameter :: NIGHT_ENV_EL = 12
+
+  !> 6 non-collinear analytic dispersive gravity-capillary ripple components for fjord water.
+  real(sp), parameter :: NIGHT_RIP_KX(6) = [  0.165_sp, -0.214_sp,  0.347_sp, -0.302_sp,  0.518_sp, -0.471_sp ]
+  real(sp), parameter :: NIGHT_RIP_KZ(6) = [  0.241_sp,  0.193_sp,  0.289_sp,  0.398_sp,  0.431_sp,  0.562_sp ]
+  real(sp), parameter :: NIGHT_RIP_OM(6) = [  1.692_sp,  1.681_sp,  2.104_sp,  2.215_sp,  2.567_sp,  2.681_sp ]
+  real(sp), parameter :: NIGHT_RIP_AM(6) = [  0.32_sp,   0.27_sp,   0.20_sp,   0.16_sp,   0.11_sp,   0.08_sp ]
+  real(sp), parameter :: NIGHT_RIP_UX(6) = [  0.5649_sp, -0.7425_sp,  0.7685_sp, -0.6045_sp,  0.7687_sp, -0.6423_sp ]
+  real(sp), parameter :: NIGHT_RIP_UZ(6) = [  0.8252_sp,  0.6698_sp,  0.6399_sp,  0.7966_sp,  0.6396_sp,  0.7664_sp ]
+
+  !> Exact unit lunar direction vector in Moonlit Fjord mood.
+  real(sp), parameter :: MOON_NORM = sqrt(0.56_sp**2 + 0.34_sp**2 + 0.755_sp**2)
+  real(sp), parameter :: MOON_DX   = 0.56_sp  / MOON_NORM
+  real(sp), parameter :: MOON_DY   = 0.34_sp  / MOON_NORM
+  real(sp), parameter :: MOON_DZ   = 0.755_sp / MOON_NORM
 
   type :: nightsky_sim_t
     integer(i64) :: seed = 2026_i64
@@ -244,7 +264,7 @@ contains
       cr = 0.032_sp * (1.0_sp - zen) + 0.010_sp * zen
       cg = 0.062_sp * (1.0_sp - zen) + 0.024_sp * zen
       cb = 0.118_sp * (1.0_sp - zen) + 0.058_sp * zen
-      mx = 0.56_sp; my = 0.34_sp; mz = 0.755_sp
+      mx = MOON_DX; my = MOON_DY; mz = MOON_DZ
       cos_m = max(-1.0_sp, min(1.0_sp, dx * mx + dy * my + dz * mz))
       moon_halo = 0.18_sp * max(0.0_sp, cos_m)**24 + 0.045_sp * max(0.0_sp, cos_m)**6
       moon_disk = smoothstep_n(0.99982_sp, 0.99993_sp, cos_m) * 4.5_sp
@@ -260,7 +280,8 @@ contains
     end select
 
     ! Subtle diagonal Milky Way galactic dust band & dark central rift across high sky.
-    az = atan2(dx, dz)
+    az = 0.0_sp
+    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
     el = asin(max(-1.0_sp, min(1.0_sp, dy)))
     gal_band = exp(-((az * 0.56_sp - el * 0.82_sp + 0.22_sp) / 0.19_sp)**2) * smoothstep_n(0.06_sp, 0.30_sp, dy)
     if (gal_band > 0.02_sp) then
@@ -399,16 +420,90 @@ contains
     end do
   end subroutine march_aurora_curtains
 
-  !> Trace one ground-level night-sky ray (stars, Milky Way, volumetric aurora, fjord reflection).
-  pure subroutine trace_night_ray(sim, dx, dy, dz, nsteps, px, py, cr_out, cg_out, cb_out)
+  !> Precompute once-per-frame bounded disk-free/star-free directional aurora + sky LUT
+  !> and cosine-weighted hemispheric diffuse fill (bypassed on low quality max_steps <= 24).
+  pure subroutine nightsky_build_light_field(sim, lf, max_steps)
     type(nightsky_sim_t), intent(in) :: sim
+    type(light_field_t), intent(out) :: lf
+    integer, intent(in), optional :: max_steps
+    real(sp) :: dx_i, y_el, dz_i, sr, sg, sb, ar, ag, ab
+    integer :: i, j, nsteps, n_env
+
+    nsteps = 28
+    if (present(max_steps)) nsteps = max(14, min(40, max_steps))
+    call light_field_reset(lf, NIGHT_ENV_AZ, NIGHT_ENV_EL, nsteps > 24)
+    lf%sx = MOON_DX
+    lf%sy = MOON_DY
+    lf%sz = MOON_DZ
+    if (sim%mood_id == NIGHT_MOOD_MOONLIT) then
+      lf%sun_rgb = [0.88_sp, 0.94_sp, 1.05_sp]
+    else
+      lf%sun_rgb = 0.0_sp
+    end if
+    lf%sun_trans = 1.0_sp
+    call eval_night_backdrop(sim, 0.0_sp, 0.0_sp, 1.0_sp, .true., sr, sg, sb)
+    lf%hz_rgb = [sr, sg, sb]
+    if (.not. lf%coupled) then
+      lf%fill = lf%hz_rgb
+      return
+    end if
+
+    n_env = max(14, min(20, nsteps / 2))
+    do concurrent (j = 1:NIGHT_ENV_EL, i = 1:NIGHT_ENV_AZ) local(dx_i, y_el, dz_i, sr, sg, sb, ar, ag, ab)
+      call light_field_dir(i, j, NIGHT_ENV_AZ, NIGHT_ENV_EL, dx_i, y_el, dz_i)
+      call eval_night_backdrop(sim, dx_i, y_el, dz_i, .true., sr, sg, sb)
+      call march_aurora_curtains(sim, dx_i, y_el, dz_i, n_env, 0, 0, ar, ag, ab)
+      lf%env_rgb(1, i, j) = sr + ar
+      lf%env_rgb(2, i, j) = sg + ag
+      lf%env_rgb(3, i, j) = sb + ab
+    end do
+
+    call light_field_integrate_fill(lf, lf%fill)
+  end subroutine nightsky_build_light_field
+
+  !> Query the shared directional night-sky and aurora light field in linear RGB before tone mapping.
+  pure subroutine nightsky_sample_light_field(sim, direction, visible, reflected, env_rgb, fill, max_steps)
+    type(nightsky_sim_t), intent(in) :: sim
+    real(sp), intent(in) :: direction(3)
+    real(sp), intent(out) :: visible(3), reflected(3), env_rgb(3), fill(3)
+    integer, intent(in), optional :: max_steps
+    type(light_field_t) :: lf
+    real(sp) :: inv_d, dx, dy, dz, ar, ag, ab
+    integer :: nsteps
+
+    nsteps = 28
+    if (present(max_steps)) nsteps = max(25, min(40, max_steps))
+    call nightsky_build_light_field(sim, lf, nsteps)
+
+    inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(direction(1)**2 + direction(2)**2 + direction(3)**2))
+    dx = direction(1) * inv_d
+    dy = max(0.0_sp, direction(2) * inv_d)
+    dz = direction(3) * inv_d
+
+    call eval_night_backdrop(sim, dx, dy, dz, .false., visible(1), visible(2), visible(3))
+    call eval_night_backdrop(sim, dx, dy, dz, .true., reflected(1), reflected(2), reflected(3))
+    call march_aurora_curtains(sim, dx, dy, dz, nsteps, 0, 0, ar, ag, ab)
+    visible = visible + [ar, ag, ab]
+    reflected = reflected + [ar, ag, ab]
+    call light_field_sample(lf, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
+    fill = lf%fill
+  end subroutine nightsky_sample_light_field
+
+  !> Trace one ground-level night-sky ray (stars, Milky Way, volumetric aurora, fjord reflection).
+  pure subroutine trace_night_ray(sim, lf, dx, dy, dz, nsteps, px, py, cr_out, cg_out, cb_out)
+    type(nightsky_sim_t), intent(in) :: sim
+    type(light_field_t), intent(in) :: lf
     real(sp), intent(in) :: dx, dy, dz
     integer, intent(in) :: nsteps, px, py
     real(sp), intent(out) :: cr_out, cg_out, cb_out
     real(sp) :: az, far_h, near_h, w_far, w_near, sea_d, rx, rz, w1, w2, w_nx, w_nz, ry
     real(sp) :: ar, ag, ab, fres, fog_w, snow_w, moon_g, refl_r, refl_g, refl_b, ridge_f
+    real(sp) :: dhdx, dhdz, amp_r, t_s, r_ph, r_c, nx, ny, nz, inv_n, ndotv
+    real(sp) :: rdx, rdy, rdz, cos_m, spec_m, hz_r, hz_g, hz_b
+    integer :: m
 
-    az = atan2(dx, dz)
+    az = 0.0_sp
+    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
     moon_g = merge(1.65_sp, 1.0_sp, sim%mood_id == NIGHT_MOOD_MOONLIT)
 
     if (sim%scene_id == NIGHT_SCENE_RIDGE) then
@@ -429,18 +524,74 @@ contains
 
     if (dy <= 0.0_sp) then
       if (sim%scene_id == NIGHT_SCENE_RIDGE) then
-        ! Dark boreal conifer valley floor softly lit by green aurora airglow.
+        ! Dark boreal conifer valley floor softly lit by live aurora/moonlight diffuse fill.
         sea_d = 35.0_sp / max(0.004_sp, -dy)
         w1 = fbm2_n(dx * sea_d * 0.04_sp, dz * sea_d * 0.04_sp, 2, 809)
-        cr_out = (0.005_sp + 0.007_sp * w1) * moon_g
-        cg_out = (0.016_sp + 0.020_sp * w1) * moon_g
-        cb_out = (0.011_sp + 0.014_sp * w1) * moon_g
+        if (lf%coupled) then
+          cr_out = (0.004_sp + 0.006_sp * w1) * moon_g + (0.055_sp + 0.040_sp * w1) * lf%fill(1)
+          cg_out = (0.010_sp + 0.014_sp * w1) * moon_g + (0.085_sp + 0.055_sp * w1) * lf%fill(2)
+          cb_out = (0.008_sp + 0.010_sp * w1) * moon_g + (0.065_sp + 0.045_sp * w1) * lf%fill(3)
+        else
+          cr_out = (0.005_sp + 0.007_sp * w1) * moon_g
+          cg_out = (0.016_sp + 0.020_sp * w1) * moon_g
+          cb_out = (0.011_sp + 0.014_sp * w1) * moon_g
+        end if
         return
       end if
 
-      ! Mirror-still fjord / glacial tarn water reflecting the live dancing aurora & snow peaks!
+      ! Mirror-still fjord / glacial tarn water reflecting the live dancing aurora & snow peaks.
       sea_d = 34.0_sp / max(0.003_sp, -dy)
       rx = dx * sea_d; rz = dz * sea_d
+      if (lf%coupled) then
+        ! Balanced+ path: analytic 6-component dispersive fjord ripples, normalized reflected
+        ! ray sampling the shared disk-free aurora+sky LUT (zero per-pixel water raymarch),
+        ! direct moon glitter (single source), and live hemispheric auroral fill.
+        t_s = real(sim%sim_time_s, sp)
+        amp_r = merge(0.016_sp, 0.024_sp, sim%scene_id == NIGHT_SCENE_TARN) / &
+                (1.0_sp + sea_d * 0.0024_sp + (sea_d * 0.0014_sp)**2)
+        dhdx = 0.0_sp
+        dhdz = 0.0_sp
+        do m = 1, 6
+          r_ph = NIGHT_RIP_KX(m) * rx + NIGHT_RIP_KZ(m) * rz - NIGHT_RIP_OM(m) * t_s + &
+                 sim%seed_ph * (0.41_sp * real(m, sp))
+          r_c = amp_r * NIGHT_RIP_AM(m) * cos(r_ph)
+          dhdx = dhdx + r_c * NIGHT_RIP_UX(m)
+          dhdz = dhdz + r_c * NIGHT_RIP_UZ(m)
+        end do
+        inv_n = 1.0_sp / sqrt(dhdx * dhdx + 1.0_sp + dhdz * dhdz)
+        nx = -dhdx * inv_n; ny = inv_n; nz = -dhdz * inv_n
+
+        ndotv = max(0.02_sp, -(dx * nx + dy * ny + dz * nz))
+        rdx = dx + 2.0_sp * ndotv * nx
+        rdy = max(0.006_sp, dy + 2.0_sp * ndotv * ny)
+        rdz = dz + 2.0_sp * ndotv * nz
+        inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(rdx * rdx + rdy * rdy + rdz * rdz))
+        rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
+
+        if (-dy < far_h * 0.92_sp) then
+          cr_out = 0.004_sp * moon_g + 0.042_sp * lf%fill(1)
+          cg_out = 0.010_sp * moon_g + 0.056_sp * lf%fill(2)
+          cb_out = 0.014_sp * moon_g + 0.052_sp * lf%fill(3)
+        else
+          call light_field_sample(lf, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+          fres = 0.28_sp + 0.68_sp * (1.0_sp - min(1.0_sp, ndotv * 1.40_sp))**4
+          cos_m = max(0.0_sp, min(1.0_sp, rdx * lf%sx + rdy * lf%sy + rdz * lf%sz))
+          spec_m = lf%sun_trans * ((cos_m ** 180) * 3.2_sp * exp(-sea_d * 0.00012_sp) + &
+                                   (cos_m ** 32)  * 0.16_sp * exp(-sea_d * 0.00008_sp))
+          cr_out = (1.0_sp - fres) * (0.003_sp + 0.050_sp * lf%fill(1)) + fres * refl_r * 0.90_sp + spec_m * lf%sun_rgb(1)
+          cg_out = (1.0_sp - fres) * (0.008_sp + 0.068_sp * lf%fill(2)) + fres * refl_g * 0.94_sp + spec_m * lf%sun_rgb(2)
+          cb_out = (1.0_sp - fres) * (0.013_sp + 0.064_sp * lf%fill(3)) + fres * refl_b * 0.92_sp + spec_m * lf%sun_rgb(3)
+        end if
+
+        inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
+        call light_field_sample_horizon(lf, dx * inv_n, dz * inv_n, hz_r, hz_g, hz_b)
+        fog_w = exp(-max(0.0_sp, -dy) * 42.0_sp) * 0.36_sp
+        cr_out = cr_out + fog_w * (hz_r * 0.45_sp + 0.06_sp * lf%fill(1) - cr_out)
+        cg_out = cg_out + fog_w * (hz_g * 0.45_sp + 0.08_sp * lf%fill(2) - cg_out)
+        cb_out = cb_out + fog_w * (hz_b * 0.48_sp + 0.08_sp * lf%fill(3) - cb_out)
+        return
+      end if
+
       w1 = noise2_n(rx * 0.095_sp + real(sim%sim_time_s, sp) * 0.26_sp, &
                     rz * 0.220_sp - real(sim%sim_time_s, sp) * 0.18_sp, 853) - 0.5_sp
       w2 = noise2_n(rx * 0.24_sp - real(sim%sim_time_s, sp) * 0.32_sp, &
@@ -478,15 +629,27 @@ contains
     w_far = 1.0_sp - smoothstep_n(far_h - 0.0012_sp, far_h + 0.0018_sp, dy)
     if (w_far > 0.001_sp) then
       snow_w = smoothstep_n(far_h * 0.56_sp, far_h * 0.92_sp, dy) * smoothstep_n(0.050_sp, 0.100_sp, far_h)
-      cr_out = cr_out + w_far * ((0.007_sp + 0.022_sp * snow_w) * moon_g - cr_out)
-      cg_out = cg_out + w_far * ((0.016_sp + 0.068_sp * snow_w) * moon_g - cg_out)
-      cb_out = cb_out + w_far * ((0.024_sp + 0.062_sp * snow_w) * moon_g - cb_out)
+      if (lf%coupled) then
+        cr_out = cr_out + w_far * ((0.006_sp + 0.018_sp * snow_w) * moon_g + (0.035_sp + 0.22_sp * snow_w) * lf%fill(1) - cr_out)
+        cg_out = cg_out + w_far * ((0.012_sp + 0.045_sp * snow_w) * moon_g + (0.045_sp + 0.26_sp * snow_w) * lf%fill(2) - cg_out)
+        cb_out = cb_out + w_far * ((0.018_sp + 0.045_sp * snow_w) * moon_g + (0.045_sp + 0.24_sp * snow_w) * lf%fill(3) - cb_out)
+      else
+        cr_out = cr_out + w_far * ((0.007_sp + 0.022_sp * snow_w) * moon_g - cr_out)
+        cg_out = cg_out + w_far * ((0.016_sp + 0.068_sp * snow_w) * moon_g - cg_out)
+        cb_out = cb_out + w_far * ((0.024_sp + 0.062_sp * snow_w) * moon_g - cb_out)
+      end if
     end if
     w_near = 1.0_sp - smoothstep_n(near_h - 0.0010_sp, near_h + 0.0015_sp, dy)
     if (w_near > 0.001_sp) then
-      cr_out = cr_out + w_near * (0.004_sp * moon_g - cr_out)
-      cg_out = cg_out + w_near * (0.009_sp * moon_g - cg_out)
-      cb_out = cb_out + w_near * (0.012_sp * moon_g - cb_out)
+      if (lf%coupled) then
+        cr_out = cr_out + w_near * (0.003_sp * moon_g + 0.024_sp * lf%fill(1) - cr_out)
+        cg_out = cg_out + w_near * (0.007_sp * moon_g + 0.032_sp * lf%fill(2) - cg_out)
+        cb_out = cb_out + w_near * (0.010_sp * moon_g + 0.030_sp * lf%fill(3) - cb_out)
+      else
+        cr_out = cr_out + w_near * (0.004_sp * moon_g - cr_out)
+        cg_out = cg_out + w_near * (0.009_sp * moon_g - cg_out)
+        cb_out = cb_out + w_near * (0.012_sp * moon_g - cb_out)
+      end if
     end if
   end subroutine trace_night_ray
 
@@ -495,6 +658,7 @@ contains
     integer, intent(in) :: w_px, h_px
     real(sp), intent(out) :: field(w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(light_field_t) :: lf
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: ndx, ndy, dx, dy, dz, inv_d, cr, cg, cb, lum
@@ -502,6 +666,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 24
     if (present(max_steps)) nsteps = max(14, min(40, max_steps))
+    call nightsky_build_light_field(sim, lf, nsteps)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)
@@ -517,7 +682,7 @@ contains
       dy = fy + ndx * ry + ndy * uy
       dz = fz + ndx * rz + ndy * uz
       inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dy * dy + dz * dz))
-      call trace_night_ray(sim, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, px, py, cr, cg, cb)
+      call trace_night_ray(sim, lf, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, px, py, cr, cg, cb)
       lum = 0.2126_sp * cr + 0.7152_sp * cg + 0.0722_sp * cb
       field(px, py) = max(0.0_sp, min(1.0_sp, lum / (0.60_sp + lum)))
     end do
@@ -528,6 +693,7 @@ contains
     integer, intent(in) :: disp_prof, w_px, h_px
     integer, intent(out) :: rgb(3, w_px, h_px)
     integer, intent(in), optional :: max_steps
+    type(light_field_t) :: lf
     integer :: px, py, nsteps
     real(sp) :: asp, cy, sy, cp, sp_p, fx, fy, fz, rx, ry, rz, ux, uy, uz
     real(sp) :: ndx, ndy, dx, dy, dz, inv_d, cr, cg, cb, mr, mg, mb, scan_m
@@ -535,6 +701,7 @@ contains
     if (w_px < 1 .or. h_px < 1) return
     nsteps = 28
     if (present(max_steps)) nsteps = max(14, min(40, max_steps))
+    call nightsky_build_light_field(sim, lf, nsteps)
     asp = real(w_px, sp) / real(max(1, h_px), sp)
 
     cy = cos(sim%cam_yaw);   sy = sin(sim%cam_yaw)
@@ -550,7 +717,7 @@ contains
       dy = fy + ndx * ry + ndy * uy
       dz = fz + ndx * rz + ndy * uz
       inv_d = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dy * dy + dz * dz))
-      call trace_night_ray(sim, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, px, py, cr, cg, cb)
+      call trace_night_ray(sim, lf, dx * inv_d, dy * inv_d, dz * inv_d, nsteps, px, py, cr, cg, cb)
       cr = max(0.0_sp, cr); cg = max(0.0_sp, cg); cb = max(0.0_sp, cb)
       mr = (cr * (2.51_sp * cr + 0.03_sp)) / (cr * (2.43_sp * cr + 0.59_sp) + 0.14_sp)
       mg = (cg * (2.51_sp * cg + 0.03_sp)) / (cg * (2.43_sp * cg + 0.59_sp) + 0.14_sp)
