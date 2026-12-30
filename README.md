@@ -124,6 +124,8 @@ Run `swirltran swirlmark` to time the MAC pressure solver and thermal lattice Bo
 The [gallery scorecard](docs/gallery.md) shows a real six-tier GPU offload run with its in-binary CPU single-core speedup on AMD Ryzen AI Max+ PRO 495 + Radeon 8065S (`gfx1151`). Compiler flags, clock speed and competing work affect the score. See [CPU measurements](docs/benchmarks.md), [GPU estimates and measurements](docs/gpu-results.md) and [coarrays](docs/coarray-results.md).
 
 [Compare the ocean lighting](docs/ocean-light.md) at the same clock time.
+In v2.8.1, [a red horizon test](docs/ocean-light.md#diffuse-light-from-the-interpolated-sky)
+shows how the sky just above the water lights foam even when the sun is hidden.
 On balanced and higher settings, a marine cloud crossing the sun also
 dims its glitter path, foam highlights and light through the wave crests.
 

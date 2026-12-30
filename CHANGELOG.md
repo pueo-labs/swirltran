@@ -5,6 +5,15 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [2.8.1] - 2026-12-29
+
+- Correct diffuse light on foam, clouds and fjord surfaces by integrating the
+  interpolated sky, including the first band above the horizon. Keep the
+  low-quality path, sun disk, glitter and wave geometry unchanged.
+- Check all supported table heights, a red-horizon foam control and three
+  [independently sampled scenes](docs/ocean-light.md#diffuse-light-from-the-interpolated-sky)
+  for [#141](https://github.com/pueo-labs/swirltran/issues/141).
+
 ## [2.8.0] - 2026-12-29
 
 - Unify all three ambient nature worlds (`swirltran_sky`, `swirltran_ocean`,

@@ -83,6 +83,78 @@ view-dependent state.
 > MHD forecast or coupled ocean-atmosphere simulation. All scientific solver
 > outputs, units and verification suites remain untouched.
 
+## Diffuse light from the interpolated sky
+
+In v2.8.1 the diffuse term integrates the same directional field that a
+reflecting facet samples. In v2.8.0 the trapezoid rule gave the horizon row
+zero weight. Its radiance still influences directions **above** the horizon
+because the sampler blends adjacent rows. On a two-row test sky fading from
+red at the horizon to black at the zenith, that difference changes the red
+fill from zero to one fifth.
+
+For a horizontal surface, the [irradiance integral](https://www.pbr-book.org/4ed/Radiometry,_Spectra,_and_Color/Working_with_Radiometric_Integrals)
+weights incoming radiance by the cosine of the angle to the normal. At
+vertical direction cosine `y = u^2`, the normalized irradiance `E/pi` is
+the integral of `4 u^3 L(u)` from zero to one, where `L` is the azimuthal
+mean. Periodic linear interpolation gives each azimuth node the same
+integrated weight. The remaining interpolant is linear between rows in
+`u`. Integrating each triangular basis function against `4 u^3` gives the
+following weights for rows `k = 0..n`, with `n` equal to the number of bands.
+Divide each entry by `5 n^4`.
+
+| Row | Weight numerator |
+| --- | ---: |
+| Horizon | 1 |
+| Interior | `10 k (2 k^2 + 1)` |
+| Zenith | `10 n^2 (n - 1) + 5 n - 1` |
+
+All weights are positive and sum to one after division. The implementation
+accumulates ring sums in real64 and returns real32. The result is exact for
+the bilinear table up to rounding. Angular resolution still limits how well
+that table represents a continuous sky. The disk, glitter, wave geometry
+and Open Ocean's 72/28 color mix are unchanged.
+
+Run `fpm test --profile strict check_light_field`. The [native test](../test/check_light_field.f90)
+checks all supported heights and the red-horizon control through the actual
+foam renderer. An independent check queries the public sampler at azimuth
+midpoints and uses [three-point Gauss quadrature](https://dlmf.nist.gov/3.5#v)
+in each elevation band. That rule integrates the degree-four product.
+Maximum absolute channel differences from this reference on Windows x86-64
+with gfortran 16.2, `-std=f2018 -O3`, were
+
+| Fixture, seed 2026 | v2.8.0 | v2.8.1 |
+| --- | ---: | ---: |
+| Golden coastal humilis, 289 s, 36 steps | 1.2760e-3 | 1.8076e-8 |
+| Calm golden ocean after color mix, 289 s, 36 steps | 4.5411e-4 | 1.4474e-8 |
+| Moonlit fjord with curtains, 4 s, 32 steps | 5.8637e-4 | 2.0063e-9 |
+
+### Matched frame check
+
+On a Ryzen 9 5950X, render OLED RGB at 160 by 90, seed 2026. Warm up once
+then set both clocks to `282 + k/10` seconds for `k = 0..149`. For coastal
+humilis, point the level camera at the preset sun azimuth and pass
+`sky_build_light_field` output to `ocean_render_rgb`. Use 36 steps except
+for the low control. The gust case uses golden light, 24 m/s cloud drift
+and the storm sea preset. For the moonlit fjord use curtains, pitch 0.08
+and 32 steps. Compare every RGB triplet against v2.8.0.
+
+| 15 s sequence | Changed pixels out of 2,160,000 | Largest channel change (8-bit) | v2.8.1 mean / p95 ms | PNG bytes at 289 s |
+| --- | ---: | ---: | ---: | ---: |
+| Dawn, calm | 0 | 0 | 11.86 / 14.28 | 24,218 |
+| Noon, calm | 0 | 0 | 11.76 / 13.12 | 24,360 |
+| Golden, calm | 0 | 0 | 11.66 / 12.78 | 24,352 |
+| Gust | 20,095 | 1 | 12.42 / 13.10 | 25,916 |
+| Moonlit fjord | 71,404 | 1 | 23.39 / 32.49 | 25,769 |
+| Golden, 24 steps | 0 | 0 | 9.20 / 11.37 | 27,143 |
+
+No sky pixel changed in the gust sequence. Reversing build order reproduced
+the counts and all six PNGs per build. The first fjord p95 rose from 26.89
+to 32.49 ms. Three further trials alternating builds per frame gave p95
+ranges of 25.72 to 28.12 ms before and 25.56 to 30.75 ms after. Timing
+includes light-field construction and rendering, excludes PNG encoding
+and terminal output, and establishes no speedup. The table storage is
+unchanged. Live presentation and human viewing remain open in [#141](https://github.com/pueo-labs/swirltran/issues/141).
+
 ## Fixed-clock trial
 
 The [Fortran trial](../experiments/ocean/light_trial.f90) links against
