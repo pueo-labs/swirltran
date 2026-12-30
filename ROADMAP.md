@@ -1,7 +1,11 @@
 # Roadmap
 
-**After v2.7.0** all three ambient nature worlds (`ocean`, `sky`, and `nightsky`)
-share one bounded stack-allocated directional light-field module
+**v2.8.1** integrates diffuse light from the interpolated sky, including the
+first band above the horizon. [Native tests and matched frames](docs/ocean-light.md#diffuse-light-from-the-interpolated-sky)
+measure the effect on foam and fjord lighting.
+
+**v2.8.0** brought all three ambient nature worlds (`ocean`, `sky`, and `nightsky`)
+onto one bounded stack-allocated directional light-field module
 (`src/core/swirltran_light_field.f90`, 12.1 KiB, zero heap allocations) on
 balanced and higher tiers while the two lowest tiers (`<= 24` steps) retain
 their original fast path. In the [paired CPU trial](docs/ocean-light.md),
@@ -499,6 +503,11 @@ Separate [benchmark rows](docs/euler-results.md#stored-face-fluxes) expose extra
 The [host trace](docs/data-qualification.md) separates manifest validation, read-only comparison and explicit artifact testing. The [release workflow](.github/workflows/release.yml) stages three archives, checks tampering and runs clean-host smoke tests.
 
 ## Remaining
+
+### Ambient presentation
+
+[Issue #141](https://github.com/pueo-labs/swirltran/issues/141) still needs live
+terminal pacing and visual review. The headless timings exclude presentation.
 
 ### Distribution
 

@@ -7,7 +7,7 @@
 !> irradiance integration (disk-free and star-free to prevent double-counting).
 module swirltran_light_field
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
-  use swirltran_kinds, only: sp
+  use swirltran_kinds, only: sp, dp
   implicit none
   private
 
@@ -149,33 +149,37 @@ contains
   end subroutine light_field_sample_horizon
 
   !> Cosine-weighted upper-hemisphere diffuse sky irradiance (normalized E / pi).
-  !> With y = u^2, dy = 2 u du, so y * dy = 2 u^3 du.
+  !> Integrate the same bilinear reconstruction as light_field_sample.
+  !> The periodic azimuth integral is the ring mean. With y = u^2 the
+  !> normalized vertical measure is 4 u^3 du. Integrating each linear
+  !> basis function against it gives integer weights scaled by 5*n^4.
   pure subroutine light_field_integrate_fill(lf, fill_out)
     type(light_field_t), intent(in) :: lf
     real(sp), intent(out) :: fill_out(3)
-    real(sp) :: u_el, w_el, w_sum, acc(3)
-    integer :: i, j, naz, nel
+    real(dp) :: ring(3), acc(3)
+    integer :: i, k, naz, n, weight
 
     fill_out = 0.0_sp
     if ((.not. lf%coupled) .or. lf%n_az < 2 .or. lf%n_el < 2) return
 
     naz = min(LF_MAX_AZ, lf%n_az)
-    nel = min(LF_MAX_EL, lf%n_el)
-    acc = 0.0_sp
-    w_sum = 0.0_sp
-    do j = 1, nel
-      u_el = real(j - 1, sp) / real(nel - 1, sp)
-      w_el = u_el * u_el * u_el
-      if (j == 1 .or. j == nel) w_el = 0.5_sp * w_el
-      if (w_el <= 0.0_sp) cycle
+    n = min(LF_MAX_EL, lf%n_el) - 1
+    acc = 0.0_dp
+    do k = 0, n
+      if (k == 0) then
+        weight = 1
+      else if (k == n) then
+        weight = 10*n*n*(n-1) + 5*n - 1
+      else
+        weight = 10*k*(2*k*k + 1)
+      end if
+      ring = 0.0_dp
       do i = 1, naz
-        acc(1) = acc(1) + w_el * lf%env_rgb(1, i, j)
-        acc(2) = acc(2) + w_el * lf%env_rgb(2, i, j)
-        acc(3) = acc(3) + w_el * lf%env_rgb(3, i, j)
-        w_sum = w_sum + w_el
+        ring = ring + real(lf%env_rgb(:, i, k+1), dp)
       end do
+      acc = acc + weight * ring
     end do
-    fill_out = acc / max(1.0e-6_sp, w_sum)
+    fill_out = real(acc / (5.0_dp * n**4 * naz), sp)
   end subroutine light_field_integrate_fill
 
   !> Verify that a populated light field is finite, non-negative, and has unit source vector.

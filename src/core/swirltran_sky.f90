@@ -1251,7 +1251,7 @@ contains
     real(sp), intent(in) :: sx, sy, sz
     integer, intent(in) :: nsteps
     type(light_field_t), intent(out) :: light
-    real(sp) :: y_el, dx_i, dz_i, zero_fill(3)
+    real(sp) :: y_el, dx_i, dz_i, zero_fill(3), diffuse(3)
     real(sp) :: sr, sg, sb, tr_dummy, d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab
     integer :: i, j, n_env
 
@@ -1290,7 +1290,8 @@ contains
     end do
 
     ! Cosine-weighted upper-hemisphere diffuse sky irradiance (disk-free, zero double-counting).
-    call light_field_integrate_fill(light, light%fill)
+    call light_field_integrate_fill(light, diffuse)
+    light%fill = diffuse
   end subroutine build_sky_light_field
 
   !> Build and export the shared bounded directional volumetric sky light field for reuse

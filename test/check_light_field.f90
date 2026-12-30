@@ -6,22 +6,22 @@ program check_light_field
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_value, ieee_quiet_nan
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_palette, only: DISPLAY_OLED
-  use swirltran_light_field, only: LF_MAX_AZ, LF_MAX_EL, light_field_t, &
+  use swirltran_light_field, only: LF_MAX_EL, light_field_t, &
        light_field_reset, light_field_dir, light_field_sample, &
        light_field_sample_horizon, light_field_integrate_fill, light_field_is_valid
   use swirltran_sky, only: sky_sim_t, sky_init, sky_pan, sky_step, &
        sky_build_light_field, sky_sample_light_field, &
        SKY_CLOUD_HUMILIS, SKY_CLOUD_STRATOCUMULUS, &
-       SKY_TOD_DAWN, SKY_TOD_NOON, SKY_TOD_GOLDEN, SKY_TOD_DUSK, &
+       SKY_TOD_NOON, SKY_TOD_GOLDEN, SKY_TOD_DUSK, &
        SKY_SCENE_COAST
   use swirltran_ocean, only: ocean_sim_t, ocean_init, ocean_step, &
        ocean_render_rgb, ocean_render_scalar, ocean_build_light_field, &
-       OCEAN_SEA_CALM, OCEAN_SEA_SWELL, &
+       OCEAN_SEA_CALM, OCEAN_SEA_SWELL, OCEAN_SEA_STORM, &
        OCEAN_LIGHT_GOLDEN, OCEAN_LIGHT_NOON, OCEAN_LIGHT_DUSK
   use swirltran_nightsky, only: nightsky_sim_t, nightsky_init, nightsky_pan, nightsky_step, &
        nightsky_render_rgb, nightsky_build_light_field, nightsky_sample_light_field, &
        NIGHT_AURORA_ARC, NIGHT_AURORA_CURTAINS, NIGHT_AURORA_CORONA, &
-       NIGHT_MOOD_MIDNIGHT, NIGHT_MOOD_TWILIGHT, NIGHT_MOOD_MOONLIT, &
+       NIGHT_MOOD_MIDNIGHT, NIGHT_MOOD_MOONLIT, &
        NIGHT_SCENE_FJORD, NIGHT_SCENE_RIDGE
   implicit none
 
@@ -30,6 +30,7 @@ program check_light_field
   failures = 0
 
   call test_light_field_math()
+  call test_diffuse_reconstruction()
   call test_sky_ocean_coupling()
   call test_negative_controls()
   call test_nightsky_coupling()
@@ -41,6 +42,76 @@ program check_light_field
   write(*, '(a)') 'check_light_field: all passed'
 
 contains
+
+  ! Independent reference for E/pi. Sample physical rays halfway between
+  ! azimuth nodes. Three Gauss points per band integrate the quartic in u.
+  pure function sampled_fill(lf) result(fill)
+    type(light_field_t), intent(in) :: lf
+    real(dp) :: fill(3)
+    real(dp), parameter :: nodes(3) = [-sqrt(0.6_dp), 0.0_dp, sqrt(0.6_dp)]
+    real(dp), parameter :: weights(3) = [5.0_dp, 8.0_dp, 5.0_dp] / 9.0_dp
+    real(dp) :: half_step, u, azimuth, radius
+    real(sp) :: rgb(3)
+    integer :: i, j, q
+
+    fill = 0.0_dp
+    half_step = 0.5_dp / (lf%n_el - 1)
+    do j = 1, lf%n_el - 1
+      do q = 1, 3
+        u = (2*j - 1 + nodes(q)) * half_step
+        radius = sqrt(1.0_dp - u**4)
+        do i = 1, lf%n_az
+          azimuth = acos(-1.0_dp) * ((2*i - 1.0_dp)/lf%n_az - 1.0_dp)
+          call light_field_sample(lf, real(radius*sin(azimuth), sp), real(u*u, sp), &
+               real(radius*cos(azimuth), sp), rgb(1), rgb(2), rgb(3))
+          fill = fill + weights(q) * u**3 * real(rgb, dp)
+        end do
+      end do
+    end do
+    fill = fill * (4.0_dp * half_step / lf%n_az)
+  end function sampled_fill
+
+  subroutine test_diffuse_reconstruction()
+    type(light_field_t) :: lf
+    type(sky_sim_t) :: sky
+    type(ocean_sim_t) :: ocean
+    type(nightsky_sim_t) :: night
+    real(sp) :: fill(3), u
+    real(dp) :: errors(3)
+    integer :: n, j
+
+    ! Linear ramps in the sampler's coordinate u = sqrt(y). Even the
+    ! smallest supported table must include the first band above y=0.
+    do n = 2, LF_MAX_EL
+      call light_field_reset(lf, 7, n, .true.)
+      do j = 1, n
+        u = real(j-1, sp) / real(n-1, sp)
+        lf%env_rgb(1, 1:7, j) = u
+        lf%env_rgb(2, 1:7, j) = 1.0_sp - u
+      end do
+      lf%env_rgb(3, 1, 1) = 1.0_sp
+      call light_field_integrate_fill(lf, fill)
+      call expect(maxval(abs(fill(1:2) - [0.8_sp, 0.2_sp])) < 2.0e-7_sp, &
+           'linear sky ramps integrate to their exact cosine-weighted means')
+      call expect(abs(35.0_dp * (n-1)**4 * real(fill(3), dp) - 1.0_dp) < 2.0e-7_dp, &
+           'one luminous horizon node contributes through both adjacent azimuth sectors')
+    end do
+
+    call sky_init(sky, 2026_i64, SKY_CLOUD_HUMILIS, SKY_TOD_GOLDEN, SKY_SCENE_COAST)
+    sky%sim_time_s = 289.0_dp
+    call sky_build_light_field(sky, lf, max_steps=36)
+    errors(1) = maxval(abs(real(lf%fill, dp) - sampled_fill(lf)))
+    call ocean_init(ocean, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_GOLDEN)
+    ocean%sim_time_s = sky%sim_time_s
+    call ocean_build_light_field(ocean, lf, max_steps=36)
+    errors(2) = maxval(abs(real(lf%fill, dp) - (0.72_dp*real(lf%hz_rgb, dp) + 0.28_dp*sampled_fill(lf))))
+    call nightsky_init(night, 2026_i64, NIGHT_AURORA_CURTAINS, NIGHT_MOOD_MOONLIT, NIGHT_SCENE_FJORD)
+    night%sim_time_s = 4.0_dp
+    call nightsky_build_light_field(night, lf, max_steps=32)
+    errors(3) = maxval(abs(real(lf%fill, dp) - sampled_fill(lf)))
+    write(*, '(a,3es12.4)') 'Diffuse fill max channel error (sky, ocean, fjord) ', errors
+    call expect(all(errors < 1.0e-6_dp), 'ambient fill agrees with independently integrated directional samples')
+  end subroutine test_diffuse_reconstruction
 
   subroutine test_light_field_math()
     type(light_field_t) :: lf, bad
@@ -310,6 +381,25 @@ contains
     call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_bad, 96, 54, max_steps=24, ext_light=good_lf)
     call expect(all(rgb_good == rgb_bad), &
          'low-quality ocean tier (24 steps) bypasses external light field bit-identically')
+
+    ! Negative control 5. A red horizon fading linearly to black in u
+    ! gives 1/5 red fill, even with no direct sun. The old endpoint
+    ! quadrature discarded this band. Only foam should respond to it.
+    call ocean_init(oc_s, 2026_i64, OCEAN_SEA_STORM, OCEAN_LIGHT_GOLDEN)
+    oc_s%sim_time_s = 289.0_dp
+    oc_s%cam_pitch = 0.0_sp
+    call light_field_reset(good_lf, 4, 2, .true.)
+    good_lf%env_rgb(1, 1:4, 1) = 1.0_sp
+    call light_field_integrate_fill(good_lf, fill)
+    good_lf%fill = fill
+    bad_lf = good_lf
+    bad_lf%fill = 0.0_sp
+    call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_good, 96, 54, max_steps=36, ext_light=good_lf)
+    call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_bad, 96, 54, max_steps=36, ext_light=bad_lf)
+    call expect(all(rgb_good(:, :, 1:27) == rgb_bad(:, :, 1:27)) .and. &
+         all(rgb_good(2:3, :, :) == rgb_bad(2:3, :, :)), 'red foam fill leaves sky and other channels unchanged')
+    call expect(all(rgb_good(1, :, :) >= rgb_bad(1, :, :)) .and. any(rgb_good(1, :, 28:) > rgb_bad(1, :, 28:)), &
+         'discarding the horizon band removes reflected red light from foam')
 
     deallocate(rgb_good, rgb_bad)
   end subroutine test_negative_controls

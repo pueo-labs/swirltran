@@ -426,7 +426,7 @@ contains
     type(nightsky_sim_t), intent(in) :: sim
     type(light_field_t), intent(out) :: lf
     integer, intent(in), optional :: max_steps
-    real(sp) :: dx_i, y_el, dz_i, sr, sg, sb, ar, ag, ab
+    real(sp) :: dx_i, y_el, dz_i, sr, sg, sb, ar, ag, ab, diffuse(3)
     integer :: i, j, nsteps, n_env
 
     nsteps = 28
@@ -458,7 +458,8 @@ contains
       lf%env_rgb(3, i, j) = sb + ab
     end do
 
-    call light_field_integrate_fill(lf, lf%fill)
+    call light_field_integrate_fill(lf, diffuse)
+    lf%fill = diffuse
   end subroutine nightsky_build_light_field
 
   !> Query the shared directional night-sky and aurora light field in linear RGB before tone mapping.
