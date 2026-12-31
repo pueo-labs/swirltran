@@ -10,10 +10,10 @@ program check_light_field
        light_field_reset, light_field_dir, light_field_sample, &
        light_field_sample_horizon, light_field_integrate_fill, light_field_is_valid
   use swirltran_sky, only: sky_sim_t, sky_init, sky_pan, sky_step, &
-       sky_build_light_field, sky_sample_light_field, &
+       sky_render_rgb, sky_build_light_field, sky_sample_light_field, &
        SKY_CLOUD_HUMILIS, SKY_CLOUD_STRATOCUMULUS, &
        SKY_TOD_NOON, SKY_TOD_GOLDEN, SKY_TOD_DUSK, &
-       SKY_SCENE_COAST
+       SKY_SCENE_COAST, SKY_SCENE_MOUNTAIN, SKY_SCENE_TROPICAL, SKY_SCENE_DESERT
   use swirltran_ocean, only: ocean_sim_t, ocean_init, ocean_step, &
        ocean_render_rgb, ocean_render_scalar, ocean_build_light_field, &
        OCEAN_SEA_CALM, OCEAN_SEA_SWELL, OCEAN_SEA_STORM, &
@@ -34,6 +34,7 @@ program check_light_field
   call test_sky_ocean_coupling()
   call test_negative_controls()
   call test_nightsky_coupling()
+  call test_horizon_silhouette_coherence()
 
   if (failures > 0) then
     write(*, '(a,i0,a)') 'check_light_field: ', failures, ' failed'
@@ -493,6 +494,149 @@ contains
 
     deallocate(rgb_a, rgb_b)
   end subroutine test_nightsky_coupling
+
+  subroutine test_horizon_silhouette_coherence()
+    type(sky_sim_t) :: sky_s, sky_coast
+    type(ocean_sim_t) :: oc_s
+    type(nightsky_sim_t) :: ns_s
+    type(light_field_t) :: asym_lf, occ_lf
+    real(sp), parameter :: deg = acos(-1.0_sp) / 180.0_sp
+    real(sp) :: sun(3), vis(3), refl(3), env_v(3), fill(3), tr_s
+    real(sp) :: tr_min, tr_max, t_clear, t_cloud, dx_i, y_el, dz_i
+    real(sp) :: hz_s(1, 1), sea_s(1, 1)
+    integer, allocatable :: rgb_a(:, :, :), rgb_b(:, :, :)
+    integer :: i, lum_a, lum_b, lum_mid, lum_side
+
+    allocate(rgb_a(3, 96, 54), rgb_b(3, 96, 54))
+
+    ! 1. Alpine snow-capped peaks dim coherently when a drifting cloud crosses the sun
+    !    on coupled balanced+ tiers (36 steps), while low quality (24 steps) stays uncoupled.
+    call sky_init(sky_s, 2026_i64, SKY_CLOUD_STRATOCUMULUS, SKY_TOD_GOLDEN, SKY_SCENE_MOUNTAIN)
+    sun = [cos(sky_s%sun_elev_deg * deg) * sin(sky_s%sun_az_deg * deg), &
+           sin(sky_s%sun_elev_deg * deg), &
+           cos(sky_s%sun_elev_deg * deg) * cos(sky_s%sun_az_deg * deg)]
+    tr_min = 1.0_sp; tr_max = 0.0_sp
+    t_clear = 0.0_sp; t_cloud = 0.0_sp
+    do i = 0, 30
+      sky_s%sim_time_s = real(i * 15, dp)
+      call sky_sample_light_field(sky_s, sun, vis, refl, env_v, tr_s, fill, max_steps=30)
+      if (tr_s < tr_min) then
+        tr_min = tr_s; t_cloud = real(sky_s%sim_time_s, sp)
+      end if
+      if (tr_s > tr_max) then
+        tr_max = tr_s; t_clear = real(sky_s%sim_time_s, sp)
+      end if
+    end do
+    call expect(tr_max > tr_min + 0.15_sp, 'alpine stratocumulus sweep spans clear and occluded sun')
+
+    sky_s%cam_yaw = 0.0_sp
+    sky_s%cam_pitch = 0.06_sp
+    sky_s%sim_time_s = real(t_clear, dp)
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    sky_s%sim_time_s = real(t_cloud, dp)
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36)
+    lum_a = sum(rgb_a(:, 24:72, 22:31))
+    lum_b = sum(rgb_b(:, 24:72, 22:31))
+    call expect(lum_a > lum_b + 500, &
+         'alpine snow-capped ridge dims coherently when volumetric cloud occludes sun')
+
+    ! 2. Desert red-rock mesas dim coherently under cloud occlusion on coupled tiers.
+    call sky_init(sky_s, 2026_i64, SKY_CLOUD_STRATOCUMULUS, SKY_TOD_GOLDEN, SKY_SCENE_DESERT)
+    sky_s%cam_yaw = 0.0_sp
+    sky_s%cam_pitch = 0.02_sp
+    sky_s%sim_time_s = real(t_clear, dp)
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    sky_s%sim_time_s = real(t_cloud, dp)
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36)
+    lum_a = sum(rgb_a(:, 16:80, 24:29))
+    lum_b = sum(rgb_b(:, 16:80, 24:29))
+    call expect(lum_a > lum_b + 400, &
+         'desert red-rock mesas dim coherently under volumetric cloud crossing')
+
+    ! 3. Alpine tarn water reflects the darker mountain peak silhouette instead of
+    !    letting unoccluded bright sky shine through the reflected peak.
+    call sky_init(sky_s, 2026_i64, SKY_CLOUD_HUMILIS, SKY_TOD_NOON, SKY_SCENE_MOUNTAIN)
+    call sky_init(sky_coast, 2026_i64, SKY_CLOUD_HUMILIS, SKY_TOD_NOON, SKY_SCENE_COAST)
+    sky_s%sim_time_s = 10.0_dp;     sky_s%cam_yaw = -0.14_sp;     sky_s%cam_pitch = -0.04_sp
+    sky_coast%sim_time_s = 10.0_dp; sky_coast%cam_yaw = -0.14_sp; sky_coast%cam_pitch = -0.04_sp
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    call sky_render_rgb(sky_coast, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36)
+    lum_a = sum(rgb_a(:, 30:66, 26:36))
+    lum_b = sum(rgb_b(:, 30:66, 26:36))
+    call expect(lum_b > lum_a + 1500, &
+         'alpine tarn water reflects mountain silhouette rather than bright sky behind peaks')
+
+    ! 4. Tropical Lagoon retains positive turquoise diffuse fill under cloud occlusion.
+    call sky_init(sky_s, 2026_i64, SKY_CLOUD_STRATOCUMULUS, SKY_TOD_NOON, SKY_SCENE_TROPICAL)
+    sky_s%sim_time_s = real(t_cloud, dp)
+    sky_s%cam_yaw = 0.0_sp
+    sky_s%cam_pitch = -0.18_sp
+    call sky_render_rgb(sky_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36)
+    call expect(sum(rgb_a(2, 24:72, 34:52)) > sum(rgb_a(1, 24:72, 34:52)) .and. &
+         sum(rgb_a(3, 24:72, 34:52)) > sum(rgb_a(1, 24:72, 34:52)) .and. &
+         minval(rgb_a) >= 0 .and. maxval(rgb_a) <= 255, &
+         'tropical lagoon retains turquoise indirect sky fill under cloud occlusion')
+
+    ! 5. Ocean directional mid-distance aerial perspective tracks an asymmetric ext_light
+    !    horizon ring inside t_hit < 180 m, dims when sun_trans = 0, and hits exact horizon.
+    call light_field_reset(asym_lf, 16, 4, .true.)
+    call light_field_reset(occ_lf, 16, 4, .true.)
+    asym_lf%sun_trans = 1.0_sp
+    asym_lf%sun_rgb = 0.0_sp
+    asym_lf%hz_rgb = 0.0_sp
+    asym_lf%fill = 0.0_sp
+    occ_lf = asym_lf
+    do i = 1, 16
+      call light_field_dir(i, 1, 16, 4, dx_i, y_el, dz_i)
+      if (dz_i > 0.0_sp) then
+        asym_lf%env_rgb(1, i, 1) = 1.0_sp
+      else if (dz_i < 0.0_sp) then
+        occ_lf%env_rgb(1, i, 1) = 1.0_sp
+      end if
+    end do
+    call ocean_init(oc_s, 2026_i64, OCEAN_SEA_CALM, OCEAN_LIGHT_GOLDEN)
+    oc_s%sim_time_s = 12.0_dp
+    oc_s%cam_pitch = -0.10_sp
+    oc_s%cam_yaw = 0.0_sp
+    call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=36, ext_light=asym_lf)
+    call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36, ext_light=occ_lf)
+    call expect(sum(rgb_a(1, 24:72, 26:48)) > sum(rgb_b(1, 24:72, 26:48)) + 2000 .and. &
+         all(rgb_a(2:3, :, :) == rgb_b(2:3, :, :)), &
+         'ocean mid-distance aerial perspective tracks directional horizon azimuth with exact G/B invariance')
+
+    ! Negative control: occluding sun_trans = 0 suppresses near-field directional solar haze
+    ! while leaving green/blue channels bit-identical and preserving exact grazing horizon.
+    occ_lf = asym_lf
+    occ_lf%sun_trans = 0.0_sp
+    call ocean_render_rgb(oc_s, DISPLAY_OLED, rgb_b, 96, 54, max_steps=36, ext_light=occ_lf)
+    call expect(sum(rgb_a(1, 24:72, 26:48)) > sum(rgb_b(1, 24:72, 26:48)) + 2000 .and. &
+         all(rgb_a(2:3, :, :) == rgb_b(2:3, :, :)), &
+         'negative control: occluded sun_trans=0 suppresses mid-distance red haze without touching G/B')
+    oc_s%cam_pitch = 0.0_sp
+    call ocean_render_scalar(oc_s, hz_s, 1, 1, max_steps=36, ext_light=occ_lf)
+    oc_s%cam_pitch = -1.0e-6_sp
+    call ocean_render_scalar(oc_s, sea_s, 1, 1, max_steps=36, ext_light=occ_lf)
+    call expect(abs(hz_s(1, 1) - sea_s(1, 1)) < 1.0e-5_sp, &
+         'occluded directional ocean haze still meets exact grazing horizon seamlessly')
+
+    ! 6. Nightsky coupled fjord water reflects rippled twin Lofoten peaks (dark flanks
+    !    framing brighter central aurora reflection, and live ripple motion across water).
+    call nightsky_init(ns_s, 2026_i64, NIGHT_AURORA_CURTAINS, NIGHT_MOOD_MOONLIT, NIGHT_SCENE_FJORD)
+    ns_s%cam_yaw = 0.0_sp
+    ns_s%cam_pitch = -0.04_sp
+    ns_s%sim_time_s = 4.0_dp
+    call nightsky_render_rgb(ns_s, DISPLAY_OLED, rgb_a, 96, 54, max_steps=32)
+    ns_s%sim_time_s = 5.2_dp
+    call nightsky_render_rgb(ns_s, DISPLAY_OLED, rgb_b, 96, 54, max_steps=32)
+    lum_mid  = sum(rgb_a(:, 40:56, 28:46))
+    lum_side = sum(rgb_a(:,  4:20, 28:46))
+    call expect(lum_mid > lum_side + 300, &
+         'fjord water reflects dark flanking peaks around brighter central aurora channel')
+    call expect(sum(abs(rgb_b(:, 4:24, 24:44) - rgb_a(:, 4:24, 24:44))) > 200, &
+         'coupled fjord peak reflections ripple organically over time instead of static cutoff')
+
+    deallocate(rgb_a, rgb_b)
+  end subroutine test_horizon_silhouette_coherence
 
   subroutine expect(ok, what)
     logical, intent(in) :: ok

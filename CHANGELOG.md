@@ -5,6 +5,29 @@ Every release obeys the language rule: 100% standard Fortran 2018 in the default
 build, zero external dependencies, zero C/OpenMP directives, zero network calls,
 and zero telemetry.
 
+## [Unreleased]
+
+- Couple horizon silhouettes, water reflections, and mid-distance aerial
+  perspective to the shared directional light field on balanced and higher
+  tiers (`max_steps > 24`) across `swirltran_sky`, `swirltran_ocean`, and
+  `swirltran_nightsky` while keeping low/potato tiers (`<= 24` steps) and
+  all scientific solvers unchanged (refs [#141](https://github.com/pueo-labs/swirltran/issues/141)):
+  - Attenuate horizon silhouettes in `swirltran_sky` by volumetric
+    `light%sun_trans` and directional horizon radiance, reflect silhouettes
+    along rippled water rays with direct sun-glitter occlusion, add indirect
+    diffuse sky fill to Tropical Lagoon shallow water, and blend distant
+    clouds into directional horizon haze.
+  - Couple mid-distance marine aerial perspective in `swirltran_ocean` to
+    directional horizon radiance and solar transmission while converging
+    smoothly to exact grazing horizon radiance (`0.00E+00` error).
+  - Replace the static fjord peak cutoff in `swirltran_nightsky` with
+    rippled, anti-aliased snow-lit peak reflections and lunar glitter
+    occlusion behind reflected ridges.
+  - Extend Suite #57 (`test/check_light_field.f90`) with deterministic
+    silhouette, reflection, diffuse-fill, and asymmetric directional-haze
+    invariants and negative controls; record paired Linux GCC 16.2 timings
+    in [docs/ocean-light.md](docs/ocean-light.md#horizon-silhouettes-reflections-and-aerial-perspective).
+
 ## [2.8.1] - 2026-12-29
 
 - Correct diffuse light on foam, clouds and fjord surfaces by integrating the

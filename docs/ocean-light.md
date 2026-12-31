@@ -155,6 +155,55 @@ includes light-field construction and rendering, excludes PNG encoding
 and terminal output, and establishes no speedup. The table storage is
 unchanged. Live presentation and human viewing remain open in [#141](https://github.com/pueo-labs/swirltran/issues/141).
 
+## Horizon silhouettes, reflections and aerial perspective
+
+On balanced and higher quality tiers (`max_steps > 24`; low and potato tiers
+`<= 24` remain unchanged), horizon silhouettes, reflected terrain, and
+mid-distance aerial perspective now share the same directional light field
+across all three ambient nature worlds:
+
+- **Cloud Watching (`swirltran_sky`):** horizon silhouettes (Alpine snow-capped
+  peaks, Desert red-rock mesas, Pacific Coast headlands, Meadow hills and the
+  Tropical volcanic island) receive cloud-attenuated direct sunlight
+  (`sun_rgb * light%sun_trans`) and directional horizon radiance from
+  `light_field_sample_horizon` instead of unattenuated scalar terms. On water
+  landscapes (Pacific Coast, Alpine Ridge tarn and Tropical Lagoon), the
+  rippled reflection ray evaluates the same silhouette geometry and lighting
+  and occludes direct solar glitter behind reflected peaks or headlands.
+  Tropical Lagoon shallow water also receives cosine-weighted indirect sky
+  diffuse fill (`light%fill`), and distant clouds blend into the exact
+  directional horizon radiance.
+- **Open Ocean (`swirltran_ocean`):** near- and mid-field marine aerial
+  perspective scales directional horizon glow by `light%transmission**2` so
+  occluded-sun water dims coherently with the glitter path while clear-sun
+  mid-distance water tracks the directional horizon azimuth, converging
+  smoothly to exact grazing horizon radiance (`0.00E+00` error) toward the
+  horizon.
+- **Northern Lights (`swirltran_nightsky`):** fjord and tarn water reflections
+  evaluate the shared ridge-height helper at the rippled reflection azimuth
+  and elevation (`az_r`, `rdy`), replacing the static `-dy < far_h * 0.92`
+  cutout with anti-aliased, rippled snow-lit peak reflections and smooth lunar
+  glitter occlusion behind reflected peaks while skipping ridge noise above
+  `dy > 0.19`.
+
+On Linux x86_64 with GNU Fortran 16.2.0 (`-std=f2018 -O2`, 160 by 90 RGB, 40
+frames, `experiments/ocean/sky_ocean_trial.f90`):
+
+| Scene / tier | Before mean / p95 (ms) | After mean / p95 (ms) | Grazing horizon error |
+| --- | ---: | ---: | ---: |
+| `sky -> ocean` Golden (36 steps, combined) | 25.55 / 26.69 | 28.34 / 31.85 | 0.00E+00 |
+| `sky -> ocean` Noon (36 steps, combined) | 25.21 / 26.05 | 27.31 / 35.10 | 0.00E+00 |
+| `sky -> ocean` Dusk (36 steps, combined) | 25.13 / 25.78 | 26.49 / 28.82 | 0.00E+00 |
+| Nightsky Moonlit Fjord (28 steps, coupled LUT) | 35.42 / 38.70 | 33.45 / 34.91 | - |
+| Nightsky Moonlit Fjord (36 steps, coupled LUT) | 43.46 / 47.17 | 42.22 / 46.08 | - |
+
+Suite #57 (`test/check_light_field.f90`) adds deterministic checks and negative
+controls for Alpine snow and Desert mesa cloud-crossing dimming, Alpine tarn
+mountain silhouette reflections, Tropical Lagoon diffuse fill under cloud
+occlusion, asymmetric `ext_light` mid-distance marine haze (with exact G/B
+invariance and `sun_trans = 0` suppression), and rippled Lofoten fjord peak
+reflections.
+
 ## Fixed-clock trial
 
 The [Fortran trial](../experiments/ocean/light_trial.f90) links against
