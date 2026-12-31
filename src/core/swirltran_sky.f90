@@ -21,7 +21,7 @@ module swirltran_sky
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use swirltran_kinds, only: sp, dp, i64
   use swirltran_light_field, only: light_field_t, light_field_reset, light_field_dir, &
-       light_field_sample, light_field_integrate_fill
+       light_field_sample, light_field_sample_horizon, light_field_integrate_fill
   use swirltran_palette, only: DISPLAY_OLED, DISPLAY_CRT, DISPLAY_LCD, DISPLAY_VECTOR, ign_dither
   implicit none
   private
@@ -795,7 +795,7 @@ contains
     real(sp) :: sea_d, rx, rz, w1, w2, w_nx, w_nz, ry, fres, cos_t, spec_s, fog_w, sh
     real(sp) :: refl_r, refl_g, refl_b, tex1, tex2, shallow_t, shade_l
     real(sp) :: dhdx, dhdz, amp_r, t_s, r_ph, r_c, nx, ny, nz, inv_n, ndotv
-    real(sp) :: rdx, rdy, rdz, sun_eff, fill_r, fill_g, fill_b
+    real(sp) :: rdx, rdy, rdz, sun_eff, fill_r, fill_g, fill_b, az_r, sil_occ
     real(sp) :: d_hz_r, d_hz_g, d_hz_b, d_sr, d_sg, d_sb, d_ar, d_ag, d_ab, d_hr, d_hg, d_hb
     integer :: m
 
@@ -864,7 +864,7 @@ contains
     if (light%coupled) then
       ! Balanced+ path: low-amplitude analytic multiscale dispersive ripple normals,
       ! true unit reflection vector sampling the shared volumetric sky LUT (disk-free),
-      ! and coherent sun-crossing attenuation on direct glitter.
+      ! reflected horizon silhouettes, and coherent sun-crossing attenuation on direct glitter.
       t_s = real(sim%sim_time_s, sp)
       if (sim%scene_id == SKY_SCENE_MOUNTAIN) then
         amp_r = 0.018_sp
@@ -892,16 +892,27 @@ contains
       rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
 
       call light_field_sample(light, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+      sil_occ = 0.0_sp
+      if (rdy < 0.22_sp) then
+        az_r = 0.0_sp
+        if (abs(rdx) + abs(rdz) > 1.0e-12_sp) az_r = atan2(rdx, rdz)
+        call overlay_horizon_silhouette(sim, az_r, rdy, &
+             sun_r * light%sun_trans, sun_g * light%sun_trans, sun_b * light%sun_trans, &
+             d_hz_r, d_hz_g, d_hz_b, fill_r, fill_g, fill_b, refl_r, refl_g, refl_b, occ_out=sil_occ)
+      end if
       fres = 0.025_sp + 0.88_sp * (1.0_sp - min(1.0_sp, ndotv * 1.40_sp))**5
       cos_t = max(0.0_sp, min(1.0_sp, rdx * sx + rdy * sy + rdz * sz))
-      spec_s = sun_eff * ((cos_t ** 140) * 3.6_sp * exp(-sea_d * 0.00010_sp) + &
+      spec_s = sun_eff * (1.0_sp - sil_occ) * ((cos_t ** 140) * 3.6_sp * exp(-sea_d * 0.00010_sp) + &
                           (cos_t ** 28) * 0.20_sp * exp(-sea_d * 0.00006_sp))
 
       if (sim%scene_id == SKY_SCENE_TROPICAL) then
         shallow_t = smoothstep_sp(0.02_sp, 0.18_sp, -dy)
-        cr_out = (1.0_sp - fres) * (0.010_sp + 0.045_sp * shallow_t) * sun_eff + fres * refl_r * 0.86_sp + spec_s * sun_r
-        cg_out = (1.0_sp - fres) * (0.048_sp + 0.210_sp * shallow_t) * sun_eff + fres * refl_g * 0.88_sp + spec_s * sun_g
-        cb_out = (1.0_sp - fres) * (0.088_sp + 0.185_sp * shallow_t) * sun_eff + fres * refl_b * 0.92_sp + spec_s * sun_b
+        cr_out = (1.0_sp - fres) * (0.010_sp + 0.045_sp * shallow_t) * (0.72_sp * sun_eff + 0.28_sp * fill_r) + &
+                 fres * refl_r * 0.86_sp + spec_s * sun_r
+        cg_out = (1.0_sp - fres) * (0.048_sp + 0.210_sp * shallow_t) * (0.72_sp * sun_eff + 0.28_sp * fill_g) + &
+                 fres * refl_g * 0.88_sp + spec_s * sun_g
+        cb_out = (1.0_sp - fres) * (0.088_sp + 0.185_sp * shallow_t) * (0.72_sp * sun_eff + 0.28_sp * fill_b) + &
+                 fres * refl_b * 0.92_sp + spec_s * sun_b
       else if (sim%scene_id == SKY_SCENE_MOUNTAIN) then
         cr_out = (1.0_sp - fres) * (0.006_sp + 0.014_sp * fill_r) + fres * refl_r * 0.84_sp + spec_s * 0.60_sp * sun_r
         cg_out = (1.0_sp - fres) * (0.022_sp + 0.032_sp * fill_g) + fres * refl_g * 0.86_sp + spec_s * 0.60_sp * sun_g
@@ -972,11 +983,17 @@ contains
 
   !> Overlay softly anti-aliased horizon silhouettes (headlands, alpine peaks, trees, mesas).
   pure subroutine overlay_horizon_silhouette(sim, az, dy, sun_r, sun_g, sun_b, &
-       hz_r, hz_g, hz_b, amb_r, amb_g, amb_b, cr_out, cg_out, cb_out)
+       hz_r, hz_g, hz_b, amb_r, amb_g, amb_b, cr_out, cg_out, cb_out, occ_out)
     type(sky_sim_t), intent(in) :: sim
     real(sp), intent(in) :: az, dy, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b, amb_r, amb_g, amb_b
     real(sp), intent(inout) :: cr_out, cg_out, cb_out
+    real(sp), intent(out), optional :: occ_out
     real(sp) :: far_h, near_h, w_far, w_near, tr_r, tr_g, tr_b, snow_w, mesa_s
+
+    if (present(occ_out)) occ_out = 0.0_sp
+    if (dy > 0.22_sp) return
+    w_far = 0.0_sp
+    w_near = 0.0_sp
 
     select case (sim%scene_id)
     case (SKY_SCENE_MOUNTAIN)
@@ -1071,16 +1088,17 @@ contains
         cb_out = cb_out + w_near * (tr_b - cb_out)
       end if
     end select
+    if (present(occ_out)) occ_out = max(0.0_sp, min(1.0_sp, max(w_far, w_near)))
   end subroutine overlay_horizon_silhouette
 
   !> Evaluate upper-hemisphere sky dome + high cirrus + volumetric clouds and optical transmission.
   pure subroutine trace_sky_dome_clouds(sim, dx, dy, dz, sx, sy, sz, nsteps, px, py, &
-       include_disk, use_jitter, amb_fill, use_fill, cr_out, cg_out, cb_out, trans_out, &
+       include_disk, use_jitter, amb_fill, use_fill, use_dir_haze, cr_out, cg_out, cb_out, trans_out, &
        sun_r_out, sun_g_out, sun_b_out, hz_r_out, hz_g_out, hz_b_out, amb_r_out, amb_g_out, amb_b_out)
     type(sky_sim_t), intent(in) :: sim
     real(sp), intent(in) :: dx, dy, dz, sx, sy, sz, amb_fill(3)
     integer, intent(in) :: nsteps, px, py
-    logical, intent(in) :: include_disk, use_jitter, use_fill
+    logical, intent(in) :: include_disk, use_jitter, use_fill, use_dir_haze
     real(sp), intent(out) :: cr_out, cg_out, cb_out, trans_out
     real(sp), intent(out) :: sun_r_out, sun_g_out, sun_b_out
     real(sp), intent(out) :: hz_r_out, hz_g_out, hz_b_out
@@ -1091,6 +1109,7 @@ contains
     real(sp) :: cos_t, phase_v, tau_sun, s_dist, s_wx, s_wy, s_wz, s_rho
     real(sp) :: ms_light, powder, h_norm, amb_w, lit_r, lit_g, lit_b, alpha_s, haze_f
     real(sp) :: cir_d, cir_x, cir_z, cir_v, cir_v2, cir_t, cir_a, t_max_span
+    real(sp) :: inv_h, dh_r, dh_g, dh_b, t1_r, t1_g, t1_b, t2_r, t2_g, t2_b, t3_r, t3_g, t3_b
     integer :: step, s_k, n_sh
     logical :: detail_on
 
@@ -1235,12 +1254,19 @@ contains
     end if
 
     haze_f = 1.0_sp - exp(-dist_mid * 0.000032_sp)
+    if (use_dir_haze .and. trans < 0.999_sp) then
+      inv_h = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
+      call eval_sky_dome(dx * inv_h, 0.0_sp, dz * inv_h, sx, sy, sz, sim%tod_preset, sim%scene_id, &
+           .false., dh_r, dh_g, dh_b, t1_r, t1_g, t1_b, t2_r, t2_g, t2_b, t3_r, t3_g, t3_b)
+    else
+      dh_r = hz_r; dh_g = hz_g; dh_b = hz_b
+    end if
     cr_out = (scat_r + trans * sr) * (1.0_sp - haze_f * (1.0_sp - trans)) + &
-             hz_r * (haze_f * (1.0_sp - trans))
+             dh_r * (haze_f * (1.0_sp - trans))
     cg_out = (scat_g + trans * sg) * (1.0_sp - haze_f * (1.0_sp - trans)) + &
-             hz_g * (haze_f * (1.0_sp - trans))
+             dh_g * (haze_f * (1.0_sp - trans))
     cb_out = (scat_b + trans * sb) * (1.0_sp - haze_f * (1.0_sp - trans)) + &
-             hz_b * (haze_f * (1.0_sp - trans))
+             dh_b * (haze_f * (1.0_sp - trans))
     trans_out = trans * (1.0_sp - cir_a) * (1.0_sp - haze_f * (1.0_sp - trans))
   end subroutine trace_sky_dome_clouds
 
@@ -1272,7 +1298,7 @@ contains
     zero_fill = 0.0_sp
     ! Exact deterministic cloud optical transmission along the direct sun ray.
     call trace_sky_dome_clouds(sim, sx, sy, sz, sx, sy, sz, nsteps, 0, 0, &
-         .false., .false., zero_fill, .false., sr, sg, sb, light%sun_trans, &
+         .false., .false., zero_fill, .false., .true., sr, sg, sb, light%sun_trans, &
          d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
 
     ! Precompute 48x12 disk-free directional sky radiance LUT (quadratic horizon spacing).
@@ -1282,7 +1308,7 @@ contains
                d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
       call light_field_dir(i, j, SKY_ENV_AZ, SKY_ENV_EL, dx_i, y_el, dz_i)
       call trace_sky_dome_clouds(sim, dx_i, y_el, dz_i, sx, sy, sz, n_env, 0, 0, &
-           .false., .false., zero_fill, .false., sr, sg, sb, tr_dummy, &
+           .false., .false., zero_fill, .false., .true., sr, sg, sb, tr_dummy, &
            d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
       light%env_rgb(1, i, j) = sr
       light%env_rgb(2, i, j) = sg
@@ -1343,10 +1369,10 @@ contains
     dz = direction(3) * inv_d
 
     call trace_sky_dome_clouds(sim, dx, dy, dz, sx, sy, sz, nsteps, 0, 0, &
-         .true., .false., light%fill, .true., visible(1), visible(2), visible(3), tr_dummy, &
+         .true., .false., light%fill, .true., .true., visible(1), visible(2), visible(3), tr_dummy, &
          d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
     call trace_sky_dome_clouds(sim, dx, dy, dz, sx, sy, sz, nsteps, 0, 0, &
-         .false., .false., light%fill, .true., reflected(1), reflected(2), reflected(3), tr_dummy, &
+         .false., .false., light%fill, .true., .true., reflected(1), reflected(2), reflected(3), tr_dummy, &
          d_sr, d_sg, d_sb, d_hr, d_hg, d_hb, d_ar, d_ag, d_ab)
     call light_field_sample(light, dx, dy, dz, env_rgb(1), env_rgb(2), env_rgb(3))
     sun_trans = light%sun_trans
@@ -1361,7 +1387,7 @@ contains
     integer, intent(in) :: nsteps, px, py
     real(sp), intent(out) :: cr_out, cg_out, cb_out
     real(sp) :: sr, sg, sb, sun_r, sun_g, sun_b, hz_r, hz_g, hz_b, amb_r, amb_g, amb_b
-    real(sp) :: az, tr_dummy
+    real(sp) :: az, tr_dummy, inv_n, d_hz_r, d_hz_g, d_hz_b
 
     az = 0.0_sp
     if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
@@ -1376,11 +1402,21 @@ contains
     end if
 
     call trace_sky_dome_clouds(sim, dx, dy, dz, sx, sy, sz, nsteps, px, py, &
-         .true., .true., light%fill, light%coupled, cr_out, cg_out, cb_out, tr_dummy, &
+         .true., .true., light%fill, light%coupled, light%coupled, cr_out, cg_out, cb_out, tr_dummy, &
          sun_r, sun_g, sun_b, hz_r, hz_g, hz_b, amb_r, amb_g, amb_b)
 
-    call overlay_horizon_silhouette(sim, az, dy, sun_r, sun_g, sun_b, &
-         hz_r, hz_g, hz_b, amb_r, amb_g, amb_b, cr_out, cg_out, cb_out)
+    if (dy <= 0.22_sp) then
+      if (light%coupled) then
+        inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
+        call light_field_sample_horizon(light, dx * inv_n, dz * inv_n, d_hz_r, d_hz_g, d_hz_b)
+        call overlay_horizon_silhouette(sim, az, dy, &
+             sun_r * light%sun_trans, sun_g * light%sun_trans, sun_b * light%sun_trans, &
+             d_hz_r, d_hz_g, d_hz_b, amb_r, amb_g, amb_b, cr_out, cg_out, cb_out)
+      else
+        call overlay_horizon_silhouette(sim, az, dy, sun_r, sun_g, sun_b, &
+             hz_r, hz_g, hz_b, amb_r, amb_g, amb_b, cr_out, cg_out, cb_out)
+      end if
+    end if
   end subroutine trace_sky_ray
 
   pure subroutine sky_render_scalar(sim, field, w_px, h_px, max_steps)

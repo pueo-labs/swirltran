@@ -480,7 +480,7 @@ contains
     real(sp) :: h_w, dhdx, dhdz, crest_v, nx, ny, nz, inv_n, cap_s, ph1, ph2, ph3, ph4
     real(sp) :: rdx, rdy, rdz, ndotv, fres, spec_s, sss_w, foam_w, foam_n, foam_web, fog_w
     real(sp) :: refl_r, refl_g, refl_b, deep_r, deep_g, deep_b, sss_r, sss_g, sss_b
-    real(sp) :: wx_f, wz_f, alignment, r_ph, r_c
+    real(sp) :: wx_f, wz_f, alignment, r_ph, r_c, haze_m, dir_w, haze_r, haze_g, haze_b
     integer :: step, b, ns, n_oct, m
     logical :: hit
 
@@ -640,21 +640,33 @@ contains
 
     ! Seamless marine atmospheric perspective into exact horizon sky radiance.
     fog_w = 1.0_sp - exp(-t_hit * 0.0036_sp)
-    cr_out = cr_out + fog_w * (hz_r * 0.92_sp - cr_out)
-    cg_out = cg_out + fog_w * (hz_g * 0.92_sp - cg_out)
-    cb_out = cb_out + fog_w * (hz_b * 0.94_sp - cb_out)
-    if (light%coupled .and. t_hit > 180.0_sp) then
-      ! Distant water converges smoothly to exact directional horizon radiance.
+    if (light%coupled) then
+      ! Balanced+ path: transmission-coupled directional marine aerial perspective that
+      ! suppresses false near-field solar haze under cloud occlusion and converges
+      ! smoothly to the exact directional horizon radiance (sr, sg, sb) toward grazing angles.
       inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
       if (light%use_ext) then
         call light_field_sample_horizon(light%lf, dx * inv_n, dz * inv_n, sr, sg, sb)
       else
         call eval_ocean_clear_sky(light, dx * inv_n, 0.0_sp, dz * inv_n, .true., sr, sg, sb)
       end if
-      fog_w = smoothstep_o(180.0_sp, 1200.0_sp, t_hit)
-      cr_out = cr_out + fog_w * (sr - cr_out)
-      cg_out = cg_out + fog_w * (sg - cg_out)
-      cb_out = cb_out + fog_w * (sb - cb_out)
+      haze_m = 0.0_sp
+      if (t_hit > 180.0_sp) then
+        haze_m = smoothstep_o(180.0_sp, 1200.0_sp, t_hit)
+        fog_w = fog_w + (1.0_sp - fog_w) * haze_m
+      end if
+      dir_w = 0.35_sp * light%transmission * light%transmission
+      dir_w = dir_w + (1.0_sp - dir_w) * haze_m
+      haze_r = (hz_r * 0.92_sp) * (1.0_sp - dir_w) + sr * dir_w
+      haze_g = (hz_g * 0.92_sp) * (1.0_sp - dir_w) + sg * dir_w
+      haze_b = (hz_b * 0.94_sp) * (1.0_sp - dir_w) + sb * dir_w
+      cr_out = cr_out + fog_w * (haze_r - cr_out)
+      cg_out = cg_out + fog_w * (haze_g - cg_out)
+      cb_out = cb_out + fog_w * (haze_b - cb_out)
+    else
+      cr_out = cr_out + fog_w * (hz_r * 0.92_sp - cr_out)
+      cg_out = cg_out + fog_w * (hz_g * 0.92_sp - cg_out)
+      cb_out = cb_out + fog_w * (hz_b * 0.94_sp - cb_out)
     end if
   end subroutine trace_ocean_ray
 

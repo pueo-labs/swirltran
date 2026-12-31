@@ -1,5 +1,12 @@
 # Roadmap
 
+**On `main` (post-v2.8.1)** couples horizon silhouettes, rippled mountain and
+headland reflections, Tropical Lagoon diffuse fill, and transmission-weighted
+directional aerial perspective across `sky`, `ocean`, and `nightsky` on
+balanced and higher tiers (`> 24` steps), keeping low/potato tiers unchanged
+([docs/ocean-light.md](docs/ocean-light.md#horizon-silhouettes-reflections-and-aerial-perspective),
+refs [#141](https://github.com/pueo-labs/swirltran/issues/141)).
+
 **v2.8.1** integrates diffuse light from the interpolated sky, including the
 first band above the horizon. [Native tests and matched frames](docs/ocean-light.md#diffuse-light-from-the-interpolated-sky)
 measure the effect on foam and fjord lighting.

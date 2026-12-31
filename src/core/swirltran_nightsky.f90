@@ -490,27 +490,17 @@ contains
     fill = lf%fill
   end subroutine nightsky_sample_light_field
 
-  !> Trace one ground-level night-sky ray (stars, Milky Way, volumetric aurora, fjord reflection).
-  pure subroutine trace_night_ray(sim, lf, dx, dy, dz, nsteps, px, py, cr_out, cg_out, cb_out)
-    type(nightsky_sim_t), intent(in) :: sim
-    type(light_field_t), intent(in) :: lf
-    real(sp), intent(in) :: dx, dy, dz
-    integer, intent(in) :: nsteps, px, py
-    real(sp), intent(out) :: cr_out, cg_out, cb_out
-    real(sp) :: az, far_h, near_h, w_far, w_near, sea_d, rx, rz, w1, w2, w_nx, w_nz, ry
-    real(sp) :: ar, ag, ab, fres, fog_w, snow_w, moon_g, refl_r, refl_g, refl_b, ridge_f
-    real(sp) :: dhdx, dhdz, amp_r, t_s, r_ph, r_c, nx, ny, nz, inv_n, ndotv
-    real(sp) :: rdx, rdy, rdz, cos_m, spec_m, hz_r, hz_g, hz_b
-    integer :: m
+  !> Evaluate far/near mountain and shoreline angular ridge heights for a given azimuth.
+  pure subroutine eval_night_ridge_heights(scene_id, az, far_h, near_h)
+    integer, intent(in) :: scene_id
+    real(sp), intent(in) :: az
+    real(sp), intent(out) :: far_h, near_h
+    real(sp) :: ridge_f
 
-    az = 0.0_sp
-    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
-    moon_g = merge(1.65_sp, 1.0_sp, sim%mood_id == NIGHT_MOOD_MOONLIT)
-
-    if (sim%scene_id == NIGHT_SCENE_RIDGE) then
+    if (scene_id == NIGHT_SCENE_RIDGE) then
       far_h  = 0.025_sp + 0.075_sp * (1.0_sp - abs(2.0_sp * fbm2_n(az * 3.5_sp + 2.2_sp, 1.5_sp, 3, 719) - 1.0_sp))
       near_h = 0.016_sp + 0.042_sp * fbm2_n(az * 18.0_sp + 5.1_sp, 3.3_sp, 2, 733)
-    else if (sim%scene_id == NIGHT_SCENE_TARN) then
+    else if (scene_id == NIGHT_SCENE_TARN) then
       ridge_f = 1.0_sp - abs(2.0_sp * fbm2_n(az * 3.6_sp + 4.4_sp, 2.1_sp, 4, 757) - 1.0_sp)
       far_h  = 0.020_sp + 0.145_sp * (ridge_f ** 1.45_sp)
       near_h = 0.010_sp + 0.036_sp * fbm2_n(az * 7.2_sp + 1.9_sp, 2.8_sp, 3, 769)
@@ -522,6 +512,24 @@ contains
       near_h = 0.004_sp + 0.072_sp * fbm2_n(az * 5.6_sp + 8.3_sp, 4.1_sp, 3, 797) * &
                smoothstep_n(0.28_sp, 0.78_sp, abs(sin(az * 1.08_sp - 0.16_sp)))
     end if
+  end subroutine eval_night_ridge_heights
+
+  !> Trace one ground-level night-sky ray (stars, Milky Way, volumetric aurora, fjord reflection).
+  pure subroutine trace_night_ray(sim, lf, dx, dy, dz, nsteps, px, py, cr_out, cg_out, cb_out)
+    type(nightsky_sim_t), intent(in) :: sim
+    type(light_field_t), intent(in) :: lf
+    real(sp), intent(in) :: dx, dy, dz
+    integer, intent(in) :: nsteps, px, py
+    real(sp), intent(out) :: cr_out, cg_out, cb_out
+    real(sp) :: az, az_r, far_h, near_h, w_far, w_near, sea_d, rx, rz, w1, w2, w_nx, w_nz, ry
+    real(sp) :: ar, ag, ab, fres, fog_w, snow_w, moon_g, refl_r, refl_g, refl_b, sil_occ
+    real(sp) :: dhdx, dhdz, amp_r, t_s, r_ph, r_c, nx, ny, nz, inv_n, ndotv
+    real(sp) :: rdx, rdy, rdz, cos_m, spec_m, hz_r, hz_g, hz_b
+    integer :: m
+
+    az = 0.0_sp
+    if (abs(dx) + abs(dz) > 1.0e-12_sp) az = atan2(dx, dz)
+    moon_g = merge(1.65_sp, 1.0_sp, sim%mood_id == NIGHT_MOOD_MOONLIT)
 
     if (dy <= 0.0_sp) then
       if (sim%scene_id == NIGHT_SCENE_RIDGE) then
@@ -546,7 +554,7 @@ contains
       if (lf%coupled) then
         ! Balanced+ path: analytic 6-component dispersive fjord ripples, normalized reflected
         ! ray sampling the shared disk-free aurora+sky LUT (zero per-pixel water raymarch),
-        ! direct moon glitter (single source), and live hemispheric auroral fill.
+        ! rippled snow-lit peak silhouettes, single-source moon glitter, and auroral fill.
         t_s = real(sim%sim_time_s, sp)
         amp_r = merge(0.016_sp, 0.024_sp, sim%scene_id == NIGHT_SCENE_TARN) / &
                 (1.0_sp + sea_d * 0.0024_sp + (sea_d * 0.0014_sp)**2)
@@ -569,20 +577,42 @@ contains
         inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(rdx * rdx + rdy * rdy + rdz * rdz))
         rdx = rdx * inv_n; rdy = rdy * inv_n; rdz = rdz * inv_n
 
-        if (-dy < far_h * 0.92_sp) then
-          cr_out = 0.004_sp * moon_g + 0.042_sp * lf%fill(1)
-          cg_out = 0.010_sp * moon_g + 0.056_sp * lf%fill(2)
-          cb_out = 0.014_sp * moon_g + 0.052_sp * lf%fill(3)
-        else
-          call light_field_sample(lf, rdx, rdy, rdz, refl_r, refl_g, refl_b)
-          fres = 0.28_sp + 0.68_sp * (1.0_sp - min(1.0_sp, ndotv * 1.40_sp))**4
-          cos_m = max(0.0_sp, min(1.0_sp, rdx * lf%sx + rdy * lf%sy + rdz * lf%sz))
-          spec_m = lf%sun_trans * ((cos_m ** 180) * 3.2_sp * exp(-sea_d * 0.00012_sp) + &
-                                   (cos_m ** 32)  * 0.16_sp * exp(-sea_d * 0.00008_sp))
-          cr_out = (1.0_sp - fres) * (0.003_sp + 0.050_sp * lf%fill(1)) + fres * refl_r * 0.90_sp + spec_m * lf%sun_rgb(1)
-          cg_out = (1.0_sp - fres) * (0.008_sp + 0.068_sp * lf%fill(2)) + fres * refl_g * 0.94_sp + spec_m * lf%sun_rgb(2)
-          cb_out = (1.0_sp - fres) * (0.013_sp + 0.064_sp * lf%fill(3)) + fres * refl_b * 0.92_sp + spec_m * lf%sun_rgb(3)
+        call light_field_sample(lf, rdx, rdy, rdz, refl_r, refl_g, refl_b)
+        sil_occ = 0.0_sp
+        if (rdy < 0.19_sp) then
+          az_r = 0.0_sp
+          if (abs(rdx) + abs(rdz) > 1.0e-12_sp) az_r = atan2(rdx, rdz)
+          call eval_night_ridge_heights(sim%scene_id, az_r, far_h, near_h)
+          w_far = 1.0_sp - smoothstep_n(far_h - 0.0018_sp, far_h + 0.0024_sp, rdy)
+          if (w_far > 0.001_sp) then
+            snow_w = smoothstep_n(far_h * 0.56_sp, far_h * 0.92_sp, rdy) * smoothstep_n(0.050_sp, 0.100_sp, far_h)
+            refl_r = refl_r + w_far * ((0.006_sp + 0.018_sp * snow_w) * moon_g + &
+                     (0.035_sp + 0.22_sp * snow_w) * lf%fill(1) - refl_r)
+            refl_g = refl_g + w_far * ((0.012_sp + 0.045_sp * snow_w) * moon_g + &
+                     (0.045_sp + 0.26_sp * snow_w) * lf%fill(2) - refl_g)
+            refl_b = refl_b + w_far * ((0.018_sp + 0.045_sp * snow_w) * moon_g + &
+                     (0.045_sp + 0.24_sp * snow_w) * lf%fill(3) - refl_b)
+          end if
+          w_near = 1.0_sp - smoothstep_n(near_h - 0.0014_sp, near_h + 0.0020_sp, rdy)
+          if (w_near > 0.001_sp) then
+            refl_r = refl_r + w_near * (0.003_sp * moon_g + 0.024_sp * lf%fill(1) - refl_r)
+            refl_g = refl_g + w_near * (0.007_sp * moon_g + 0.032_sp * lf%fill(2) - refl_g)
+            refl_b = refl_b + w_near * (0.010_sp * moon_g + 0.030_sp * lf%fill(3) - refl_b)
+          end if
+          sil_occ = max(0.0_sp, min(1.0_sp, max(w_far, w_near)))
         end if
+
+        fres = 0.28_sp + 0.68_sp * (1.0_sp - min(1.0_sp, ndotv * 1.40_sp))**4
+        cos_m = max(0.0_sp, min(1.0_sp, rdx * lf%sx + rdy * lf%sy + rdz * lf%sz))
+        spec_m = lf%sun_trans * (1.0_sp - sil_occ) * &
+                 ((cos_m ** 180) * 3.2_sp * exp(-sea_d * 0.00012_sp) + &
+                  (cos_m ** 32)  * 0.16_sp * exp(-sea_d * 0.00008_sp))
+        cr_out = (1.0_sp - fres) * (0.003_sp + 0.050_sp * lf%fill(1)) + &
+                 fres * refl_r * 0.90_sp + spec_m * lf%sun_rgb(1)
+        cg_out = (1.0_sp - fres) * (0.008_sp + 0.068_sp * lf%fill(2)) + &
+                 fres * refl_g * 0.94_sp + spec_m * lf%sun_rgb(2)
+        cb_out = (1.0_sp - fres) * (0.013_sp + 0.064_sp * lf%fill(3)) + &
+                 fres * refl_b * 0.92_sp + spec_m * lf%sun_rgb(3)
 
         inv_n = 1.0_sp / max(1.0e-6_sp, sqrt(dx * dx + dz * dz))
         call light_field_sample_horizon(lf, dx * inv_n, dz * inv_n, hz_r, hz_g, hz_b)
@@ -593,6 +623,7 @@ contains
         return
       end if
 
+      call eval_night_ridge_heights(sim%scene_id, az, far_h, near_h)
       w1 = noise2_n(rx * 0.095_sp + real(sim%sim_time_s, sp) * 0.26_sp, &
                     rz * 0.220_sp - real(sim%sim_time_s, sp) * 0.18_sp, 853) - 0.5_sp
       w2 = noise2_n(rx * 0.24_sp - real(sim%sim_time_s, sp) * 0.32_sp, &
@@ -627,29 +658,35 @@ contains
     cb_out = cb_out + ab
 
     ! Dramatic jagged alpine/fjord silhouette with subtle aurora/moonlit snow facets.
-    w_far = 1.0_sp - smoothstep_n(far_h - 0.0012_sp, far_h + 0.0018_sp, dy)
-    if (w_far > 0.001_sp) then
-      snow_w = smoothstep_n(far_h * 0.56_sp, far_h * 0.92_sp, dy) * smoothstep_n(0.050_sp, 0.100_sp, far_h)
-      if (lf%coupled) then
-        cr_out = cr_out + w_far * ((0.006_sp + 0.018_sp * snow_w) * moon_g + (0.035_sp + 0.22_sp * snow_w) * lf%fill(1) - cr_out)
-        cg_out = cg_out + w_far * ((0.012_sp + 0.045_sp * snow_w) * moon_g + (0.045_sp + 0.26_sp * snow_w) * lf%fill(2) - cg_out)
-        cb_out = cb_out + w_far * ((0.018_sp + 0.045_sp * snow_w) * moon_g + (0.045_sp + 0.24_sp * snow_w) * lf%fill(3) - cb_out)
-      else
-        cr_out = cr_out + w_far * ((0.007_sp + 0.022_sp * snow_w) * moon_g - cr_out)
-        cg_out = cg_out + w_far * ((0.016_sp + 0.068_sp * snow_w) * moon_g - cg_out)
-        cb_out = cb_out + w_far * ((0.024_sp + 0.062_sp * snow_w) * moon_g - cb_out)
+    if (dy <= 0.19_sp) then
+      call eval_night_ridge_heights(sim%scene_id, az, far_h, near_h)
+      w_far = 1.0_sp - smoothstep_n(far_h - 0.0012_sp, far_h + 0.0018_sp, dy)
+      if (w_far > 0.001_sp) then
+        snow_w = smoothstep_n(far_h * 0.56_sp, far_h * 0.92_sp, dy) * smoothstep_n(0.050_sp, 0.100_sp, far_h)
+        if (lf%coupled) then
+          cr_out = cr_out + w_far * ((0.006_sp + 0.018_sp * snow_w) * moon_g + &
+                   (0.035_sp + 0.22_sp * snow_w) * lf%fill(1) - cr_out)
+          cg_out = cg_out + w_far * ((0.012_sp + 0.045_sp * snow_w) * moon_g + &
+                   (0.045_sp + 0.26_sp * snow_w) * lf%fill(2) - cg_out)
+          cb_out = cb_out + w_far * ((0.018_sp + 0.045_sp * snow_w) * moon_g + &
+                   (0.045_sp + 0.24_sp * snow_w) * lf%fill(3) - cb_out)
+        else
+          cr_out = cr_out + w_far * ((0.007_sp + 0.022_sp * snow_w) * moon_g - cr_out)
+          cg_out = cg_out + w_far * ((0.016_sp + 0.068_sp * snow_w) * moon_g - cg_out)
+          cb_out = cb_out + w_far * ((0.024_sp + 0.062_sp * snow_w) * moon_g - cb_out)
+        end if
       end if
-    end if
-    w_near = 1.0_sp - smoothstep_n(near_h - 0.0010_sp, near_h + 0.0015_sp, dy)
-    if (w_near > 0.001_sp) then
-      if (lf%coupled) then
-        cr_out = cr_out + w_near * (0.003_sp * moon_g + 0.024_sp * lf%fill(1) - cr_out)
-        cg_out = cg_out + w_near * (0.007_sp * moon_g + 0.032_sp * lf%fill(2) - cg_out)
-        cb_out = cb_out + w_near * (0.010_sp * moon_g + 0.030_sp * lf%fill(3) - cb_out)
-      else
-        cr_out = cr_out + w_near * (0.004_sp * moon_g - cr_out)
-        cg_out = cg_out + w_near * (0.009_sp * moon_g - cg_out)
-        cb_out = cb_out + w_near * (0.012_sp * moon_g - cb_out)
+      w_near = 1.0_sp - smoothstep_n(near_h - 0.0010_sp, near_h + 0.0015_sp, dy)
+      if (w_near > 0.001_sp) then
+        if (lf%coupled) then
+          cr_out = cr_out + w_near * (0.003_sp * moon_g + 0.024_sp * lf%fill(1) - cr_out)
+          cg_out = cg_out + w_near * (0.007_sp * moon_g + 0.032_sp * lf%fill(2) - cg_out)
+          cb_out = cb_out + w_near * (0.010_sp * moon_g + 0.030_sp * lf%fill(3) - cb_out)
+        else
+          cr_out = cr_out + w_near * (0.004_sp * moon_g - cr_out)
+          cg_out = cg_out + w_near * (0.009_sp * moon_g - cg_out)
+          cb_out = cb_out + w_near * (0.012_sp * moon_g - cb_out)
+        end if
       end if
     end if
   end subroutine trace_night_ray
